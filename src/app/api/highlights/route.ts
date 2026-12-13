@@ -9,6 +9,8 @@ import { getExcludedAuthorIds } from "@/lib/postAccess";
 import { canViewStoryItem } from "@/lib/storyVisibility";
 import { highlightCreateSchema } from "@/lib/validation";
 import { prismaErrorResponse } from "@/lib/apiErrors";
+import { requireAdminSession } from "@/lib/requireAdmin";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 // P2-3: ストーリーハイライト (Instagram のハイライト相当)。
 // 期限切れのストーリーを名前付きコレクションに残す。
@@ -19,7 +21,10 @@ import { prismaErrorResponse } from "@/lib/apiErrors";
 export async function GET(req: Request) {
   const session = await getServerSession(authOptions);
   const meId = session?.user?.id;
-  const isAdmin = !!session?.user?.isAdmin;
+  // 2026-12-13 連続スイープ 0741 #1: JWT の isAdmin クレームは降格後も
+  // 最大30日残るため、限定ストーリーの閲覧迂回に使う管理者判定は
+  // DB で再確認する (stories/[id] と同じ。クレームが管理者のときだけ照会)。
+  const isAdmin = session?.user?.isAdmin ? !!(await requireAdminSession()) : false;
   const { searchParams } = new URL(req.url);
   const userId = (searchParams.get("userId") || "").trim() || meId;
   if (!userId) return NextResponse.json({ error: "未認証" }, { status: 401 });
@@ -36,12 +41,17 @@ export async function GET(req: Request) {
     getExcludedAuthorIds(meId),
   ]);
 
+  // 2026-12-13 連続スイープ 0741 #12: 作成上限 (ハイライト50個・
+  // アイテム100件) と同じ take を付ける。従来は無制限で、旧データや
+  // 上限導入前の行があると最大約5,000件のストーリーを返していた。
   const highlights = await prisma.storyHighlight.findMany({
     where: { ownerId: userId },
     orderBy: { createdAt: "asc" },
+    take: 50,
     include: {
       items: {
         orderBy: { addedAt: "asc" },
+        take: 100,
         include: {
           story: {
             include: { author: { select: { isPrivate: true } } },
@@ -82,7 +92,10 @@ export async function GET(req: Request) {
         id: h.id,
         ownerId: h.ownerId,
         title: h.title,
-        coverStoryId: h.coverStoryId,
+        // 2026-12-13 連続スイープ 0741 #12: カバーが閲覧者に見えない
+        // ストーリーのときはその ID を返さず、見える先頭アイテムに寄せる
+        // (不可視ストーリーの存在・ID を漏らさない。本人は全件見える)。
+        coverStoryId: items.some((it) => it.id === h.coverStoryId) ? h.coverStoryId : (items[0]?.id ?? null),
         createdAt: h.createdAt,
         items,
         visibleCount: items.length,
@@ -95,7 +108,16 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
-  const parsed = highlightCreateSchema.safeParse(await req.json().catch(() => null));
+  // 2026-12-13 連続スイープ 1541 K1: 生 req.json() を parseJsonBody
+  // (1MB 上限・413) に寄せる。
+  let rawBody: unknown;
+  try {
+    rawBody = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
+  const parsed = highlightCreateSchema.safeParse(rawBody);
   if (!parsed.success) return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
   // 2026-12-07 連続スイープ 2341 #7: POST に 30回/分のレート制限を付ける。
   if (isRateLimited(`highlight-create:${session.user.id}`, 30, 60_000)) {

@@ -6,6 +6,8 @@ import { isRateLimited } from "@/lib/rateLimit";
 import { getClientIp } from "@/lib/clientIp";
 import { isMutualFollow } from "@/lib/friends";
 import { requireAdminSession } from "@/lib/requireAdmin";
+import { buildVisibilityWhere, getCloseFriendOwnerIds, getFollowingIds } from "@/lib/visibility";
+import { getExcludedAuthorIds } from "@/lib/postAccess";
 
 export async function GET(req: Request, context: { params: Promise<{ username: string }> }) {
   const params = await context.params;
@@ -131,7 +133,38 @@ export async function GET(req: Request, context: { params: Promise<{ username: s
   // そのリポストを1行に畳むため、数えるとヘッダーだけ2件増える。
   // ブロックされた閲覧者への表示は変えない（0741 #5 の canViewPosts・
   // visibleUser のゲートはそのまま）。
-  const repostCount = await prisma.repost.count({ where: { userId: user.id, post: { deletedAt: null, authorId: { not: user.id } } } });
+  // 2026-12-13 連続スイープ 1541 #52: 投稿タブ (scope=user) と同じ
+  // 可視性条件で数える。従来は鍵アカ・followers/close/self・
+  // ブロック/ミュート相手の見られないリポストまで数えていた。
+  const [followingIds, closeFriendOwnerIds, excludedAuthorIds, hiddenPostRows] = await Promise.all([
+    getFollowingIds(meId),
+    getCloseFriendOwnerIds(meId),
+    getExcludedAuthorIds(meId),
+    meId
+      ? prisma.feedHide.findMany({ where: { userId: meId }, select: { postId: true } }).catch(() => [] as { postId: string | null }[])
+      : Promise.resolve([] as { postId: string | null }[]),
+  ]);
+  const repostPostAnd: any[] = [{ deletedAt: null }, { authorId: { not: user.id } }];
+  if (!isLiveAdmin) {
+    repostPostAnd.push({
+      OR: [
+        { author: { isPrivate: false } },
+        ...(meId ? [{ authorId: meId }] : []),
+        ...(followingIds.size > 0 ? [{ authorId: { in: Array.from(followingIds) } }] : []),
+      ],
+    });
+    repostPostAnd.push(
+      buildVisibilityWhere({ meId, isAdmin: isLiveAdmin, followingIds, closeFriendOwnerIds })
+    );
+  }
+  if (excludedAuthorIds.size > 0) {
+    repostPostAnd.push({ authorId: { notIn: Array.from(excludedAuthorIds) } });
+  }
+  const hiddenPostIds = hiddenPostRows.map((h) => h.postId).filter(Boolean) as string[];
+  if (hiddenPostIds.length > 0) repostPostAnd.push({ id: { notIn: hiddenPostIds } });
+  const repostCount = canViewPosts
+    ? await prisma.repost.count({ where: { userId: user.id, post: { is: { AND: repostPostAnd } } } })
+    : 0;
 
   return NextResponse.json({
     ...visibleUser,

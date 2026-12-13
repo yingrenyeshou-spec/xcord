@@ -5,7 +5,8 @@ import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 
 // GET /api/dm/[userId]/request → 自分と相手の間のメッセージ申請の状態。
-// { status: "pending" | "accepted" | "declined" | null, direction: "incoming" | "outgoing" | null }
+// { status: "pending" | "accepted" | "declined" | "cancelled" | null, direction: "incoming" | "outgoing" | null }
+// 2026-12-13 1341 #3: cancelled は送信者が取り消した状態 (却下とは別)。
 export async function GET(_req: Request, context: { params: Promise<{ userId: string }> }) {
   const params = await context.params;
   const session = await getServerSession(authOptions);

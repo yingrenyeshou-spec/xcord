@@ -6,7 +6,9 @@ import { getAiUser, isAiMentioned, stripAiMention } from "./aiBot";
 import { generateAiReplyWithFallback, buildAiReplySteps, type ContextTurn } from "./aiReply";
 import { safeAiCall, type AiProvider } from "./ai";
 import { resolveAiProvider } from "./aiProviderRouter";
-import { pushAiChannelMessage } from "./realtimeNotify";
+import { pushAiChannelMessage, pushUnreadChanged } from "./realtimeNotify";
+import { notifyChannelMentions, notifyPlainChannelMessage } from "./channelMentions";
+import { getChannelAudience } from "./channelAudience";
 import { startAiLearningScheduler } from "./aiLearning";
 
 const MAX_HISTORY = 3;
@@ -87,4 +89,32 @@ export async function maybeGenerateAiChannelReply(params: {
   });
 
   pushAiChannelMessage({ ...created, reactions: [] }, params.channelId);
+  // 2026-12-13 連続スイープ 1541 #8: AI返信も通常送信と同じ通知を送る。
+  // 返信先 (呼んだ人) はメンション扱い、それ以外は平文バナー＋未読更新。
+  try {
+    const mentionedIds = await notifyChannelMentions({
+      channelId: params.channelId,
+      serverId: params.serverId,
+      actorId: aiUser.id,
+      content: replyText,
+      messageId: created.id,
+      replyToUserId: params.message.userId,
+    }).catch(() => [] as string[]);
+    await notifyPlainChannelMessage({
+      channelId: params.channelId,
+      serverId: params.serverId,
+      actorId: aiUser.id,
+      content: replyText,
+      messageId: created.id,
+      excludeIds: mentionedIds,
+    }).catch(() => null);
+    const audience = await getChannelAudience(params.channelId).catch(() => null);
+    if (audience) {
+      pushUnreadChanged(audience.memberUserIds.filter((id) => id !== aiUser.id), {
+        kind: "channel", channelId: params.channelId, serverId: params.serverId,
+      });
+    }
+  } catch {
+    // 通知の失敗で返信自体を失敗させない。
+  }
 }

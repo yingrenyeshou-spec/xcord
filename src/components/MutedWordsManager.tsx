@@ -39,8 +39,9 @@ export default function MutedWordsManager() {
         setError(data.error || "ミュートワードの追加に失敗しました");
         return; // 入力は残したまま (失敗時に消さない)
       }
-      setWord("");
-      mutate();
+      setWord((cur) => (cur.trim() === w ? "" : cur));
+      // 2026-12-13 連続スイープ 1541 #47: 再取得完了まで busy を保持。
+      await mutate();
     } catch {
       // 2026-12-10 連続スイープ 0741 #10: オフライン時など fetch 自体が
       // 失敗しても無言にしない（従来は未処理 rejection）。
@@ -65,7 +66,7 @@ export default function MutedWordsManager() {
         setError(data.error || "ミュートワードの削除に失敗しました");
         return;
       }
-      mutate();
+      await mutate();
     } catch {
       setError("通信に失敗しました。もう一度お試しください");
     } finally {

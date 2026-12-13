@@ -6,6 +6,7 @@ import { canViewChannel } from "@/lib/permissions";
 import { pushUnreadChanged } from "@/lib/realtimeNotify";
 import { countChannelUnread } from "@/lib/unreadCounts";
 import { isRateLimited } from "@/lib/rateLimit";
+import { invalidateNotificationCountCache } from "@/lib/notificationCountCache";
 
 // GET /api/read-states → 現在のサーバー/チャンネル/メンション/返信通知の未読集約を返す
 // SidebarNav / ServerRail / チャンネルリストで使う「新着あり」「赤丸数字」のソース
@@ -36,6 +37,8 @@ export async function GET() {
     prisma.postReplyNotifState.findMany({
       where: { userId: me, read: false },
       orderBy: { lastSeenAt: "desc" },
+      // 2026-12-13 連続スイープ 1541 #14: 未使用に近い配列が無制限だったため上限を付ける。
+      take: 50,
       select: { postId: true, count: true, lastActorName: true, lastSeenAt: true, read: true },
     }),
     prisma.serverMember.findMany({
@@ -131,7 +134,9 @@ export async function GET() {
       mentions: mentionByServer.get(serverId) ?? 0,
     })),
     channels: Array.from(unreadPerChannel.entries()).map(([channelId, count]) => ({ channelId, count })),
-    mentions: mentionStates.filter((m) => viewableIds.has(m.channelId)),
+    // 2026-12-13 連続スイープ 1541 #14: mentions 配列にもミュート判定を
+    // 付ける (mentionByServer と同じ isChannelMentionHidden)。
+    mentions: mentionStates.filter((m) => viewableIds.has(m.channelId) && !isChannelMentionHidden(m.channelId, m.serverId)),
     replyStates,
     // ミュート状態（レールのアイコン表示と通知メニューの初期値に使う）。
     mutes: {
@@ -155,7 +160,20 @@ export async function POST(req: Request) {
   if (isRateLimited(`read-states:${me}`, 30, 60_000)) {
     return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
   }
-  const body = await req.json().catch(() => ({}));
+  const rawBody = await req.json().catch(() => ({}));
+  const body: any =
+    rawBody && typeof rawBody === "object" && !Array.isArray(rawBody) ? rawBody : {};
+  // 2026-12-13: serverId/channelId は文字列型を必須にする。従来は照会だけ
+  // String() 化し upsert には生値を渡していたため、channelId: ["<実在ID>"]
+  // のような配列で照会を通り、upsert の Prisma 型エラーで 500 になっていた。
+  if (body.serverId !== undefined && body.serverId !== null && typeof body.serverId !== "string") {
+    return NextResponse.json({ error: "serverId が不正です" }, { status: 400 });
+  }
+  if (body.channelId !== undefined && body.channelId !== null && typeof body.channelId !== "string") {
+    return NextResponse.json({ error: "channelId が不正です" }, { status: 400 });
+  }
+  const serverId: string | null = typeof body.serverId === "string" && body.serverId ? body.serverId : null;
+  const channelId: string | null = typeof body.channelId === "string" && body.channelId ? body.channelId : null;
   const now = new Date();
   const requestedAt = typeof body.lastReadAt === "string" && !Number.isNaN(Date.parse(body.lastReadAt)) ? new Date(body.lastReadAt) : null;
   const channelReadAt = requestedAt ?? now;
@@ -163,18 +181,18 @@ export async function POST(req: Request) {
   const ops: any[] = [];
   // サーバーだけが指定された場合は「サーバー全体を既読にする」。配下のチャンネルの既読位置も進める
   // (チャンネルごとの既読位置が残っていると、サーバーを既読にしても赤バッジが消えないため)
-  if (body.serverId && !body.channelId) {
+  if (serverId && !channelId) {
     const member = await prisma.serverMember.findUnique({
-      where: { userId_serverId: { userId: me, serverId: String(body.serverId) } },
+      where: { userId_serverId: { userId: me, serverId: serverId } },
       select: { id: true },
     });
     if (!member) return NextResponse.json({ error: "このサーバーのメンバーではありません" }, { status: 403 });
-    const chs = await prisma.channel.findMany({ where: { serverId: String(body.serverId) }, select: { id: true } });
+    const chs = await prisma.channel.findMany({ where: { serverId: serverId }, select: { id: true } });
     const ids = chs.map((c) => c.id);
     if (ids.length) {
       ops.push(prisma.channelReadState.updateMany({ where: { userId: me, channelId: { in: ids } }, data: { lastReadAt: now } }));
       ops.push(prisma.channelReadState.createMany({
-        data: ids.map((channelId) => ({ userId: me, channelId, lastReadAt: now })),
+        data: ids.map((cid) => ({ userId: me, channelId: cid, lastReadAt: now })),
         skipDuplicates: true,
       }));
       ops.push(prisma.mentionReadState.updateMany({
@@ -187,7 +205,7 @@ export async function POST(req: Request) {
       // 2026-11-28 日次 #1: サーバー全体を既読にするとき、そのサーバーの
       // チャンネル宛 mention の Notification 行も既読化する（ベル側）。
       ops.push(prisma.notification.updateMany({
-        where: { recipientId: me, type: "mention", serverId: String(body.serverId), entityId: { in: ids } },
+        where: { recipientId: me, type: "mention", serverId: serverId, entityId: { in: ids } },
         data: { read: true },
       }));
     }
@@ -196,9 +214,9 @@ export async function POST(req: Request) {
   // 従来は無条件で既読行を作れた（存在しない・抜けたサーバー・見られない非公開
   // チャンネルでも）。serverId のみの分岐（上記）と同じく非メンバーは 403。
   let readChannel: { serverId: string } | null = null;
-  if (body.channelId) {
+  if (channelId) {
     const ch = await prisma.channel.findUnique({
-      where: { id: String(body.channelId) },
+      where: { id: channelId },
       select: {
         serverId: true,
         isPrivate: true,
@@ -218,25 +236,25 @@ export async function POST(req: Request) {
     }
     readChannel = ch;
   }
-  if (body.serverId && (!readChannel || body.serverId === readChannel.serverId)) {
+  if (serverId && (!readChannel || serverId === readChannel.serverId)) {
     ops.push(prisma.serverReadState.upsert({
-      where: { userId_serverId: { userId: me, serverId: body.serverId } },
+      where: { userId_serverId: { userId: me, serverId: serverId } },
       update: { lastReadAt: now },
-      create: { userId: me, serverId: body.serverId, lastReadAt: now },
+      create: { userId: me, serverId: serverId, lastReadAt: now },
     }));
   }
-  if (body.channelId) {
+  if (channelId) {
     ops.push(prisma.channelReadState.upsert({
-      where: { userId_channelId: { userId: me, channelId: body.channelId } },
+      where: { userId_channelId: { userId: me, channelId: channelId } },
       update: { lastReadAt: channelReadAt },
-      create: { userId: me, channelId: body.channelId, lastReadAt: channelReadAt },
+      create: { userId: me, channelId: channelId, lastReadAt: channelReadAt },
     }));
     // 既読位置を進める場合だけ、メンション既読化・サーバー既読の前進も行う。
     // 巻き戻し（未読にする）時はチャンネル既読位置だけを動かす。
     if (!requestedAt) {
       // チャンネルを見たとき、そのチャンネル宛の自分宛メンションは既読化
       ops.push(prisma.mentionReadState.updateMany({
-        where: { userId: me, channelId: body.channelId, read: false },
+        where: { userId: me, channelId: channelId, read: false },
         // 2026-11-29 連続スイープ 1541 #38: read と一緒に count も 0 にする。
         // 従来は read だけ立て、count が残ったまま次のメンションで increment
         // され、既読済み分まで水増し表示された。
@@ -253,7 +271,7 @@ export async function POST(req: Request) {
         // 2026-11-28 日次 #1: チャンネルを開くとき、そのチャンネル宛 mention の
         // Notification 行も既読化する（ベル側）。
         ops.push(prisma.notification.updateMany({
-          where: { recipientId: me, type: "mention", serverId: ch.serverId, entityId: body.channelId },
+          where: { recipientId: me, type: "mention", serverId: ch.serverId, entityId: channelId },
           data: { read: true },
         }));
       }
@@ -264,7 +282,12 @@ export async function POST(req: Request) {
   // (約65k) に当たって 500 になっていた。
   if (Array.isArray(body.postIds) && body.postIds.length > 0) {
     ops.push(prisma.postReplyNotifState.updateMany({
-      where: { userId: me, postId: { in: body.postIds.slice(0, 100) }, read: false },
+      // 2026-12-13: 文字列要素だけを残す (非文字列要素で Prisma 型エラー 500 になっていた)。
+      where: {
+        userId: me,
+        postId: { in: body.postIds.filter((id: unknown): id is string => typeof id === "string" && id.length > 0).slice(0, 100) },
+        read: false,
+      },
       // 2026-11-29 連続スイープ 2341 N1: read と一緒に count も 0 にする
       // （1541 #38 の MentionReadState 側と同じ形）。
       data: { read: true, count: 0 },
@@ -273,6 +296,11 @@ export async function POST(req: Request) {
 
   if (ops.length === 0) return NextResponse.json({ ok: true, applied: 0 });
   await Promise.all(ops);
+  // 2026-12-13 日次 #21: チャンネル/サーバー既読で mention の
+  // Notification 行、投稿既読で PostReplyNotifState を既読化しても
+  // ベル件数キャッシュ (30秒) が残り、ポーリング周期と合わせて
+  // 最大約60秒ベル件数が残っていた。書き込み後に即座に破棄する。
+  invalidateNotificationCountCache(me);
   // 自分の他の端末・他のタブのバッジも即座に消す
   pushUnreadChanged([me], { kind: "channel" });
   return NextResponse.json({ ok: true, applied: ops.length });

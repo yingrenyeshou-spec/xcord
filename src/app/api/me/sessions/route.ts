@@ -59,10 +59,14 @@ export async function GET(request: Request) {
 
   // 2026-11-26 日次 #18: 上限 50 件を付ける（Cookie を消してログインし
   // 直すたびに増える行を全件返していた）。
+  // 2026-12-13 連続スイープ 0741 #7: UI が使うフィールドだけ返す。
+  // 従来は {...s} で全カラムを返し、切替トークンの端末束縛識別子
+  // deviceId や userId までクライアントへ渡っていた。
   const rows = await prisma.loginSession.findMany({
     where: { userId: session.user.id, ...cursorWhere },
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     take: PAGE_SIZE + 1,
+    select: { id: true, userAgent: true, createdAt: true },
   });
   const hasMore = rows.length > PAGE_SIZE;
   const pageRows = rows.slice(0, PAGE_SIZE);
@@ -87,6 +91,15 @@ export async function DELETE() {
     return NextResponse.json({ error: "ログアウトの回数が多すぎます。少し待ってください" }, { status: 429 });
   }
   const currentSid = (session.user as any).sid as string | undefined;
+  // 2026-12-13 連続スイープ 1541 #53: sid の無い旧 JWT では現端末を
+  // 特定できず、一括ログアウトで現在の端末まで落としてしまう。
+  // 再ログインを促して 400 にする。
+  if (!currentSid) {
+    return NextResponse.json(
+      { error: "現在の端末を特定できません。再ログインしてからお試しください" },
+      { status: 400 }
+    );
+  }
   // 2026-12-10 連続スイープ 1541 #3: 削除対象の deviceId を先に読む
   // (deleteMany は行を返さない)。ログアウトした全端末の切替トークンも
   // 一緒に削除する (auth/logout と同形)。現セッションは残すため、

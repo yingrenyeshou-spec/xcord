@@ -21,12 +21,14 @@ const CUSTOM_EMOJI_RE = /^:([a-zA-Z0-9_]+):$/;
 // 「誰がリアクションしたか」チップ: ホバーで詳細ポップオーバーを出す。
 // トリガーはチップボタン自体（以前はポップオーバーだけの空の span が
 // トリガーで、閉じている時は幅・高さ 0 のためホバーが発火しなかった）。
-function ReactionDetails({ emoji, postId, channelMessageId, dmMessageId, children }: { emoji: string; postId?: string; channelMessageId?: string; dmMessageId?: string; children: React.ReactNode }) {
+function ReactionDetails({ emoji, postId, channelMessageId, dmMessageId, groupMessageId, children }: { emoji: string; postId?: string; channelMessageId?: string; dmMessageId?: string; groupMessageId?: string; children: React.ReactNode }) {
   const [open, setOpen] = useState(false);
   let url = "";
   if (postId) url = `/api/posts/${postId}/reactions?emoji=${encodeURIComponent(emoji)}`;
   else if (channelMessageId) url = `/api/channels/messages/${channelMessageId}/reactions?emoji=${encodeURIComponent(emoji)}`;
   else if (dmMessageId) url = `/api/dm/messages/${dmMessageId}/reactions?emoji=${encodeURIComponent(emoji)}`;
+  // 2026-12-13 連続スイープ 0541 #22: グループは詳細APIが無く常に「0人」だった。
+  else if (groupMessageId) url = `/api/groups/messages/${groupMessageId}/reactions?emoji=${encodeURIComponent(emoji)}`;
   const { data, isLoading } = useSWR(open ? url : null, fetcher);
 
   return (
@@ -84,6 +86,7 @@ export default function ReactionBar({
   postId,
   channelMessageId,
   dmMessageId,
+  groupMessageId,
 }: {
   reactions: ReactionItem[];
   onToggle: (emoji: string) => void;
@@ -92,6 +95,7 @@ export default function ReactionBar({
   postId?: string;
   channelMessageId?: string;
   dmMessageId?: string;
+  groupMessageId?: string;
 }) {
   const hasCustom = reactions.some((r) => CUSTOM_EMOJI_RE.test(baseEmoji(r.emoji)));
   const { data: serverEmojis } = useSWR(hasCustom ? "/api/emojis" : null, fetcher);
@@ -130,7 +134,7 @@ export default function ReactionBar({
         const pressingThis = lp.pressing && pressTargetRef.current === r.emoji;
         return (
           <span key={r.emoji} className="inline-flex items-center">
-            <ReactionDetails emoji={r.emoji} postId={postId} channelMessageId={channelMessageId} dmMessageId={dmMessageId}>
+            <ReactionDetails emoji={r.emoji} postId={postId} channelMessageId={channelMessageId} dmMessageId={dmMessageId} groupMessageId={groupMessageId}>
               <button
                 onClick={() => handleChipClick(r)}
                 onPointerDown={(e) => { if (superCapable) { pressTargetRef.current = r.emoji; lp.start(e); } }}

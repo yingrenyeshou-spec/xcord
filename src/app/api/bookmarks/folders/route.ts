@@ -29,9 +29,13 @@ export async function GET() {
     prisma.mutedWord.findMany({ where: { userId: meId }, select: { word: true } }).catch(() => [] as { word: string }[]),
     // 2026-12-12 連続スイープ 2341 #34: 一覧 (scope=bookmarks) の
     // 引用表示判定は「興味なし」作者も除外するため、件数側も揃える。
-    prisma.feedHide.findMany({ where: { userId: meId }, select: { authorId: true } }).catch(() => [] as { authorId: string | null }[]),
+    prisma.feedHide.findMany({ where: { userId: meId }, select: { authorId: true, postId: true } }).catch(() => [] as { authorId: string | null; postId: string | null }[]),
   ]);
   const hiddenAuthorIds = new Set(hides.map((h) => h.authorId).filter((x): x is string => !!x));
+  // 2026-12-13 連続スイープ 1541 #68: 投稿単位の「興味なし」も件数から
+  // 除く (一覧 scope=bookmarks は作者・投稿の両単位で弾くため、件数だけ
+  // 多く出ていた)。作者単位も引用判定だけでなく本体にも当てる。
+  const hiddenPostIds = new Set(hides.map((h) => h.postId).filter((x): x is string => !!x));
   const mutedWords = mutedWordRows.map((w) => w.word.toLowerCase()).filter(Boolean);
   const canViewPrivateAccount = (authorId: string, authorPrivate?: boolean | null) => {
     if (isAdmin) return true;
@@ -129,6 +133,7 @@ export async function GET() {
         continue;
       }
       if (excludedAuthorIds.has(p.authorId)) continue;
+      if (hiddenAuthorIds.has(p.authorId) || hiddenPostIds.has(p.id)) continue;
       if (isMutedPost(p)) continue;
       counts.set(bm.folder, (counts.get(bm.folder) ?? 0) + 1);
     }

@@ -111,7 +111,9 @@ export default function CloseFriendsSettingsPage() {
         setAddError(data.error || "追加に失敗しました");
         return;
       }
-      mutate();
+      // 2026-12-13 連続スイープ 1541 #47: 再取得完了まで busy を
+      // 保持する（先に解除すると二重クリックでエラー表示になった）。
+      await mutate();
       // 2026-12-12 連続スイープ 2341 #24: 保留中の検索タイマーを止め、
       // 飛行中の検索も無効化する。従来は追加成功で消した検索結果が
       // タイマー発火で復活した。追加中に新たに入力していた場合
@@ -146,7 +148,7 @@ export default function CloseFriendsSettingsPage() {
         setRemoveError(data.error || "解除に失敗しました");
         return;
       }
-      mutate();
+      await mutate();
     } catch {
       setRemoveError("解除に失敗しました。通信を確認してもう一度お試しください");
     } finally {

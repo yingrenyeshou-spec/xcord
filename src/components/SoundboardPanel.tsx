@@ -14,6 +14,30 @@ type Sound = {
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 const MAX_NAME_LENGTH = 32;
 const MAX_SOUNDS = 8;
+// 2026-12-13 1341 #16: 登録APIと同じ長さ上限。アップロード前に
+// loadedmetadata で測り、登録時に durationSec として申告する。
+const MAX_SOUND_SECONDS = 5;
+
+function measureAudioDurationSec(file: File): Promise<number | null> {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const audio = new Audio();
+    let settled = false;
+    // 2026-12-13 連続スイープ 2141 #52: loadedmetadata も error も来ない
+    // ファイルで無言ハングしないよう、10秒で測定不能として打ち切る。
+    const timer = window.setTimeout(() => done(null), 10_000);
+    const done = (value: number | null) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      URL.revokeObjectURL(url);
+      resolve(value);
+    };
+    audio.onloadedmetadata = () => done(Number.isFinite(audio.duration) ? audio.duration : null);
+    audio.onerror = () => done(null);
+    audio.src = url;
+  });
+}
 
 function toast(text: string) {
   window.dispatchEvent(new CustomEvent("app:toast", { detail: { text } }));
@@ -34,6 +58,8 @@ export default function SoundboardPanel({ serverId, channelId }: { serverId: str
   const [name, setName] = useState("");
   const [emoji, setEmoji] = useState("");
   const [audioUrl, setAudioUrl] = useState("");
+  // 2026-12-13 1341 #16: 選択ファイルの長さ (秒)。登録時に申告する。
+  const [durationSec, setDurationSec] = useState<number | null>(null);
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [playingId, setPlayingId] = useState<string | null>(null);
@@ -60,6 +86,17 @@ export default function SoundboardPanel({ serverId, channelId }: { serverId: str
 
   const onFile = async (file: File | undefined) => {
     if (!file) return;
+    // 2026-12-13 1341 #16: アップロード前に長さを測る。5秒超・測定不能は
+    // 登録できないため、アップロード自体を行わない。
+    const measured = await measureAudioDurationSec(file);
+    if (measured === null) {
+      toast("音声の長さを確認できませんでした。別のファイルを選択してください");
+      return;
+    }
+    if (measured > MAX_SOUND_SECONDS) {
+      toast(`サウンドは${MAX_SOUND_SECONDS}秒以内の音声にしてください`);
+      return;
+    }
     setUploading(true);
     try {
       const form = new FormData();
@@ -70,6 +107,7 @@ export default function SoundboardPanel({ serverId, channelId }: { serverId: str
       const d = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(d.error || "アップロードに失敗しました");
       setAudioUrl(d.url as string);
+      setDurationSec(measured);
       if (!name) setName(file.name.replace(/\.[^.]+$/, "").slice(0, MAX_NAME_LENGTH));
     } catch (e) {
       toast(e instanceof Error ? e.message : "アップロードに失敗しました");
@@ -79,19 +117,20 @@ export default function SoundboardPanel({ serverId, channelId }: { serverId: str
   };
 
   const save = async () => {
-    if (!name.trim() || !audioUrl) return;
+    if (!name.trim() || !audioUrl || durationSec === null) return;
     setSaving(true);
     try {
       const res = await fetch(`/api/servers/${serverId}/sounds`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: name.trim(), audioUrl, emoji: emoji.trim() || undefined }),
+        body: JSON.stringify({ name: name.trim(), audioUrl, emoji: emoji.trim() || undefined, durationSec }),
       });
       const d = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(d.error || "追加できませんでした");
       setName("");
       setEmoji("");
       setAudioUrl("");
+      setDurationSec(null);
       setShowAdd(false);
       await mutate();
     } catch (e) {
@@ -103,13 +142,21 @@ export default function SoundboardPanel({ serverId, channelId }: { serverId: str
 
   const remove = async (sound: Sound) => {
     if (!window.confirm(`「${sound.name}」を削除しますか？`)) return;
-    const res = await fetch(`/api/servers/${serverId}/sounds/${sound.id}`, { method: "DELETE" });
-    if (!res.ok) {
-      const d = await res.json().catch(() => ({}));
-      toast(d.error || "削除できませんでした");
+    // 2026-12-13 連続スイープ 2141 #52: fetch の reject を無言にしない。
+    try {
+      const res = await fetch(`/api/servers/${serverId}/sounds/${sound.id}`, { method: "DELETE" });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        toast(d.error || "削除できませんでした");
+        return;
+      }
+    } catch {
+      toast("削除できませんでした");
       return;
     }
-    await mutate();
+    try {
+      await mutate();
+    } catch {}
   };
 
   return (

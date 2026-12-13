@@ -2,6 +2,7 @@
 // 通常の投稿削除 (posts/[id]/route.ts DELETE) と通報対応の削除
 // (admin/reports/[id]/resolve/route.ts) で共有する。
 import { prisma } from "./prisma";
+import { invalidateNotificationCountCache } from "./notificationCountCache";
 
 // 2026-12-12 連続スイープ 2341 #27: 返信が削除されたとき、親投稿の
 // 返信グループ件数を「その返信が未読集計に含まれていた場合だけ」
@@ -54,6 +55,10 @@ export async function decrementPostReplyNotifOnReplyDelete(params: {
         where: { userId: parentAuthorId, postId: parentPostId, count: { gt: 0 } },
         data: { count: { decrement: 1 } },
       });
+      // 2026-12-13 日次 #21: 返信グループ件数はベル件数に合算される
+      // ため、減算したら親投稿者のベル件数キャッシュも破棄する
+      // (最大約60秒残っていた)。
+      invalidateNotificationCountCache(parentAuthorId);
     }
     // 2026-12-12 連続スイープ 0741 #4: 最新の残存返信から lastActor を
     // 取り直す。削除した人の名前・アバターがグループ行に残り続けない

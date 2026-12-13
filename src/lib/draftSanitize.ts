@@ -9,6 +9,19 @@ import { attachmentMetaSchema, forbiddenControlChars, imageUrlSchema } from "./v
 // 落ち、Prisma の Json 直列化で RangeError にならない。url が添付画像に
 // 無いもの・スキーマに合わないものは落とす (従来のフィルタと同じ)。
 // 4件まで。無ければ null。
+// 2026-12-13 連続スイープ 1941 #12: 下書き本文の500字切り捨ては
+// 投稿API・MentionInput と同じくトリム後判定にする (生文字数で切ると
+// 先頭空白の分だけ、トリム後500字以内の本文末尾が欠けていた)。
+// トリム後が上限以内なら原文のまま、超過時は前後の空白を残して
+// トリム後本文の超過分だけを削る (MentionInput.clampMaxLength と同じ形)。
+export function clampDraftContent(text: string, maxLength = 500): string {
+  const trimmed = text.trim();
+  if (trimmed.length <= maxLength) return text;
+  const lead = text.slice(0, text.length - text.trimStart().length);
+  const trail = text.slice(text.trimEnd().length);
+  return lead + trimmed.slice(0, maxLength) + trail;
+}
+
 export function sanitizeAttachmentMeta(input: any, images: string[]): any[] | null {
   if (!Array.isArray(input)) return null;
   const cleaned: any[] = [];
@@ -45,6 +58,17 @@ export function sanitizePollDraft(input: any): any | null {
 
 export function sanitizeExtrasDraft(input: any): any[] | null {
   if (!Array.isArray(input)) return null;
+  // 2026-12-13 連続スイープ 1941 #16: スレッド部分失敗の再試行先
+  // (resumeThreadId) を追加分の先頭要素に載せて保存する。従来はメモリ内
+  // のみで、リロード後に下書き復元しても残り追加分を送信できなかった。
+  // 配列形式のまま (旧クライアントは未知フィールドを無視する) で、
+  // どの要素に載っていても拾い、生き残った先頭要素へ付け直す。
+  const rawResume = input.find(
+    (ex: any) => ex && typeof ex === "object" && typeof ex.resumeThreadId === "string" && ex.resumeThreadId
+  );
+  const resumeThreadId: string | null = rawResume
+    ? String(rawResume.resumeThreadId).slice(0, 64)
+    : null;
   const cleaned = input
     .slice(0, 5)
     .filter((ex: any) => ex && typeof ex === "object" && !Array.isArray(ex))
@@ -70,7 +94,7 @@ export function sanitizeExtrasDraft(input: any): any[] | null {
           : {};
       // 2026-11-27 連続スイープ #14: スレッド追加分の本文にも制御文字チェックを付ける。
       // 制御文字入りの本文は空扱いにする (画像だけの追加分は残す)。
-      const extraContent = typeof ex.content === "string" ? ex.content.slice(0, 500) : "";
+      const extraContent = typeof ex.content === "string" ? clampDraftContent(ex.content) : "";
       return {
         content: extraContent && !forbiddenControlChars.test(extraContent) ? "" : extraContent,
         images,
@@ -79,5 +103,7 @@ export function sanitizeExtrasDraft(input: any): any[] | null {
       };
     })
     .filter((ex: any) => ex.content.trim() || ex.images.length > 0);
-  return cleaned.length > 0 ? cleaned : null;
+  if (cleaned.length === 0) return null;
+  if (resumeThreadId) cleaned[0] = { ...cleaned[0], resumeThreadId } as typeof cleaned[0] & { resumeThreadId: string };
+  return cleaned;
 }

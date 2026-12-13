@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { secretsEqual } from "@/lib/internalAuth";
 import { isRateLimited } from "@/lib/rateLimit";
 import { sendWebPushToUser } from "@/lib/webPush";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 // 通話の Web Push 送信 (2026-12-12 連続スイープ 1541 #5)。
 // グループ通話開始・DM 着信は server.js (Socket.IO) 側で発生し、
@@ -28,7 +29,15 @@ export async function POST(req: Request) {
   if (isRateLimited("internal:call-push", 60, 60_000)) {
     return NextResponse.json({ error: "リクエストが多すぎます" }, { status: 429 });
   }
-  const body = await req.json().catch(() => null);
+  // 2026-12-13 連続スイープ 2141 #30: 生 req.json() を parseJsonBody に
+  // 寄せる (1MB 上限・413)。
+  let body: any;
+  try {
+    body = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   if (!body || typeof body !== "object") {
     return NextResponse.json({ error: "不正なリクエストです" }, { status: 400 });
   }
@@ -52,15 +61,22 @@ export async function POST(req: Request) {
       : "着信中";
   // 遷移先は同一オリジンの相対パスのみ許可する (//host 形式の
   // プロトコル相対 URL や外部 URL へ飛ばせない)。
+  // 2026-12-13 連続スイープ 2141 #52: "/\evil.example" はブラウザが
+  // プロトコル相対 URL として解釈するため、バックスラッシュも弾く。
   const url =
     typeof body.url === "string" &&
     body.url.startsWith("/") &&
     !body.url.startsWith("//") &&
+    !body.url.includes("\\") &&
     body.url.length <= 512
       ? body.url
       : "/notifications";
   const tag =
     typeof body.tag === "string" && body.tag ? body.tag.slice(0, 128) : "call";
+  // 2026-12-13 連続スイープ 0741 #24: グループ通話「終了」は
+  // group_call_ended として送り TTL 300 秒 (webPush.ts の定義) を
+  // 使う。それ以外 (開始・DM着信) は従来どおり call (TTL 60 秒)。
+  const pushType = body.type === "group_call_ended" ? "group_call_ended" : "call";
 
   // 2026-12-12 連続スイープ 1741 #8: 同時実行は20件までのチャンクに分ける
   // (最大500人×10購読の無制限並行送信を防ぐ)。1件の失敗は従来どおりその
@@ -74,7 +90,7 @@ export async function POST(req: Request) {
           // 2026-12-12 連続スイープ 2341 #29: 通話であることを種別で
           // 渡し、TTL 60 秒・urgency high にする (この経路はグループ
           // 通話開始と DM 着信専用のため種別は固定でよい)。
-          sendWebPushToUser(userId, { title, body: text, url, tag, type: "call" }).catch(
+          sendWebPushToUser(userId, { title, body: text, url, tag, type: pushType }).catch(
             () => ({ sent: 0, skipped: true }),
           ),
         ),

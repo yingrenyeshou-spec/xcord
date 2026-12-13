@@ -3,7 +3,8 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { hasServerPermission, topRolePosition } from "@/lib/permissions";
-import { pushServerEvent } from "@/lib/realtimeNotify";
+import { pushServerEvent, recheckServerVoiceAccess } from "@/lib/realtimeNotify";
+import { broadcastAllStageSpeakers } from "@/lib/stage";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { isRateLimited } from "@/lib/rateLimit";
 
@@ -67,6 +68,9 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     create: { serverMemberId: params.memberId, roleId },
   });
   pushServerEvent(params.id, "server:member-update", { action: "role-assigned", memberId: params.memberId, roleId });
+  // 2026-12-13 1341 #6: MANAGE_CHANNELS 持ちロールを付けたらステージ
+  // スピーカーに加わるため、全ステージへ再配信する (外し側と対称)。
+  void broadcastAllStageSpeakers(params.id);
   return NextResponse.json({ ok: true });
 }
 
@@ -93,5 +97,11 @@ export async function DELETE(req: Request, context: { params: Promise<{ id: stri
 
   await prisma.serverMemberRole.deleteMany({ where: { serverMemberId: params.memberId, roleId } });
   pushServerEvent(params.id, "server:member-update", { action: "role-unassigned", memberId: params.memberId, roleId });
+  // 2026-12-13 連続スイープ 0541 #1: ロールを外して非公開チャンネルの
+  // 閲覧権を失った人をボイス部屋・購読から追い出す。
+  recheckServerVoiceAccess(params.id);
+  // 2026-12-13 1341 #6: ロール外しでステージ発言権を失った人へ
+  // スピーカー状態を再配信する (recheck の強制 OFF と併用)。
+  void broadcastAllStageSpeakers(params.id);
   return NextResponse.json({ ok: true });
 }

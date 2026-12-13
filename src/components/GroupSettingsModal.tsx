@@ -86,7 +86,10 @@ export default function GroupSettingsModal({
     try {
       // 2026-11-22 05:41 #7: 一般メンバーは名前・アイコンを送らない
       // (送ると API 側で 403 になり、onlyAdminsInvite の保存まで失敗するため)。
-      const body: any = canEditProfile ? { name: name.trim() || null, iconUrl: iconUrl || null } : {};
+      // 2026-12-13 連続スイープ 0541 #13: 空名・空アイコンは null ではなく
+      // 空文字で送る (API は空文字を null へ変換する。null 送信だと従来は
+      // 無視されて名前を消せなかった。API 側でも null を受けるよう直した)。
+      const body: any = canEditProfile ? { name: name.trim(), iconUrl } : {};
       if (isOwner) body.onlyAdminsInvite = onlyAdminsInvite;
       const res = await fetch(`/api/groups/${group.id}`, {
         method: "PATCH",

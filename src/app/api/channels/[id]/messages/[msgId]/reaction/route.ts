@@ -8,7 +8,7 @@ import { isRateLimited } from "@/lib/rateLimit";
 import { isValidReactionEmoji } from "@/lib/validation";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { isSuperEmoji, SUPER_DAILY_LIMIT } from "@/lib/superReaction";
-import { checkSuperDailyLimit } from "@/lib/superReactionServer";
+import { checkSuperDailyLimit, lockSuperReactionUser, recordSuperReactionUsage } from "@/lib/superReactionServer";
 
 export async function POST(req: Request, context: { params: Promise<{ id: string; msgId: string }> }) {
   const params = await context.params;
@@ -68,11 +68,29 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     reacted = false;
   } else {
     // スーパーリアクションは1日5回まで（superReaction.ts）。
-    if (isSuperEmoji(emoji) && !(await checkSuperDailyLimit(userId))) {
-      return NextResponse.json({ error: `スーパーリアクションは1日${SUPER_DAILY_LIMIT}回までです` }, { status: 429 });
-    }
+    // 2026-12-13 連続スイープ 1941 #17: 判定と作成を advisory lock 内で
+    // 直列化する (投稿リアクションと同じキー。従来は非原子で並行送信が
+    // 全て判定を通過できた)。
     try {
-      await prisma.channelReaction.create({ data: { userId, messageId, emoji } });
+      if (isSuperEmoji(emoji)) {
+        const outcome = await prisma.$transaction(async (tx) => {
+          await lockSuperReactionUser(tx, userId);
+          const already = await tx.channelReaction.findUnique({
+            where: { userId_messageId_emoji: { userId, messageId, emoji } },
+            select: { id: true },
+          });
+          if (already) return "exists" as const;
+          if (!(await checkSuperDailyLimit(userId, tx))) return "limit" as const;
+          await tx.channelReaction.create({ data: { userId, messageId, emoji } });
+          await recordSuperReactionUsage(tx, userId, "channel", messageId);
+          return "created" as const;
+        });
+        if (outcome === "limit") {
+          return NextResponse.json({ error: `スーパーリアクションは1日${SUPER_DAILY_LIMIT}回までです` }, { status: 429 });
+        }
+      } else {
+        await prisma.channelReaction.create({ data: { userId, messageId, emoji } });
+      }
     } catch (e: any) {
       // 並走したリアクションが先に付けられていた場合は現状 (付与済み) を返す。
       if (e?.code !== "P2002") throw e;

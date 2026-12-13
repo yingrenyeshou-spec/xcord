@@ -21,7 +21,9 @@ export default function MutedPage() {
   const { data, error, mutate, isLoading } = useSWR("/api/me/blocks", fetcher, { shouldRetryOnError: false });
   // B2 (2026-11-18 23:41): ミュート API はトグル式のため、解除の連打で
   // 解除→再ミュートと反転する。送信中のユーザー名を保持しガードする。
-  const [busyUser, setBusyUser] = useState<string | null>(null);
+  // 2026-12-13 連続スイープ 1541 K4: blocked と同じ行単位 Set にする
+  // （単一値だと他行の完了が実行中行のガードを外した）。
+  const [busyUsers, setBusyUsers] = useState<Set<string>>(new Set());
   // 2026-12-10 日次 #17: 解除失敗は window.alert() ではなく、親しい友達
   // ページの removeError と同じくインラインのエラー行＋再試行ボタンにする。
   const [unmuteError, setUnmuteError] = useState<{ username: string; message: string } | null>(null);
@@ -36,6 +38,9 @@ export default function MutedPage() {
   const [moreError, setMoreError] = useState(false);
   const [extraHasMore, setExtraHasMore] = useState<boolean | null>(null);
   const muteCursorRef = useRef<{ cursor: string | null; cursorId: string | null } | null>(null);
+  // K4: 世代トークン。解除で読み直す前に飛行していた「もっと見る」の
+  // 応答が解除済み行を復活させない（blocked と同じ方式）。
+  const muteGenRef = useRef(0);
 
   const muted: any[] = data?.muted ?? [];
   const allMuted = [...muted, ...extraMuted.filter((u: any) => !muted.some((q: any) => q.id === u.id))];
@@ -45,11 +50,13 @@ export default function MutedPage() {
 
   const loadMoreMuted = async () => {
     if (loadingMore || !muteHasMore || !muteCursor) return;
+    const gen = muteGenRef.current;
     setLoadingMore(true);
     setMoreError(false);
     try {
       const q = new URLSearchParams({ muteCursor, ...(muteCursorId ? { muteCursorId } : {}) });
       const page = await fetcher(`/api/me/blocks?${q.toString()}`);
+      if (gen !== muteGenRef.current) return;
       const list = Array.isArray(page?.muted) ? page.muted : [];
       setExtraMuted((prev) => {
         const existing = new Set([...muted, ...prev].map((u: any) => u.id));
@@ -63,15 +70,15 @@ export default function MutedPage() {
         setExtraHasMore(false);
       }
     } catch {
-      setMoreError(true);
+      if (gen === muteGenRef.current) setMoreError(true);
     } finally {
-      setLoadingMore(false);
+      if (gen === muteGenRef.current) setLoadingMore(false);
     }
   };
 
   const unmute = async (username: string) => {
-    if (busyUser === username) return;
-    setBusyUser(username);
+    if (busyUsers.has(username)) return;
+    setBusyUsers((prev) => new Set(prev).add(username));
     setUnmuteError(null);
     try {
       // 2026-12-09 連続スイープ 0741 #2: 送信前の fresh チェックをやめる。
@@ -82,10 +89,13 @@ export default function MutedPage() {
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
         // DevicesTab の logout と同じく追加ページも取り直す
-        // (解除済み行が追加ページに残らないよう)。
+        // (解除済み行が追加ページに残らないよう)。K4: 世代を進めて
+        // 飛行中の「もっと見る」応答を破棄する。
+        muteGenRef.current++;
         setExtraMuted([]);
         muteCursorRef.current = null;
         setExtraHasMore(null);
+        setLoadingMore(false);
         mutate();
       }
       else setUnmuteError({ username, message: data.error || "ミュートの変更に失敗しました" });
@@ -94,7 +104,7 @@ export default function MutedPage() {
     } catch {
       setUnmuteError({ username, message: "ミュートの解除に失敗しました。通信を確認してもう一度お試しください" });
     } finally {
-      setBusyUser(null);
+      setBusyUsers((prev) => { const next = new Set(prev); next.delete(username); return next; });
     }
   };
 
@@ -121,7 +131,7 @@ export default function MutedPage() {
                 <Avatar src={u.avatarUrl} name={u.displayName} size={32} />
                 <span>@{u.username}</span>
               </Link>
-              <button onClick={() => unmute(u.username)} disabled={busyUser === u.username} className="btn-ghost text-sm border border-app disabled:opacity-50">解除</button>
+              <button onClick={() => unmute(u.username)} disabled={busyUsers.has(u.username)} className="btn-ghost text-sm border border-app disabled:opacity-50">解除</button>
             </div>
           ))}
           {moreError && <div className="text-sm text-red-400 py-2">追加の読み込みに失敗しました<button onClick={() => loadMoreMuted()} className="underline ml-2">再試行</button></div>}

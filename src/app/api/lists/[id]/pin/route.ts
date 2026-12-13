@@ -4,6 +4,9 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
+import { canViewListOwner } from "@/lib/listAccess";
+import { getFollowingIds } from "@/lib/visibility";
+import { requireAdminSession } from "@/lib/requireAdmin";
 
 // POST /api/lists/[id]/pin — リストをホームに固定する/外す（C-11 の残り）。
 // 自分のリストも、見られる公開リストも固定できる。固定は最大5つまで。
@@ -31,8 +34,14 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   // pinnedListIds から外すだけなので可視性チェックを飛ばす。従来は
   // ピン後に所有者をブロック (または非公開化・削除) すると 404 で
   // 外せず、固定枠を消費し続けた。リスト自体は変更しない。
+  // 2026-12-13: DB 照会 (リスト・ブロック・可視性) の前に試行用
+  // レート制限を付ける。切替自体の本制限 (10回/分) は従来通り後段で消費する。
+  if (isRateLimited(`list-pin-attempt:${meId}`, 30, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
+  const isAdmin = session.user.isAdmin ? !!(await requireAdminSession()) : false;
   if (pinned) {
-    const list = await prisma.userList.findUnique({ where: { id } });
+    const list = await prisma.userList.findUnique({ where: { id }, include: { owner: { select: { isPrivate: true } } } });
     if (!list) return NextResponse.json({ error: "リストが見つかりません" }, { status: 404 });
     if (list.ownerId !== meId && !list.isPublic) {
       return NextResponse.json({ error: "リストが見つかりません" }, { status: 404 });
@@ -47,6 +56,11 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
         },
       });
       if (blocked) return NextResponse.json({ error: "リストが見つかりません" }, { status: 404 });
+      // 2026-12-13 連続スイープ 0741 #28: 鍵アカウント所有者の公開リストは
+      // フォロワー (・管理者) 以外はピンできない (詳細と同じ判定)。
+      if (!(await canViewListOwner({ meId, ownerId: list.ownerId, ownerPrivate: list.owner?.isPrivate, isAdmin }))) {
+        return NextResponse.json({ error: "リストが見つかりません" }, { status: 404 });
+      }
     }
   }
 
@@ -66,8 +80,11 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     if (current.length > 0) {
       const lists = await tx.userList.findMany({
         where: { id: { in: current } },
-        select: { id: true, ownerId: true, isPublic: true },
+        select: { id: true, ownerId: true, isPublic: true, owner: { select: { isPrivate: true } } },
       });
+      // 2026-12-13 連続スイープ 0741 #28: 所有者が鍵アカウント化し
+      // フォローも外れたリストのピンは死んだ id として掃除する。
+      const followingIds = isAdmin ? null : await getFollowingIds(meId);
       const byId = new Map(lists.map((l) => [l.id, l]));
       const blockedOwners = new Set(
         (
@@ -82,6 +99,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
         if (!l) return false;
         if (l.ownerId !== meId && !l.isPublic) return false;
         if (l.ownerId !== meId && blockedOwners.has(l.ownerId)) return false;
+        if (l.ownerId !== meId && l.owner?.isPrivate && followingIds && !followingIds.has(l.ownerId)) return false;
         return true;
       });
     }

@@ -16,6 +16,7 @@ import { isRateLimited } from "@/lib/rateLimit";
 import { hasActiveTimeout } from "@/lib/timeout";
 import { pushDmMessage, pushGroupMessage, pushNotification, pushUnreadChanged } from "@/lib/realtimeNotify";
 import { extractMentions } from "@/lib/mentions";
+import { isBlockedPair, lockBlockPair } from "@/lib/blockPairLock";
 
 // 転送前に制御文字を除去する（チャンネル転送 2026-11-17 #22 と同じ文字種）。
 export function stripForwardControlChars(content: string): string {
@@ -89,19 +90,28 @@ export async function forwardToDm(
   const forwardExpires = resolveForwardExpiresAt(await getDmExpiresAt(me, targetUserId), sourceExpiresAt);
   if (forwardExpires.ok === false) return forwardExpires;
   const expiresAt = forwardExpires.expiresAt;
-  const dm = await prisma.directMessage.create({
-    data: {
-      senderId: me,
-      receiverId: targetUserId,
-      content: validated.content ? encrypt(validated.content) : validated.content,
-      expiresAt,
-      imageUrl: validated.images[0] || validated.imageUrl || null,
-      images: validated.images,
-    },
-    include: {
-      sender: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
-    },
+  // 2026-12-13 連続スイープ 2141 #18: ブロック確認と作成が非原子で、
+  // 確認後にブロックされても転送が保存・配信された。ブロック作成側と
+  // 同じペア単位ロックの Tx 内で再確認してから作る (配信側の
+  // pushDmMessage ブロックゲートと二重)。ブロック時は保存もしない。
+  const dm = await prisma.$transaction(async (tx) => {
+    await lockBlockPair(tx, me, targetUserId);
+    if (await isBlockedPair(tx, me, targetUserId)) return null;
+    return tx.directMessage.create({
+      data: {
+        senderId: me,
+        receiverId: targetUserId,
+        content: validated.content ? encrypt(validated.content) : validated.content,
+        expiresAt,
+        imageUrl: validated.images[0] || validated.imageUrl || null,
+        images: validated.images,
+      },
+      include: {
+        sender: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
+      },
+    });
   });
+  if (!dm) return { ok: false, status: 403, error: "ブロック関係のためDMを送信できません" };
   const view = decryptMessages([{ ...dm, reactions: [] }])[0];
   try {
     await ensureDMRequest(me, targetUserId);
@@ -137,17 +147,30 @@ export async function forwardToGroup(
   const forwardExpires = resolveForwardExpiresAt(await getGroupExpiresAt(me, conversationId), sourceExpiresAt);
   if (forwardExpires.ok === false) return forwardExpires;
   const expiresAt = forwardExpires.expiresAt;
-  const msg = await prisma.groupMessage.create({
-    data: {
-      conversationId,
-      senderId: me,
-      content: validated.content ? encrypt(validated.content) : validated.content,
-      expiresAt,
-      imageUrl: validated.images[0] || validated.imageUrl || null,
-      images: validated.images,
-    },
-    include: { sender: { select: { id: true, username: true, displayName: true, avatarUrl: true } } },
+  // 2026-12-13 連続スイープ 2141 #27: メンバー確認と作成が非原子で、
+  // キック競合で権限喪失後の転送が成立した。キック・退出と同じ
+  // advisory lock の Tx 内でメンバーを再確認してから作る
+  // (通常送信 groups/[id]/messages POST と同型)。
+  const msg = await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"group-creator:" + conversationId}))`;
+    const memberNow = await tx.groupMember.findUnique({
+      where: { conversationId_userId: { conversationId, userId: me } },
+      select: { userId: true },
+    });
+    if (!memberNow) return null;
+    return tx.groupMessage.create({
+      data: {
+        conversationId,
+        senderId: me,
+        content: validated.content ? encrypt(validated.content) : validated.content,
+        expiresAt,
+        imageUrl: validated.images[0] || validated.imageUrl || null,
+        images: validated.images,
+      },
+      include: { sender: { select: { id: true, username: true, displayName: true, avatarUrl: true } } },
+    });
   });
+  if (!msg) return { ok: false, status: 403, error: "このグループのメンバーではありません" };
   const view = decryptMessages([msg])[0];
 
   // グループ通常送信と同じ通知・未読処理（簡易版：メンション抽出で
@@ -156,7 +179,7 @@ export async function forwardToGroup(
     where: { id: conversationId },
     select: {
       name: true,
-      members: { select: { userId: true, notifyLevel: true, user: { select: { username: true } } } },
+      members: { select: { userId: true, notifyLevel: true, screenshotProtection: true, user: { select: { username: true } } } },
     },
   });
   const recipients = (conversation?.members || []).filter((m) => m.userId !== me);
@@ -188,18 +211,35 @@ export async function forwardToGroup(
     return true;
   });
   const unreadTargets = recipients.filter((m) => !blockedUserIds.has(m.userId));
-  await Promise.all(
-    notifyTargets.map((m) =>
-      pushNotification({
-        recipientId: m.userId,
-        type: "group_message",
-        actorId: me,
-        entityId: conversationId,
-        contextLabel: conversation?.name || "グループ",
-        preview: validated.content ? validated.content.slice(0, 140) : null,
-      })
-    )
-  );
+  // 2026-12-13 連続スイープ 0741 #21: 通常送信と同じくメンション
+  // されたメンバーだけ forceWebPush で Web Push まで届ける。
+  // ファンアウトも通常送信と同じ100件チャンクにする。
+  // #16: 消えるメッセージはプレビューに本文を入れない。
+  for (let ci = 0; ci < notifyTargets.length; ci += 100) {
+    const chunk = notifyTargets.slice(ci, ci + 100);
+    await Promise.all(
+      chunk.map((m) =>
+        pushNotification({
+          recipientId: m.userId,
+          type: "group_message",
+          actorId: me,
+          entityId: conversationId,
+          contextLabel: conversation?.name || "グループ",
+          // 2026-12-13 日次 低優先f: 通常送信と同じくスクショ防止ON
+          // (送信者・受信者どちらか) では Push 本文を定型文にする。
+          preview:
+            expiresAt ||
+            m.screenshotProtection ||
+            (conversation?.members || []).some((sm) => sm.userId === me && sm.screenshotProtection)
+              ? "新しいメッセージが届きました"
+              : validated.content
+                ? validated.content.slice(0, 140)
+                : null,
+          forceWebPush: mentionedUsernames.has(m.user.username.toLowerCase()),
+        })
+      )
+    );
+  }
   pushGroupMessage(conversationId, view, [me, ...unreadTargets.map((m) => m.userId)]);
   pushUnreadChanged(unreadTargets.map((m) => m.userId), { kind: "group", conversationId });
   return { ok: true, message: view };

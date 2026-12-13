@@ -15,7 +15,7 @@ import { normalizeVisibility, isValidVisibility } from "@/lib/visibility";
 import { isRateLimited } from "@/lib/rateLimit";
 // 2026-11-23 0341 #14: 正規化は src/lib/draftSanitize.ts の共有ヘルパを使う
 // (PATCH 側と同一の検証にするため、ローカル定義を移した)。
-import { sanitizeAttachmentMeta, sanitizeExtrasDraft, sanitizePollDraft } from "@/lib/draftSanitize";
+import { clampDraftContent, sanitizeAttachmentMeta, sanitizeExtrasDraft, sanitizePollDraft } from "@/lib/draftSanitize";
 
 const DRAFT_MAX_PER_USER = 30;
 
@@ -84,7 +84,9 @@ export async function POST(req: Request) {
     if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
     throw e;
   }
-  const content = String(body.content || "").slice(0, 500);
+  // 2026-12-13 連続スイープ 1941 #12: トリム後500字判定で切る
+  // (生 slice だと先頭空白の分だけ本文末尾が欠けていた)。
+  const content = clampDraftContent(String(body.content || ""));
   // 2026-11-27 連続スイープ #14: 投稿 content と同じく制御文字を 400 にする。
   if (content && !forbiddenControlChars.test(content)) {
     return NextResponse.json({ error: "下書きに制御文字は使用できません" }, { status: 400 });
@@ -146,6 +148,13 @@ export async function POST(req: Request) {
   const isSensitive = body.isSensitive === true;
   // 2026-11-19 03:41 連続スイープ D4: スレッド追加分 (extras) も下書きに残す。
   const extrasDraft = sanitizeExtrasDraft(body.extrasDraft);
+  // 2026-12-13 連続スイープ 0341 #15: 投票と画像の同時指定は投稿時に
+  // postCreateSchema (validation.ts) が400にするため、下書きでも保存を
+  // 許さない (復元すると投稿ボタンが有効なのに400になっていた)。
+  // PATCH 側 (drafts/[id]) も更新後の値で同じ判定をする。
+  if (pollDraft && images.length > 0) {
+    return NextResponse.json({ error: "投票と画像は同時に指定できません" }, { status: 400 });
+  }
 
   // 何も入っていない下書きは保存しない (追加分だけ入っている場合も保存対象にする)
   if (!content.trim() && images.length === 0 && !quotePostId && !replyToId && !pollDraft && !extrasDraft) {

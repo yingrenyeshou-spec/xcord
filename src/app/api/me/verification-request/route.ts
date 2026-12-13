@@ -17,9 +17,13 @@ export async function GET() {
     return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
   }
   const me = await prisma.user.findUnique({ where: { id: session.user.id }, select: { isVerified: true } });
+  // 2026-12-13 連続スイープ 0741 #13: 申請者本人に必要なフィールドだけ
+  // 返す。従来は select なしで審査者のユーザー ID (reviewedBy) まで
+  // 申請者に渡っていた。
   const latest = await prisma.verificationRequest.findFirst({
     where: { userId: session.user.id },
     orderBy: { createdAt: "desc" },
+    select: { id: true, status: true, reason: true, adminNote: true, createdAt: true, reviewedAt: true },
   });
   return NextResponse.json({ isVerified: !!me?.isVerified, request: latest });
 }
@@ -57,7 +61,11 @@ export async function POST(req: Request) {
   // String() 強制で reason: 12345 が "12345"、{} が "[object Object]" として正規の申請
   // として保存されていた。空文字・配列は従来どおり 400。
   if (typeof body.reason !== "string") return NextResponse.json({ error: "申請理由を書いてください" }, { status: 400 });
-  const reason = body.reason.trim().slice(0, 500);
+  // 2026-12-13 連続スイープ 1541 #58: 500字超は無言切り捨てせず 400。
+  if (body.reason.trim().length > 500) {
+    return NextResponse.json({ error: "申請理由は500文字までです" }, { status: 400 });
+  }
+  const reason = body.reason.trim();
   if (!reason) return NextResponse.json({ error: "申請理由を書いてください" }, { status: 400 });
   if (!forbiddenControlChars.test(reason)) return NextResponse.json({ error: "申請理由に制御文字は使用できません" }, { status: 400 });
   // 申請は 1 日 3 回まで。

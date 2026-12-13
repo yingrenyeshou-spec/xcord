@@ -72,17 +72,38 @@ export async function enablePushNotifications(): Promise<{ ok: boolean; error?: 
     }
     const { publicKey } = await getPushStatus().then((s) => ({ publicKey: s.publicKey }));
     if (!publicKey) return { ok: false, error: "サーバー側でプッシュ通知が設定されていません" };
-    const sub = await reg.pushManager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey: urlBase64ToUint8Array(publicKey),
-    });
+    // 2026-12-13 連続スイープ 1541 #18: 既存の正常な購読を覚えておく。
+    // サーバー登録に失敗しても、元からあった購読は解除しない
+    // (解除すると再登録の手がかりまで消え、旧アカウント付け替えもできなくなる)。
+    const preExisting = await reg.pushManager.getSubscription().catch(() => null);
+    // 2026-12-13 連続スイープ 0741 #19: VAPID 鍵ローテーション後は
+    // 既存購読と鍵が食い違い subscribe が InvalidStateError で失敗
+    // する。その場合は既存購読を解除して1回だけ再試行する。
+    let sub: PushSubscription;
+    try {
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(publicKey),
+      });
+    } catch {
+      const existing = await reg.pushManager.getSubscription().catch(() => null);
+      if (!existing) throw new Error("subscribe failed");
+      await existing.unsubscribe().catch(() => {});
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(publicKey),
+      });
+    }
     const res = await fetch("/api/me/push-subscriptions", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ endpoint: sub.endpoint, keys: sub.toJSON().keys, userAgent: navigator.userAgent }),
     });
     if (!res.ok) {
-      await sub.unsubscribe().catch(() => {});
+      // 今回新規作成した購読だけ解除する (既存購読はそのまま残す)。
+      if (!preExisting || preExisting.endpoint !== sub.endpoint) {
+        await sub.unsubscribe().catch(() => {});
+      }
       return { ok: false, error: "購読の登録に失敗しました" };
     }
     return { ok: true };
@@ -104,10 +125,10 @@ export async function disablePushNotifications(): Promise<{ ok: boolean; error?:
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ endpoint }),
       }).catch(() => {});
-    } else {
-      // SW 側に購読が無くてもサーバー側の残りは消す。
-      await fetch("/api/me/push-subscriptions", { method: "DELETE" }).catch(() => {});
     }
+    // 2026-12-13 連続スイープ 0741 #18: ローカル購読が無い場合は
+    // 何もしない。従来は endpoint 無し DELETE で自分の全端末の購読
+    // が消えていた (この端末で解除済みの状態で押すと他端末も止まる)。
     return { ok: true };
   } catch {
     return { ok: false, error: "プッシュ通知の無効化に失敗しました" };

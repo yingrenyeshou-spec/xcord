@@ -7,7 +7,7 @@ import { pushChannelMessage, pushUnreadChanged } from "@/lib/realtimeNotify";
 import { getChannelAudience } from "@/lib/channelAudience";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { dmCreateSchema } from "@/lib/validation";
-import { notifyChannelMentions } from "@/lib/channelMentions";
+import { notifyChannelMentions, notifyPlainChannelMessage } from "@/lib/channelMentions";
 
 // Bot 実行エンドポイント（B-53、公開）。
 // POST /api/bot/channels/:channelId/messages
@@ -92,6 +92,8 @@ export async function POST(req: Request, context: { params: Promise<{ channelId:
   // 2026-11-23 設定班 0741 #5: Bot メッセージの @メンションも通常送信と
   // 同じく通知する (従来はメンション抽出・通知が一切無かった)。
   // actor は Bot ユーザー (bot.botUserId)。
-  await notifyChannelMentions({ channelId: channel.id, serverId: channel.serverId, actorId: bot.botUserId, content, messageId: msg.id }).catch(() => null);
+  const mentionedIds = await notifyChannelMentions({ channelId: channel.id, serverId: channel.serverId, actorId: bot.botUserId, content, messageId: msg.id }).catch(() => [] as string[]);
+  // 2026-12-13 連続スイープ 1541 #8: Bot 投稿も通常送信と同じ平文バナーを送る。
+  await notifyPlainChannelMessage({ channelId: channel.id, serverId: channel.serverId, actorId: bot.botUserId, content, messageId: msg.id, excludeIds: mentionedIds }).catch(() => null);
   return NextResponse.json({ id: msg.id, channel_id: channel.id, created_at: msg.createdAt });
 }

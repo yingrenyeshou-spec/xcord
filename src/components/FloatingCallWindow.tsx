@@ -101,6 +101,11 @@ export default function FloatingCallWindow({
         onPointerDown={onHeaderPointerDown}
         onPointerMove={onHeaderPointerMove}
         onPointerUp={onHeaderPointerUp}
+        // 2026-12-13 連続スイープ 0541 #30: pointercancel（OSジェスチャ・
+        // 通知割り込み等）でもドラッグ状態を落とす。従来は pointerup しか
+        // 見ておらず、キャンセル後に指を動かすと窓が追従し続けた。
+        onPointerCancel={onHeaderPointerUp}
+        onLostPointerCapture={onHeaderPointerUp}
       >
         <GripVertical size={14} className="text-muted shrink-0" />
         <div className="flex-1 min-w-0">

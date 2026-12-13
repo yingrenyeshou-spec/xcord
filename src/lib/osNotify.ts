@@ -23,7 +23,15 @@ export function showOsNotification(
       if (href) window.location.assign(href);
       n.close();
     };
-    if (tag) live.set(tag, n);
+    if (tag) {
+      live.set(tag, n);
+      // 2026-12-13 連続スイープ 1541 #21: ユーザーがOS側で閉じたら参照も消す
+      // (Mapに閉じた通知が溜まり続けるのを防ぐ)。同タグの新しい通知で
+      // 置き換わっていた場合は消さない。
+      n.onclose = () => {
+        if (live.get(tag) === n) live.delete(tag);
+      };
+    }
   } catch {}
 }
 

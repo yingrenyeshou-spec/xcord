@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ActivityItem } from "@/lib/activity";
 import { getSocket } from "@/lib/socket";
 
@@ -13,6 +13,11 @@ export function useActivity(userIds: string[]) {
   const idsKey = Array.from(new Set(userIds.filter(Boolean))).sort().join(",");
   const stableIds = useMemo(() => (idsKey ? idsKey.split(",") : []), [idsKey]);
   const [map, setMap] = useState<Record<string, ActivityItem[]>>({});
+  // 2026-12-13 連続スイープ 1541 #46: 順序ガード。fetch 開始後に
+  // ソケット更新が来たユーザーは、その fetch の古い値で上書きしない。
+  // fetch 同士も連番で最新だけ適用する。
+  const fetchSeqRef = useRef(0);
+  const socketSeqRef = useRef(new Map<string, number>());
 
   useEffect(() => {
     if (stableIds.length === 0) {
@@ -21,15 +26,19 @@ export function useActivity(userIds: string[]) {
     }
     let cancelled = false;
     const fetchNow = async () => {
+      const seq = ++fetchSeqRef.current;
+      const socketSeqAtStart = new Map(socketSeqRef.current);
       try {
         const res = await fetch(`/api/presence/activity?ids=${encodeURIComponent(stableIds.join(","))}`);
-        if (!res.ok || cancelled) return;
+        if (!res.ok || cancelled || seq !== fetchSeqRef.current) return;
         const json = await res.json().catch(() => null);
         const acts = (json?.activities || {}) as Record<string, ActivityItem[]>;
-        if (cancelled) return;
+        if (cancelled || seq !== fetchSeqRef.current) return;
         setMap((prev) => {
           const next = { ...prev };
           for (const id of stableIds) {
+            // #46: fetch 中にソケット更新が来た id はそちらを正とする。
+            if ((socketSeqRef.current.get(id) ?? 0) !== (socketSeqAtStart.get(id) ?? 0)) continue;
             if (Array.isArray(acts[id])) next[id] = acts[id];
             else delete next[id];
           }
@@ -46,6 +55,7 @@ export function useActivity(userIds: string[]) {
     const onActivityUpdate = (payload: { userId?: string; activities?: ActivityItem[] }) => {
       const id = payload?.userId;
       if (!id || !stableIds.includes(id) || !Array.isArray(payload?.activities)) return;
+      socketSeqRef.current.set(id, (socketSeqRef.current.get(id) ?? 0) + 1);
       const acts = payload.activities;
       setMap((prev) => {
         if (JSON.stringify(prev[id] ?? null) === JSON.stringify(acts)) return prev;

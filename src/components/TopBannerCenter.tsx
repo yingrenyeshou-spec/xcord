@@ -8,6 +8,7 @@ import {
   BANNER_EVENTS,
   coalescePush,
   dismissBanner,
+  getCurrentIncomingCallState,
   pruneExpired,
   requestAcceptCall,
   requestDeclineCall,
@@ -29,9 +30,16 @@ import { isDnd } from "@/lib/dndState";
 export default function TopBannerCenter({ placement }: { placement: "app" | "fullscreen" }) {
   const router = useRouter();
   const hostRef = useRef<HTMLDivElement>(null);
-  const [call, setCall] = useState<IncomingCallInfo | null>(null);
-  const [callStartedAt, setCallStartedAt] = useState(0);
-  const [ringingSec, setRingingSec] = useState(0);
+  // 2026-12-13 連続スイープ 2141 #50: 後発マウント（着信中のフルスクリーン
+  // 入り等）でも着信を取りこぼさないよう、bannerBus の現在着信を初期値にする。
+  const [initialCall] = useState(() => getCurrentIncomingCallState());
+  const [call, setCall] = useState<IncomingCallInfo | null>(initialCall?.info ?? null);
+  const callRef = useRef(call);
+  callRef.current = call;
+  const [callStartedAt, setCallStartedAt] = useState(initialCall?.startedAt ?? 0);
+  const [ringingSec, setRingingSec] = useState(() =>
+    initialCall ? Math.floor((Date.now() - initialCall.startedAt) / 1000) : 0
+  );
   const [muted, setMuted] = useState(false);
   const [items, setItems] = useState<BannerItem[]>([]);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -39,10 +47,21 @@ export default function TopBannerCenter({ placement }: { placement: "app" | "ful
 
   useEffect(() => {
     setMuted(isRingtoneMuted());
+    // 2026-12-13 連続スイープ 2141 #50: 着信音ミュート表示を同期する。
+    // 他タブの切替は storage イベント、同一タブの別インスタンス
+    // （app / fullscreen）の切替は下のカスタムイベントで再読込する。
+    // 同期しないと表示と実状態がずれ、次回クリックが空振りしていた。
+    const rereadMuted = () => setMuted(isRingtoneMuted());
+    window.addEventListener("storage", rereadMuted);
+    window.addEventListener("app:ringtone-muted-changed", rereadMuted);
     const updateFs = () => setIsFullscreen(!!document.fullscreenElement);
     updateFs();
     document.addEventListener("fullscreenchange", updateFs);
-    return () => document.removeEventListener("fullscreenchange", updateFs);
+    return () => {
+      window.removeEventListener("storage", rereadMuted);
+      window.removeEventListener("app:ringtone-muted-changed", rereadMuted);
+      document.removeEventListener("fullscreenchange", updateFs);
+    };
   }, []);
 
   useEffect(() => {
@@ -86,9 +105,13 @@ export default function TopBannerCenter({ placement }: { placement: "app" | "ful
     const onCallIncoming = (e: Event) => {
       const info = (e as CustomEvent<IncomingCallInfo>).detail;
       if (!info?.callId) return;
+      // 同じ通話の再送（video フラグ更新）では呼び出し秒数をリセットしない。
+      const isSameCall = callRef.current?.callId === info.callId;
       setCall(info);
-      setCallStartedAt(Date.now());
-      setRingingSec(0);
+      if (!isSameCall) {
+        setCallStartedAt(Date.now());
+        setRingingSec(0);
+      }
     };
     const onCallCleared = (e: Event) => {
       const callId = (e as CustomEvent<{ callId?: string }>).detail?.callId;
@@ -171,6 +194,8 @@ export default function TopBannerCenter({ placement }: { placement: "app" | "ful
                 const next = !muted;
                 setMuted(next);
                 setRingtoneMuted(next);
+                // 同一タブの別インスタンスへも表示同期する（#50）。
+                window.dispatchEvent(new CustomEvent("app:ringtone-muted-changed"));
               }}
               onAccept={() => requestAcceptCall(call.callId)}
               onDecline={() => requestDeclineCall(call.callId)}

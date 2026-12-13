@@ -3,7 +3,7 @@
 // 再要求ボタンを出す。拒否の場合はブラウザ設定への案内を出す。
 // #1: Web Push (ブラウザ/タブを閉じていても届く通知) の有効化/無効化。
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   getPushStatus,
   enablePushNotifications,
@@ -52,7 +52,11 @@ export default function NotificationPermissionSettings() {
   const [pushMsg, setPushMsg] = useState("");
   const [osBusy, setOsBusy] = useState(false);
 
+  // 2026-12-13 連続スイープ 1541 #45: refresh の連番。古い応答が
+  // 有効化／無効化の結果を上書きしないよう、最新だけ適用する。
+  const refreshSeqRef = useRef(0);
   const refresh = useCallback(async () => {
+    const seq = ++refreshSeqRef.current;
     if (typeof window === "undefined" || !("Notification" in window)) {
       setOsPermission("unsupported");
     } else {
@@ -61,6 +65,7 @@ export default function NotificationPermissionSettings() {
     if (isPushSupported()) {
       try {
         const s = await getPushStatus();
+        if (seq !== refreshSeqRef.current) return;
         setPushStatus(s.status);
       } catch {
         // 状態取得の失敗は表示を変えない。
@@ -101,6 +106,7 @@ export default function NotificationPermissionSettings() {
   };
 
   const enablePush = async () => {
+    refreshSeqRef.current++;
     setPushBusy(true);
     setPushMsg("");
     const r = await enablePushNotifications();
@@ -115,6 +121,7 @@ export default function NotificationPermissionSettings() {
   };
 
   const disablePush = async () => {
+    refreshSeqRef.current++;
     setPushBusy(true);
     setPushMsg("");
     const r = await disablePushNotifications();

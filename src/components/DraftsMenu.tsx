@@ -25,11 +25,15 @@ export default function DraftsMenu({
   // Save ボタンの代わりに、メニュー内から保存できる。任意 props。
   onSave,
   onSaveDisabled = false,
+  // 2026-12-13 連続スイープ 1941 #13: アップロード中・送信中は復元を
+  // 無効化する (完了した添付が復元先へ混入するのを防ぐ)。
+  restoreDisabled = false,
   compact = false,
 }: {
   onRestore: (d: DraftRecord) => void;
   onSave?: () => void;
   onSaveDisabled?: boolean;
+  restoreDisabled?: boolean;
   compact?: boolean;
 }) {
   const [open, setOpen] = useState(false);
@@ -132,8 +136,10 @@ export default function DraftsMenu({
               <div className="border-b border-app/60 bg-tertiary/30 flex items-start gap-2 px-3 py-2.5">
                 <button
                   type="button"
+                  disabled={restoreDisabled}
+                  title={restoreDisabled ? "アップロード中・送信中は復元できません" : undefined}
                   onClick={() => { onRestore(autoDraft); setOpen(false); }}
-                  className="flex-1 text-left min-w-0"
+                  className="flex-1 text-left min-w-0 disabled:opacity-50"
                 >
                   <div className="text-[10px] text-[var(--accent)] font-bold mb-0.5">自動保存された下書き</div>
                   <div className="text-xs text-primary line-clamp-2 whitespace-pre-wrap break-words">
@@ -164,8 +170,10 @@ export default function DraftsMenu({
               <div key={d.id} className="border-b border-app/40 last:border-b-0 flex items-start gap-2 px-3 py-2.5 hover:bg-tertiary transition-colors">
                 <button
                   type="button"
+                  disabled={restoreDisabled}
+                  title={restoreDisabled ? "アップロード中・送信中は復元できません" : undefined}
                   onClick={() => { onRestore(d); setOpen(false); }}
-                  className="flex-1 text-left min-w-0"
+                  className="flex-1 text-left min-w-0 disabled:opacity-50"
                 >
                   <div className="text-xs text-primary line-clamp-2 whitespace-pre-wrap break-words">
                     {d.content || <span className="text-muted italic">(本文なし)</span>}

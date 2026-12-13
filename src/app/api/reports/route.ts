@@ -44,9 +44,25 @@ export async function POST(req: Request) {
   const existing = await prisma.report.findFirst({ where: { reporterId: me, targetType, targetId, status: "open" }, select: { id: true } });
   if (existing) return NextResponse.json({ alreadyReported: true, id: existing.id });
 
-  const report = await prisma.report.create({
-    data: { reporterId: me, targetType, targetId, reason, details: details || null },
-    select: { id: true, createdAt: true },
-  });
-  return NextResponse.json({ ok: true, id: report.id });
+  // 2026-12-13 連続スイープ 0341 #20: 上の findFirst チェックだけでは
+  // 同時通報 (2タブ等) で両方が通過して重複していた。部分ユニーク
+  // インデックス (migration 20261213040000_report_open_unique) で
+  // open の重複を DB 側でも弾き、P2002 は既存チェックと同じ
+  // alreadyReported 応答にする (マイグレーション未適用時は従来通り)。
+  try {
+    const report = await prisma.report.create({
+      data: { reporterId: me, targetType, targetId, reason, details: details || null },
+      select: { id: true, createdAt: true },
+    });
+    return NextResponse.json({ ok: true, id: report.id });
+  } catch (e: any) {
+    if (e?.code === "P2002") {
+      const raced = await prisma.report.findFirst({
+        where: { reporterId: me, targetType, targetId, status: "open" },
+        select: { id: true },
+      });
+      if (raced) return NextResponse.json({ alreadyReported: true, id: raced.id });
+    }
+    throw e;
+  }
 }

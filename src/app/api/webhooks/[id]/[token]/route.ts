@@ -10,7 +10,7 @@ import { dmCreateSchema, safeText } from "@/lib/validation";
 import { findBlockedWord } from "@/lib/serverSafety";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
-import { notifyChannelMentions } from "@/lib/channelMentions";
+import { notifyChannelMentions, notifyPlainChannelMessage } from "@/lib/channelMentions";
 
 // Webhook 実行エンドポイント（B-12、公開）。
 // POST /api/webhooks/:id/:token  { content, username?, avatar_url? }
@@ -103,6 +103,17 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   // 2026-11-23 設定班 0741 #5: Webhook メッセージの @メンションも通常送信と
   // 同じく通知する (従来はメンション抽出・通知が一切無かった)。
   // actor は Webhook の作成者 (webhook.creatorId)。
-  await notifyChannelMentions({ channelId: webhook.channelId, serverId: webhook.channel.serverId, actorId: webhook.creatorId, content, messageId: msg.id }).catch(() => null);
+  const mentionedIds = await notifyChannelMentions({ channelId: webhook.channelId, serverId: webhook.channel.serverId, actorId: webhook.creatorId, content, messageId: msg.id }).catch(() => [] as string[]);
+  // 2026-12-13 連続スイープ 1541 #8: Webhook 投稿も平文バナーを送る
+  // (表示名・アバターは Webhook のものを使う)。
+  await notifyPlainChannelMessage({
+    channelId: webhook.channelId,
+    serverId: webhook.channel.serverId,
+    actorId: webhook.creatorId,
+    content,
+    messageId: msg.id,
+    excludeIds: mentionedIds,
+    actorOverride: { displayName: msg.webhookName, avatarUrl: msg.webhookAvatarUrl },
+  }).catch(() => null);
   return NextResponse.json({ id: msg.id, channel_id: webhook.channelId, created_at: msg.createdAt });
 }

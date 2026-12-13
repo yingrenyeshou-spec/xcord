@@ -4,7 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { decrypt } from "@/lib/dmCrypto";
 import { notExpiredWhere } from "@/lib/dmPrivacy";
-import { declinedHiddenPartnerIds } from "@/lib/dmRequests";
+import { declinedHiddenPartnerIds, dmHiddenBeforeAt } from "@/lib/dmRequests";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { forwardToDm, forwardToGroup, stripForwardControlChars } from "@/lib/messageForward";
 
@@ -67,6 +67,14 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
     }),
   ]);
   if (declinedHidden.includes(other) && !followsSender) return NextResponse.json({ error: "メッセージが見つかりません" }, { status: 404 });
+  // 2026-12-13 1341 #3: 取消・却下前に相手が送った分は、再申請・承認後も
+  // 受信者が転送して本文を復活させられない (自分の送信分は対象外)。
+  if (source.senderId === other) {
+    const hiddenBefore = await dmHiddenBeforeAt(other, me);
+    if (hiddenBefore && source.createdAt <= hiddenBefore) {
+      return NextResponse.json({ error: "メッセージが見つかりません" }, { status: 404 });
+    }
+  }
 
   const decrypted = decrypt(source.content ?? "");
   // 2026-12-11 連続スイープ 0541 DM #2: 復号できない暗号文は転送しない。

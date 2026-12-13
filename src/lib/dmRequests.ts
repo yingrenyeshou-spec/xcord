@@ -7,6 +7,19 @@ export async function dmRequestNeeded(fromUserId: string, toUserId: string): Pro
     prisma.follow.findUnique({ where: { followerId_followingId: { followerId: toUserId, followingId: fromUserId } } }),
     prisma.dMRequest.findUnique({ where: { fromUserId_toUserId: { fromUserId, toUserId } } }),
   ]);
+  // 2026-12-13 1341 #3: 取り消し済みの送信は、受信者が送信者を
+  // フォロー中でも申請扱いにする。クールダウン中はライブ配信を止め、
+  // クールダウン明けは ensureDMRequest が pending へ遷移させる
+  // (フォロー例外で ensure を素通りすると、行が cancelled のまま
+  // 履歴・一覧だけ 403／非表示で新着だけ届く不整合になる)。
+  // 逆方向が承認済みの成立済み会話だけは例外にする。
+  if (req?.status === "cancelled") {
+    const reverse = await prisma.dMRequest.findUnique({
+      where: { fromUserId_toUserId: { fromUserId: toUserId, toUserId: fromUserId } },
+      select: { status: true },
+    });
+    if (reverse?.status !== "accepted") return true;
+  }
   return !follows && req?.status !== "accepted";
 }
 
@@ -44,16 +57,25 @@ export async function ensureDMRequest(fromUserId: string, toUserId: string) {
   // 呼び出し側 (DM送信・転送) は戻り値を使わないが、競合時も
   // 承認済み／却下済みの現在状態を返す。
   const reread = () => prisma.dMRequest.findUnique({ where });
-  // 読んだ時点の行を target へ遷移させる。declined から遷移させる場合は
-  // declinedAt も条件に入れ、再却下 (新しい declinedAt) を上書きしない。
+  // 読んだ時点の行を target へ遷移させる。declined / cancelled から
+  // 遷移させる場合は declinedAt も条件に入れ、再却下・再取消 (新しい
+  // declinedAt) を上書きしない。
+  // 2026-12-13 1341 #3: hiddenBeforeAt は遷移後も消さない。旧行
+  // (hiddenBeforeAt 無し) は却下・取消時刻を境界として補う。
   const transition = async (row: NonNullable<typeof existing>, target: string) => {
     const updated = await prisma.dMRequest.updateMany({
       where: {
         id: row.id,
         status: row.status,
-        ...(row.status === "declined" ? { declinedAt: row.declinedAt } : {}),
+        ...(row.status === "declined" || row.status === "cancelled" ? { declinedAt: row.declinedAt } : {}),
       },
-      data: { status: target, declinedAt: null },
+      data: {
+        status: target,
+        declinedAt: null,
+        ...((row.status === "declined" || row.status === "cancelled") && !row.hiddenBeforeAt
+          ? { hiddenBeforeAt: row.declinedAt ?? row.createdAt }
+          : {}),
+      },
     });
     return { row: await reread(), changed: updated.count > 0 };
   };
@@ -93,13 +115,20 @@ export async function ensureDMRequest(fromUserId: string, toUserId: string) {
   }
   // 確認後に承認された行を pending へ戻さない。
   if (existing?.status === "accepted") return existing;
-  // 却下済み行: 却下から24h以内は pending へ復活させない（行は declined
-  // のまま残し、送信者へのライブ配信も dmRequestNeeded が止める）。
+  // 却下済み・取消済み行: 却下／取消から24h以内は pending へ復活
+  // させない（行はそのまま残し、ライブ配信も dmRequestNeeded が止める）。
   // declinedAt が無い旧行は作成時刻を却下時刻とみなす（作成から24h超なら
   // 復活を許す。却下は作成より後なので、作成から24h以内なら確実に期間内）。
-  if (existing?.status === "declined") {
+  // 2026-12-13 1341 #3: クールダウン中の送信のたびに hiddenBeforeAt を
+  // 今へ進める。進めないと、クールダウン中に送った分が再申請・承認後に
+  // 相手へまとめて見えてしまう (今回の送信分も境界の内側に入る)。
+  if (existing?.status === "declined" || existing?.status === "cancelled") {
     const declinedAt = existing.declinedAt ?? existing.createdAt;
     if (Date.now() - declinedAt.getTime() < DM_DECLINE_COOLDOWN_MS) {
+      await prisma.dMRequest.updateMany({
+        where: { id: existing.id, status: existing.status, declinedAt: existing.declinedAt },
+        data: { hiddenBeforeAt: new Date() },
+      });
       return reread();
     }
     const { row, changed } = await transition(existing, "pending");
@@ -125,17 +154,60 @@ export async function pendingRequestSenderIds(toUserId: string): Promise<string[
 // 却下行がどちら向きかにあっても、どちら向きかに pending / accepted が
 // あれば隠さない（再申請・承認済み・却下した側からの再開を優先する）。
 // 友達承認 (#16) は両方向 accepted を立てるため、承認後はここから外れる。
-export async function declinedHiddenPartnerIds(userId: string): Promise<string[]> {
+// 2026-12-13 1341 #3: 取り消し (cancelled) は方向で分ける。受信者
+// (toUser) からは隠すが、取り消した送信者本人は自分の送信分を読める。
+async function hiddenPartnerSets(userId: string): Promise<{ declined: Set<string>; cancelledIncoming: Set<string> }> {
   const reqs = await prisma.dMRequest.findMany({
     where: { OR: [{ fromUserId: userId }, { toUserId: userId }] },
     select: { fromUserId: true, toUserId: true, status: true },
   });
   const open = new Set<string>();
   const declined = new Set<string>();
+  const cancelledIncoming = new Set<string>();
   for (const r of reqs) {
     const partner = r.fromUserId === userId ? r.toUserId : r.fromUserId;
     if (r.status === "accepted" || r.status === "pending") open.add(partner);
     else if (r.status === "declined") declined.add(partner);
+    else if (r.status === "cancelled" && r.toUserId === userId) cancelledIncoming.add(partner);
   }
-  return [...declined].filter((id) => !open.has(id));
+  for (const id of open) {
+    declined.delete(id);
+    cancelledIncoming.delete(id);
+  }
+  return { declined, cancelledIncoming };
+}
+
+export async function declinedHiddenPartnerIds(userId: string): Promise<string[]> {
+  const { declined, cancelledIncoming } = await hiddenPartnerSets(userId);
+  return [...new Set([...declined, ...cancelledIncoming])];
+}
+
+// 2026-12-13 1341 #3: 取り消された側 (受信者) として隠すべき相手。
+// 却下と違い、受信者が送信者をフォロー中でも隠す判定に使う
+// (フォロー例外で取消済み会話が一覧・履歴へ戻らないようにする)。
+export async function cancelledHiddenPartnerIds(userId: string): Promise<string[]> {
+  const { cancelledIncoming } = await hiddenPartnerSets(userId);
+  return [...cancelledIncoming];
+}
+
+// 2026-12-13 1341 #3: senderId → recipientId 方向の hiddenBeforeAt。
+// この時刻以前に senderId が送った分は recipientId へ出さない。
+export async function dmHiddenBeforeAt(senderId: string, recipientId: string): Promise<Date | null> {
+  const row = await prisma.dMRequest.findUnique({
+    where: { fromUserId_toUserId: { fromUserId: senderId, toUserId: recipientId } },
+    select: { hiddenBeforeAt: true },
+  });
+  return row?.hiddenBeforeAt ?? null;
+}
+
+// 2026-12-13 1341 #3: 自分宛て方向の hiddenBeforeAt を相手ごとに返す
+// (DM一覧のプレビュー・未読数から取消前／却下前の分を除くため)。
+export async function incomingDmHiddenBefore(userId: string): Promise<Map<string, Date>> {
+  const rows = await prisma.dMRequest.findMany({
+    where: { toUserId: userId, hiddenBeforeAt: { not: null } },
+    select: { fromUserId: true, hiddenBeforeAt: true },
+  });
+  const map = new Map<string, Date>();
+  for (const r of rows) if (r.hiddenBeforeAt) map.set(r.fromUserId, r.hiddenBeforeAt);
+  return map;
 }

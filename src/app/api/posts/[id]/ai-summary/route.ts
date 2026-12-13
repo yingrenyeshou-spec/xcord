@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { callGemini } from "@/lib/ai";
+import { AiCapExceededError } from "@/lib/aiProviderRouter";
 import { isRateLimited } from "@/lib/rateLimit";
 import { canInteractWithPost } from "@/lib/postAccess";
 import { requireAdminSession } from "@/lib/requireAdmin";
@@ -14,6 +15,11 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const params = await context.params;
   const session = await getServerSession(authOptions);
   const meId = session?.user?.id;
+  // 2026-12-13 連続スイープ: レート制限は DB 照会より前に消費する。
+  // 従来はキャッシュヒットで素通りし、制限が実質効いていなかった。
+  if (isRateLimited(`ai-summary:${meId || "anon"}`, 10, 60_000)) {
+    return NextResponse.json({ error: "リクエストが多すぎます。しばらくしてからお試しください" }, { status: 429 });
+  }
   // 2026-12-12 連続スイープ 1941 #4: JWT の isAdmin クレームは降格後も
   // 最大 30 日残るため、true のときだけ DB で再確認する (他ルートと同じ定型)。
   const isAdmin = session?.user?.isAdmin ? !!(await requireAdminSession()) : false;
@@ -53,10 +59,6 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     if (cached) return NextResponse.json({ summary: cached.summary, cached: true });
   }
 
-  if (isRateLimited(`ai-summary:${meId || "anon"}`, 10, 60_000)) {
-    return NextResponse.json({ error: "リクエストが多すぎます。しばらくしてからお試しください" }, { status: 429 });
-  }
-
   const hasImages = post.images.length > 0 || !!post.imageUrl;
   const prompt = `以下はSNS「Xcord」の投稿です。内容を2〜3文の日本語で簡潔に要約してください。
 要約だけを出力し、前置きや「要約:」のようなラベルは付けないでください。
@@ -68,7 +70,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
 リポスト数: ${post._count.reposts}`;
 
   try {
-    const summary = await callGemini(prompt, 300);
+    const summary = await callGemini(prompt, 300, "ai-summary", meId ?? null);
     await prisma.postAiSummary.upsert({
       where: { postId: post.id },
       create: { postId: post.id, summary },
@@ -76,6 +78,10 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     });
     return NextResponse.json({ summary, cached: false });
   } catch (err) {
+    // 日次上限 (callGemini の userId チェック) は 429 で返す (ai/chat と同じ)。
+    if (err instanceof AiCapExceededError) {
+      return NextResponse.json({ error: err.message }, { status: 429 });
+    }
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "AI要約の生成に失敗しました" },
       { status: 502 }

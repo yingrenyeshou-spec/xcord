@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { decrementMentionBadgesForActor } from "@/lib/mentionBadgeCleanup";
+import { notifyNotificationsRemoved } from "@/lib/realtimeNotify";
 
 export async function POST(req: Request, context: { params: Promise<{ username: string }> }) {
   const params = await context.params;
@@ -22,7 +23,16 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
     if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
     throw e;
   }
+  // 2026-12-13 連続スイープ 1541 #40: "mute" も desired-state として
+  // 受け付け、不正な action は解除に倒さず 400 にする。指定なしは
+  // 従来どおりトグル (既存クライアント互換)。
+  if (body?.action !== undefined && typeof body.action !== "string") {
+    return NextResponse.json({ error: "action が不正です" }, { status: 400 });
+  }
   const action = typeof body?.action === "string" ? body.action : null;
+  if (action !== null && action !== "mute" && action !== "unmute") {
+    return NextResponse.json({ error: "action が不正です" }, { status: 400 });
+  }
   const target = await prisma.user.findUnique({ where: { username: params.username.toLowerCase() } });
   if (!target) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
   if (target.id === session.user.id) return NextResponse.json({ error: "自分は不可" }, { status: 400 });
@@ -44,6 +54,10 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
       }
     }
     return NextResponse.json({ muted: false });
+  }
+  if (existing && action === "mute") {
+    // desired-state: 既にミュート中なら解除に反転せず現状を返す。
+    return NextResponse.json({ muted: true });
   }
   if (existing) {
     // 並走した解除リクエストが先に消していた場合は現状 (解除済み) を返す。
@@ -147,5 +161,8 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
   } catch (e) {
     console.error("[mute] notification cleanup failed", e);
   }
+  // 2026-12-13 連続スイープ 0741 #23: 掃除で消えた分のバッジを
+  // 即更新する (キャッシュ無効化＋他端末へ unread:changed)。
+  notifyNotificationsRemoved([session.user.id]);
   return NextResponse.json({ muted: true });
 }

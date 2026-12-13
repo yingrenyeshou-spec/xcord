@@ -4,7 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { countGroupUnread } from "@/lib/unreadCounts";
 import { notExpiredWhere } from "@/lib/dmPrivacy";
-import { declinedHiddenPartnerIds, pendingRequestSenderIds } from "@/lib/dmRequests";
+import { cancelledHiddenPartnerIds, declinedHiddenPartnerIds, incomingDmHiddenBefore, pendingRequestSenderIds } from "@/lib/dmRequests";
 import { isRateLimited } from "@/lib/rateLimit";
 
 // GET /api/unread
@@ -47,6 +47,10 @@ export async function GET() {
   // 2026-12-06 日次スイープ #2: 却下済みの相手からの未読・不在着信も
   // バッジに出さない（DM一覧から隠すのと整合させる）。
   const declinedHiddenSet = new Set(await declinedHiddenPartnerIds(me));
+  // 2026-12-13 1341 #3: 取り消された側はフォロー中でもバッジに出さない。
+  const cancelledHiddenSet = new Set(await cancelledHiddenPartnerIds(me));
+  // 2026-12-13 1341 #3: 取消・却下前の相手の未読は数えない。
+  const hiddenBeforeByPartner = await incomingDmHiddenBefore(me);
   // 2026-12-11 連続スイープ 1341 #2: フォロー中の送信者は履歴 GET と
   // 同じく申請中・却下済みの除外から外す (DM一覧と揃える)。
   const followedPartnerIds = new Set(
@@ -61,9 +65,28 @@ export async function GET() {
   // 除外していなかったため主張と実装が食い違っていた。
   const mutes = await prisma.mute.findMany({ where: { muterId: me }, select: { mutedId: true } });
   for (const m of mutes) mutedPartnerIds.add(m.mutedId);
+  // 2026-12-13 連続スイープ 1541 #5: ブロック相手 (双方向) の未読・
+  // 不在着信もバッジに出さない。一覧では消えるのにバッジだけ残り、
+  // 開く手段も無かった。
+  const blocks = await prisma.block.findMany({
+    where: { OR: [{ blockerId: me }, { blockedId: me }] },
+    select: { blockerId: true, blockedId: true },
+  });
+  for (const b of blocks) mutedPartnerIds.add(b.blockerId === me ? b.blockedId : b.blockerId);
   const dmByUser: Record<string, number> = {};
-  for (const g of dmGroups) { if (mutedPartnerIds.has(g.senderId)) continue; if ((pendingSenders.includes(g.senderId) || declinedHiddenSet.has(g.senderId)) && !followedPartnerIds.has(g.senderId)) continue; dmByUser[g.senderId] = (dmByUser[g.senderId] || 0) + g._count._all; }
-  for (const c of missedCalls) { if (mutedPartnerIds.has(c.fromId)) continue; if ((pendingSenders.includes(c.fromId) || declinedHiddenSet.has(c.fromId)) && !followedPartnerIds.has(c.fromId)) continue; dmByUser[c.fromId] = (dmByUser[c.fromId] || 0) + c._count._all; }
+  for (const g of dmGroups) {
+    if (mutedPartnerIds.has(g.senderId) || cancelledHiddenSet.has(g.senderId)) continue;
+    if ((pendingSenders.includes(g.senderId) || declinedHiddenSet.has(g.senderId)) && !followedPartnerIds.has(g.senderId)) continue;
+    let count = g._count._all;
+    const hiddenBefore = hiddenBeforeByPartner.get(g.senderId);
+    if (hiddenBefore) {
+      count -= await prisma.directMessage.count({
+        where: { senderId: g.senderId, receiverId: me, read: false, createdAt: { lte: hiddenBefore }, AND: [notExpiredWhere()] },
+      });
+    }
+    if (count > 0) dmByUser[g.senderId] = (dmByUser[g.senderId] || 0) + count;
+  }
+  for (const c of missedCalls) { if (mutedPartnerIds.has(c.fromId) || cancelledHiddenSet.has(c.fromId)) continue; if ((pendingSenders.includes(c.fromId) || declinedHiddenSet.has(c.fromId)) && !followedPartnerIds.has(c.fromId)) continue; dmByUser[c.fromId] = (dmByUser[c.fromId] || 0) + c._count._all; }
 
   // P0-10: 従来はグループごとに count を 1 回ずつ発行していた（N+1）。
   // しきい値（グループごとの既読位置）付きの集計クエリ 1 回に置き換える。
@@ -74,8 +97,11 @@ export async function GET() {
   const groupById: Record<string, number> = {};
   for (const m of memberships) {
     // 通知OFFのグループは数字バッジに含めない(Discordのミュートと同じ扱い。一覧側では太字表示される)
+    // 2026-12-13 連続スイープ 1541 #20: 「メンションのみ」も全件数えていた。
+    // チャンネル側 (read-states) と同じく未読数字は出さない
+    // (メンション時はバナー・Web Push が別経路で届く)。
     const count = groupCountsById.get(m.conversationId) ?? 0;
-    if (count > 0 && m.notifyLevel !== "none") groupById[m.conversationId] = count;
+    if (count > 0 && m.notifyLevel !== "none" && m.notifyLevel !== "mentions") groupById[m.conversationId] = count;
   }
 
   const dmTotal = Object.values(dmByUser).reduce((a, b) => a + b, 0);

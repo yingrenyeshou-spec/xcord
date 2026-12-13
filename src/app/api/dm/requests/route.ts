@@ -95,10 +95,20 @@ export async function GET(req: Request) {
   }
   const hasMore = collectedReqs.length > 100;
   const visibleReqs = collectedReqs.slice(0, 100);
+  // 2026-12-13 1341 #27: プレビューは今回の申請分だけにする。従来は
+  // 会話全体の最古の1通で、却下／取消後の再申請でも古い本文が出た。
+  // 境界は hiddenBeforeAt (却下・取消とクールダウン中の送信で進む)。
+  // 申請行の createdAt は最初のメッセージ保存後に作られるため、
+  // createdAt 以降に絞ると申請のきっかけの1通自体が落ちる。
   const previews = await Promise.all(
     visibleReqs.map((r) =>
       prisma.directMessage.findFirst({
-        where: { senderId: r.fromUserId, receiverId: me, AND: [notExpiredWhere()] },
+        where: {
+          senderId: r.fromUserId,
+          receiverId: me,
+          ...(r.hiddenBeforeAt ? { createdAt: { gt: r.hiddenBeforeAt } } : {}),
+          AND: [notExpiredWhere()],
+        },
         orderBy: { createdAt: "asc" },
         select: { content: true, createdAt: true },
       })
@@ -140,11 +150,17 @@ export async function POST(req: Request) {
   const action = body.action;
   // 2026-12-10 連続スイープ 1341 #4 [Low]: 送信者が自分の pending 申請を
   // 取り消す。取り消すのは自分が送った行 (fromUserId: me) だけ。承認済み・
-  // 却下済みの行は取り消せない (409)。行そのものを削除するため、受信者の
-  // 申請一覧・DM画面のバナーからも消える。再申請は改めてメッセージを送る
-  // ことで作り直せる (却下後24hクールダウンの対象外。取り消しは送信者自身
-  // の意思のため)。受信者へは dm_request_cancelled をソケットで送り、
-  // 開いている DM 画面のバナーを即時消す。
+  // 却下済みの行は取り消せない。受信者へは dm_request_cancelled を
+  // ソケットで送り、開いている DM 画面のバナーを即時消す。
+  // 2026-12-13 日次 #1: 行は削除しない。従来の deleteMany だと
+  // pending/declined 行が消え、閲覧ゲート (履歴 GET の pending・
+  // declinedHidden、一覧の pending/declined 除外) が外れて申請中
+  // メッセージが受信者に全公開されていた。
+  // 2026-12-13 1341 #3: 却下と同一の declined にすると送信者本人まで
+  // declined-hidden ゲートで締め出されるため、cancelled を別状態にする。
+  // 受信者には隠し (declinedHiddenPartnerIds の方向判定)、送信者は
+  // 閲覧可。declinedAt を取消時刻として24hクールダウンを共有し、
+  // hiddenBeforeAt で取消前の本文が再申請後も相手へ出ないようにする。
   if (action === "cancel") {
     const toUserId = typeof body.toUserId === "string" ? body.toUserId : "";
     if (!toUserId) {
@@ -160,13 +176,17 @@ export async function POST(req: Request) {
     if (ownRequest.status !== "pending") {
       return NextResponse.json({ ok: true, status: ownRequest.status });
     }
-    // 2026-12-12 連続スイープ 0541 DM #5: pending 条件付き削除にする。
-    // 確認後に承認／却下が並走した場合、無条件削除だと accepted／declined
-    // 行まで消えてしまう。0件なら現在状態を返し、通知も送らない。
-    const deleted = await prisma.dMRequest.deleteMany({
+    // 2026-12-12 連続スイープ 0541 DM #5: pending 条件付き更新にする。
+    // 確認後に承認／却下が並走した場合、無条件更新だと accepted／declined
+    // 行まで上書きしてしまう。0件なら現在状態を返し、通知も送らない。
+    // 2026-12-13 1341 #3: 削除ではなく cancelled 遷移 (上のコメント参照)。
+    // 2回目の取り消しは status !== "pending" 分岐で現在状態を返す冪等のまま。
+    const cancelledAt = new Date();
+    const cancelled = await prisma.dMRequest.updateMany({
       where: { id: ownRequest.id, status: "pending" },
+      data: { status: "cancelled", declinedAt: cancelledAt, hiddenBeforeAt: cancelledAt },
     });
-    if (deleted.count === 0) {
+    if (cancelled.count === 0) {
       const current = await prisma.dMRequest.findUnique({
         where: { fromUserId_toUserId: { fromUserId: me, toUserId } },
         select: { status: true },
@@ -213,9 +233,13 @@ export async function POST(req: Request) {
       where: { id: request.id, status: "pending" },
       // 2026-12-06 日次スイープ #2: 却下時刻を記録する（却下後24hの再申請
       // クールダウン用）。承認時は却下時刻を消す。
+      // 2026-12-13 1341 #3: 却下でも hiddenBeforeAt を立て、却下前の
+      // 本文が再申請・承認後に受信者へ復活しないようにする (取消と同型)。
+      // 承認時は境界を消さない (取消・却下前の分は承認後も出さない)。
       data: {
         status: action === "accept" ? "accepted" : "declined",
         declinedAt: action === "accept" ? null : new Date(),
+        ...(action === "accept" ? {} : { hiddenBeforeAt: new Date() }),
       },
     });
     if (self.count === 0) return null;

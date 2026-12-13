@@ -14,8 +14,17 @@ export default function UiModeApplier({ uiMode, theme, accentColor }: { uiMode: 
         previewAccent = sessionStorage.getItem("xcord:preview:accent") || "";
       } catch {}
 
-      const nextTheme = previewTheme || theme;
-      const nextAccent = previewAccent || accentColor;
+      // 2026-12-13 連続スイープ 1541 #33: 不正なプレビュー値は無視して
+      // サーバー値を適用し、キーも消す。従来は不正な色が残ると
+      // サーバーの色が適用されず、次アカウントの外観まで固定された。
+      const validPreviewTheme = ["dark", "light", "midnight", "ocean", "forest", "rose"].includes(previewTheme) ? previewTheme : "";
+      const validPreviewAccent = /^#[0-9a-fA-F]{6}$/.test(previewAccent) ? previewAccent : "";
+      try {
+        if (previewTheme && !validPreviewTheme) sessionStorage.removeItem("xcord:preview:theme");
+        if (previewAccent && !validPreviewAccent) sessionStorage.removeItem("xcord:preview:accent");
+      } catch {}
+      const nextTheme = validPreviewTheme || theme;
+      const nextAccent = validPreviewAccent || accentColor;
       if (nextTheme) {
         document.documentElement.className = nextTheme;
         localStorage.setItem("theme", nextTheme);

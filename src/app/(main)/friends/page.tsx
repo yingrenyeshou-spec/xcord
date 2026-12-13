@@ -4,7 +4,7 @@ import Link from "next/link";
 import { Check, Clock, UserPlus, X } from "lucide-react";
 import Avatar from "@/components/Avatar";
 import UserBadge from "@/components/UserBadge";
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { usePresenceStatus } from "@/hooks/usePresenceStatus";
 import { useActivity } from "@/hooks/useActivity";
 import { activityText } from "@/lib/activity";
@@ -35,19 +35,93 @@ export default function FriendsPage() {
     window.addEventListener("app:notification", onNotification);
     return () => window.removeEventListener("app:notification", onNotification);
   }, [mutate]);
-  const friendIds = useMemo(() => (data?.friends || []).map((f: any) => f.id), [data?.friends]);
+  // 2026-12-13 連続スイープ 0741 #11: 200件超をカーソルで追加取得する。
+  // 追加分は初回ページと id で dedup して描画する。再取得 (mutate) 時は
+  // 追加分を捨てて初回ページから読み直す (削除済み行を残さない)。
+  const [extraFriends, setExtraFriends] = useState<any[]>([]);
+  const [extraIncoming, setExtraIncoming] = useState<any[]>([]);
+  const [extraOutgoing, setExtraOutgoing] = useState<any[]>([]);
+  const [loadingMore, setLoadingMore] = useState<string | null>(null);
+  const [moreError, setMoreError] = useState("");
+  const cursorRef = useRef<Record<string, { cursor: string | null; cursorId: string | null }>>({});
+  const loadGenRef = useRef(0);
+  const dedupById = (rows: any[]) => {
+    const seen = new Set<string>();
+    return rows.filter((r: any) => r?.id && !seen.has(r.id) && (seen.add(r.id), true));
+  };
+  const allFriends = dedupById([...(data?.friends || []), ...extraFriends]);
+  const allIncoming = dedupById([...(data?.incomingRequests || []), ...extraIncoming]);
+  const allOutgoing = dedupById([...(data?.outgoingRequests || []), ...extraOutgoing]);
+  const resetExtras = () => {
+    loadGenRef.current++;
+    setExtraFriends([]);
+    setExtraIncoming([]);
+    setExtraOutgoing([]);
+    cursorRef.current = {};
+    setLoadingMore(null);
+  };
+  const loadMore = async (kind: "friends" | "incoming" | "outgoing") => {
+    if (loadingMore) return;
+    const initial =
+      kind === "friends"
+        ? { cursor: data?.nextCursor, cursorId: data?.nextCursorId, hasMore: data?.hasMore }
+        : kind === "incoming"
+          ? { cursor: data?.incomingNextCursor, cursorId: data?.incomingNextCursorId, hasMore: data?.incomingHasMore }
+          : { cursor: data?.outgoingNextCursor, cursorId: data?.outgoingNextCursorId, hasMore: data?.outgoingHasMore };
+    const cur = cursorRef.current[kind] ?? initial;
+    if (!cur.cursor) return;
+    const gen = loadGenRef.current;
+    setLoadingMore(kind);
+    setMoreError("");
+    try {
+      const param =
+        kind === "friends"
+          ? { cursor: cur.cursor, cursorId: cur.cursorId || "" }
+          : kind === "incoming"
+            ? { incomingCursor: cur.cursor, incomingCursorId: cur.cursorId || "" }
+            : { outgoingCursor: cur.cursor, outgoingCursorId: cur.cursorId || "" };
+      const res = await fetch(`/api/friends?${new URLSearchParams(param).toString()}`);
+      if (!res.ok) throw new Error("failed");
+      const page = await res.json();
+      if (gen !== loadGenRef.current) return;
+      if (kind === "friends") {
+        setExtraFriends((prev) => dedupById([...prev, ...(page.friends || [])]));
+        cursorRef.current[kind] = page.hasMore ? { cursor: page.nextCursor, cursorId: page.nextCursorId } : { cursor: null, cursorId: null };
+      } else if (kind === "incoming") {
+        setExtraIncoming((prev) => dedupById([...prev, ...(page.incomingRequests || [])]));
+        cursorRef.current[kind] = page.incomingHasMore
+          ? { cursor: page.incomingNextCursor, cursorId: page.incomingNextCursorId }
+          : { cursor: null, cursorId: null };
+      } else {
+        setExtraOutgoing((prev) => dedupById([...prev, ...(page.outgoingRequests || [])]));
+        cursorRef.current[kind] = page.outgoingHasMore
+          ? { cursor: page.outgoingNextCursor, cursorId: page.outgoingNextCursorId }
+          : { cursor: null, cursorId: null };
+      }
+    } catch {
+      if (gen === loadGenRef.current) setMoreError("追加の読み込みに失敗しました");
+    } finally {
+      if (gen === loadGenRef.current) setLoadingMore(null);
+    }
+  };
+  const hasMoreFor = (kind: "friends" | "incoming" | "outgoing") => {
+    const cur = cursorRef.current[kind];
+    if (cur) return !!cur.cursor;
+    return kind === "friends" ? !!data?.hasMore : kind === "incoming" ? !!data?.incomingHasMore : !!data?.outgoingHasMore;
+  };
+  const friendIds = useMemo(() => allFriends.map((f: any) => f.id), [data?.friends, extraFriends]);
   const presence = usePresenceStatus(friendIds);
   // Discord風アクティビティ表示: フレンドが今していること。
   const activities = useActivity(friendIds);
   // オンラインの人を上に並べる(同じ状態の中では名前順)
   const sortedFriends = useMemo(() => {
-    return [...(data?.friends || [])].sort((a: any, b: any) => {
+    return [...allFriends].sort((a: any, b: any) => {
       const ao = presence[a.id]?.online ? 0 : 1;
       const bo = presence[b.id]?.online ? 0 : 1;
       if (ao !== bo) return ao - bo;
       return String(a.displayName).localeCompare(String(b.displayName), "ja");
     });
-  }, [data?.friends, presence]);
+  }, [data?.friends, extraFriends, presence]);
   const onlineCount = sortedFriends.filter((f: any) => presence[f.id]?.online).length;
 
   const act = async (id: string, action: "accept" | "reject" | "cancel") => {
@@ -56,7 +130,10 @@ export default function FriendsPage() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action }),
     });
-    if (res.ok) mutate();
+    if (res.ok) {
+      resetExtras();
+      mutate();
+    }
   };
 
   const removeFriend = async (otherId: string) => {
@@ -68,7 +145,10 @@ export default function FriendsPage() {
     });
     const json = await res.json().catch(() => ({}));
     if (!res.ok) alert(json.error || "解除できませんでした");
-    else mutate();
+    else {
+      resetExtras();
+      mutate();
+    }
   };
 
   return (
@@ -79,7 +159,7 @@ export default function FriendsPage() {
 
       <section className="card">
         <div className="font-bold mb-3">フレンド — オンライン {onlineCount} / {sortedFriends.length}</div>
-        {data?.friends?.length === 0 && <div className="text-sm text-muted">まだフレンドがいません</div>}
+        {allFriends.length === 0 && <div className="text-sm text-muted">まだフレンドがいません</div>}
         <div className="space-y-2">
           {sortedFriends.map((f: any) => {
             const info = presence[f.id];
@@ -104,14 +184,20 @@ export default function FriendsPage() {
             );
           })}
         </div>
+        {moreError && <div className="text-sm text-red-400 mt-2">{moreError}</div>}
+        {hasMoreFor("friends") && (
+          <button onClick={() => loadMore("friends")} disabled={!!loadingMore} className="text-sm accent disabled:opacity-50 mt-2">
+            {loadingMore === "friends" ? "読み込み中..." : "もっと見る"}
+          </button>
+        )}
       </section>
 
       <section className="grid gap-6 lg:grid-cols-2">
         <div className="card">
           <div className="font-bold mb-3">受信した申請</div>
-          {data?.incomingRequests?.length === 0 && <div className="text-sm text-muted">保留中の申請はありません</div>}
+          {allIncoming.length === 0 && <div className="text-sm text-muted">保留中の申請はありません</div>}
           <div className="space-y-2">
-            {data?.incomingRequests?.map((req: any) => (
+            {allIncoming.map((req: any) => (
               <div key={req.id} className="flex items-center gap-3 p-3 rounded-2xl bg-tertiary/40">
                 <Avatar src={req.sender.avatarUrl} name={req.sender.displayName} size={42} />
                 <div className="flex-1 min-w-0">
@@ -126,13 +212,18 @@ export default function FriendsPage() {
               </div>
             ))}
           </div>
+          {hasMoreFor("incoming") && (
+            <button onClick={() => loadMore("incoming")} disabled={!!loadingMore} className="text-sm accent disabled:opacity-50 mt-2">
+              {loadingMore === "incoming" ? "読み込み中..." : "もっと見る"}
+            </button>
+          )}
         </div>
 
         <div className="card">
           <div className="font-bold mb-3">送信した申請</div>
-          {data?.outgoingRequests?.length === 0 && <div className="text-sm text-muted">送信中の申請はありません</div>}
+          {allOutgoing.length === 0 && <div className="text-sm text-muted">送信中の申請はありません</div>}
           <div className="space-y-2">
-            {data?.outgoingRequests?.map((req: any) => (
+            {allOutgoing.map((req: any) => (
               <div key={req.id} className="flex items-center gap-3 p-3 rounded-2xl bg-tertiary/40">
                 <Avatar src={req.receiver.avatarUrl} name={req.receiver.displayName} size={42} />
                 <div className="flex-1 min-w-0">
@@ -146,6 +237,11 @@ export default function FriendsPage() {
               </div>
             ))}
           </div>
+          {hasMoreFor("outgoing") && (
+            <button onClick={() => loadMore("outgoing")} disabled={!!loadingMore} className="text-sm accent disabled:opacity-50 mt-2">
+              {loadingMore === "outgoing" ? "読み込み中..." : "もっと見る"}
+            </button>
+          )}
         </div>
       </section>
     </div>

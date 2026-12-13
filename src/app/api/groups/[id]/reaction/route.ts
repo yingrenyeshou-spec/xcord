@@ -7,9 +7,14 @@ import { isRateLimited } from "@/lib/rateLimit";
 import { isValidReactionEmoji } from "@/lib/validation";
 import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 import { isSuperEmoji, SUPER_DAILY_LIMIT } from "@/lib/superReaction";
-import { checkSuperDailyLimit } from "@/lib/superReactionServer";
+import { checkSuperDailyLimit, lockSuperReactionUser, recordSuperReactionUsage } from "@/lib/superReactionServer";
 import { notExpiredWhere } from "@/lib/dmPrivacy";
 import { hasActiveTimeout } from "@/lib/timeout";
+
+// 2026-12-13 連続スイープ 0541 #29: 1メッセージあたりのリアクション
+// 種類数の上限 (Discord と同じ 20 種類)。無いと 1 人が何百種類も付けて
+// リアクションバーを肥大化させられた。
+const MAX_REACTION_KINDS = 20;
 
 // POST /api/groups/[id]/reaction  body: { messageId, emoji }
 // 1:1 DM の /api/dm/[userId]/reaction と同じく、既存なら外し、無ければ付けるトグル。
@@ -71,55 +76,151 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
 
   let reacted: boolean;
   if (existing) {
-    try {
-      await prisma.groupMessageReaction.delete({ where: { id: existing.id } });
-    } catch (e: any) {
-      // 並走した解除リクエストが先に消していた場合は現状 (解除済み) を返す。
-      if (e?.code !== "P2025") throw e;
+    // 2026-12-13 連続スイープ 2141 #27: 解除も権限条件付き deleteMany
+    // にする (現メンバーであること)。キック競合で権限喪失後の解除を
+    // 単一文で弾く。並走解除で先に消えていた場合は現状を返す。
+    const delRes = await prisma.groupMessageReaction.deleteMany({
+      where: {
+        id: existing.id,
+        message: {
+          conversationId: params.id,
+          conversation: { members: { some: { userId } } },
+        },
+      },
+    });
+    if (delRes.count === 0) {
+      const [stillThere, memberNow] = await Promise.all([
+        prisma.groupMessageReaction.findUnique({ where: { id: existing.id }, select: { id: true } }),
+        prisma.groupMember.findUnique({
+          where: { conversationId_userId: { conversationId: params.id, userId } },
+          select: { userId: true },
+        }),
+      ]);
+      if (stillThere && !memberNow) {
+        return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
+      }
     }
     reacted = false;
   } else {
-    // スーパーリアクションは1日5回まで（superReaction.ts）。
-    if (isSuperEmoji(emoji) && !(await checkSuperDailyLimit(userId))) {
-      return NextResponse.json({ error: `スーパーリアクションは1日${SUPER_DAILY_LIMIT}回までです` }, { status: 429 });
-    }
-    try {
-      await prisma.groupMessageReaction.create({ data: { userId, messageId, emoji } });
-    } catch (e: any) {
-      // 並走したリアクションが先に付けられていた場合は現状 (付与済み) を返す。
-      if (e?.code !== "P2002") throw e;
+    // スーパーリアクションは1日5回まで（superReaction.ts）。判定は下の
+    // 作成トランザクション内で advisory lock を取ってから行う
+    // (2026-12-13 連続スイープ 1941 #17。従来は非原子で並行送信が
+    // 全て判定を通過できた)。
+    // 種類数チェックと挿入を Serializable で直列化する (ピン留め上限と
+    // 同じ方式)。既にある種類への追加は上限の対象外。
+    let created = false;
+    for (let attempt = 0; attempt < 3 && !created; attempt++) {
+      try {
+        await prisma.$transaction(async (tx) => {
+          // 2026-12-13 連続スイープ 2141 #27: メンバー・対象・
+          // ブロック確認と作成が非原子で、キック競合で権限喪失後の
+          // リアクションが成立した。キック・退出と同じ advisory lock
+          // の Tx 内で再確認してから作る (ロック順は group → super で
+          // 統一し、スーパー側ロックとの循環待ちを作らない)。
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"group-creator:" + params.id}))`;
+          const memberNow = await tx.groupMember.findUnique({
+            where: { conversationId_userId: { conversationId: params.id, userId } },
+            select: { userId: true },
+          });
+          if (!memberNow) throw new Error("GROUP_REACTION_FORBIDDEN");
+          const messageNow = await tx.groupMessage.findFirst({
+            where: { id: messageId, conversationId: params.id, AND: [notExpiredWhere()] },
+            select: { senderId: true, isSystem: true },
+          });
+          if (!messageNow) throw new Error("GROUP_REACTION_NOT_FOUND");
+          if (messageNow.isSystem) throw new Error("GROUP_REACTION_SYSTEM");
+          const blockNow = await tx.block.findFirst({
+            where: {
+              OR: [
+                { blockerId: userId, blockedId: messageNow.senderId },
+                { blockerId: messageNow.senderId, blockedId: userId },
+              ],
+            },
+            select: { id: true },
+          });
+          if (blockNow) throw new Error("GROUP_REACTION_BLOCKED");
+          if (isSuperEmoji(emoji)) {
+            await lockSuperReactionUser(tx, userId);
+            const already = await tx.groupMessageReaction.findUnique({
+              where: { userId_messageId_emoji: { userId, messageId, emoji } },
+              select: { id: true },
+            });
+            if (already) return;
+            if (!(await checkSuperDailyLimit(userId, tx))) {
+              throw new Error("SUPER_DAILY_LIMIT");
+            }
+          }
+          const kinds = await tx.groupMessageReaction.groupBy({ by: ["emoji"], where: { messageId } });
+          if (!kinds.some((k) => k.emoji === emoji) && kinds.length >= MAX_REACTION_KINDS) {
+            throw new Error("REACTION_KIND_LIMIT");
+          }
+          await tx.groupMessageReaction.create({ data: { userId, messageId, emoji } });
+          if (isSuperEmoji(emoji)) await recordSuperReactionUsage(tx, userId, "group", messageId);
+        }, { isolationLevel: "Serializable" });
+        created = true;
+      } catch (e: any) {
+        if (e?.message === "SUPER_DAILY_LIMIT") {
+          return NextResponse.json({ error: `スーパーリアクションは1日${SUPER_DAILY_LIMIT}回までです` }, { status: 429 });
+        }
+        if (e?.message === "GROUP_REACTION_FORBIDDEN") {
+          return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
+        }
+        if (e?.message === "GROUP_REACTION_NOT_FOUND") {
+          return NextResponse.json({ error: "メッセージが見つかりません" }, { status: 404 });
+        }
+        if (e?.message === "GROUP_REACTION_SYSTEM") {
+          return NextResponse.json({ error: "システムメッセージにはリアクションできません" }, { status: 403 });
+        }
+        if (e?.message === "GROUP_REACTION_BLOCKED") {
+          return NextResponse.json({ error: "ブロック関係のためリアクションできません" }, { status: 403 });
+        }
+        if (e?.message === "REACTION_KIND_LIMIT") {
+          return NextResponse.json({ error: `リアクションは1メッセージにつき${MAX_REACTION_KINDS}種類までです` }, { status: 400 });
+        }
+        // 並走したリアクションが先に付けられていた場合は現状 (付与済み) を返す。
+        if (e?.code === "P2002") { created = true; break; }
+        // 確認と挿入の間にメッセージが削除された場合の FK 違反も 404 にする。
+        if (e?.code === "P2003") return NextResponse.json({ error: "メッセージが見つかりません" }, { status: 404 });
+        if (e?.code === "P2034" && attempt < 2) continue;
+        throw e;
+      }
     }
     reacted = true;
   }
   // 2026-11-26 0541 #9: group:reaction も pushGroupMessage と同じ
   // ユーザー別配信にする。リアクターとブロック関係のあるメンバーへは
   // 送らない (リアクターの名前・ID がブロックした相手の画面に漏れない
-  // ように)。配信先の決定に失敗したときだけ従来の部屋全体配信に
-  // フォールバックする (リアクション自体は成功させる)。
-  // 上のリアクター↔メッセージ送信者のブロック確認 (403) はそのまま残す。
-  let audience: string[] | undefined;
+  // ように)。
+  // 2026-12-13 連続スイープ 2141 #26: 配信先の決定に失敗したら
+  // 部屋全体へフォールバックせず配信しない (fail-closed。従来は
+  // 例外時に undefined のまま部屋全体へ漏れた)。除外基準は
+  // 「リアクター ∪ メッセージ送信者」とのブロック関係にする
+  // (送信者をブロック中で履歴非表示のメンバーへも届けない)。
+  let audience: string[] = [];
   try {
     const members = await prisma.groupMember.findMany({ where: { conversationId: params.id }, select: { userId: true } });
     const memberIds = members.map((m) => m.userId);
+    const anchors = [userId, message.senderId];
+    const others = memberIds.filter((id) => !anchors.includes(id));
     const excluded = new Set<string>();
-    if (memberIds.length > 0) {
+    if (others.length > 0) {
       const blocks = await prisma.block.findMany({
         where: {
           OR: [
-            { blockerId: userId, blockedId: { in: memberIds } },
-            { blockerId: { in: memberIds }, blockedId: userId },
+            { blockerId: { in: anchors }, blockedId: { in: others } },
+            { blockerId: { in: others }, blockedId: { in: anchors } },
           ],
         },
         select: { blockerId: true, blockedId: true },
       });
       for (const b of blocks) {
-        excluded.add(b.blockerId === userId ? b.blockedId : b.blockerId);
+        excluded.add(anchors.includes(b.blockerId) ? b.blockedId : b.blockerId);
       }
     }
     audience = memberIds.filter((id) => !excluded.has(id));
   } catch (e) {
-    console.error("[group reaction] audience lookup failed, falling back to room broadcast", e);
-    audience = undefined;
+    console.error("[group reaction] audience lookup failed, skipping delivery", e);
+    audience = [];
   }
   pushGroupReaction(params.id, { messageId, emoji, reacted, userId }, audience);
   return NextResponse.json({ messageId, emoji, reacted, userId });

@@ -7,6 +7,9 @@ import { isRateLimited } from "@/lib/rateLimit";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { safeText } from "@/lib/validation";
 import { checkVerificationLevel, findBlockedWord } from "@/lib/serverSafety";
+import { notifyChannelMentions, notifyPlainChannelMessage } from "@/lib/channelMentions";
+import { getChannelAudience } from "@/lib/channelAudience";
+import { pushChannelMessage, pushUnreadChanged } from "@/lib/realtimeNotify";
 
 // スレッド（B-49）。スレッドは Channel 行そのもの（threadOfId 付き）で、
 // メッセージ基盤は通常チャンネルと共通。
@@ -150,6 +153,29 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
       select: rootMessageSelect,
     });
     await prisma.channel.update({ where: { id: thread.id }, data: { rootMessageId: firstMessage.id } });
+    // 2026-12-13 連続スイープ 1541 #8: フォーラム初投稿も通常送信と同じく
+    // メンション通知・平文バナー・未読更新を送る (従来は一切無かった)。
+    // タイトルもメンション抽出対象に含める。
+    try {
+      const notifyContent = `${title}\n${postBody}`;
+      const mentionedIds = await notifyChannelMentions({
+        channelId: thread.id, serverId: params.id, actorId: session.user.id,
+        content: notifyContent, messageId: firstMessage.id,
+      }).catch(() => [] as string[]);
+      await notifyPlainChannelMessage({
+        channelId: thread.id, serverId: params.id, actorId: session.user.id,
+        content: notifyContent, messageId: firstMessage.id, excludeIds: mentionedIds,
+      }).catch(() => null);
+      const audience = await getChannelAudience(thread.id).catch(() => null);
+      if (audience) {
+        pushUnreadChanged(audience.memberUserIds.filter((id) => id !== session.user.id), {
+          kind: "channel", channelId: thread.id, serverId: params.id,
+        });
+      }
+      pushChannelMessage({ ...firstMessage, channelId: thread.id, reactions: [] as any[] }, thread.id);
+    } catch {
+      // 通知の失敗で投稿自体を失敗させない。
+    }
     return NextResponse.json({
       id: thread.id,
       name: thread.name,

@@ -7,6 +7,17 @@ export function isSpecialMention(username: string): boolean {
   return SPECIAL_MENTIONS.has(String(username || "").toLowerCase());
 }
 
+// 2026-12-13 連続スイープ 1941 #15: メンションの直前文字 (境界) 集合。
+// 補完 (MentionInput の detectMention) と抽出 (extractMentions)・表示
+// (tokenizeContent) で同じ集合を使う。従来は補完だけ全角句読点・閉じ括弧
+// (，．・）」』】等) の直後でも開くのに抽出側に無く、補完で入れた
+// メンションが通知・リンク化されなかった。集合は従来の両者の和集合
+// (抽出側の既存挙動は狭めない。ハッシュタグの直前境界は別方式
+// (1541 #20 の否定集合) のためここには含めない)。
+export const MENTION_BOUNDARY_SOURCE =
+  "[\\s([{\"<\'「『【（:;,.!?。、>)\\]}，．・）」』】〈〉《》［］｛｝]";
+const MENTION_BOUNDARY_CHAR_RE = new RegExp(`^${MENTION_BOUNDARY_SOURCE}$`);
+
 export function extractMentions(
   content: string,
   options?: { specialMentionsEnabled?: boolean }
@@ -19,7 +30,9 @@ export function extractMentions(
   // メールアドレスでは `@` の直前は必ず英数字・`_`・`.`・`-` のため、
   // 区切り文字限定で誤検出を防ぐ。文頭・空白後・改行後・括弧後の
   // 正規のメンションは引き続き抽出される。
-  const MENTION_RE = /(?:^|[\s([{"<'「『【（:;,.!?。、>)\]}])@([a-zA-Z0-9_]{3,20})/g;
+  // 2026-12-13 0741 #25: 21文字以上は切り詰めず不一致。
+  // 2026-12-13 1941 #15: 直前文字は補完と共通の MENTION_BOUNDARY_SOURCE。
+  const MENTION_RE = new RegExp(`(?:^|${MENTION_BOUNDARY_SOURCE})@([a-zA-Z0-9_]{3,20})(?![a-zA-Z0-9_])`, "g");
   const usernames: string[] = [];
   let m: RegExpExecArray | null;
   while ((m = MENTION_RE.exec(content))) {
@@ -47,7 +60,10 @@ export function mentionsUser(content: string, username: string): boolean {
 // 2026-12-12 連続スイープ 2341 #42: 51文字以上はタグとして扱わない。
 // 従来は {1,50} で切り詰めてトレンドに載せていたため、タグページの
 // 境界判定と一致せず到達できなかった。後続がタグ文字なら不一致にする。
-const HASHTAG_RE = /[#＃]([\p{L}\p{N}_]{1,50})(?![\p{L}\p{N}_])/gu;
+// 2026-12-13 連続スイープ 1541 #20: 直前が英数字・_・/・# のときはタグにしない
+// (C#sharp や URL フラグメント内の #tag を抽出していた)。日本語に直接続く
+// 「今日は#tag」は従来通り抽出する。
+const HASHTAG_RE = /(?<![A-Za-z0-9_/#＃])[#＃]([\p{L}\p{N}_]{1,50})(?![\p{L}\p{N}_])/gu;
 export function extractHashtags(content: string): string[] {
   const matches = content.match(HASHTAG_RE) || [];
   const tags = matches.map((m) => m.slice(1).toLowerCase());
@@ -70,7 +86,7 @@ export function tokenizeContent(content: string): ContentToken[] {
   // 2026-11-22 0741 #27: 全角 ＃ (U+FF03) のハッシュタグもリンク化する。
   // 2026-12-12 連続スイープ 2341 #42: 51文字以上のハッシュタグは
   // リンク化しない (抽出・トレンド・タグ検索の上限50文字と統一)。
-  const regex = /(@[a-zA-Z0-9_]{3,20})|(https?:\/\/[^\s<>"']+)|(:[a-zA-Z0-9_]{2,20}:)|([#＃][\p{L}\p{N}_]{1,50}(?![\p{L}\p{N}_]))/gu;
+  const regex = /(@[a-zA-Z0-9_]{3,20}(?![a-zA-Z0-9_]))|(https?:\/\/[^\s<>"']+)|(:[a-zA-Z0-9_]{2,20}:)|([#＃][\p{L}\p{N}_]{1,50}(?![\p{L}\p{N}_]))/gu;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
 
@@ -78,6 +94,15 @@ export function tokenizeContent(content: string): ContentToken[] {
     if (match.index > lastIndex) parts.push({ type: "text", value: content.slice(lastIndex, match.index) });
 
     if (match[1]) {
+      // 2026-12-13 日次 #26: 抽出側 (extractMentions) と同じ直前境界を
+      // 表示側にも入れる。従来は境界が無く、メールアドレス内の @
+      // (tanaka@example.com) がメンションリンクになっていた。
+      const prevChar = match.index > 0 ? content[match.index - 1] : "";
+      if (prevChar && !MENTION_BOUNDARY_CHAR_RE.test(prevChar)) {
+        parts.push({ type: "text", value: match[0] });
+        lastIndex = match.index + match[0].length;
+        continue;
+      }
       parts.push({ type: "mention", value: match[1].slice(1) });
       lastIndex = match.index + match[0].length;
     } else if (match[2]) {
@@ -90,6 +115,13 @@ export function tokenizeContent(content: string): ContentToken[] {
       parts.push({ type: "emoji", value: match[3].slice(1, -1) });
       lastIndex = match.index + match[0].length;
     } else if (match[4]) {
+      // 2026-12-13 連続スイープ 1541 #20: 抽出側と同じ直前境界を表示側にも入れる。
+      const prevChar = match.index > 0 ? content[match.index - 1] : "";
+      if (prevChar && /[A-Za-z0-9_/#＃]/.test(prevChar)) {
+        parts.push({ type: "text", value: match[0] });
+        lastIndex = match.index + match[0].length;
+        continue;
+      }
       parts.push({ type: "hashtag", value: match[4].slice(1) });
       lastIndex = match.index + match[0].length;
     }

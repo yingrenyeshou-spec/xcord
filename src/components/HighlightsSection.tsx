@@ -118,9 +118,18 @@ export default function HighlightsSection({ user, isMe }: { user: any; isMe: boo
     });
   };
 
+  // #43: 現在のプロフィール所有者 id（応答適用時の世代チェック用）。
+  const ownerIdRef = useRef(user?.id);
+  ownerIdRef.current = user?.id;
+  const formRef = useRef({ title, selected });
+  formRef.current = { title, selected };
   const createHighlight = async () => {
     const t = title.trim();
     if (!t || selected.size === 0 || busy) return;
+    // 2026-12-13 連続スイープ 1541 #43: 送信値と所有者を控える。
+    const sentTitle = title;
+    const sentSelected = new Set(selected);
+    const ownerAtStart = user?.id;
     // 2026-11-30 連続スイープ 2341 #22: 念のため送信前にも上限を守る。
     if (selected.size > 50) {
       setError("ハイライトは1つあたり50件までです");
@@ -134,16 +143,21 @@ export default function HighlightsSection({ user, isMe }: { user: any; isMe: boo
       const res = await fetch("/api/highlights", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title: t, storyIds: Array.from(selected) }),
+        body: JSON.stringify({ title: t, storyIds: Array.from(sentSelected) }),
       });
       const data = await res.json().catch(() => ({}));
+      // #43: ユーザー切替中の応答を新ユーザーに適用しない。
+      if (ownerIdRef.current !== ownerAtStart) return;
       if (!res.ok) {
         setError(data.error || "作成に失敗しました");
         return;
       }
-      setTitle("");
-      setSelected(new Set());
-      setShowForm(false);
+      // #43: 送信中に編集した項目は消さず、フォームも閉じない。
+      const cur = formRef.current;
+      const selectedSame = cur.selected.size === sentSelected.size && Array.from(cur.selected).every((id) => sentSelected.has(id));
+      if (cur.title === sentTitle) setTitle("");
+      if (selectedSame) setSelected(new Set());
+      if (cur.title === sentTitle && selectedSame) setShowForm(false);
       // 2026-12-10 連続スイープ 2341 #2: 作成成功時も追加ページ分を
       // リセットする。従来は toggleForm の閉じる操作にしかリセットが
       // 無く、作成成功で閉じた場合は次回開いたときに古い追加ページが並んだ。
@@ -153,7 +167,7 @@ export default function HighlightsSection({ user, isMe }: { user: any; isMe: boo
       setLoadingMoreMine(false);
       await mutate();
     } catch {
-      setError("通信に失敗しました。もう一度お試しください");
+      if (ownerIdRef.current === ownerAtStart) setError("通信に失敗しました。もう一度お試しください");
     } finally {
       setBusy(false);
     }
@@ -210,6 +224,7 @@ export default function HighlightsSection({ user, isMe }: { user: any; isMe: boo
             className="input w-full"
             placeholder="ハイライトのタイトル (例: 旅行)"
             value={title}
+            disabled={busy}
             maxLength={30}
             onChange={(e) => setTitle(e.target.value)}
           />
@@ -223,7 +238,7 @@ export default function HighlightsSection({ user, isMe }: { user: any; isMe: boo
                 <button
                   key={s.id}
                   onClick={() => toggleSelect(s.id)}
-                  disabled={!isSelected && selected.size >= 50}
+                  disabled={busy || (!isSelected && selected.size >= 50)}
                   className={`relative w-16 h-16 rounded-2xl overflow-hidden shrink-0 border-2 disabled:opacity-50 ${isSelected ? "border-[var(--accent)]" : "border-transparent"}`}
                   title={s.expired ? "期限切れのストーリー" : "公開中のストーリー"}
                 >

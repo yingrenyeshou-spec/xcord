@@ -14,6 +14,9 @@ export default function GlobalShortcuts() {
 
   useEffect(() => {
     const inChannel = /^\/servers\/[^/]+\/channels\/[^/]+/.test(pathname || "");
+    // 2026-12-13 日次 #5: /games 配下では N (Fortnite の素材切替等) を
+    // ゲーム側のキーとして残し、投稿モーダルを開かない。
+    const inGames = pathname === "/games" || (pathname || "").startsWith("/games/");
     // クイック切り替え・ショートカット一覧・ダイアログが開いている間は、
     // ナビゲーション系ショートカットを発火させない（Esc スタックが閉じる役）。
     const overlayOpen = () =>
@@ -58,7 +61,7 @@ export default function GlobalShortcuts() {
         return;
       }
       // N: 新規投稿を作成（入力中でないとき。ComposePostModal を開くイベント）。
-      if (!mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "n" && !overlayOpen()) {
+      if (!mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "n" && !inGames && !overlayOpen()) {
         const target = e.target as HTMLElement | null;
         const typing = !!target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable);
         if (!typing) {

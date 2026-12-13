@@ -41,13 +41,36 @@ export default function Lightbox({
   index,
   onClose,
   onChangeIndex,
+  protectedMode = false,
+  watermarkText,
 }: {
   images: string[];
   index: number;
   onClose: () => void;
   onChangeIndex: (i: number) => void;
+  // 2026-12-13 連続スイープ 0541 #31: DMスクショ防止中はライトボックスが
+  // bodyポータルでぼかし・透かしの外に出て保存ボタンまで使えた。
+  // protectedMode では保存を隠し、右クリックを止め、ウィンドウが隠れたら
+  // ぼかし、透かしを重ねる (DM画面側と同じ抑止をライトボックスにも効かせる)。
+  protectedMode?: boolean;
+  watermarkText?: string;
 }) {
   const [saving, setSaving] = useState(false);
+  const [windowHidden, setWindowHidden] = useState(false);
+
+  useEffect(() => {
+    if (!protectedMode) { setWindowHidden(false); return; }
+    const update = () => setWindowHidden(document.hidden || !document.hasFocus());
+    update();
+    window.addEventListener("blur", update);
+    window.addEventListener("focus", update);
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      window.removeEventListener("blur", update);
+      window.removeEventListener("focus", update);
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, [protectedMode]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -84,9 +107,10 @@ export default function Lightbox({
     <div
       className="fixed inset-0 bg-black/90 z-[100] flex items-center justify-center animate-fade-in"
       onClick={onClose}
+      onContextMenu={protectedMode ? (e) => e.preventDefault() : undefined}
     >
       <div className="absolute top-4 right-4 flex items-center gap-2">
-        {kind !== "file" && (
+        {kind !== "file" && !protectedMode && (
           <button
             onClick={handleSave}
             disabled={saving}
@@ -117,6 +141,7 @@ export default function Lightbox({
         <video
           src={url}
           controls
+          controlsList={protectedMode ? "nodownload" : undefined}
           autoPlay
           playsInline
           preload="metadata"
@@ -137,7 +162,16 @@ export default function Lightbox({
           <span className="text-white/70 text-sm truncate max-w-[92vw]">{getAttachmentFileName(url)}</span>
         </div>
       )}
-      {kind === "file" && safeHref(url) && (
+      {kind === "file" && protectedMode && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="flex items-center gap-3 bg-secondary rounded-xl px-6 py-5 text-white select-none"
+        >
+          <FileText size={24} />
+          <span>{getAttachmentFileName(url)}</span>
+        </div>
+      )}
+      {kind === "file" && !protectedMode && safeHref(url) && (
         <a
           href={safeHref(url) as string}
           target="_blank"
@@ -166,6 +200,20 @@ export default function Lightbox({
         >
           <ChevronRight size={30} />
         </button>
+      )}
+      {protectedMode && watermarkText && (
+        <div className="absolute inset-0 overflow-hidden pointer-events-none select-none" aria-hidden="true">
+          <div className="absolute -inset-8 flex flex-col justify-around -rotate-12 opacity-[0.08]">
+            {Array.from({ length: 6 }).map((_, i) => (
+              <div key={i} className="whitespace-nowrap text-center text-sm font-bold tracking-wide text-white">
+                {`${watermarkText}\u3000\u3000`.repeat(4)}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+      {protectedMode && windowHidden && (
+        <div className="absolute inset-0 backdrop-blur-xl bg-black/40 pointer-events-none" aria-hidden="true" />
       )}
       {images.length > 1 && (
         <div className="absolute bottom-4 left-1/2 -translate-x-1/2 text-white/70 text-sm tabular-nums">

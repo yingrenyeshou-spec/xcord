@@ -1,29 +1,57 @@
 // WebRTC の ICE サーバー構成（ボイスチャンネル用 useVoiceChannel と
-// DM通話用 useWebRTCCall で共有）。
+// DM通話用 useWebRTCCall、アリーナボイス fighterNet で共有）。
 //
-// STUN は常時 2つ。TURN は環境変数が設定されている場合だけ追加する。
-// 学校など制限の強いネットワーク（symmetric NAT）では STUN だけでは
-// 繋がらないため、TURN が無いとボイス／DM通話のどちらも不通になる。
-// 未設定の環境では従来通り STUN のみになる。
+// STUN は常時 2つ。TURN は認証必須 API (/api/ice-servers) 経由で取得する。
+// 2026-12-13 連続スイープ: 従来は NEXT_PUBLIC_TURN_* で TURN 認証情報が
+// クライアントバンドルへ埋め込まれ、未ログインの第三者にも丸見えだった
+// (TURN リレーの無断利用 = 帯域の踏み台)。認証情報はサーバー側 env
+// (TURN_URL / TURN_USERNAME / TURN_CREDENTIAL、任意で
+// TURN_SHARED_SECRET による短命クレデンシャル) に置き、ログイン済み
+// ユーザーへだけ API で渡す。
 //
-// 必要な環境変数（Render の Environment Variables に設定する。値は
-// TURN プロバイダー（例：Cloudflare Calls / Twilio / Xirsys 等）から取得する）:
-//   NEXT_PUBLIC_TURN_URL        例: turn:turn.example.com:3478?transport=udp
-//   NEXT_PUBLIC_TURN_USERNAME
-//   NEXT_PUBLIC_TURN_CREDENTIAL
-// NEXT_PUBLIC_* はビルド時にクライアントへ埋め込まれるため、URL・認証情報が
-// ブラウザから見える点に注意（TURN の認証情報は使い捨て／短命のものを使うこと）。
+// getIceServers() は同期 API のまま (RTCPeerConnection 生成箇所3つが
+// 同期のため)。モジュール読み込み時と各フックのマウント時に
+// ensureIceServers() で先読みしてキャッシュし、通話開始時には
+// TURN 込みの構成が返る。取得前・取得失敗時は STUN のみ (従来の
+// TURN 未設定時と同じ挙動)。
 
-const TURN_URL = process.env.NEXT_PUBLIC_TURN_URL?.trim();
-const TURN_USERNAME = process.env.NEXT_PUBLIC_TURN_USERNAME?.trim();
-const TURN_CREDENTIAL = process.env.NEXT_PUBLIC_TURN_CREDENTIAL?.trim();
+const STUN_SERVERS: RTCIceServer[] = [
+  { urls: "stun:stun.l.google.com:19302" },
+  { urls: "stun:stun1.l.google.com:19302" },
+];
+
+let cached: RTCIceServer[] | null = null;
+let inflight: Promise<RTCIceServer[]> | null = null;
+
+// TURN 込みの構成を API から取得してキャッシュする。成功時のみ
+// キャッシュし、失敗 (未ログイン等) は次回呼び出しで再試行する。
+export function ensureIceServers(): Promise<RTCIceServer[]> {
+  if (cached) return Promise.resolve(cached);
+  if (inflight) return inflight;
+  if (typeof window === "undefined") return Promise.resolve(STUN_SERVERS);
+  inflight = fetch("/api/ice-servers", { credentials: "same-origin" })
+    .then(async (res) => {
+      if (!res.ok) throw new Error(`ice-servers ${res.status}`);
+      const data = await res.json();
+      const servers = Array.isArray(data?.iceServers) ? data.iceServers : null;
+      if (!servers || servers.length === 0) throw new Error("ice-servers empty");
+      cached = servers as RTCIceServer[];
+      return cached;
+    })
+    .catch(() => STUN_SERVERS)
+    .finally(() => {
+      inflight = null;
+    });
+  return inflight;
+}
 
 export function getIceServers(): RTCIceServer[] {
-  return [
-    { urls: "stun:stun.l.google.com:19302" },
-    { urls: "stun:stun1.l.google.com:19302" },
-    ...(TURN_URL
-      ? [{ urls: TURN_URL, username: TURN_USERNAME || undefined, credential: TURN_CREDENTIAL || undefined }]
-      : []),
-  ];
+  if (!cached) void ensureIceServers();
+  return cached ?? STUN_SERVERS;
+}
+
+// ログイン済み画面ではモジュール読み込み時点で先読みしておく
+// (通話開始までに TURN 構成が揃うように)。
+if (typeof window !== "undefined") {
+  void ensureIceServers();
 }

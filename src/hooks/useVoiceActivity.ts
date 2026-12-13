@@ -24,6 +24,9 @@ export function useMicLevel(stream: MediaStream | null | undefined, enabled: boo
   const bufRef = useRef<Uint8Array | null>(null);
   // 最後に非ゼロだった時間を覚えて、話し終わってから素早く 0 に戻すために使う。
   const lastNonZeroAtRef = useRef<number>(0);
+  // 2026-12-13 連続スイープ 0541 #30: 減衰の開始値。従来は話し終わりの
+  // 瞬間に level が 1.0 から減衰し始め、発言リングが最大へ跳ねていた。
+  const lastLevelRef = useRef<number>(0);
   const startTimeRef = useRef<number>(0);
 
   useEffect(() => {
@@ -71,10 +74,14 @@ export function useMicLevel(stream: MediaStream | null | undefined, enabled: boo
           const rms = Math.sqrt(sumSq / b.length);
           // 軽い gate: ノイズフロア以下は 0 にする
           const gated = rms < 0.01 ? 0 : Math.min(1, rms * 2.6);
-          if (gated > 0) lastNonZeroAtRef.current = performance.now();
-          // 話し終わってから約 350ms で 0 に戻す(UI がぱったり消えるのを防ぐ)
+          if (gated > 0) {
+            lastNonZeroAtRef.current = performance.now();
+            lastLevelRef.current = gated;
+          }
+          // 話し終わってから約 350ms で 0 に戻す(UI がぱったり消えるのを防ぐ)。
+          // 減衰は直前のレベルから始める (1.0 から始めると最大へ跳ねる)。
           const sinceLast = performance.now() - lastNonZeroAtRef.current;
-          const decayed = gated > 0 ? gated : Math.max(0, (350 - sinceLast) / 350);
+          const decayed = gated > 0 ? gated : lastLevelRef.current * Math.max(0, (350 - sinceLast) / 350);
           setLevel(decayed);
         }
         rafRef.current = requestAnimationFrame(tick);

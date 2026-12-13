@@ -159,8 +159,24 @@ export default function GroupCallPanel({
   ];
   const [activeShareId, setActiveShareId] = useState<string | null>(null);
   const activeShare = shares.find((s) => s.id === activeShareId) ?? shares[0] ?? null;
-
+  // 2026-12-13 連続スイープ 0541 #30: 新しい共有が始まっても表示中の画面を
+  // 強制切替しない。表示中が消えたときだけ先頭へ移る。
+  const shareIdsKey = shares.map((s) => s.id).join(",");
   useEffect(() => {
+    if (shares.length === 0) {
+      if (activeShareId !== null) setActiveShareId(null);
+    } else if (!shares.some((s) => s.id === activeShareId)) {
+      setActiveShareId(shares[0].id);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shareIdsKey]);
+
+  // 2026-12-13 連続スイープ 0541 #29: 自動参加はマウント時のグループ
+  // だけにする。通話中に別グループへ移動して groupId prop が変わっても、
+  // そのグループの通話へ勝手に参加しない (参加は明示操作で開き直す)。
+  const mountGroupIdRef = useRef(groupId);
+  useEffect(() => {
+    if (groupId !== mountGroupIdRef.current) return;
     let cancelled = false;
     // 既にこのグループの通話に参加済み（別ページから戻ってきた等）の場合は
     // 参加し直さない。ページを離れても切断しない（close() だけが切断する）。

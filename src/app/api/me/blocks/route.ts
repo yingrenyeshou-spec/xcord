@@ -47,9 +47,18 @@ export async function GET(req: Request) {
       }
     : {};
   // 2026-11-26 日次 #19: 上限 200 件を付ける（全件返却でペイロードが肥大化）。
-  const [blockRows, muteRows] = await Promise.all([
+  // 2026-12-13 連続スイープ 1941 #21: カーソル無しの取得では、ライブ
+  // 判定用にミュート／ブロック双方向の全件 ID も返す (ID のみで軽量)。
+  // 従来は先頭 200 件しか無く、自分をブロックした相手 (blockedBy) と
+  // 201 件目以降がホームのライブ判定から漏れていた。カーソル付きの
+  // ページング取得 (設定画面) では付けない (毎ページ全件を運ばない)。
+  const wantAllIds = !cursorParam && !muteCursorParam;
+  const [blockRows, muteRows, allMuteIds, allBlockIds, allBlockedByIds] = await Promise.all([
     prisma.block.findMany({ where: { blockerId: session.user.id, ...cursorWhere }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: PAGE_SIZE + 1, include: { blocked: { select: { id: true, username: true, displayName: true, avatarUrl: true } } } }),
     prisma.mute.findMany({ where: { muterId: session.user.id, ...muteCursorWhere }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: PAGE_SIZE + 1, include: { muted: { select: { id: true, username: true, displayName: true, avatarUrl: true } } } }),
+    wantAllIds ? prisma.mute.findMany({ where: { muterId: session.user.id }, select: { mutedId: true } }) : Promise.resolve(null),
+    wantAllIds ? prisma.block.findMany({ where: { blockerId: session.user.id }, select: { blockedId: true } }) : Promise.resolve(null),
+    wantAllIds ? prisma.block.findMany({ where: { blockedId: session.user.id }, select: { blockerId: true } }) : Promise.resolve(null),
   ]);
   const blocksHasMore = blockRows.length > PAGE_SIZE;
   const mutesHasMore = muteRows.length > PAGE_SIZE;
@@ -66,5 +75,9 @@ export async function GET(req: Request) {
     muteHasMore: mutesHasMore,
     muteNextCursor: mutesHasMore && lastMute ? lastMute.createdAt.toISOString() : null,
     muteNextCursorId: mutesHasMore && lastMute ? lastMute.id : null,
+    // 1941 #21: 全件 ID (カーソル無し取得時のみ。null のときは付けない)。
+    ...(allMuteIds ? { mutedIds: allMuteIds.map((m) => m.mutedId) } : {}),
+    ...(allBlockIds ? { blockedIds: allBlockIds.map((b) => b.blockedId) } : {}),
+    ...(allBlockedByIds ? { blockedByIds: allBlockedByIds.map((b) => b.blockerId) } : {}),
   });
 }

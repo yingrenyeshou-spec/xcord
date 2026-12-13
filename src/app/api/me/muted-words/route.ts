@@ -74,6 +74,14 @@ export async function POST(req: Request) {
   try {
     created = await prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"muted-words:" + session.user.id}))`;
+      // 2026-12-13 連続スイープ 1541 #50: ロック内で既存確認をやり直す。
+      // 従来は上限ちょうどで同じ単語が並走登録されると、片方が
+      // 冪等応答でなく上限エラーになっていた。
+      const existingInTx = await tx.mutedWord.findFirst({
+        where: { userId: session.user.id, word: { equals: word, mode: "insensitive" } },
+        select: { id: true, word: true, createdAt: true },
+      });
+      if (existingInTx) return existingInTx;
       const count = await tx.mutedWord.count({ where: { userId: session.user.id } });
       if (count >= 100) throw new Error("MUTED_WORDS_LIMIT");
       return tx.mutedWord.upsert({

@@ -7,6 +7,7 @@ import { Prisma } from "@prisma/client";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
+import { getClientIp } from "@/lib/clientIp";
 import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 import { prismaErrorResponse } from "@/lib/apiErrors";
 import { wikiPageCreateSchema } from "@/lib/validation";
@@ -36,7 +37,10 @@ function escapeLike(q: string): string {
 // { pages: [{ slug, title, summary, viewCount, charCount, updatedAt, author }], nextCursor }
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
-  const q = (searchParams.get("q") ?? "").trim();
+  // 2026-12-13 連続スイープ 0141 #3: 検索語に長さ上限 (他検索と同じ
+  // 200字)。従来は無制限で、未認証のまま本文全文への部分一致スキャンに
+  // 巨大な検索語を渡せた。
+  const q = (searchParams.get("q") ?? "").trim().slice(0, 200);
   const sort = searchParams.get("sort") ?? "updated";
   if (sort !== "updated" && sort !== "views" && sort !== "chars") {
     return NextResponse.json({ error: "sort は updated / views / chars のいずれかです" }, { status: 400 });
@@ -55,6 +59,12 @@ export async function GET(req: Request) {
   }
 
   const viewer = await getWikiViewer();
+  // 2026-12-13 連続スイープ 0141 #3: 一覧も wiki/top・editors と同じ
+  // 30回/分 (ゲストはIP基準)。従来は未認証・制限なしで本文全文検索を
+  // 連打できた。
+  if (isRateLimited(`wiki-list:${viewer.userId ?? `ip:${getClientIp(req.headers)}`}`, 30, 60_000)) {
+    return NextResponse.json({ error: "リクエストが多すぎます。しばらくしてから再度お試しください" }, { status: 429 });
+  }
 
   // draft の可視性: 管理者は全件、ログイン中は自分の draft も含む、それ以外は published のみ。
   // (visibilityWhere と searchWhere は両方 OR を持つため、スプレッドで
@@ -156,6 +166,10 @@ export async function GET(req: Request) {
             OR: [{ viewCount: { lt: cursor.k } }, { viewCount: cursor.k, id: { lt: cursor.id } }],
           }
         : {};
+  // 2026-12-13 連続スイープ 0141 #3: 本文 (最大5万字) は一覧に不要
+  // なので select で除外する。従来は select なしで最大51件分の行丸ごと
+  // (本文込み) を取得し、charCount のためだけに転送していた。文字数は
+  // LENGTH(content) だけを別クエリで取る (sort=chars の生SQLと同じ形)。
   const pages = await prisma.wikiPage.findMany({
     where: { ...where, ...cursorWhere },
     orderBy:
@@ -163,8 +177,23 @@ export async function GET(req: Request) {
         ? [{ viewCount: "desc" }, { id: "desc" }]
         : [{ updatedAt: "desc" }, { id: "desc" }],
     take,
-    include: { author: { select: wikiAuthorSelect } },
+    select: {
+      id: true,
+      slug: true,
+      title: true,
+      summary: true,
+      viewCount: true,
+      updatedAt: true,
+      author: { select: wikiAuthorSelect },
+    },
   });
+  const charCounts = new Map<string, number>();
+  if (pages.length > 0) {
+    const rows = await prisma.$queryRaw<{ id: string; charCount: number }[]>(
+      Prisma.sql`SELECT "id", LENGTH("content") AS "charCount" FROM "WikiPage" WHERE "id" IN (${Prisma.join(pages.map((p) => p.id))})`,
+    );
+    for (const r of rows) charCounts.set(r.id, Number(r.charCount));
+  }
   const hasMore = pages.length > limit;
   const pageRows = hasMore ? pages.slice(0, limit) : pages;
   const last = pageRows[pageRows.length - 1];
@@ -181,7 +210,7 @@ export async function GET(req: Request) {
       title: p.title,
       summary: p.summary,
       viewCount: p.viewCount,
-      charCount: p.content.length,
+      charCount: charCounts.get(p.id) ?? 0,
       updatedAt: p.updatedAt,
       author: p.author,
     })),

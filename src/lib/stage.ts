@@ -159,6 +159,29 @@ export async function buildStageState(
   };
 }
 
+/**
+ * 2026-12-13 1341 #15: キック／BAN／退出（Bot削除含む）時に、その
+ * サーバーの全ステージチャンネル分の StageSpeaker 行と挙手を消し、
+ * スピーカー一覧を配信し直す。従来は行が残り、非メンバーが一覧に
+ * 表示され続け、再参加すると昇格なしに即スピーカーへ復活した
+ * (StageSpeaker にリレーションが無く、メンバー削除でカスケードしない)。
+ */
+export async function removeStageSpeakerFromServer(serverId: string, userId: string, ownerId: string) {
+  const stageChannels = await prisma.channel.findMany({
+    where: { serverId, type: "stage" },
+    select: { id: true },
+  });
+  if (stageChannels.length === 0) return;
+  const channelIds = stageChannels.map((c) => c.id);
+  await prisma.stageSpeaker.deleteMany({
+    where: { userId, channelId: { in: channelIds } },
+  }).catch(() => null);
+  for (const channelId of channelIds) {
+    lowerHand(channelId, userId);
+    await broadcastStageSpeakers(serverId, channelId, ownerId);
+  }
+}
+
 /** スピーカー変更を voice:<channelId> ルームへ送る。
  * pushGameState（src/lib/gameApi.ts）と同じ形。REST から呼ぶ。 */
 export async function broadcastStageSpeakers(serverId: string, channelId: string, ownerId: string) {
@@ -213,5 +236,25 @@ export async function broadcastStageSpeakers(serverId: string, channelId: string
     }
   } catch (err) {
     console.error("[broadcastStageSpeakers] failed", err);
+  }
+}
+
+/** 2026-12-13 1341 #6: サーバー内の全ステージチャンネルへスピーカー状態を
+ * 再配信する。ロール編集／削除・ロール外し・オーナー譲渡で
+ * MANAGE_CHANNELS 持ち／オーナーの顔ぶれが変わっても、従来は
+ * broadcastStageSpeakers が呼ばれず、発言権を失った人が話し続けられた
+ * (server.js の recheckServerVoiceAccess の canSpeak 再計算と併用する)。 */
+export async function broadcastAllStageSpeakers(serverId: string) {
+  try {
+    const [server, channels] = await Promise.all([
+      prisma.server.findUnique({ where: { id: serverId }, select: { ownerId: true } }),
+      prisma.channel.findMany({ where: { serverId, type: "stage" }, select: { id: true } }),
+    ]);
+    if (!server || channels.length === 0) return;
+    await Promise.all(
+      channels.map((channel) => broadcastStageSpeakers(serverId, channel.id, server.ownerId)),
+    );
+  } catch (err) {
+    console.error("[broadcastAllStageSpeakers] failed", err);
   }
 }

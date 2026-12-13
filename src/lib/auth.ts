@@ -3,7 +3,7 @@ import CredentialsProvider from "next-auth/providers/credentials";
 import bcrypt from "bcryptjs";
 import { randomUUID } from "crypto";
 import { prisma } from "./prisma";
-import { isRateLimited } from "./rateLimit";
+import { checkRateLimited, recordRateLimitHit, resetRateLimit } from "./rateLimit";
 import { getClientIp } from "./clientIp";
 import { syncMutualFollowFriendships } from "./friends";
 
@@ -25,9 +25,20 @@ export const authOptions: NextAuthOptions = {
         // next-auth は authorize の throw を /error?error=<message> への
         // 401 リダイレクトにし、redirect:false の signIn は res.error に
         // その文言を返す (LoginForm で「試行回数が多すぎます」と出し分ける)。
-        if (isRateLimited(`login:ip:${ip}`, 10, 60_000) || isRateLimited(`login:user:${username}`, 5, 60_000)) {
+        // 2026-12-13 日次 #7: 数えるのは失敗だけにする (従来は成功も
+        // 数え、学校の共有 IP で正規ログインが弾かれた)。ユーザー名枠は
+        // 「IP+ユーザー名」複合キーにして、他人の失敗で被害者を
+        // ロックアウトできないようにする。IP 枠は共有 NAT を考慮し
+        // 失敗 30回/分まで引き上げる (パスワードスプレー対策として残す)。
+        const ipKey = `login:ip:${ip}`;
+        const ipUserKey = `login:ip-user:${ip}:${username}`;
+        if (checkRateLimited(ipKey, 30, 60_000) || checkRateLimited(ipUserKey, 5, 60_000)) {
           throw new Error("RATE_LIMITED");
         }
+        const recordLoginFailure = () => {
+          recordRateLimitHit(ipKey);
+          recordRateLimitHit(ipUserKey);
+        };
         // DBダウン時は findUnique が投げる。NextAuth に投げると 500 になり
         // ログイン画面が落ちるため、ここでは null を返して通常の
         // 「ログインできませんでした」扱いにする。JWT セッション保持者は
@@ -37,13 +48,24 @@ export const authOptions: NextAuthOptions = {
           user = await prisma.user.findUnique({
             where: { username },
           });
-          if (!user) return null;
+          if (!user) {
+            recordLoginFailure();
+            return null;
+          }
           const ok = await bcrypt.compare(credentials.password, user.passwordHash);
-          if (!ok) return null;
+          if (!ok) {
+            recordLoginFailure();
+            return null;
+          }
         } catch (err) {
+          // 2026-12-13 日次 #7: DB 障害は失敗として数えない
+          // (復旧直後に全員がロックアウトされるのを防ぐ)。
           console.error("[auth] authorize failed (likely DB unreachable); failing login cleanly", err instanceof Error ? err.message : String(err));
           return null;
         }
+        // 2026-12-13 日次 #7: 成功したらこの IP+ユーザーの失敗
+        // カウントを戻す (IP 枠は他ユーザーの失敗も含むため残す)。
+        resetRateLimit(ipUserKey);
         const userAgent = (req as any)?.headers?.["user-agent"] || null;
         const cookieHeader = String((req as any)?.headers?.cookie || "");
         const deviceCookie = cookieHeader.split(";").map((v: string) => v.trim()).find((v: string) => v.startsWith("xcord.device="));

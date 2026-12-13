@@ -7,7 +7,8 @@ import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { dmCreateSchema } from "@/lib/validation";
 import { notExpiredWhere } from "@/lib/dmPrivacy";
 import { hasActiveTimeout } from "@/lib/timeout";
-import { pushGroupMessageDeleted, pushGroupMessageEdited } from "@/lib/realtimeNotify";
+import { pushGroupMessageDeleted, pushGroupMessageEdited, pushNotification } from "@/lib/realtimeNotify";
+import { extractMentions } from "@/lib/mentions";
 import { deleteImageKitAttachments } from "@/lib/imagekit-server";
 import { isRateLimited } from "@/lib/rateLimit";
 
@@ -99,11 +100,88 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   if (!content.trim() && !hasImages) return NextResponse.json({ error: "内容が空です" }, { status: 400 });
   const newContent = content.trim() ? content : "";
 
-  const updated = await prisma.groupMessage.update({
-    where: { id: params.msgId },
+  // 2026-12-13 連続スイープ 2141 #27: 権限確認と書き込みが非原子で、
+  // キック競合で権限喪失後の編集が成立した。権限条件 (メンバーかつ
+  // 送信者本人・非システム・期限内) を updateMany の where に入れて
+  // 単一文で判定する (任命・解任の updateMany 方式と同じ。確認と
+  // 更新の間の削除も 0 件として扱え、P2025 500 も無くなる)。
+  const editRes = await prisma.groupMessage.updateMany({
+    where: {
+      id: params.msgId,
+      conversationId: params.id,
+      senderId: session.user.id,
+      isSystem: false,
+      AND: [notExpiredWhere()],
+      conversation: { members: { some: { userId: session.user.id } } },
+    },
     data: { content: newContent ? encrypt(newContent) : newContent, editedAt: new Date() },
   });
+  if (editRes.count === 0) {
+    const stillThere = await prisma.groupMessage.findFirst({
+      where: { id: params.msgId, conversationId: params.id, AND: [notExpiredWhere()] },
+      select: { id: true },
+    });
+    if (!stillThere) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+    return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
+  }
+  const updated = await prisma.groupMessage.findUnique({ where: { id: params.msgId } });
+  if (!updated) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
   const view = { ...updated, content: decrypt(updated.content) };
+  // 2026-12-13 連続スイープ 1541 #8: 編集で追加されたメンションだけ通知する
+  // (通常送信と同じ判定: メンバー・ブロック/ミュート・notifyLevel "none" 除外、
+  // 消える/スクショ防止は定型文)。失敗しても編集自体は成功させる。
+  try {
+    const oldMentioned = new Set(extractMentions(decrypt(msg.content), { specialMentionsEnabled: true }));
+    const addedUsernames = extractMentions(newContent, { specialMentionsEnabled: true }).filter((u) => !oldMentioned.has(u));
+    if (addedUsernames.length > 0) {
+      const conversation = await prisma.groupConversation.findUnique({
+        where: { id: params.id },
+        select: { name: true, members: { select: { userId: true, notifyLevel: true, screenshotProtection: true, user: { select: { username: true } } } } },
+      });
+      const addedMembers = (conversation?.members || []).filter(
+        (m) => m.userId !== session.user.id && m.notifyLevel !== "none" && addedUsernames.includes(m.user.username.toLowerCase())
+      );
+      if (addedMembers.length > 0) {
+        const addedIds = addedMembers.map((m) => m.userId);
+        const [blocks, mutes, actor] = await Promise.all([
+          prisma.block.findMany({
+            where: { OR: [{ blockerId: session.user.id, blockedId: { in: addedIds } }, { blockerId: { in: addedIds }, blockedId: session.user.id }] },
+            select: { blockerId: true, blockedId: true },
+          }),
+          prisma.mute.findMany({ where: { muterId: { in: addedIds }, mutedId: session.user.id }, select: { muterId: true } }),
+          prisma.user.findUnique({
+            where: { id: session.user.id },
+            select: { id: true, username: true, displayName: true, avatarUrl: true, isVerified: true, isAdmin: true },
+          }),
+        ]);
+        const excluded = new Set<string>(mutes.map((m) => m.muterId));
+        for (const b of blocks) excluded.add(b.blockerId === session.user.id ? b.blockedId : b.blockerId);
+        const senderScreenshot = (conversation?.members || []).some((m) => m.userId === session.user.id && m.screenshotProtection);
+        const targets = addedMembers.filter((m) => !excluded.has(m.userId));
+        for (let ci = 0; ci < targets.length; ci += 100) {
+          const chunk = targets.slice(ci, ci + 100);
+          await Promise.all(
+            chunk.map((m) =>
+              pushNotification({
+                recipientId: m.userId,
+                type: "group_message",
+                actorId: session.user.id,
+                actor,
+                entityId: params.id,
+                contextLabel: conversation?.name || "グループ",
+                preview: msg.expiresAt || m.screenshotProtection || senderScreenshot
+                  ? "新しいメッセージが届きました"
+                  : newContent.slice(0, 140),
+                forceWebPush: true,
+              })
+            )
+          );
+        }
+      }
+    }
+  } catch {
+    // メンション通知の失敗で編集を失敗させない。
+  }
   // 2026-11-29 2141 #1: ブロック相手がいる場合、部屋全体への emit では
   // 編集内容がブロック相手へ届いてしまうため、送信者＋ブロック関係の無い
   // メンバー各人の user:<id> 部屋へ送る（グループ送信 POST の
@@ -169,7 +247,34 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   // socket emit は msgId のみで内容を含まないため、ブロック相手へ編集
   // 内容が漏れる心配はない。
 
-  await prisma.groupMessage.delete({ where: { id: params.msgId } });
+  // 2026-12-13 連続スイープ 0541 #29: 並走する削除で先に消えていると
+  // delete が P2025 で 500 になっていた。deleteMany の件数で判定し、
+  // 既に無い場合は添付削除・配信を重ねず 404 を返す (画面側は成功扱い)。
+  // 2026-12-13 連続スイープ 2141 #27: 削除も権限条件付き deleteMany
+  // にする (メンバーかつ送信者本人／管理人／オーナー・非システム・
+  // 期限内)。キック・解任競合で権限を失った後の削除を単一文で弾く。
+  const deleted = await prisma.groupMessage.deleteMany({
+    where: {
+      id: params.msgId,
+      conversationId: params.id,
+      isSystem: false,
+      AND: [notExpiredWhere()],
+      conversation: { members: { some: { userId: session.user.id } } },
+      OR: [
+        { senderId: session.user.id },
+        { conversation: { creatorId: session.user.id } },
+        { conversation: { members: { some: { userId: session.user.id, isAdmin: true } } } },
+      ],
+    },
+  });
+  if (deleted.count === 0) {
+    const stillThere = await prisma.groupMessage.findFirst({
+      where: { id: params.msgId, conversationId: params.id, AND: [notExpiredWhere()] },
+      select: { id: true },
+    });
+    if (!stillThere) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+    return NextResponse.json({ error: "権限がありません" }, { status: 403 });
+  }
   // 2026-11-26 1341 #1 (Team C): DM 削除と同じく ImageKit 側の添付も消す
   // (imageUrl + images[]、ボイスは #voice 付き URL)。helper は throw せず
   // 失敗をログに残すため、ここで失敗しても DB 削除・応答は止めない。

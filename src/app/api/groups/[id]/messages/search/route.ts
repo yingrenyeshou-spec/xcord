@@ -6,6 +6,7 @@ import { decryptMessages, notExpiredWhere } from "@/lib/dmPrivacy";
 import { getAttachmentKind } from "@/lib/attachments";
 import { isRateLimited } from "@/lib/rateLimit";
 import { parseQuery } from "@/lib/messageSearchQuery";
+import { getExcludedAuthorIds } from "@/lib/postAccess";
 
 const URL_RE = /https?:\/\/\S+/;
 
@@ -51,7 +52,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   if (!q) return NextResponse.json({ results: [], hasMore: false, nextCursorCreatedAt: null, nextCursorId: null });
   const { text, from, since, until, has, error } = parseQuery(q);
   if (error) return NextResponse.json({ error }, { status: 400 });
-  if (!text && !from && !since && !until && !has) return NextResponse.json({ results: [], hasMore: false, nextCursorCreatedAt: null, nextCursorId: null });
+  if (text.length === 0 && !from && !since && !until && !has) return NextResponse.json({ results: [], hasMore: false, nextCursorCreatedAt: null, nextCursorId: null });
 
   // チャンネル検索と同じく重い検索 (500 件取得＋復号＋JS フィルタ) に 30回/分。
   if (isRateLimited(`group-msg-search:${me}`, 30, 60_000)) {
@@ -77,8 +78,10 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   }
   const limit = Math.min(50, Math.max(1, Number(searchParams.get("limit")) || 25));
 
-  const blocks = await prisma.block.findMany({ where: { blockerId: me }, select: { blockedId: true } });
-  const blockedIds = new Set(blocks.map((b) => b.blockedId));
+  // 2026-12-13 連続スイープ 1541 #62: 除外は自分がブロックした相手だけで
+  // なく双方向ブロック＋ミュート (チャンネル検索・投稿検索と同じ)。
+  // 従来はミュート／被ブロック相手のメッセージが検索結果に残っていた。
+  const blockedIds = await getExcludedAuthorIds(me);
 
   // 2026-12-08 連続スイープ 0741 #11: from: のユーザーが存在しない
   // ときは 400 で知らせる。従来は無言で空結果になり、タイプミスが
@@ -90,6 +93,9 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   if (from) {
     const fromExists = await prisma.user.findFirst({
       where: {
+        // 2026-12-13 連続スイープ 1541 #62: 存在確認にも除外集合を当てる
+        // (除外相手だけに当たる場合は不存在と同じ 400。存在オラクル防止)。
+        ...(blockedIds.size > 0 ? { id: { notIn: Array.from(blockedIds) } } : {}),
         OR: [
           { username: { contains: from, mode: "insensitive" } },
           { displayName: { contains: from, mode: "insensitive" } },
@@ -118,7 +124,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     },
   });
 
-  const needle = text ? text.toLowerCase() : null;
+  const needles = text.map((t) => t.toLowerCase());
   const fromNeedle = from ? from.toLowerCase() : null;
   const filtered = decryptMessages(window_).filter((m: any) => {
     if (blockedIds.has(m.senderId)) return false;
@@ -131,8 +137,10 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     // 保存されるため本文検索では一致し得ない (DM版 0541 #9 と同じ。
     // 添付全般ではなく #voice 付きのものだけを対象にする) 。
     const isVoiceUrl = (u: any) => typeof u === "string" && u.includes("#voice");
-    const wantsVoice = !!needle && /^(ボイス|音声|voice|audio)$/i.test(needle);
-    if (needle && !(m.content || "").toLowerCase().includes(needle)) {
+    // 2026-12-13 連続スイープ 1541 #66: 各キーワードを AND で判定する
+    // (ボイス語の特別扱いは単独指定のときだけ)。
+    const wantsVoice = needles.length === 1 && /^(ボイス|音声|voice|audio)$/i.test(needles[0]);
+    if (needles.length > 0 && !needles.every((n) => (m.content || "").toLowerCase().includes(n))) {
       const urls = [...(m.images || []), ...(m.imageUrl ? [m.imageUrl] : [])];
       if (!wantsVoice || !urls.some(isVoiceUrl)) return false;
     }

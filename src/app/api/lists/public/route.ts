@@ -4,6 +4,9 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { getExcludedAuthorIds } from "@/lib/postAccess";
+import { getFollowingIds } from "@/lib/visibility";
+import { publicListOwnerWhere } from "@/lib/listAccess";
+import { requireAdminSession } from "@/lib/requireAdmin";
 
 // GET /api/lists/public — 公開リストの一覧（発見用）。
 // ブロック関係にある所有者のリストは出さない。
@@ -43,11 +46,16 @@ export async function GET(req: Request) {
   // 2026-11-22 1541b: ブロック関係には自分自身も含まれるため、me を弾かない
   // と誰か1人でもブロックした途端に自分の公開リストが一覧に出なくなる。
   hiddenOwnerIds.delete(me);
+  // 2026-12-13 連続スイープ 0741 #28: 鍵アカウント所有者の公開リストは
+  // 本人・フォロワー・管理者にだけ出す (プロフィール経由と同じ判定)。
+  const isAdmin = session.user.isAdmin ? !!(await requireAdminSession()) : false;
+  const followingIds = await getFollowingIds(me);
   const lists = await prisma.userList.findMany({
     where: {
       isPublic: true,
       ownerId: { notIn: [...hiddenOwnerIds] },
       AND: [
+        publicListOwnerWhere({ meId: me, followingIds, isAdmin }),
         // 2026-12-12 日次 #11: q があれば名前・説明文の部分一致で絞る。
         // カーソル条件と両立させるため AND 配列に寄せる (従来の直下 OR
         //  spread では検索条件とカーソル条件の OR が衝突した)。

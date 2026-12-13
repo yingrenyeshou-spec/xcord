@@ -1,5 +1,6 @@
 "use client";
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Volume2 } from "lucide-react";
 import { useVoiceCall } from "@/contexts/VoiceCallContext";
 import { applyCallSpeaker, CALL_DEVICE_CHANGED_EVENT } from "@/lib/callDevices";
 
@@ -25,14 +26,36 @@ function readPeerVolume(userId: string): number {
 
 function PeerAudio({ userId, stream, deafened }: { userId: string; stream: MediaStream | null; deafened: boolean }) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  // 2026-12-13 連続スイープ 2141 #45: 自動再生が拒否されると従来は
+  // 無音のまま復旧しなかった (DM側 RemoteAudio の双子漏れ)。拒否を
+  // 検知したら再生ボタンを出し、次のポインタ／キー操作でも再試行する。
+  const [playBlocked, setPlayBlocked] = useState(false);
+  const tryPlay = useCallback(() => {
+    const el = audioRef.current;
+    if (!el || !el.srcObject) return;
+    // srcObject 差し替え直後の AbortError で誤表示しないよう、実際に
+    // 止まっているときだけブロック表示にする (DM側と同型)。
+    void el.play().then(() => setPlayBlocked(false)).catch(() => setPlayBlocked(!!audioRef.current?.paused));
+  }, []);
   useEffect(() => {
     const el = audioRef.current;
     if (!el) return;
     el.srcObject = stream ?? null;
     el.volume = readPeerVolume(userId);
     el.muted = deafened;
-    if (stream) void el.play().catch(() => {});
-  }, [stream, userId, deafened]);
+    if (stream) tryPlay();
+    else setPlayBlocked(false);
+  }, [stream, userId, deafened, tryPlay]);
+  useEffect(() => {
+    if (!playBlocked) return;
+    const retry = () => tryPlay();
+    window.addEventListener("pointerdown", retry);
+    window.addEventListener("keydown", retry);
+    return () => {
+      window.removeEventListener("pointerdown", retry);
+      window.removeEventListener("keydown", retry);
+    };
+  }, [playBlocked, tryPlay]);
   // 2026-12-10 連続スイープ 0541 通話 #15: 選択した出力先を付ける。
   useEffect(() => {
     const apply = () => { if (audioRef.current) void applyCallSpeaker(audioRef.current); };
@@ -50,13 +73,28 @@ function PeerAudio({ userId, stream, deafened }: { userId: string; stream: Media
     window.addEventListener("xcord:peer-volume-changed", onVolume);
     return () => window.removeEventListener("xcord:peer-volume-changed", onVolume);
   }, [userId]);
-  return <audio ref={audioRef} autoPlay playsInline aria-hidden="true" className="hidden" />;
+  return (
+    <>
+      <audio ref={audioRef} autoPlay playsInline aria-hidden="true" className="hidden" />
+      {playBlocked && (
+        <button
+          type="button"
+          onClick={tryPlay}
+          className="fixed bottom-24 left-1/2 -translate-x-1/2 z-[120] rounded-full bg-red-500 text-white text-sm font-bold px-4 py-2 shadow-2xl flex items-center gap-2"
+        >
+          <Volume2 size={16} /> 音声が再生されていません。タップして再生
+        </button>
+      )}
+    </>
+  );
 }
 
 export default function VoiceResidentAudio() {
   const { peers, deafened } = useVoiceCall();
   return (
-    <div aria-hidden="true" className="hidden">
+    // 再生ブロック時のボタンが見えるよう、ラッパーは隠さない
+    // (<audio> 自体は hidden。#45)。
+    <div>
       {peers
         .filter((p) => p.stream)
         .map((p) => (

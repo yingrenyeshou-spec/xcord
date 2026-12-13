@@ -105,7 +105,13 @@ export async function POST(req: Request) {
     auth.length > 256 ||
     // 鍵は base64url 文字列のはず。それ以外は不正な購読として弾く。
     !/^[A-Za-z0-9_-]+$/.test(p256dh) ||
-    !/^[A-Za-z0-9_-]+$/.test(auth)
+    !/^[A-Za-z0-9_-]+$/.test(auth) ||
+    // 2026-12-13 連続スイープ 1541 #20: デコード長も検証する。
+    // p256dh は非圧縮EC点 65バイト (先頭 0x04)、auth は 16バイトが正規形。
+    // 文字列長だけでは短いゴミ鍵が保存され、送信時に毎回失敗していた。
+    Buffer.from(p256dh, "base64url").length !== 65 ||
+    Buffer.from(p256dh, "base64url")[0] !== 4 ||
+    Buffer.from(auth, "base64url").length !== 16
   ) {
     return NextResponse.json({ error: "購読情報が不正です" }, { status: 400 });
   }
@@ -132,7 +138,9 @@ export async function POST(req: Request) {
   return NextResponse.json({ ok: true, id: sub.id });
 }
 
-// 購読を解除する (自分の endpoint のみ)。endpoint 指定が無ければ自分の全購読を解除する。
+// 購読を解除する (自分の endpoint のみ)。
+// 2026-12-13 連続スイープ 0741 #18: endpoint 無し DELETE (= 全端末
+// 解除) は廃止。endpoint 必須で、無い場合は 400。
 export async function DELETE(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
@@ -148,8 +156,9 @@ export async function DELETE(req: Request) {
     throw e;
   }
   const endpoint = typeof body?.endpoint === "string" ? body.endpoint.trim() : "";
-  const where: any = { userId: session.user.id };
-  if (endpoint) where.endpoint = endpoint;
-  await prisma.pushSubscription.deleteMany({ where });
+  if (!endpoint) {
+    return NextResponse.json({ error: "endpoint が必要です" }, { status: 400 });
+  }
+  await prisma.pushSubscription.deleteMany({ where: { userId: session.user.id, endpoint } });
   return NextResponse.json({ ok: true });
 }

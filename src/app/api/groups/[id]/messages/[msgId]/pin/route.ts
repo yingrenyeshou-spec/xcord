@@ -20,25 +20,30 @@ async function ensureMember(conversationId: string, userId: string) {
 
 // 編集ルートと同じく、ブロック関係がある場合は部屋全体への emit では
 // 本文がブロック相手へ届いてしまうため、配信対象から外すための一覧を返す。
-async function getBlockedMemberIds(conversationId: string, userId: string) {
-  const others = await prisma.groupMember.findMany({
-    where: { conversationId, userId: { not: userId } },
+// 2026-12-13 連続スイープ 2141 #2: 除外基準はピン行為者だけでは足りない。
+// 管理人がピンすると、元送信者をブロック中で履歴では非表示のメンバーへ
+// 復号済み本文が届いた。「行為者 ∪ 元送信者」とブロック関係のある
+// メンバー全員を除外する。
+async function getBlockedMemberIds(conversationId: string, anchorIds: string[]) {
+  const members = await prisma.groupMember.findMany({
+    where: { conversationId },
     select: { userId: true },
   });
-  const otherIds = others.map((m) => m.userId);
-  if (otherIds.length === 0) return { blockedIds: [] as string[], otherIds };
+  const memberIds = members.map((m) => m.userId);
+  const others = memberIds.filter((id) => !anchorIds.includes(id));
+  if (others.length === 0) return { blockedIds: [] as string[], memberIds };
   const blocks = await prisma.block.findMany({
     where: {
       OR: [
-        { blockerId: userId, blockedId: { in: otherIds } },
-        { blockerId: { in: otherIds }, blockedId: userId },
+        { blockerId: { in: anchorIds }, blockedId: { in: others } },
+        { blockerId: { in: others }, blockedId: { in: anchorIds } },
       ],
     },
     select: { blockerId: true, blockedId: true },
   });
   const blocked = new Set<string>();
-  for (const b of blocks) blocked.add(b.blockerId === userId ? b.blockedId : b.blockerId);
-  return { blockedIds: [...blocked], otherIds };
+  for (const b of blocks) blocked.add(anchorIds.includes(b.blockerId) ? b.blockedId : b.blockerId);
+  return { blockedIds: [...blocked], memberIds };
 }
 
 export async function POST(req: Request, context: { params: Promise<{ id: string; msgId: string }> }) {
@@ -76,6 +81,21 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   ]);
   const canPin = msg.senderId === session.user.id || !!member?.isAdmin || conversation?.creatorId === session.user.id;
   if (!canPin) return NextResponse.json({ error: "権限がありません" }, { status: 403 });
+  // #2: 行為者と元送信者の間にブロック関係があれば、レスポンスでも
+  // 本文を返さないためピン自体を 403 にする (履歴で非表示の本文を
+  // ピン経由で取得できないようにする)。
+  if (msg.senderId !== session.user.id) {
+    const actorSenderBlock = await prisma.block.findFirst({
+      where: {
+        OR: [
+          { blockerId: session.user.id, blockedId: msg.senderId },
+          { blockerId: msg.senderId, blockedId: session.user.id },
+        ],
+      },
+      select: { id: true },
+    });
+    if (actorSenderBlock) return NextResponse.json({ error: "ブロック関係のためピン留めできません" }, { status: 403 });
+  }
 
   // 2026-12-11 連続スイープ 2141 グループ #8: 上限チェックと更新が非アトミックだった。
   // 49件の状態で 2件の同時ピン留めが両方ともチェックを通過して 51件になりえた。
@@ -85,32 +105,94 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       updated = await prisma.$transaction(async (tx) => {
-        if (body.pinned && !msg.pinned) {
-          const pinnedCount = await tx.groupMessage.count({ where: { conversationId: params.id, pinned: true } });
+        // 2026-12-13 連続スイープ 0541 #29: ピン状態はトランザクション内で
+        // 読み直す (外で読んだ msg.pinned が古いと、並走するピン留めで
+        // 上限判定がずれたり、削除済み行の update で P2025 500 になった)。
+        const current = await tx.groupMessage.findUnique({
+          where: { id: params.msgId },
+          select: { pinned: true, conversationId: true, senderId: true, isSystem: true },
+        });
+        if (!current || current.conversationId !== params.id) throw new Error("PIN_NOT_FOUND");
+        // #2: 行為者↔元送信者のブロックも Tx 内で再確認する。
+        if (current.senderId !== session.user.id) {
+          const blockNow = await tx.block.findFirst({
+            where: {
+              OR: [
+                { blockerId: session.user.id, blockedId: current.senderId },
+                { blockerId: current.senderId, blockedId: session.user.id },
+              ],
+            },
+            select: { id: true },
+          });
+          if (blockNow) throw new Error("PIN_BLOCKED");
+        }
+        if (body.pinned && !current.pinned) {
+          // 2026-12-13 連続スイープ 0541 #14: 期限切れピンは一覧・履歴では
+          // 隠れるため、上限カウントからも除外する (従来は期限切れ 50 件で
+          // 新規ピンが永久に弾かれ、解除手段も無かった)。
+          const pinnedCount = await tx.groupMessage.count({
+            where: { conversationId: params.id, pinned: true, ...notExpiredWhere() },
+          });
           if (pinnedCount >= 50) throw new Error("PIN_LIMIT");
         }
-        return tx.groupMessage.update({
-          where: { id: params.msgId },
+        // 2026-12-13 連続スイープ 2141 #27: 権限確認と書き込みが
+        // 非原子で、キック・解任競合で権限喪失後のピンが成立した。
+        // 権限条件 (メンバーかつ送信者本人／管理人／オーナー) を
+        // updateMany の where に入れて単一文で判定する
+        // (任命・解任の updateMany 方式と同じ)。
+        const res = await tx.groupMessage.updateMany({
+          where: {
+            id: params.msgId,
+            conversationId: params.id,
+            isSystem: false,
+            AND: [notExpiredWhere()],
+            conversation: { members: { some: { userId: session.user.id } } },
+            OR: [
+              { senderId: session.user.id },
+              { conversation: { creatorId: session.user.id } },
+              { conversation: { members: { some: { userId: session.user.id, isAdmin: true } } } },
+            ],
+          },
           data: { pinned: body.pinned },
         });
+        if (res.count === 0) throw new Error("PIN_FORBIDDEN");
+        return tx.groupMessage.findUnique({ where: { id: params.msgId } });
       }, { isolationLevel: "Serializable" });
       break;
     } catch (e: any) {
       if (e?.message === "PIN_LIMIT") {
         return NextResponse.json({ error: "ピン留めは1グループにつき50件までです" }, { status: 400 });
       }
+      if (e?.message === "PIN_NOT_FOUND" || e?.code === "P2025") {
+        return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+      }
+      if (e?.message === "PIN_BLOCKED") {
+        return NextResponse.json({ error: "ブロック関係のためピン留めできません" }, { status: 403 });
+      }
+      if (e?.message === "PIN_FORBIDDEN") {
+        return NextResponse.json({ error: "権限がありません" }, { status: 403 });
+      }
       if (e?.code === "P2034" && attempt < 2) continue;
       throw e;
     }
   }
   const view = { ...updated, content: decrypt(updated.content) };
-  // 編集と同じく、ブロック関係がある場合は送信者＋ブロック関係の無い
-  // メンバー各人の user:<id> 部屋へ送る。ブロック相手がいなければ
-  // 従来通り部屋全体へ emit する。
-  const { blockedIds, otherIds } = await getBlockedMemberIds(params.id, session.user.id);
-  if (blockedIds.length > 0) {
-    const blocked = new Set(blockedIds);
-    const audience = [session.user.id, ...otherIds.filter((id) => !blocked.has(id))];
+  // #2: 配信除外は「行為者 ∪ 元送信者」とのブロック関係で決める。
+  // 取得に失敗したら部屋全体へ出さず行為者本人だけへ送る
+  // (fail-closed。従来は例外で 500 になりピンだけ成立していた)。
+  let audience: string[] | null = null;
+  try {
+    const { blockedIds, memberIds } = await getBlockedMemberIds(params.id, [session.user.id, updated.senderId]);
+    if (blockedIds.length > 0) {
+      const blocked = new Set(blockedIds);
+      audience = memberIds.filter((id) => !blocked.has(id));
+      if (!audience.includes(session.user.id)) audience.push(session.user.id);
+    }
+  } catch (err) {
+    console.error("[group pin] audience lookup failed", err);
+    audience = [session.user.id];
+  }
+  if (audience) {
     try {
       const io = (global as any)._io;
       if (io) {

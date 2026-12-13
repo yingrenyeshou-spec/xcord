@@ -6,6 +6,8 @@ import { isRateLimited } from "@/lib/rateLimit";
 import { userListPatchSchema } from "@/lib/validation";
 import { prismaErrorResponse } from "@/lib/apiErrors";
 import { getExcludedAuthorIds } from "@/lib/postAccess";
+import { canViewListOwner } from "@/lib/listAccess";
+import { requireAdminSession } from "@/lib/requireAdmin";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 // P2-3: リスト 1 件の取得・名前変更・削除。すべて所有者のみ。
@@ -27,7 +29,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   const list = await prisma.userList.findUnique({
     where: { id },
     include: {
-      owner: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
+      owner: { select: { id: true, username: true, displayName: true, avatarUrl: true, isPrivate: true } },
       // 総件数は _count で取る (members は take で切られているため length は使えない)。
       _count: { select: { members: true } },
     },
@@ -46,6 +48,12 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       },
     });
     if (blocked) return NextResponse.json({ error: "リストが見つかりません" }, { status: 404 });
+    // 2026-12-13 連続スイープ 0741 #28: 鍵アカウント所有者の公開リストは
+    // フォロワー (・管理者) 以外には出さない (プロフィール経由と同じ)。
+    const isAdmin = session.user.isAdmin ? !!(await requireAdminSession()) : false;
+    if (!(await canViewListOwner({ meId: session.user.id, ownerId: list.ownerId, ownerPrivate: list.owner?.isPrivate, isAdmin }))) {
+      return NextResponse.json({ error: "リストが見つかりません" }, { status: 404 });
+    }
   }
   // 2026-11-20 07:41 #8: 公開リストのメンバー一覧から、閲覧者がブロック/
   // ミュートした相手を除外する (タイムラインの visibleMemberIds と同じ
@@ -105,14 +113,21 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   // 2026-12-12 連続スイープ 2341 #43: 所有者自身のピンは数えない
   // (非公開化時の掃除も所有者を除外するため、所有者だけピンでも
   // 「N人がピンしています」警告が出ていた)。
-  const pinCount = await prisma.user.count({
-    where: { pinnedListIds: { has: id }, id: { not: list.ownerId } },
-  });
+  // 2026-12-13 連続スイープ 1541 #60: pinCount は所有者の非公開化確認に
+  // しか使わないため、非所有者の詳細取得では数えない (配列カラムの
+  // 全件走査を毎回踏まない。索引は GIN マイグレーションで別途付ける)。
+  const pinCount =
+    list.ownerId === session.user.id
+      ? await prisma.user.count({
+          where: { pinnedListIds: { has: id }, id: { not: list.ownerId } },
+        })
+      : 0;
   // 2026-12-12 連続スイープ 2341 #38: 生の _count.members を併せて
   // 返すと、フィルタ済み memberCount との差分からブロック/ミュート
   // 相手のメンバー有無が分かる。_count も memberCount と同値にする
   // (所有者はもともと同値。クライアントのフォールバック表示も壊れない)。
-  return NextResponse.json({ ...list, _count: { members: memberCount }, members: members.slice(0, membersLimit), memberCount, pinCount, pinnedCount: pinCount, isMine: list.ownerId === session.user.id });
+  const { isPrivate: _ownerPrivate, ...ownerPublic } = list.owner ?? ({} as any);
+  return NextResponse.json({ ...list, owner: ownerPublic, _count: { members: memberCount }, members: members.slice(0, membersLimit), memberCount, pinCount, pinnedCount: pinCount, isMine: list.ownerId === session.user.id });
 }
 
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -156,24 +171,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     // ピン側への通知は作らない (所有者の行為を他人に通知しない方針)。
     const becamePrivate = list.isPublic && updated.isPublic === false;
     if (becamePrivate) {
-      const pinners = await prisma.user.findMany({
-        where: { pinnedListIds: { has: id }, id: { not: session.user.id } },
-        select: { id: true },
-      });
-      await Promise.allSettled(
-        pinners.map((u) =>
-          prisma.$transaction(async (tx) => {
-            await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"user-pins:" + u.id}))`;
-            const fresh = await tx.user.findUnique({ where: { id: u.id }, select: { pinnedListIds: true } });
-            const ids = fresh?.pinnedListIds ?? [];
-            if (!ids.includes(id)) return;
-            await tx.user.update({
-              where: { id: u.id },
-              data: { pinnedListIds: ids.filter((x) => x !== id) },
-            });
-          })
-        )
-      );
+      await removeListPinFromUsers(id, session.user.id);
     }
     // 2026-12-12 日次 #14: PATCH 返却に pinnedCount を付ける (案A)。
     // 非公開化直後は掃除済みのため 0 になる。
@@ -208,25 +206,49 @@ export async function DELETE(_req: Request, { params }: { params: Promise<{ id: 
   // アドバイザリロック下で行う。従来はロック無しの read-modify-write で、
   // ピン固定と同時実行すると他リストのピンが消えうる（ロック内で
   // 読み直してから書く）。
-  const pinners = await prisma.user.findMany({
-    where: { pinnedListIds: { has: id } },
-    select: { id: true },
-  });
   // 2026-12-07 連続スイープ 2341 #30: ピン掃除の1件の失敗で 500 を返さない。
   // リスト自体は削除済みのため、掃除は allSettled で握りつぶし、常に ok を返す。
-  await Promise.allSettled(
-    pinners.map((u) =>
-      prisma.$transaction(async (tx) => {
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"user-pins:" + u.id}))`;
-        const fresh = await tx.user.findUnique({ where: { id: u.id }, select: { pinnedListIds: true } });
-        const ids = fresh?.pinnedListIds ?? [];
-        if (!ids.includes(id)) return;
-        await tx.user.update({
-          where: { id: u.id },
-          data: { pinnedListIds: ids.filter((x) => x !== id) },
-        });
-      })
-    )
-  );
+  await removeListPinFromUsers(id);
   return NextResponse.json({ ok: true });
+}
+
+// 2026-12-13 連続スイープ 1541 #60: ピン掃除をチャンク化する。従来は
+// ピンしている全ユーザーを無制限に並行トランザクション化していた。
+// id カーソルで 100 人ずつ読み、同時実行は 20 件までに抑える。
+// 除去自体は従来どおり user-pins: アドバイザリロック下で読み直して書く。
+async function removeListPinFromUsers(listId: string, excludeUserId?: string) {
+  let cursorId: string | null = null;
+  for (;;) {
+    const pinners = await prisma.user.findMany({
+      where: {
+        pinnedListIds: { has: listId },
+        AND: [
+          ...(excludeUserId ? [{ id: { not: excludeUserId } }] : []),
+          ...(cursorId ? [{ id: { gt: cursorId } }] : []),
+        ],
+      },
+      orderBy: { id: "asc" },
+      take: 100,
+      select: { id: true },
+    });
+    if (pinners.length === 0) break;
+    cursorId = pinners[pinners.length - 1].id;
+    for (let i = 0; i < pinners.length; i += 20) {
+      await Promise.allSettled(
+        pinners.slice(i, i + 20).map((u) =>
+          prisma.$transaction(async (tx) => {
+            await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"user-pins:" + u.id}))`;
+            const fresh = await tx.user.findUnique({ where: { id: u.id }, select: { pinnedListIds: true } });
+            const ids = fresh?.pinnedListIds ?? [];
+            if (!ids.includes(listId)) return;
+            await tx.user.update({
+              where: { id: u.id },
+              data: { pinnedListIds: ids.filter((x) => x !== listId) },
+            });
+          })
+        )
+      );
+    }
+    if (pinners.length < 100) break;
+  }
 }

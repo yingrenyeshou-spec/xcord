@@ -1,6 +1,6 @@
 "use client";
 import useSWR from "swr";
-import { optimizedImageUrl } from "@/lib/imagekitUrl";
+import { isAllowedPostImageUrl, optimizedImageUrl } from "@/lib/imagekitUrl";
 
 // ロールの絵文字アイコン表示。EmojiPicker/ReactionBar と同じ表現規約を使う:
 // - 通常のUnicode絵文字はそのまま文字列として保存
@@ -13,7 +13,9 @@ export function useCustomEmojiUrl(icon?: string | null) {
   const { data: serverEmojis } = useSWR(customMatch ? "/api/emojis" : null, fetcher);
   if (!customMatch) return null;
   const found = (serverEmojis || []).find((e: any) => e.name === customMatch[1]);
-  return found?.imageUrl || null;
+  // 2026-12-13 連続スイープ: 描画 allowlist (EmojiPicker 等と同じ)。
+  // ここで弾くと RoleIcon 本体と利用側の両方を覆える。
+  return found?.imageUrl && isAllowedPostImageUrl(found.imageUrl) ? found.imageUrl : null;
 }
 
 // ロールアイコンを名前の横などに表示する小さなバッジ。ロールに icon が設定されていなければ

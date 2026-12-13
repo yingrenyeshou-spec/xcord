@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
 import { ListPlus, Trash2, Globe, Lock } from "lucide-react";
@@ -28,6 +28,9 @@ export default function ListsSection({ hideForm = false }: { hideForm?: boolean 
   // 2026-11-28 日次 #21: 削除中の二重送信ガード。
   // 2026-12-12 連続スイープ 2341 #24: 行単位の集合にする。
   const [deletingIds, setDeletingIds] = useState<Set<string>>(new Set());
+  // #43: 送信完了時に「送信後に編集されたか」を読むための最新値 ref。
+  const formRef = useRef({ name, description, isPublic });
+  formRef.current = { name, description, isPublic };
 
   // 2026-12-10 連続スイープ 2341 #3: フォームを閉じるときは入力中の
   // 名前・説明・公開チェックもリセットする。従来は setShowForm のみで、
@@ -48,6 +51,11 @@ export default function ListsSection({ hideForm = false }: { hideForm?: boolean 
   const createList = async () => {
     const trimmed = name.trim();
     if (!trimmed || busy) return;
+    // 2026-12-13 連続スイープ 1541 #43: 送信値を控え、成功時は
+    // 送信後に編集されていない項目だけクリアする。
+    const sentName = name;
+    const sentDescription = description;
+    const sentIsPublic = isPublic;
     setBusy(true);
     setError(null);
     // 2026-11-29 連続スイープ 2341 S1: try/catch＋finally 化。従来は素の
@@ -56,17 +64,20 @@ export default function ListsSection({ hideForm = false }: { hideForm?: boolean 
       const res = await fetch("/api/lists", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: trimmed, description: description.trim() || null, isPublic }),
+        body: JSON.stringify({ name: trimmed, description: sentDescription.trim() || null, isPublic: sentIsPublic }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setError(data.error || "作成に失敗しました");
         return;
       }
-      setName("");
-      setDescription("");
-      setIsPublic(false);
-      setShowForm(false);
+      // #43: 送信中に編集した内容は消さず、フォームも閉じない。
+      const cur = formRef.current;
+      const editedDuringSend = cur.name !== sentName || cur.description !== sentDescription || cur.isPublic !== sentIsPublic;
+      if (cur.name === sentName) setName("");
+      if (cur.description === sentDescription) setDescription("");
+      if (cur.isPublic === sentIsPublic) setIsPublic(false);
+      if (!editedDuringSend) setShowForm(false);
       await mutate();
     } catch {
       setError("作成に失敗しました。通信を確認してもう一度お試しください");
@@ -114,12 +125,13 @@ export default function ListsSection({ hideForm = false }: { hideForm?: boolean 
               className="input flex-1"
               placeholder="リスト名 (例: 仲のいい友達)"
               value={name}
+              disabled={busy}
               maxLength={50}
               onChange={(e) => setName(e.target.value)}
               onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) createList(); }}
             />
             <label className="inline-flex items-center gap-1.5 text-sm shrink-0 cursor-pointer">
-              <input type="checkbox" checked={isPublic} onChange={(e) => setIsPublic(e.target.checked)} />
+              <input type="checkbox" checked={isPublic} disabled={busy} onChange={(e) => setIsPublic(e.target.checked)} />
               公開
             </label>
             <button onClick={createList} disabled={busy || !name.trim()} className="btn disabled:opacity-50">作成</button>
@@ -128,6 +140,7 @@ export default function ListsSection({ hideForm = false }: { hideForm?: boolean 
             className="input w-full"
             placeholder="説明文 (任意・200字まで)"
             value={description}
+            disabled={busy}
             maxLength={200}
             onChange={(e) => setDescription(e.target.value)}
           />

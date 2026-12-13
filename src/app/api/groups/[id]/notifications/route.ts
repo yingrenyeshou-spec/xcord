@@ -58,9 +58,12 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   });
   if (!member) return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
 
-  const updated = await prisma.groupMember.update({
-    where: { conversationId_userId: { conversationId: params.id, userId: session.user.id } },
+  // 2026-12-13 連続スイープ 0541 #29: 確認と更新の間に退出・キックされると
+  // update が P2025 で 500 になっていた。updateMany の件数で判定する。
+  const updated = await prisma.groupMember.updateMany({
+    where: { conversationId: params.id, userId: session.user.id },
     data: { notifyLevel: level },
   });
-  return NextResponse.json({ level: updated.notifyLevel });
+  if (updated.count === 0) return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
+  return NextResponse.json({ level });
 }

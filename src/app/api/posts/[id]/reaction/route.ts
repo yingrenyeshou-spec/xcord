@@ -3,7 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { shouldNotify, getNotifyExcludedRecipientIds } from "@/lib/notifyPrefs";
-import { pushNotification, pushPostCounts } from "@/lib/realtimeNotify";
+import { pushNotification, pushPostCounts, notifyNotificationsRemoved } from "@/lib/realtimeNotify";
 import { isRateLimited } from "@/lib/rateLimit";
 import { canInteractWithPost } from "@/lib/postAccess";
 import { hasActiveTimeout } from "@/lib/timeout";
@@ -11,7 +11,7 @@ import { requireAdminSession } from "@/lib/requireAdmin";
 import { isValidReactionEmoji } from "@/lib/validation";
 import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 import { isSuperEmoji, SUPER_DAILY_LIMIT } from "@/lib/superReaction";
-import { checkSuperDailyLimit } from "@/lib/superReactionServer";
+import { checkSuperDailyLimit, lockSuperReactionUser, recordSuperReactionUsage } from "@/lib/superReactionServer";
 
 // 2026-11-20 11:41 #10: いいね/リポスト件数のライブ更新。
 // pushPostCounts は realtimeNotify.ts に集約 (2026-11-20 バックエンド小修正)。
@@ -63,7 +63,10 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   let reacted: boolean;
   if (existing) {
     // 解除は自分の既存データを消すだけで情報を漏らさないため、ゲートなしで許可する
-    await prisma.postReaction.delete({ where: { id: existing.id } });
+    // 2026-12-13 連続スイープ 0341 #18: 2タブ同時解除で片方が P2025 の
+    // 500 になっていたため deleteMany にする (0件でも解除済みとして扱う)。
+    // 後段の通知削除は deleteMany で冪等、件数は再集計するため整合する。
+    await prisma.postReaction.deleteMany({ where: { id: existing.id } });
     reacted = false;
     // リアクションを取り消したら、それによって届いていた通知(いいね/リアクション)も消す。
     // 2026-12-12 連続スイープ 2341 #31: 通知は種別単位 (like /
@@ -79,7 +82,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
       },
     });
     if (remainingSameType === 0) {
-      await prisma.notification.deleteMany({
+      const removedNotif = await prisma.notification.deleteMany({
         where: {
           type: emoji === "❤️" ? "like" : "reaction",
           recipientId: post.authorId,
@@ -87,6 +90,9 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
           entityId: postId,
         },
       });
+      // 2026-12-13 連続スイープ 0741 #23: 削除側もバッジキャッシュ
+      // 無効化＋他端末へ unread:changed を送る。
+      if (removedNotif.count > 0) notifyNotificationsRemoved([post.authorId]);
     }
   } else {
     // F3: タイムアウト中はリアクションできない (解除は自分の既存データの
@@ -109,11 +115,31 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     });
     if (!allowed) return NextResponse.json({ error: "この投稿は表示できません" }, { status: 403 });
     // スーパーリアクションは1日5回まで（superReaction.ts）。
-    if (isSuperEmoji(emoji) && !(await checkSuperDailyLimit(userId))) {
-      return NextResponse.json({ error: `スーパーリアクションは1日${SUPER_DAILY_LIMIT}回までです` }, { status: 429 });
-    }
+    // 2026-12-13 連続スイープ 1941 #17: 判定と作成を advisory lock 内で
+    // 直列化する (従来は非原子で並行送信が全て判定を通過できた)。
+    // ロック内で既存行も見直し、並走した同一リアクションは作成済みとして
+    // 返す (通知は作成できた側だけが送る)。
     try {
-      await prisma.postReaction.create({ data: { userId, postId, emoji } });
+      if (isSuperEmoji(emoji)) {
+        const outcome = await prisma.$transaction(async (tx) => {
+          await lockSuperReactionUser(tx, userId);
+          const already = await tx.postReaction.findUnique({
+            where: { userId_postId_emoji: { userId, postId, emoji } },
+            select: { id: true },
+          });
+          if (already) return "exists" as const;
+          if (!(await checkSuperDailyLimit(userId, tx))) return "limit" as const;
+          await tx.postReaction.create({ data: { userId, postId, emoji } });
+          await recordSuperReactionUsage(tx, userId, "post", postId);
+          return "created" as const;
+        });
+        if (outcome === "limit") {
+          return NextResponse.json({ error: `スーパーリアクションは1日${SUPER_DAILY_LIMIT}回までです` }, { status: 429 });
+        }
+        if (outcome === "exists") return NextResponse.json({ emoji, reacted: true, userId });
+      } else {
+        await prisma.postReaction.create({ data: { userId, postId, emoji } });
+      }
     } catch (e: any) {
       // 19:41 #3: 並行 POST で片方が先に作った場合 (P2002) は、
       // 既にリアクション済みとして現状を返す (500 にしない)。
@@ -136,7 +162,12 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
         where: { type: notifType, recipientId: post.authorId, actorId: userId, entityId: postId, read: false },
         select: { id: true },
       });
-      if (!existingNotif) {
+      // 2026-12-13 連続スイープ 1941 #31: 解除で通知行が消えるため、
+      // 付ける→外すの連打で未読重複チェックを素通りして毎回プッシュが
+      // 飛んでいた。(actor, recipient, type, entity) 単位で再通知を
+      // 10分クールダウンする (リポスト側と同じ。rateLimit と同じ
+      // プロセス内メモリ・単一インスタンス前提)。
+      if (!existingNotif && !isRateLimited(`notify-cooldown:${notifType}:${userId}:${post.authorId}:${postId}`, 1, 10 * 60_000)) {
         await prisma.notification.create({
           data: {
             type: notifType,

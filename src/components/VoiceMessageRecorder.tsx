@@ -58,6 +58,14 @@ export default function VoiceMessageRecorder({
   resetKey?: string;
 }) {
   const [recording, setRecording] = useState(false);
+  // 2026-12-13 連続スイープ 0541 #29: マイク許可待ち (getUserMedia)
+  // の最中かどうか。待ちの間に会話切替／アンマウントしたら、
+  // 許可が下りても録音を開始しない (切替先で録音開始・マイク
+  // 開きっぱなしになるため)。startAttemptRef はその世代番号。
+  const [starting, setStarting] = useState(false);
+  const startingRef = useRef(false);
+  const startAttemptRef = useRef(0);
+  const mountedRef = useRef(true);
   const [seconds, setSeconds] = useState(0);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -95,6 +103,10 @@ export default function VoiceMessageRecorder({
   useEffect(() => {
     if (prevResetKeyRef.current === resetKey) return;
     prevResetKeyRef.current = resetKey;
+    // 許可待ち中の開始要求を無効化する (下りた stream は開始側で止める)。
+    startAttemptRef.current += 1;
+    startingRef.current = false;
+    setStarting(false);
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
       cancelRef.current = true;
       clearTimer();
@@ -113,8 +125,12 @@ export default function VoiceMessageRecorder({
   }, [resetKey, uploading]);
 
   // アンマウント時に録音中なら破棄する。
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      startAttemptRef.current += 1;
+      cancelRef.current = true;
       clearTimer();
       if (errorTimerRef.current) clearTimeout(errorTimerRef.current);
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
@@ -125,9 +141,8 @@ export default function VoiceMessageRecorder({
         }
       }
       stopStream();
-    },
-    []
-  );
+    };
+  }, []);
 
   const finishUpload = async () => {
     clearTimer();
@@ -164,14 +179,23 @@ export default function VoiceMessageRecorder({
   };
 
   const startRecording = async () => {
-    if (recording || uploading || disabled) return;
+    if (recording || uploading || startingRef.current || disabled) return;
     setError(null);
     if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
       showError("このブラウザーは音声録音に対応していません");
       return;
     }
+    startingRef.current = true;
+    setStarting(true);
+    const attempt = ++startAttemptRef.current;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      // 許可待ちの間に会話切替／アンマウントしていたら開始しない。
+      // 取得した stream はここで止め、マイクを開いたままにしない。
+      if (attempt !== startAttemptRef.current || !mountedRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       streamRef.current = stream;
       chunksRef.current = [];
       cancelRef.current = false;
@@ -201,8 +225,16 @@ export default function VoiceMessageRecorder({
         }
       }, 1000);
     } catch {
-      showError("マイクが使えませんでした（許可を確認してください）");
-      stopStream();
+      // 切替／アンマウント後に下りた拒否は切替先に表示しない。
+      if (attempt === startAttemptRef.current && mountedRef.current) {
+        showError("マイクが使えませんでした（許可を確認してください）");
+        stopStream();
+      }
+    } finally {
+      if (attempt === startAttemptRef.current) {
+        startingRef.current = false;
+        if (mountedRef.current) setStarting(false);
+      }
     }
   };
 
@@ -259,12 +291,12 @@ export default function VoiceMessageRecorder({
       <button
         type="button"
         onClick={startRecording}
-        disabled={disabled || uploading}
+        disabled={disabled || uploading || starting}
         className={`${className} disabled:opacity-40`}
         title="ボイスメッセージを録音"
         aria-label="ボイスメッセージを録音"
       >
-        {uploading ? <Loader2 size={18} className="animate-spin" /> : <Mic size={18} />}
+        {uploading || starting ? <Loader2 size={18} className="animate-spin" /> : <Mic size={18} />}
       </button>
     </>
   );

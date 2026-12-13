@@ -9,13 +9,17 @@ import { getExcludedAuthorIds } from "@/lib/postAccess";
 import { canViewStoryItem } from "@/lib/storyVisibility";
 import { highlightPatchSchema } from "@/lib/validation";
 import { prismaErrorResponse } from "@/lib/apiErrors";
+import { requireAdminSession } from "@/lib/requireAdmin";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 // P2-3: ハイライト 1 件の詳細・タイトル変更・削除。
 // GET は閲覧者に見られるアイテムだけを返す。PATCH/DELETE は所有者のみ。
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const session = await getServerSession(authOptions);
   const meId = session?.user?.id;
-  const isAdmin = !!session?.user?.isAdmin;
+  // 2026-12-13 連続スイープ 0741 #1: 一覧と同じく、管理者判定は
+  // JWT クレームではなく DB で再確認する (降格後も残るクレーム対策)。
+  const isAdmin = session?.user?.isAdmin ? !!(await requireAdminSession()) : false;
   const { id } = await params;
   // 2026-12-07 連続スイープ 1541 #10: 兄弟と同じ 30回/分に制限する。
   // 未ログイン時は IP 単位バケット。
@@ -27,6 +31,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     include: {
       items: {
         orderBy: { addedAt: "asc" },
+        // 2026-12-13 連続スイープ 0741 #12: アイテム上限100件と同じ take。
+        take: 100,
         include: { story: { include: { author: { select: { isPrivate: true } } } } },
       },
     },
@@ -66,14 +72,28 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   if (!isOwner && items.length === 0) {
     return NextResponse.json({ error: "ハイライトが見つかりません" }, { status: 404 });
   }
-  return NextResponse.json({ ...highlight, items });
+  // 2026-12-13 連続スイープ 0741 #12: 一覧と同じく、不可視ストーリーの
+  // coverStoryId は返さず見える先頭アイテムに寄せる。
+  const coverStoryId = items.some((it) => it.id === highlight.coverStoryId)
+    ? highlight.coverStoryId
+    : (items[0]?.id ?? null);
+  return NextResponse.json({ ...highlight, coverStoryId, items });
 }
 
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const { id } = await params;
-  const parsed = highlightPatchSchema.safeParse(await req.json().catch(() => null));
+  // 2026-12-13 連続スイープ 1541 K1: 生 req.json() を parseJsonBody
+  // (1MB 上限・413) に寄せる。
+  let rawBody: unknown;
+  try {
+    rawBody = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
+  const parsed = highlightPatchSchema.safeParse(rawBody);
   if (!parsed.success) return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
   // 2026-12-07 連続スイープ 2341 #7: PATCH に 30回/分のレート制限を付ける。
   if (isRateLimited(`highlight-patch:${session.user.id}`, 30, 60_000)) {

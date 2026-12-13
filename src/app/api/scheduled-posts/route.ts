@@ -6,6 +6,7 @@ import { isRateLimited } from "@/lib/rateLimit";
 import { normalizeVisibility, isValidVisibility, canViewPost, getCloseFriendOwnerIds, getFollowingIds } from "@/lib/visibility";
 import { attachmentMetaSchema, contentSchema, imageUrlSchema } from "@/lib/validation";
 import { hasActiveTimeout } from "@/lib/timeout";
+import { getExcludedAuthorIds } from "@/lib/postAccess";
 import { requireAdminSession } from "@/lib/requireAdmin";
 import { runChatCommand } from "@/lib/chatCommands";
 import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
@@ -166,7 +167,15 @@ export async function POST(req: Request) {
       followingIds: followingIdsForQuote,
       closeFriendOwnerIds: closeFriendOwnerIdsForQuote,
     });
-    if (!quoteAccountAllowed || !quoteVisibilityAllowed || ["close", "self"].includes(quoted.visibility)) {
+    // 2026-12-13 連続スイープ 1941 #2: 通常投稿と同じくブロック／ミュート
+    // 除外集合も通す (予約経由の引用だけ素通りしていた)。
+    const excludedAuthorIdsForQuote = await getExcludedAuthorIds(me);
+    if (
+      !quoteAccountAllowed ||
+      !quoteVisibilityAllowed ||
+      ["close", "self"].includes(quoted.visibility) ||
+      (!isAdmin && quoted.authorId !== me && excludedAuthorIdsForQuote.has(quoted.authorId))
+    ) {
       return NextResponse.json({ error: "この投稿を引用する権限がありません" }, { status: 403 });
     }
     // 2026-11-20 11:41 #19: 引用の引用は禁止する (通常投稿と同じ)。

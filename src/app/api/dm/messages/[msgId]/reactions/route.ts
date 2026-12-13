@@ -4,7 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { notExpiredWhere } from "@/lib/dmPrivacy";
 import { isRateLimited } from "@/lib/rateLimit";
-import { declinedHiddenPartnerIds } from "@/lib/dmRequests";
+import { cancelledHiddenPartnerIds, declinedHiddenPartnerIds, dmHiddenBeforeAt } from "@/lib/dmRequests";
 
 export async function GET(req: Request, context: { params: Promise<{ msgId: string }> }) {
   const params = await context.params;
@@ -22,7 +22,7 @@ export async function GET(req: Request, context: { params: Promise<{ msgId: stri
   // 2026-11-22 05:41 #3: 期限切れメッセージのリアクション一覧は読めない。
   // 期限切れなら 404 になり、#1 で相手画面に残っている期限切れメッセージの
   // リアクションが読めるすり抜けを防ぐ (POST 側と同じ notExpiredWhere)。
-  const message = await prisma.directMessage.findFirst({ where: { id: params.msgId, ...notExpiredWhere() }, select: { senderId: true, receiverId: true } });
+  const message = await prisma.directMessage.findFirst({ where: { id: params.msgId, ...notExpiredWhere() }, select: { senderId: true, receiverId: true, createdAt: true } });
   if (!message) return NextResponse.json({ error: "メッセージが見つかりません" }, { status: 404 });
   if (message.senderId !== session.user.id && message.receiverId !== session.user.id) {
     return NextResponse.json({ error: "アクセス権がありません" }, { status: 403 });
@@ -46,6 +46,21 @@ export async function GET(req: Request, context: { params: Promise<{ msgId: stri
   // 2026-12-12 連続スイープ 0541 DM #4: 履歴 GET と同じく、受信者が
   // 送信者をフォロー中なら pending 行が残っていても申請不要のため
   // 一覧を止めない（従来は pending の有無だけで止めていた）。
+  // 2026-12-13 連続スイープ 2141 #19: 取消 (cancelled) はフォロー例外
+  // なし (履歴 GET と同じ)。従来は declinedHidden のフォロー例外に
+  // 取消も巻き込まれ、フォロー中なら取消済み会話のリアクション一覧が
+  // 読めた。pending のフォロー例外より先に判定する。取消・却下前の
+  // 相手の分 (hiddenBeforeAt 以前) も境界で弾く。
+  const cancelledHidden = await cancelledHiddenPartnerIds(session.user.id);
+  if (cancelledHidden.includes(partnerId)) {
+    return NextResponse.json({ error: "メッセージ申請が取り消されたため表示できません" }, { status: 403 });
+  }
+  if (message.senderId === partnerId) {
+    const hiddenBefore = await dmHiddenBeforeAt(partnerId, session.user.id);
+    if (hiddenBefore && message.createdAt <= hiddenBefore) {
+      return NextResponse.json({ error: "メッセージが見つかりません" }, { status: 404 });
+    }
+  }
   const [incomingPending, followsSender] = await Promise.all([
     prisma.dMRequest.findFirst({
       where: { fromUserId: partnerId, toUserId: session.user.id, status: "pending" },

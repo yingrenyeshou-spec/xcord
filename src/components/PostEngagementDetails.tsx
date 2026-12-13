@@ -5,6 +5,7 @@ import { Heart, Quote, Repeat2, X } from "lucide-react";
 import Avatar from "@/components/Avatar";
 import UserBadge from "@/components/UserBadge";
 import { normalizeHandle } from "@/lib/displayName";
+import Link from "next/link";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 type Tab = "likes" | "reposts" | "quotes";
@@ -17,7 +18,30 @@ export default function PostEngagementDetails({ postId, initialTab = "likes", co
   const { data, isLoading } = useSWR(open ? `/api/posts/${postId}/engagements` : null, fetcher, { revalidateOnFocus: false });
 
   useEffect(() => { setTab(initialTab); }, [initialTab]);
-  const users = (data?.[tab] || []) as any[];
+  // 2026-12-13 日次 #22: offset ページングの追加分。開き直すたびに捨てる。
+  const [extra, setExtra] = useState<Record<Tab, any[]>>({ likes: [], reposts: [], quotes: [] });
+  const [loadingMore, setLoadingMore] = useState(false);
+  useEffect(() => { if (open) setExtra({ likes: [], reposts: [], quotes: [] }); }, [open, postId]);
+  const users = [...((data?.[tab] || []) as any[]), ...extra[tab]];
+  const total = data?.counts?.[tab] ?? users.length;
+  const loadMore = async () => {
+    if (loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const res = await fetch(`/api/posts/${postId}/engagements?offset=${users.length}`);
+      if (!res.ok) return;
+      const d = await res.json().catch(() => null);
+      if (!d) return;
+      // offset は現在のタブの表示件数基準のため、追加分は現在のタブだけ
+      // 取り込む (他タブは表示件数が違うと行を飛ばしてしまう)。
+      setExtra((prev) => {
+        const seen = new Set(users.map((u: any) => u.id));
+        return { ...prev, [tab]: [...prev[tab], ...((d[tab] || []) as any[]).filter((u: any) => !seen.has(u.id))] };
+      });
+    } catch { /* 失敗時は一覧をそのままにする */ } finally {
+      setLoadingMore(false);
+    }
+  };
 
   return (
     <>
@@ -50,18 +74,26 @@ export default function PostEngagementDetails({ postId, initialTab = "likes", co
             </div>
             <div className="p-3 overflow-y-auto max-h-[60vh] space-y-1.5">
               {isLoading && <div className="py-10 text-center text-sm text-muted">読み込み中...</div>}
-              {!isLoading && data && (data[tab]?.length || 0) >= 100 && (data.counts?.[tab] ?? 0) > 100 && (
-                <div className="pb-1 text-xs text-muted text-center">一覧は100件まで表示しています</div>
+              {/* 2026-12-13 日次 #22: 100件超は「もっと見る」で offset 取得する
+              (従来は100件で打ち切り、残りを見る手段が無かった)。 */}
+              {!isLoading && data && users.length < total && (
+                <div className="pb-1 text-center">
+                  <button type="button" onClick={loadMore} disabled={loadingMore} className="text-xs text-muted hover:text-primary underline underline-offset-2 disabled:opacity-50">
+                    {loadingMore ? "読み込み中..." : `もっと見る（${users.length} / ${total}）`}
+                  </button>
+                </div>
               )}
               {!isLoading && users.length === 0 && <div className="py-10 text-center text-sm text-muted">まだありません</div>}
               {!isLoading && users.map((u: any) => (
-                <div key={`${tab}-${u.id}`} className="flex items-center gap-3 rounded-xl px-2 py-2 hover:bg-tertiary">
+                // 2026-12-13 日次 #22: 行をプロフィールへのリンクにする
+                // (従来は押せない素の行だった)。
+                <Link key={`${tab}-${u.id}`} href={`/profile/${u.username}`} onClick={(e) => e.stopPropagation()} className="flex items-center gap-3 rounded-xl px-2 py-2 hover:bg-tertiary">
                   <Avatar src={u.avatarUrl} name={u.displayName} size={38} />
                   <div className="min-w-0 flex-1">
                     <div className="font-semibold truncate inline-flex items-center gap-1">{u.displayName}<UserBadge isPrivate={u.isPrivate} isVerified={u.isVerified} isAdmin={u.isAdmin} size={12} /></div>
                     <div className="text-xs text-muted truncate">@{normalizeHandle(u.username)}</div>
                   </div>
-                </div>
+                </Link>
               ))}
             </div>
           </div>

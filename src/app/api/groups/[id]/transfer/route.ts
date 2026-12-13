@@ -142,7 +142,8 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     `${actor?.displayName || "誰か"}さんがグループのオーナーを${successorUser?.displayName || "誰か"}さんに譲渡しました`
   );
   const excluded = await getNotifyExcludedRecipientIds(session.user.id, [targetUserId]);
-  if (!excluded.has(targetUserId) && (await shouldNotify(targetUserId, "group_owner_transferred"))) {
+  // 2026-12-13 連続スイープ 1541 #13: グループ内ミュート (notifyLevel "none") を見る。
+  if (target.notifyLevel !== "none" && !excluded.has(targetUserId) && (await shouldNotify(targetUserId, "group_owner_transferred"))) {
     prisma.notification.create({
       data: {
         type: "group_owner_transferred",

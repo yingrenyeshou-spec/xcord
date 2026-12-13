@@ -79,17 +79,20 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   if (Object.keys(data).length === 0) {
     return NextResponse.json({ error: "変更する項目がありません" }, { status: 400 });
   }
-  const updated = await prisma.groupMember.update({
-    where: { conversationId_userId: { conversationId: params.id, userId: session.user.id } },
+  // 2026-12-13 連続スイープ 0541 #29: 確認と更新の間に退出・キックされると
+  // update が P2025 で 500 になっていた。updateMany の件数で判定する。
+  const updated = await prisma.groupMember.updateMany({
+    where: { conversationId: params.id, userId: session.user.id },
     data,
   });
+  if (updated.count === 0) return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
   // 2026-11-19 13:41 #12: プライバシー変更を他のメンバーが見ている画面へ
   // 即時反映する (group:updated → mutateGroup())。設定自体は
   // メンバーごとの行だが、画面側の再取得で表示を揃えるための合図になる。
   pushGroupUpdated(params.id);
   return NextResponse.json({
-    level: updated.notifyLevel,
-    disappearSeconds: updated.disappearSeconds,
-    screenshotProtection: updated.screenshotProtection,
+    level: member.notifyLevel,
+    disappearSeconds: data.disappearSeconds ?? member.disappearSeconds,
+    screenshotProtection: data.screenshotProtection ?? member.screenshotProtection,
   });
 }

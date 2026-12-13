@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { requireAdminSession } from "@/lib/requireAdmin";
+import { pushPostCounts } from "@/lib/realtimeNotify";
 
 // ゴミ箱からの完全削除 (2026-11-21)。投稿者本人または管理者のみ。
 // ゴミ箱に入っていない投稿には使えない (まず DELETE でゴミ箱へ)。
@@ -23,7 +24,7 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   // (src/lib/prisma.ts の拡張は deletedAt を明示したクエリは素通しする)。
   const post = await prisma.post.findFirst({
     where: { id: params.id, deletedAt: { not: null } },
-    select: { id: true, authorId: true, parentId: true },
+    select: { id: true, authorId: true, parentId: true, quotePostId: true },
   });
   if (!post) return NextResponse.json({ error: "ゴミ箱にこの投稿がありません" }, { status: 404 });
   // 管理者かどうかは DB で再確認する (JWT クレームは降格後も最大 30 日残る)。
@@ -31,7 +32,30 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
     return NextResponse.json({ error: "権限がありません" }, { status: 403 });
   }
 
-  await prisma.post.delete({ where: { id: params.id } });
+  // 2026-12-13 連続スイープ 1941 #19/#30: 完全削除の CAS＋生存返信の救済。
+  // 投稿行を FOR UPDATE でロックし、ゴミ箱状態のままであることを確認して
+  // から消す (確認と削除の間に復元が挟まると復元済み投稿まで消えていた)。
+  // 直接の返信は onDelete: Cascade で他人の未削除返信まで復元不能に
+  // 消えていたため、削除前に親の親 (無ければトップレベル) へ付け替える。
+  // 返信の visibility は作成時に親以下へクランプ済みのため、付け替えで
+  // 公開範囲が広がることはない。スレッド内ピンは付け替え先では無効なので外す。
+  const deleted = await prisma.$transaction(async (tx) => {
+    const rows = await tx.$queryRaw<{ deletedAt: Date | null; parentId: string | null }[]>`
+      SELECT "deletedAt", "parentId" FROM "Post" WHERE id = ${params.id} FOR UPDATE
+    `;
+    if (rows.length === 0 || !rows[0].deletedAt) return false;
+    // 付け替え先はロック後に読み直した parentId を使う (祖父の完全削除で
+    // 付け替え済みの場合、事前に読んだ値だと消えた投稿を指して FK 違反になる)。
+    await tx.post.updateMany({
+      where: { parentId: params.id },
+      data: { parentId: rows[0].parentId, pinnedReplyAt: null },
+    });
+    const res = await tx.post.deleteMany({
+      where: { id: params.id, deletedAt: { not: null } },
+    });
+    return res.count > 0;
+  });
+  if (!deleted) return NextResponse.json({ error: "ゴミ箱にこの投稿がありません" }, { status: 404 });
   // 2026-12-10 日次 #3: 完全削除時も作者の pinnedPostIds から外す。
   // ゴミ箱化時点で既に外れているはずだが、本修正より前にゴミ箱へ
   // 入ったピン留め投稿が残っている場合に備えてここでも外す。
@@ -44,5 +68,22 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   // グループ行ごと消えていた。ゴミ箱を経由しない直接完全削除の経路は
   // 無い (期限切れパージもゴミ箱投稿のみ) ので、ここでは減らさない。
   // 自身への返信グループ行は Post の onDelete: Cascade で消える。
+  // 2026-12-13 連続スイープ 1941 #30: 引用だった場合は引用先へ最新の
+  // 件数を配信する (従来は引用件数がライブで1多いままだった。数え方は
+  // ゴミ箱化 DELETE と同じく削除済み引用も含める _count.quotedBy 基準)。
+  if (post.quotePostId) {
+    try {
+      const targetId = post.quotePostId;
+      const [likes, reposts, liveQuotes, deletedQuotes] = await Promise.all([
+        prisma.postReaction.count({ where: { postId: targetId, emoji: "\u2764\ufe0f" } }),
+        prisma.repost.count({ where: { postId: targetId } }),
+        prisma.post.count({ where: { quotePostId: targetId } }),
+        prisma.post.count({ where: { quotePostId: targetId, deletedAt: { not: null } } }),
+      ]);
+      pushPostCounts(targetId, likes, reposts, liveQuotes + deletedQuotes);
+    } catch (err) {
+      console.error("[post.permanent quote counts] failed", err);
+    }
+  }
   return NextResponse.json({ ok: true, permanentlyDeleted: true });
 }

@@ -26,8 +26,17 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   if (!body) return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
   // 2026-11-20 07:41 #17: ユーザー名は小文字で保存されているため、入力も
   // 小文字化して照合する (@Alice でも見つかる)。
-  const username = String(body?.username || "").trim().replace(/^@/, "").toLowerCase();
+  // 2026-12-13 連続スイープ 0741 #42: username の型・長さを検証する。
+  // 従来は String() 型強制で最大1MB文字列がそのまま DB 照合へ行っていた。
+  // ユーザー名は最大20文字 (usernameSchema) のため、@ 付きでも21文字まで。
+  if (typeof body?.username !== "string") {
+    return NextResponse.json({ error: "ユーザー名が必要です" }, { status: 400 });
+  }
+  const username = body.username.trim().replace(/^@/, "").toLowerCase();
   if (!username) return NextResponse.json({ error: "ユーザー名が必要です" }, { status: 400 });
+  if (username.length > 20) {
+    return NextResponse.json({ error: "ユーザー名が長すぎます" }, { status: 400 });
+  }
   // 2026-11-29 連続スイープ 2341 S5: 空／欠落フィールドのチェックを
   // レート制限より前に移す。従来は空送信でも 10回/分の枠を消費していた。
   // 認証チェックの順序は変えない。

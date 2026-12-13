@@ -8,9 +8,9 @@ import { isRateLimited } from "@/lib/rateLimit";
 import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 import { isValidReactionEmoji } from "@/lib/validation";
 import { isSuperEmoji, SUPER_DAILY_LIMIT } from "@/lib/superReaction";
-import { checkSuperDailyLimit } from "@/lib/superReactionServer";
+import { checkSuperDailyLimit, lockSuperReactionUser, recordSuperReactionUsage } from "@/lib/superReactionServer";
 import { hasActiveTimeout } from "@/lib/timeout";
-import { declinedHiddenPartnerIds } from "@/lib/dmRequests";
+import { declinedHiddenPartnerIds, dmHiddenBeforeAt } from "@/lib/dmRequests";
 
 export async function POST(req: Request, context: { params: Promise<{ userId: string }> }) {
   const params = await context.params;
@@ -43,7 +43,7 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
   const userId = session.user.id;
   // 2026-11-22 05:41 #3: 期限切れメッセージにリアクションを付けられないよう
   // lookup に notExpiredWhere() を付ける (PATCH #2 と同じ方式)。
-  const message = await prisma.directMessage.findFirst({ where: { id: messageId, ...notExpiredWhere() }, select: { senderId: true, receiverId: true } });
+  const message = await prisma.directMessage.findFirst({ where: { id: messageId, ...notExpiredWhere() }, select: { senderId: true, receiverId: true, createdAt: true } });
   if (!message) return NextResponse.json({ error: "メッセージが見つかりません" }, { status: 404 });
   if (message.senderId !== userId && message.receiverId !== userId) return NextResponse.json({ error: "アクセス権がありません" }, { status: 403 });
   const partnerId = message.senderId === userId ? message.receiverId : message.senderId;
@@ -86,6 +86,14 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
   if (declinedHidden.includes(partnerId) && !followsSender) {
     return NextResponse.json({ error: "メッセージが見つかりません" }, { status: 404 });
   }
+  // 2026-12-13 1341 #3: 取消・却下前に相手が送った分 (履歴に出ない分) へ
+  // 受信者はリアクションできない。
+  if (message.senderId === partnerId) {
+    const hiddenBefore = await dmHiddenBeforeAt(partnerId, userId);
+    if (hiddenBefore && message.createdAt <= hiddenBefore) {
+      return NextResponse.json({ error: "メッセージが見つかりません" }, { status: 404 });
+    }
+  }
 
   const existing = await prisma.dMReaction.findUnique({ where: { userId_messageId_emoji: { userId, messageId, emoji } } });
 
@@ -100,11 +108,29 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
     reacted = false;
   } else {
     // スーパーリアクションは1日5回まで（superReaction.ts）。
-    if (isSuperEmoji(emoji) && !(await checkSuperDailyLimit(userId))) {
-      return NextResponse.json({ error: `スーパーリアクションは1日${SUPER_DAILY_LIMIT}回までです` }, { status: 429 });
-    }
+    // 2026-12-13 連続スイープ 1941 #17: 判定と作成を advisory lock 内で
+    // 直列化する (投稿リアクションと同じキー。従来は非原子で並行送信が
+    // 全て判定を通過できた)。
     try {
-      await prisma.dMReaction.create({ data: { userId, messageId, emoji } });
+      if (isSuperEmoji(emoji)) {
+        const outcome = await prisma.$transaction(async (tx) => {
+          await lockSuperReactionUser(tx, userId);
+          const already = await tx.dMReaction.findUnique({
+            where: { userId_messageId_emoji: { userId, messageId, emoji } },
+            select: { id: true },
+          });
+          if (already) return "exists" as const;
+          if (!(await checkSuperDailyLimit(userId, tx))) return "limit" as const;
+          await tx.dMReaction.create({ data: { userId, messageId, emoji } });
+          await recordSuperReactionUsage(tx, userId, "dm", messageId);
+          return "created" as const;
+        });
+        if (outcome === "limit") {
+          return NextResponse.json({ error: `スーパーリアクションは1日${SUPER_DAILY_LIMIT}回までです` }, { status: 429 });
+        }
+      } else {
+        await prisma.dMReaction.create({ data: { userId, messageId, emoji } });
+      }
     } catch (e: any) {
       // 並走したリアクションが先に付けられていた場合は現状 (付与済み) を返す。
       if (e?.code !== "P2002") throw e;

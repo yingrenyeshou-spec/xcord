@@ -16,7 +16,7 @@ const userSelect = {
   isAdmin: true,
 } as const;
 
-export async function GET() {
+export async function GET(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const me = session.user.id;
@@ -28,60 +28,154 @@ export async function GET() {
   if (isRateLimited(`friends:${me}`, 30, 60_000)) {
     return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
   }
-  await syncMutualFollowFriendships(me);
 
-  // 2026-12-06 連続スイープ 0741 #1: ブロック関係の相手からの受信中申請は
-  // 一覧に出さない（ブロック時に pending 申請は消されるが、競合で残った
-  // 行が表示され続けるのを防ぐための二重の防壁）。
-  const blocks = await prisma.block.findMany({
-    where: { OR: [{ blockerId: me }, { blockedId: me }] },
-    select: { blockerId: true, blockedId: true },
-  });
-  const blockedIds = blocks.map((b) => (b.blockerId === me ? b.blockedId : b.blockerId));
-  // 2026-12-12 連続スイープ 2341 #20: ミュートした相手からの受信申請も
-  // 一覧に出さない (ブロックのみ除外されていた)。
-  const mutes = await prisma.mute.findMany({
-    where: { muterId: me },
-    select: { mutedId: true },
-  });
-  const mutedIds = mutes.map((m) => m.mutedId);
+  // 2026-12-13 連続スイープ 0741 #11: 3リストともカーソルページングに
+  // する (従来は各 take:200 で打ち切り、201件目以降に辿れなかった)。
+  // カーソルは createdAt + id の複合で、応答の nextCursor/nextCursorId
+  // (申請は incomingNextCursor 等) をそのまま次回に渡す。
+  const { searchParams } = new URL(req.url);
+  const parseCursor = (dateParam: string, idParam: string) => {
+    const raw = searchParams.get(dateParam);
+    if (!raw) return { where: {}, invalid: false };
+    if (Number.isNaN(Date.parse(raw))) return { where: {}, invalid: true };
+    const date = new Date(raw);
+    const id = searchParams.get(idParam) || "";
+    return {
+      invalid: false,
+      where: {
+        OR: id
+          ? [{ createdAt: { lt: date } }, { createdAt: date, id: { lt: id } }]
+          : [{ createdAt: { lt: date } }],
+      },
+    };
+  };
+  const friendsCursor = parseCursor("cursor", "cursorId");
+  const incomingCursor = parseCursor("incomingCursor", "incomingCursorId");
+  const outgoingCursor = parseCursor("outgoingCursor", "outgoingCursorId");
+  if (friendsCursor.invalid || incomingCursor.invalid || outgoingCursor.invalid) {
+    return NextResponse.json({ error: "カーソルが不正です" }, { status: 400 });
+  }
+  const isFirstPage =
+    !searchParams.get("cursor") && !searchParams.get("incomingCursor") && !searchParams.get("outgoingCursor");
+  // 同期は初回ページだけ (追加ページのたびに相互フォロー全体を見直さない)。
+  if (isFirstPage) await syncMutualFollowFriendships(me);
 
-  // 2026-12-07 blitz C1 (2341 #12): 3本とも take: 200 を付ける。従来は
-  // 無制限の全件返却で、フレンド・申請が多いユーザーで巨大レスポンスに
-  // なった。ブロック／ミュート一覧 (200件) と同じ上限。フレンド画面は
-  // 全件描画のため、200件超はこの上限で切られる (カーソルページング＋
-  // 「もっと見る」は別途クライアント側の対応が必要なため本ラウンドでは
-  // 上限のみ)。
-  const friendships = await prisma.friendship.findMany({
-    where: { OR: [{ userAId: me }, { userBId: me }] },
-    include: { userA: { select: userSelect }, userB: { select: userSelect } },
-    orderBy: { createdAt: "desc" },
-    take: 200,
-  });
-  const friendIds = new Set(friendships.map((f) => (f.userAId === me ? f.userBId : f.userAId)));
-  const [incomingRequests, outgoingRequests] = await Promise.all([
+  // 2026-12-13 連続スイープ 1541 #51: 送信中申請にも受信側と同じ
+  // ブロック/ミュート/成立済み除外を付ける (従来は送信側だけ残った)。
+  // 除外集合の取得も、保留中申請の相手 ID に絞って全件取得をやめる
+  // (従来はブロック・ミュート・フレンド全件を毎回読んでいた)。
+  const [pendingIncoming, pendingOutgoing] = await Promise.all([
     prisma.friendRequest.findMany({
-      // 2026-12-07 連続スイープ 2341 #6: フレンド成立済みの相手からの
-      // 幽霊申請（逆方向 pending の残り）は受信一覧に出さない。
-      where: { receiverId: me, status: "pending", senderId: { notIn: [...blockedIds, ...mutedIds, ...friendIds] } },
-      include: { sender: { select: userSelect } },
-      orderBy: { createdAt: "desc" },
-      take: 200,
+      where: { receiverId: me, status: "pending" },
+      select: { senderId: true },
     }),
     prisma.friendRequest.findMany({
       where: { senderId: me, status: "pending" },
-      include: { receiver: { select: userSelect } },
-      orderBy: { createdAt: "desc" },
-      take: 200,
+      select: { receiverId: true },
     }),
   ]);
+  const counterpartIds = [
+    ...new Set([
+      ...pendingIncoming.map((r) => r.senderId),
+      ...pendingOutgoing.map((r) => r.receiverId),
+    ]),
+  ];
+  let blockedIds: string[] = [];
+  let mutedIds: string[] = [];
+  let friendIds = new Set<string>();
+  if (counterpartIds.length > 0) {
+    const [blocks, mutes, friendshipPairs] = await Promise.all([
+      prisma.block.findMany({
+        where: {
+          OR: [
+            { blockerId: me, blockedId: { in: counterpartIds } },
+            { blockedId: me, blockerId: { in: counterpartIds } },
+          ],
+        },
+        select: { blockerId: true, blockedId: true },
+      }),
+      prisma.mute.findMany({
+        where: { muterId: me, mutedId: { in: counterpartIds } },
+        select: { mutedId: true },
+      }),
+      prisma.friendship.findMany({
+        where: {
+          OR: [
+            { userAId: me, userBId: { in: counterpartIds } },
+            { userBId: me, userAId: { in: counterpartIds } },
+          ],
+        },
+        select: { userAId: true, userBId: true },
+      }),
+    ]);
+    blockedIds = blocks.map((b) => (b.blockerId === me ? b.blockedId : b.blockerId));
+    mutedIds = mutes.map((m) => m.mutedId);
+    friendIds = new Set(friendshipPairs.map((f) => (f.userAId === me ? f.userBId : f.userAId)));
+  }
+  const excludedIds = [...blockedIds, ...mutedIds, ...friendIds];
+
+  const PAGE_SIZE = 200;
+  const friendshipRows = await prisma.friendship.findMany({
+    // カーソル側も OR を持つため AND で合成する (スプレッドだと上書きされる)。
+    where: { AND: [{ OR: [{ userAId: me }, { userBId: me }] }, friendsCursor.where] },
+    include: { userA: { select: userSelect }, userB: { select: userSelect } },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    take: PAGE_SIZE + 1,
+  });
+  const friendsHasMore = friendshipRows.length > PAGE_SIZE;
+  const friendships = friendshipRows.slice(0, PAGE_SIZE);
+  const lastFriendship = friendships[friendships.length - 1];
+  const [incomingRows, outgoingRows] = await Promise.all([
+    prisma.friendRequest.findMany({
+      // フレンド成立済みの相手からの幽霊申請は受信一覧に出さない。
+      where: {
+        receiverId: me,
+        status: "pending",
+        senderId: { notIn: excludedIds },
+        ...incomingCursor.where,
+      },
+      include: { sender: { select: userSelect } },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: PAGE_SIZE + 1,
+    }),
+    prisma.friendRequest.findMany({
+      where: {
+        senderId: me,
+        status: "pending",
+        receiverId: { notIn: excludedIds },
+        ...outgoingCursor.where,
+      },
+      include: { receiver: { select: userSelect } },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: PAGE_SIZE + 1,
+    }),
+  ]);
+  const incomingHasMore = incomingRows.length > PAGE_SIZE;
+  const incomingRequests = incomingRows.slice(0, PAGE_SIZE);
+  const lastIncoming = incomingRequests[incomingRequests.length - 1];
+  const outgoingHasMore = outgoingRows.length > PAGE_SIZE;
+  const outgoingRequests = outgoingRows.slice(0, PAGE_SIZE);
+  const lastOutgoing = outgoingRequests[outgoingRequests.length - 1];
 
   const friends = friendships.map((f) => {
     const other = f.userAId === me ? f.userB : f.userA;
-    return { ...other, friendshipSource: f.source, since: f.createdAt };
+    return { ...other, friendshipId: f.id, friendshipSource: f.source, since: f.createdAt };
   });
 
-  return NextResponse.json({ friends, incomingRequests, outgoingRequests });
+  return NextResponse.json({
+    friends,
+    incomingRequests,
+    outgoingRequests,
+    hasMore: friendsHasMore,
+    nextCursor: friendsHasMore && lastFriendship ? lastFriendship.createdAt.toISOString() : null,
+    nextCursorId: friendsHasMore && lastFriendship ? lastFriendship.id : null,
+    incomingHasMore,
+    incomingNextCursor: incomingHasMore && lastIncoming ? lastIncoming.createdAt.toISOString() : null,
+    incomingNextCursorId: incomingHasMore && lastIncoming ? lastIncoming.id : null,
+    outgoingHasMore,
+    outgoingNextCursor: outgoingHasMore && lastOutgoing ? lastOutgoing.createdAt.toISOString() : null,
+    outgoingNextCursorId: outgoingHasMore && lastOutgoing ? lastOutgoing.id : null,
+  });
 }
 
 export async function DELETE(req: Request) {

@@ -7,6 +7,8 @@ import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { groupNameSchema } from "@/lib/validation";
 import { isRateLimited } from "@/lib/rateLimit";
 import { countGroupUnread } from "@/lib/unreadCounts";
+import { pushGroupMemberAdded, pushNotification } from "@/lib/realtimeNotify";
+import { filterNotifiable, getNotifyExcludedRecipientIds } from "@/lib/notifyPrefs";
 import { computeGroupMemberHash } from "@/lib/groupMemberHash";
 
 const userSelect = { id: true, username: true, displayName: true, avatarUrl: true } as const;
@@ -222,5 +224,49 @@ export async function POST(req: Request) {
     }
     throw e;
   }
+  // 2026-12-13 連続スイープ 0541 #26: 作成時も招待 (members/route.ts) と
+  // 同じく、他のメンバーへ通知 (DB行＋プッシュ) とリアルタイムイベントを
+  // 送る。従来はどちらも無く、相手は 60 秒ポーリングか再読込まで新しい
+  // グループに気づけなかった。ミュート・通知OFFの相手には通知を送らない
+  // (招待と同じ除外)。イベントは pushGroupMemberAdded がメンバー全員の
+  // user:<id> 部屋へ送るため 1 回で全員に届く (人数分呼ぶと人数×人数の
+  // ファンアウトになる)。通知の失敗で作成自体は失敗させない。
+  try {
+    const excluded = await getNotifyExcludedRecipientIds(session.user.id, otherMemberIds);
+    const candidates = otherMemberIds.filter((id) => !excluded.has(id));
+    const notifiable = await filterNotifiable(candidates, "group_invite");
+    if (notifiable.length > 0) {
+      const actor = await prisma.user.findUnique({
+        where: { id: session.user.id },
+        select: { id: true, username: true, displayName: true, avatarUrl: true, isVerified: true, isAdmin: true },
+      });
+      await prisma.notification.createMany({
+        data: notifiable.map((recipientId) => ({
+          type: "group_invite",
+          recipientId,
+          actorId: session.user.id,
+          entityId: group.id,
+          contextLabel: group.name || "グループ",
+        })),
+      });
+      await Promise.all(
+        notifiable.map((recipientId) =>
+          pushNotification({
+            recipientId,
+            type: "group_invite",
+            actorId: session.user.id,
+            entityId: group.id,
+            contextLabel: group.name || "グループ",
+            actor: actor ?? undefined,
+          }).catch(() => {})
+        )
+      );
+    }
+  } catch (e) {
+    console.error("[group create] notify failed", e);
+  }
+  // 2026-12-13 1341 #24: 先頭の1人だけでなく全員分を送る。作成前に
+  // 非メンバー状態で開いていた2人目以降も復旧できるようにする。
+  pushGroupMemberAdded(group.id, otherMemberIds);
   return NextResponse.json({ ...group, members: sortGroupMembers(group.members, group.creatorId) });
 }

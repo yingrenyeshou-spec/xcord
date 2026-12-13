@@ -56,7 +56,11 @@ export async function PUT(req: Request) {
   }
   const game = gameRaw;
 
-  if (!("data" in body) || body.data === undefined) {
+  // 2026-12-13 連続スイープ 0741 #9: data: null も 400 にする。
+  // 従来は undefined だけ弾き、null が Json 列への upsert に渡って
+  // Prisma が throw し 500 になっていた (GET の「無ければ null」と
+  // 混同したクライアントが送りうる)。
+  if (!("data" in body) || body.data === undefined || body.data === null) {
     return err(400, "data が必要です");
   }
   if (jsonByteSize(body.data) > MAX_DATA_BYTES) {
@@ -70,7 +74,7 @@ export async function PUT(req: Request) {
   // 置き換え後の値で判定する (上限超過ユーザーが縮小保存できる)。
   const newBytes = jsonByteSize(body.data);
   const result = await prisma.$transaction(async (tx) => {
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"account-progress:" + userId}))`;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"account-sync:" + userId}))`;
     const rows = await tx.$queryRaw<Array<{ game: string; bytes: number }>>`
       SELECT game, octet_length(data::text) AS bytes FROM "GameProgress" WHERE "userId" = ${userId}`;
     const existing = rows.find((r) => r.game === game);

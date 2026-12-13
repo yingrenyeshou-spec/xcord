@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { prismaErrorResponse } from "@/lib/apiErrors";
 import { isRateLimited } from "@/lib/rateLimit";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 // P2-3: ハイライトへのストーリー追加・削除。すべて所有者のみ。
 // POST { storyId } — 自分のストーリーだけ追加できる (期限切れでも可)。
@@ -16,12 +17,16 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
   }
   const { id } = await params;
+  // 2026-12-13 連続スイープ 1541 K1: 生 req.json() を parseJsonBody
+  // (1MB 上限・413) に寄せる。
   let body: any = null;
   try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
+    body = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
   }
+  if (!body) return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
   const storyId = typeof body?.storyId === "string" ? body.storyId.trim() : "";
   if (!storyId) return NextResponse.json({ error: "storyId が必要です" }, { status: 400 });
   const highlight = await prisma.storyHighlight.findUnique({ where: { id }, select: { ownerId: true } });
@@ -34,22 +39,30 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   }
   // 2026-11-27 連続スイープ #23: ハイライトのアイテム数に上限 100件を付ける。
   // 既存アイテムの再追加 (upsert の update 側) は件数が増えないため対象外。
-  const existingItem = await prisma.storyHighlightItem.findUnique({
-    where: { highlightId_storyId: { highlightId: id, storyId } },
-    select: { id: true },
-  });
-  if (!existingItem) {
-    const itemCount = await prisma.storyHighlightItem.count({ where: { highlightId: id } });
-    if (itemCount >= 100) {
+  // 2026-12-13 連続スイープ 1541 #50: 件数確認→追加の競合で上限を
+  // 超えられないよう、ハイライト単位のアドバイザリロックで直列化した
+  // Tx 内で既存確認・件数確認をやり直す (muted-words と同じ方式)。
+  try {
+    const added = await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"highlight-items:" + id}))`;
+      const existingItem = await tx.storyHighlightItem.findUnique({
+        where: { highlightId_storyId: { highlightId: id, storyId } },
+        select: { id: true },
+      });
+      if (!existingItem) {
+        const itemCount = await tx.storyHighlightItem.count({ where: { highlightId: id } });
+        if (itemCount >= 100) return false;
+      }
+      await tx.storyHighlightItem.upsert({
+        where: { highlightId_storyId: { highlightId: id, storyId } },
+        create: { highlightId: id, storyId },
+        update: {},
+      });
+      return true;
+    });
+    if (!added) {
       return NextResponse.json({ error: "ハイライトのアイテムは100件までです" }, { status: 400 });
     }
-  }
-  try {
-    await prisma.storyHighlightItem.upsert({
-      where: { highlightId_storyId: { highlightId: id, storyId } },
-      create: { highlightId: id, storyId },
-      update: {},
-    });
   } catch (err) {
     return prismaErrorResponse(err, "POST /api/highlights/[id]/items");
   }

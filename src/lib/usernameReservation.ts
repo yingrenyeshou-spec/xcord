@@ -29,7 +29,7 @@ export async function isUsernameReservedForOther(
  * 旧 username を予約する。改名トランザクションの外で呼ぶこと
  * (テーブル未着地時の SQL エラーが Tx 全体を abort させないため)。
  */
-export async function reserveOldUsername(username: string, userId: string): Promise<void> {
+export async function reserveOldUsername(username: string, userId: string): Promise<boolean> {
   const expiresAt = new Date(Date.now() + USERNAME_RESERVATION_DAYS * 24 * 60 * 60_000);
   try {
     await prisma.$executeRaw`
@@ -37,7 +37,10 @@ export async function reserveOldUsername(username: string, userId: string): Prom
       VALUES (${username}, ${userId}, ${expiresAt}, NOW())
       ON CONFLICT (username) DO UPDATE
         SET "userId" = EXCLUDED."userId", "expiresAt" = EXCLUDED."expiresAt"`;
+    return true;
   } catch {
-    // テーブル未着地など。改名自体は止めない。
+    // テーブル未着地など。改名自体は止めない。成否は呼び出し側が
+    // 応答に含められるよう boolean で返す (1541 #34)。
+    return false;
   }
 }

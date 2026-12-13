@@ -25,19 +25,28 @@ export default function ReportModal({
   useModalDialog({ onClose, panelRef });
 
   const submit = async () => {
+    if (saving) return;
     setSaving(true);
-    const res = await fetch("/api/reports", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ targetType, targetId, reason, details: details.trim() || null }),
-    });
-    const data = await res.json().catch(() => ({}));
-    setSaving(false);
-    if (res.ok) {
-      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.alreadyReported ? "既に通報済みです（対応中）。" : "通報を受け付けました。管理者が確認します。", kind: "discord" } }));
-      onClose();
-    } else {
-      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "通報の送信に失敗しました。", kind: "discord" } }));
+    // 2026-12-13 連続スイープ 0341 #20: 通信失敗 (fetch の throw) で
+    // setSaving(false) に到達せず送信ボタンが固まっていた。
+    // finally で必ず解除し、失敗時はトーストで知らせる。
+    try {
+      const res = await fetch("/api/reports", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ targetType, targetId, reason, details: details.trim() || null }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.alreadyReported ? "既に通報済みです（対応中）。" : "通報を受け付けました。管理者が確認します。", kind: "discord" } }));
+        onClose();
+      } else {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "通報の送信に失敗しました。", kind: "discord" } }));
+      }
+    } catch {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通報の送信に失敗しました。通信状態を確認してください。", kind: "discord" } }));
+    } finally {
+      setSaving(false);
     }
   };
 

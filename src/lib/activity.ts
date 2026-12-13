@@ -34,6 +34,9 @@ export function activityText(item: ActivityItem): string {
 // localStorage はこの端末の送信ゲート用キャッシュ。設定画面が me 読込時に
 // サーバー値で同期する。POST /api/presence/activity もサーバー側で破棄するため、
 // 他端末のハートビート投稿も hideActivity 設定中は配信されない。
+// 2026-12-13 連続スイープ 0741 #6: キーはアカウント共通のため、
+// localStorage の値をサーバーへ移行・PATCH してはいけない (別アカウント/
+// 他端末の OFF を巻き戻す)。同期方向はサーバー→localStorage のみ。
 export function isActivityHidden(): boolean {
   if (typeof window === "undefined") return false;
   try {
@@ -85,17 +88,30 @@ function schedulePublish(delayMs: number) {
   }, delayMs);
 }
 
-async function postActivities(items: ActivityItem[]) {
-  try {
-    await fetch("/api/presence/activity", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ activities: items }),
-      keepalive: true,
-    });
-  } catch {
-    // オフライン時などは無視。次のハートビートで再送される。
-  }
+// 2026-12-13 連続スイープ 1541 #46: 送信を直列化する。並行送信だと
+// 到着順逆転で古いアクティビティ（やクリア前の値）がサーバーに残った。
+let postChain: Promise<boolean> = Promise.resolve(true);
+function postActivities(items: ActivityItem[]): Promise<boolean> {
+  const run = async (): Promise<boolean> => {
+    try {
+      // ハングした送信でキューが永久に止まらないよう15秒で打ち切る。
+      const controller = new AbortController();
+      const abortTimer = setTimeout(() => controller.abort(), 15000);
+      const res = await fetch("/api/presence/activity", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ activities: items }),
+        keepalive: true,
+        signal: controller.signal,
+      }).finally(() => clearTimeout(abortTimer));
+      return res.ok;
+    } catch {
+      // オフライン時などは無視。次のハートビートで再送される。
+      return false;
+    }
+  };
+  postChain = postChain.then(run, run);
+  return postChain;
 }
 
 async function publishNow() {
@@ -103,7 +119,9 @@ async function publishNow() {
   const json = JSON.stringify(items);
   if (json === lastSentJson) return; // 変化なしなら送らない
   lastSentJson = json;
-  await postActivities(items);
+  const ok = await postActivities(items);
+  // #46: 送信失敗時は「送信済み」にしない（次の変化／ハートビートで再送）。
+  if (!ok && lastSentJson === json) lastSentJson = "";
   ensureHeartbeat(items.length > 0);
 }
 

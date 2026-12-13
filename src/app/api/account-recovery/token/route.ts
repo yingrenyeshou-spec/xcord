@@ -60,15 +60,18 @@ export async function POST(req: NextRequest) {
   if (!ok) return NextResponse.json({ error: "現在のパスワードが違います" }, { status: 400 });
 
   // 既存の未使用コードは無効化してから新しいものを発行する (有効なコードは常に 1 本)。
-  await prisma.accountRecoveryToken
-    .deleteMany({ where: { userId: user.id, usedAt: null } })
-    .catch(() => null);
-
+  // 2026-12-13 連続スイープ 1541 #49: 削除→作成をユーザー単位ロック
+  // 内の単一 Tx で行う。従来は非原子的で、並走発行で有効なコードが
+  // 2 本並行しえた (削除失敗も握りつぶしていた)。
   const code = crypto.randomBytes(24).toString("base64url");
   const tokenHash = crypto.createHash("sha256").update(code).digest("hex");
   const expiresAt = new Date(Date.now() + CODE_TTL_MS);
-  await prisma.accountRecoveryToken.create({
-    data: { userId: user.id, username: user.username, tokenHash, expiresAt },
+  await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"recovery-token:" + user.id}))`;
+    await tx.accountRecoveryToken.deleteMany({ where: { userId: user.id, usedAt: null } });
+    await tx.accountRecoveryToken.create({
+      data: { userId: user.id, username: user.username, tokenHash, expiresAt },
+    });
   });
 
   return NextResponse.json({ recoveryCode: code, expiresAt: expiresAt.toISOString() });

@@ -87,10 +87,18 @@ export async function PATCH(req: Request, context: { params: Promise<{ msgId: st
   const content = parsed.data.content;
   if (!content.trim()) return NextResponse.json({ error: "内容が空です" }, { status: 400 });
 
-  const updated = await prisma.directMessage.update({
-    where: { id: params.msgId },
-    data: { content: encrypt(content), editedAt: new Date() },
-  });
+  let updated;
+  try {
+    updated = await prisma.directMessage.update({
+      where: { id: params.msgId },
+      data: { content: encrypt(content), editedAt: new Date() },
+    });
+  } catch (e: any) {
+    // 2026-12-13 連続スイープ 0541 #29: 確認後に削除・期限切れ削除
+    // された行への update は P2025 になる。未処理 500 にせず 404。
+    if (e?.code === "P2025") return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+    throw e;
+  }
   const view = { ...updated, content: decrypt(updated.content) };
   // 相手の開いている画面にも編集を即時反映する。
   pushDmMessageEdited(view);
@@ -135,13 +143,23 @@ export async function DELETE(_: Request, context: { params: Promise<{ msgId: str
     return NextResponse.json({ error: "見つかりません" }, { status: 404 });
   }
 
-  await prisma.directMessage.delete({ where: { id: params.msgId } });
+  try {
+    await prisma.directMessage.delete({ where: { id: params.msgId } });
+  } catch (e: any) {
+    // 2026-12-13 連続スイープ 0541 #29: 確認後に他端末・期限切れ
+    // 削除で消えた行への delete は P2025。既に無いものとして 404
+    // (クライアントは削除の 404 を成功扱いにする)。
+    if (e?.code === "P2025") return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+    throw e;
+  }
   // 2026-11-26 1341 #1 (Team C): DB 行だけでなく ImageKit 側の添付
   // (imageUrl + images[]、ボイスは #voice 付き URL) も消す。消える
   // メッセージの約束が添付にも及ぶようにする。削除 helper は throw せず
   // 失敗をログに残すため、ここで失敗しても DB 削除・応答は止めない。
   await deleteImageKitAttachments([msg.imageUrl, ...(msg.images ?? [])]);
   // 相手の開いている画面からも即時消す。
-  pushDmMessageDeleted(msg.senderId, msg.receiverId, params.msgId);
+  // 2026-12-13 1341 #3: 取消・却下前の分の削除通知を相手へ出さない
+  // ため、メッセージの作成時刻も渡す。
+  pushDmMessageDeleted(msg.senderId, msg.receiverId, params.msgId, msg.createdAt);
   return NextResponse.json({ ok: true });
 }

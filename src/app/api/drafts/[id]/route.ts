@@ -6,8 +6,11 @@ import { prisma } from "@/lib/prisma";
 import { isValidVisibility } from "@/lib/visibility";
 import { forbiddenControlChars, imageUrlSchema } from "@/lib/validation";
 import { isRateLimited } from "@/lib/rateLimit";
-import { sanitizeAttachmentMeta, sanitizeExtrasDraft, sanitizePollDraft } from "@/lib/draftSanitize";
+import { clampDraftContent, sanitizeAttachmentMeta, sanitizeExtrasDraft, sanitizePollDraft } from "@/lib/draftSanitize";
 import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
+
+// 手動下書きの上限 (drafts/route.ts の DRAFT_MAX_PER_USER と同じ値)。
+const DRAFT_MAX_PER_USER = 30;
 
 export async function GET(_req: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
@@ -49,11 +52,13 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     // 2026-12-11 連続スイープ 1941 #6: 500 字に切ってから検査する
     // (POST と同じ。従来は切る前に検査していたため、500 字を超えた先の
     // 制御文字でも PATCH だけ 400 になっていた)。
-    const slicedContent = body.content.slice(0, 500);
-    if (slicedContent && !forbiddenControlChars.test(slicedContent)) {
+    // 2026-12-13 連続スイープ 1941 #12: 切り捨てはトリム後判定にする
+    // (POST と同じ clampDraftContent。生 slice だと先頭空白の分だけ欠ける)。
+    const clampedContent = clampDraftContent(body.content);
+    if (clampedContent && !forbiddenControlChars.test(clampedContent)) {
       return NextResponse.json({ error: "下書きに制御文字は使用できません" }, { status: 400 });
     }
-    data.content = slicedContent;
+    data.content = clampedContent;
   }
   if (Array.isArray(body.images)) {
     data.images = body.images.filter((u: any) => typeof u === "string" && imageUrlSchema.safeParse(u).success).slice(0, 4);
@@ -106,7 +111,18 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   }
   // 2026-12-08 0341 #8: 手動保存 (saveManualDraft) は isAuto: false を送るため、
   // PATCH で受けて自動下書き表示から外す (従来は無視され isAuto のままだった)。
-  if (typeof body.isAuto === "boolean") data.isAuto = body.isAuto;
+  // 2026-12-13 連続スイープ 0341 #10: 切替は true→false (自動→手動) のみ
+  // 許す。false→true を許すと自動下書きが複数行でき、一覧では先頭1件しか
+  // 見えず残りが隠れる。true→false の上限確認は更新直前に行う (下記)。
+  if (body.isAuto !== undefined) {
+    if (typeof body.isAuto !== "boolean") {
+      return NextResponse.json({ error: "isAuto は真偽値で指定してください" }, { status: 400 });
+    }
+    if (body.isAuto === true && draft.isAuto === false) {
+      return NextResponse.json({ error: "手動下書きを自動下書きには変更できません" }, { status: 400 });
+    }
+    data.isAuto = body.isAuto;
+  }
   if (body.extrasDraft !== undefined) data.extrasDraft = sanitizeExtrasDraft(body.extrasDraft) as any;
   // 2026-11-23 19:41 #18: 認識できる項目が無いと Prisma の update に
   // 空の data が渡る。scheduled-posts PATCH と同じく空ボディは 400 にする。
@@ -132,6 +148,32 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     !mergedExtrasDraft
   ) {
     return NextResponse.json({ error: "下書きが空です" }, { status: 400 });
+  }
+  // 2026-12-13 連続スイープ 0341 #15: 投票と画像の同時指定は投稿時に400に
+  // なるため、更新後の値でも弾く (POST 側と同じ。片方だけ送る PATCH で
+  // 既存のもう片方と混ざる場合も含む)。
+  if (mergedPollDraft && (mergedImages || []).length > 0) {
+    return NextResponse.json({ error: "投票と画像は同時に指定できません" }, { status: 400 });
+  }
+  // 2026-12-13 連続スイープ 0341 #10: 自動→手動の切替で手動30件上限を
+  // 迂回できないよう、変換時は件数を確認する (上限は従来 POST の新規作成
+  // 時のみだった)。同時変換で両方通らないようユーザー単位のロックで
+  // 直列化した Tx 内で数え直す (account/draft PUT と同じ方式)。
+  if (draft.isAuto === true && data.isAuto === false) {
+    const userId = session.user.id;
+    const converted = await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"draft-manual:" + userId}))`;
+      const manualCount = await tx.postDraft.count({ where: { userId, isAuto: false } });
+      if (manualCount >= DRAFT_MAX_PER_USER) return null;
+      return tx.postDraft.update({ where: { id: params.id }, data });
+    });
+    if (!converted) {
+      return NextResponse.json(
+        { error: `手動下書きが上限（${DRAFT_MAX_PER_USER}件）に達しています。不要な下書きを削除してから保存してください` },
+        { status: 400 }
+      );
+    }
+    return NextResponse.json(converted);
   }
   const updated = await prisma.postDraft.update({ where: { id: params.id }, data });
   return NextResponse.json(updated);

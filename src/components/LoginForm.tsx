@@ -1,10 +1,10 @@
 "use client";
 import { useEffect, useState } from "react";
 import { signIn } from "next-auth/react";
-import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { Eye, EyeOff } from "lucide-react";
 import { removeSavedAccount, SavedAccount, readSavedAccounts, cacheCurrentSessionToken, activateSavedAccount, ensureDeviceId, getSwitchTokenStatus } from "@/lib/savedAccounts";
+import { transferPushToCurrentUser } from "@/lib/pushClient";
 import {isAllowedPostImageUrl, optimizedAvatarUrl} from "@/lib/imagekitUrl";
 import { LogoMark } from "@/components/Logo";
 
@@ -27,7 +27,6 @@ export default function LoginForm({ isAddMode = false }: { isAddMode?: boolean }
   const [switchingUsername, setSwitchingUsername] = useState("");
   const [savedAccounts, setSavedAccounts] = useState<SavedAccount[]>([]);
   const [recoveryCandidate, setRecoveryCandidate] = useState<{ username: string; image?: string | null } | null>(null);
-  const router = useRouter();
 
   useEffect(() => {
     setSavedAccounts(readSavedAccounts());
@@ -53,6 +52,8 @@ export default function LoginForm({ isAddMode = false }: { isAddMode?: boolean }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    // 2026-12-13 日次 #低c: 送信中の二重送信 (Enter 連打等) を防ぐ。
+    if (loading) return;
     setError("");
     setLoading(true);
     try {
@@ -79,10 +80,22 @@ export default function LoginForm({ isAddMode = false }: { isAddMode?: boolean }
       // 失敗しても次回以降の読み込みで取り直す)。
       const cachePromise = cacheCurrentSessionToken({ username: username.trim() });
       cachePromise.catch(() => {});
-      await Promise.race([cachePromise, new Promise((r) => setTimeout(r, 5000))]);
+      // 2026-12-13 日次 #2: 通常のパスワードログインでも、この端末の
+      // プッシュ購読をログインしたユーザーへ付け替える (切替経路だけに
+      // あったため、旧アカウントの DM 本文が届き続けていた)。
+      // 失敗してもログインは止めない。全リロード (#16) で中断されない
+      // よう、キャッシュ発行と同じ 5 秒枠の中で待つ。
+      const transferPromise = transferPushToCurrentUser().catch(() => false);
+      await Promise.race([
+        Promise.all([cachePromise, transferPromise]),
+        new Promise((r) => setTimeout(r, 5000)),
+      ]);
       setLoading(false);
       // 2026-11-29 日次 #3: 深いリンクから来たときは元の行き先へ戻る。
-      router.push(getSafeCallbackUrl());
+      // 2026-12-13 日次 #16: アカウント追加時のパスワードログインでも
+      // 前アカウントの SWR キャッシュが残らないよう、ワンタップ切替と
+      // 同じ全リロードで遷移する (router.push だと旧データが見える)。
+      window.location.href = getSafeCallbackUrl();
     } catch {
       // 2026-11-29 日次 #4: 通信失敗時にボタンが「ログイン中...」のまま
       // 固まらないよう、try/catch で囲んで loading を戻す。
@@ -92,6 +105,9 @@ export default function LoginForm({ isAddMode = false }: { isAddMode?: boolean }
   };
 
   const quickSwitch = async (accountUsername: string) => {
+    // 2026-12-13 日次 #低c: 切替中の二重タップで activate を二重に
+    // 走らせない (トークンのローテーション競合を防ぐ)。
+    if (switchingUsername) return;
     setError("");
     setSwitchingUsername(accountUsername);
     const result = await activateSavedAccount(accountUsername);
@@ -167,7 +183,7 @@ export default function LoginForm({ isAddMode = false }: { isAddMode?: boolean }
                     <button
                       type="button"
                       onClick={() => (tokenStatus === "valid" ? quickSwitch(account.username) : setUsername(account.username))}
-                      disabled={isSwitching}
+                      disabled={switchingUsername !== ""}
                       className="flex min-w-0 flex-1 items-center gap-3 text-left"
                     >
                       <div className="w-10 h-10 rounded-full accent-bg overflow-hidden flex items-center justify-center text-white font-bold shrink-0">

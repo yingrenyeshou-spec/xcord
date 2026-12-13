@@ -36,6 +36,9 @@ export async function GET(_: Request, context: { params: Promise<{ id: string }>
       imageUrl: true,
       createdAt: true,
       isAnnouncement: true,
+      // 2026-12-13 連続スイープ 1941 #8: 埋め込み側でセンシティブ表示設定
+      // (blur/hide) を適用できるよう isSensitive も返す。
+      isSensitive: true,
       visibility: true,
       authorId: true,
       author: { select: authorSelect },

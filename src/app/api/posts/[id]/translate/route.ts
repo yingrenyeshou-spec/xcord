@@ -3,9 +3,25 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { callGemini } from "@/lib/ai";
+import { AiCapExceededError } from "@/lib/aiProviderRouter";
 import { isRateLimited } from "@/lib/rateLimit";
 import { canInteractWithPost } from "@/lib/postAccess";
 import { requireAdminSession } from "@/lib/requireAdmin";
+
+// 翻訳先言語の許可リスト (2026-12-13 連続スイープ)。
+// 従来は lang をそのままプロンプトへ埋め込み、キャッシュキーにも使って
+// いたため、任意文字列でプロンプト注入とキャッシュ汚染 (言語ごとに
+// Gemini 呼び出し + 行追加) ができた。既存 UI (PostAiTools) が送るのは
+// ja のみだが、主要言語は将来の UI 拡張に備えて列挙しておく。
+const ALLOWED_TARGET_LANGS = new Set([
+  "ja", "en", "ko", "zh", "zh-CN", "zh-TW", "es", "fr", "de", "pt",
+  "ru", "ar", "hi", "th", "vi", "id", "tl", "it", "nl", "tr", "uk",
+]);
+function parseTargetLang(req: Request): string | null {
+  const { searchParams } = new URL(req.url);
+  const lang = searchParams.get("lang") || "ja";
+  return ALLOWED_TARGET_LANGS.has(lang) ? lang : null;
+}
 
 // 外国語投稿の自動翻訳。
 // GET /api/posts/[id]/translate?lang=ja — キャッシュ済みの翻訳だけ返す。
@@ -23,8 +39,8 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   // 最大 30 日残るため、true のときだけ DB で再確認する (他ルートと同じ定型)。
   const isAdmin = session?.user?.isAdmin ? !!(await requireAdminSession()) : false;
 
-  const { searchParams } = new URL(req.url);
-  const targetLang = (searchParams.get("lang") || "ja").slice(0, 10);
+  const targetLang = parseTargetLang(req);
+  if (!targetLang) return NextResponse.json({ error: "対応していない言語です" }, { status: 400 });
 
   const post = await prisma.post.findUnique({
     where: { id: params.id },
@@ -68,12 +84,17 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const params = await context.params;
   const session = await getServerSession(authOptions);
   const meId = session?.user?.id;
+  // 2026-12-13 連続スイープ: レート制限は DB 照会より前に消費する
+  // (キャッシュヒットでも消費させる。従来はキャッシュで素通りしていた)。
+  if (isRateLimited(`ai-translate:${meId || "anon"}`, 20, 60_000)) {
+    return NextResponse.json({ error: "リクエストが多すぎます。しばらくしてからお試しください" }, { status: 429 });
+  }
   // 2026-12-12 連続スイープ 1941 #4: JWT の isAdmin クレームは降格後も
   // 最大 30 日残るため、true のときだけ DB で再確認する (他ルートと同じ定型)。
   const isAdmin = session?.user?.isAdmin ? !!(await requireAdminSession()) : false;
 
-  const { searchParams } = new URL(req.url);
-  const targetLang = (searchParams.get("lang") || "ja").slice(0, 10);
+  const targetLang = parseTargetLang(req);
+  if (!targetLang) return NextResponse.json({ error: "対応していない言語です" }, { status: 400 });
 
   const post = await prisma.post.findUnique({
     where: { id: params.id },
@@ -98,10 +119,6 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     return NextResponse.json({ translation: cached.content, detectedLang: post.detectedLang, cached: true });
   }
 
-  if (isRateLimited(`ai-translate:${meId || "anon"}`, 20, 60_000)) {
-    return NextResponse.json({ error: "リクエストが多すぎます。しばらくしてからお試しください" }, { status: 429 });
-  }
-
   const prompt = `次のSNS投稿の原文の言語を判定し、${targetLang} に翻訳してください。
 出力は次のJSON形式のみで、他の文章やコードブロック記号は一切付けないでください。
 {"lang":"原文の言語のISO639-1コード(例: en, ko, zh, ja)","translation":"翻訳後の本文"}
@@ -110,7 +127,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
 ${post.content}`;
 
   try {
-    const raw = await callGemini(prompt, 500);
+    const raw = await callGemini(prompt, 500, "translate", meId ?? null);
     const jsonMatch = raw.match(/\{[\s\S]*\}/);
     if (!jsonMatch) throw new Error("翻訳結果の形式が不正です");
     const parsed = JSON.parse(jsonMatch[0]);
@@ -129,6 +146,10 @@ ${post.content}`;
 
     return NextResponse.json({ translation, detectedLang, cached: false });
   } catch (err) {
+    // 日次上限 (callGemini の userId チェック) は 429 で返す (ai/chat と同じ)。
+    if (err instanceof AiCapExceededError) {
+      return NextResponse.json({ error: err.message }, { status: 429 });
+    }
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "翻訳に失敗しました" },
       { status: 502 }

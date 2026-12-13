@@ -131,7 +131,10 @@ export default function PollDisplay({ poll: initial, readOnly = false, onVote }:
       <div className="space-y-1.5">
         {poll.options.map((o, idx) => {
           const pct = percentages[idx] ?? 0;
-          const chosen = poll.myVotes.includes(o.id) || pending.includes(o.id);
+          // 2026-12-13 連続スイープ 0341 #14: 投票変更中は pending だけを
+          // 選択扱いにする (旧 myVotes を含めると、外した選択肢にも
+          // 選択済み扱いが残る)。結果表示では従来どおり myVotes を見る。
+          const chosen = changingVote ? pending.includes(o.id) : poll.myVotes.includes(o.id) || pending.includes(o.id);
           const isLeader = leader?.id === o.id && total > 0;
           if (showResults) {
             return (

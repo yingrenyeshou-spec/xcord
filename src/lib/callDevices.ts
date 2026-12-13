@@ -134,6 +134,13 @@ export async function applyCallSpeaker(
     await sink.call(el, id || "");
     return true;
   } catch {
+    // 2026-12-13 連続スイープ 2141 #39: 保存済みスピーカーが抜去されて
+    // setSinkId が失敗したら保存IDを消す。残すと毎回失敗し続け、設定UIは
+    // 既定表示のまま原因が分からなかった (明示指定が保存IDと一致するとき
+    // だけ消す。setSinkId 非対応ブラウザではここに来ないため消さない)。
+    if (id && getCallDeviceId("audiooutput") === id) {
+      setCallDeviceId("audiooutput", null);
+    }
     return false;
   }
 }

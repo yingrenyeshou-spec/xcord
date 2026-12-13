@@ -4,8 +4,9 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { logAudit } from "@/lib/auditLog";
 import { hasServerPermission, topRolePosition } from "@/lib/permissions";
-import { pushServerEvent, pushUserEvent } from "@/lib/realtimeNotify";
+import { pushServerEvent, pushServerMemberRemoved, pushUserEvent } from "@/lib/realtimeNotify";
 import { isRateLimited } from "@/lib/rateLimit";
+import { removeStageSpeakerFromServer } from "@/lib/stage";
 
 // メンバーをキック(サーバーから削除。再参加は可能)。自分自身を対象にした場合は「サーバーから退出」になる。
 export async function DELETE(_: Request, context: { params: Promise<{ id: string; memberId: string }> }) {
@@ -74,6 +75,12 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
     where: { userId: target.userId, channel: { serverId: params.id } },
   }).catch(() => null);
   if (!isSelf) await logAudit({ serverId: params.id, actorId: session.user.id, action: "member.kick", targetType: "user", targetId: target.userId, targetName: targetUser ? `@${targetUser.username}` : null });
+  // 2026-12-13 1341 #15: キック／退出した人の StageSpeaker 行・挙手を
+  // 全ステージ分消す (残すと再参加で自動スピーカー復活する)。
+  await removeStageSpeakerFromServer(params.id, target.userId, server.ownerId);
+  // 2026-12-13 連続スイープ 0541 #1: キック／退出した人をボイス部屋と
+  // voice-list: 購読から追い出す (従来は通話に残り続けた)。
+  await pushServerMemberRemoved(params.id, target.userId);
   pushServerEvent(params.id, "server:member-update", { action: isSelf ? "left" : "removed", memberId: params.memberId, userId: target.userId });
   // 本人のサーバー一覧(サーバーレール)を更新し、そのサーバーを開いていれば画面から退出させる
   pushUserEvent(target.userId, "server:list-changed", { action: "removed", serverId: params.id });

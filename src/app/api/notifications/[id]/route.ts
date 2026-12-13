@@ -68,17 +68,31 @@ export async function PATCH(_req: Request, { params }: { params: Promise<{ id: s
   if (!row || row.recipientId !== me) {
     return NextResponse.json({ error: "通知が見つかりません" }, { status: 404 });
   }
+  // 2026-12-13 連続スイープ 1541 #10: read:false 条件付き updateMany の
+  // 件数で「今回既読化したか」を判定する。並走する既読化・削除で
+  // 二重減算 (バッジ過少) や P2025 の 500 になっていた。
+  let transitioned = 0;
   if (row.type === "like" || row.type === "reaction") {
-    await prisma.notification.updateMany({
-      where: { recipientId: me, type: row.type, entityId: row.entityId },
+    const res = await prisma.notification.updateMany({
+      where: { recipientId: me, type: row.type, entityId: row.entityId, read: false },
       data: { read: true },
     });
+    transitioned = res.count;
   } else {
-    await prisma.notification.update({ where: { id: row.id }, data: { read: true } });
+    const res = await prisma.notification.updateMany({
+      where: { id: row.id, recipientId: me, read: false },
+      data: { read: true },
+    });
+    transitioned = res.count;
+    if (transitioned === 0) {
+      // 並走削除で消えていたら 404、既読済みなら冪等に成功。
+      const exists = await prisma.notification.findUnique({ where: { id: row.id }, select: { id: true } });
+      if (!exists) return NextResponse.json({ error: "通知が見つかりません" }, { status: 404 });
+    }
   }
-  // チャンネルメンションは赤バッジ側 (MentionReadState) も 1 減らす。
-  if (row.type === "mention" && row.serverId && row.entityId && !row.read) {
-    await decrementMentionState(me, row.entityId, 1);
+  // チャンネルメンションは赤バッジ側 (MentionReadState) も減らす。
+  if (row.type === "mention" && row.serverId && row.entityId && transitioned > 0) {
+    await decrementMentionState(me, row.entityId, transitioned);
   }
   invalidateNotificationCountCache(me);
   pushUnreadChanged([me], { kind: "notifications" });
@@ -112,21 +126,19 @@ export async function DELETE(_req: Request, { params }: { params: Promise<{ id: 
   if (!row || row.recipientId !== me) {
     return NextResponse.json({ error: "通知が見つかりません" }, { status: 404 });
   }
-  let deleted = 0;
-  if (row.type === "like" || row.type === "reaction") {
-    const res = await prisma.notification.deleteMany({
-      where: { recipientId: me, type: row.type, entityId: row.entityId },
-    });
-    deleted = res.count;
-  } else {
-    await prisma.notification.delete({ where: { id: row.id } });
-    deleted = 1;
-  }
-  // 2026-12-12 連続スイープ 1541 #11: 未読分だけ減算する。従来は
-  // 既読済みでも無条件に減らし、赤バッジが過少になっていた。
-  // decrementMentionState 側の負数クランプ (0 に戻して read 化) は維持。
-  if (row.type === "mention" && row.serverId && row.entityId && !row.read) {
-    await decrementMentionState(me, row.entityId, deleted);
+  // 2026-12-13 連続スイープ 1541 #10: 未読分を先に条件付きで消し、
+  // その件数だけ減算する。並走する既読化・削除で二重減算や
+  // P2025 の 500 になっていた。
+  const baseWhere =
+    row.type === "like" || row.type === "reaction"
+      ? { recipientId: me, type: row.type, entityId: row.entityId }
+      : { id: row.id, recipientId: me };
+  const unreadRes = await prisma.notification.deleteMany({ where: { ...baseWhere, read: false } });
+  const restRes = await prisma.notification.deleteMany({ where: baseWhere });
+  const deleted = unreadRes.count + restRes.count;
+  if (deleted === 0) return NextResponse.json({ error: "通知が見つかりません" }, { status: 404 });
+  if (row.type === "mention" && row.serverId && row.entityId && unreadRes.count > 0) {
+    await decrementMentionState(me, row.entityId, unreadRes.count);
   }
   invalidateNotificationCountCache(me);
   pushUnreadChanged([me], { kind: "notifications" });

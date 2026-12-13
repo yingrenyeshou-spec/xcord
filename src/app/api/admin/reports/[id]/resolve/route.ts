@@ -84,6 +84,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
           content: true,
           channelId: true,
           userId: true,
+          createdAt: true,
           channel: { select: { serverId: true } },
         },
       });
@@ -96,6 +97,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
           actorId: targetMsg.userId,
           content: targetMsg.content,
           messageId: targetMsg.id,
+          messageCreatedAt: targetMsg.createdAt,
         }).catch(() => null);
       }
     } else {

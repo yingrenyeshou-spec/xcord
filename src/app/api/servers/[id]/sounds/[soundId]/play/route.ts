@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { getStageSpeakers } from "@/lib/stage";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 // サウンドボードの再生: サーバー全体で3秒に1回まで (連打スパム防止)。
 const PLAY_COOLDOWN_MS = 3000;
@@ -30,7 +31,15 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     return NextResponse.json({ error: "見つかりません" }, { status: 404 });
   }
 
-  const body = await req.json().catch(() => ({}));
+  // 2026-12-13 連続スイープ 2141 #30: 生 req.json() を parseJsonBody に
+  // 寄せる (1MB 上限・413。一般メンバー可でレート制限は解析後のため)。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   const hintChannelId = typeof body?.channelId === "string" ? body.channelId : null;
 
   const io = (global as any)._io;

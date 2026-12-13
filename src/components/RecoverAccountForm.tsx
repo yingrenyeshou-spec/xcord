@@ -2,14 +2,13 @@
 import { useEffect, useState } from "react";
 import { optimizedAvatarUrl } from "@/lib/imagekitUrl";
 import { signIn } from "next-auth/react";
-import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { AlertTriangle, Check, LockKeyhole, UserRound } from "lucide-react";
 import { readSavedAccounts, ensureDeviceId } from "@/lib/savedAccounts";
+import { transferPushToCurrentUser } from "@/lib/pushClient";
 import { LogoMark } from "@/components/Logo";
 
 export default function RecoverAccountForm() {
-  const router = useRouter();
   const [candidate, setCandidate] = useState<any>(null);
   const [displayName, setDisplayName] = useState("");
   const [bio, setBio] = useState("");
@@ -61,7 +60,11 @@ export default function RecoverAccountForm() {
     setError("");
     if (!candidate) return;
     if (!recoveryCode.trim()) return setError("復旧コードを入力してください (設定 → アカウント管理でログイン中に発行したもの)");
-    if (password.length < 6) return setError("新しいパスワードは6文字以上にしてください");
+    // 2026-12-13 日次 #低b: サーバー検証 (passwordSchema 8〜128字・
+    // bioSchema 160字・表示名30字) に合わせ、日本語で先に弾く。
+    if (password.length < 8 || password.length > 128) return setError("新しいパスワードは8〜128文字にしてください");
+    if (bio.trim().length > 160) return setError("自己紹介は160文字以内にしてください");
+    if (displayName.trim().length > 30) return setError("表示名は30文字以内にしてください");
     if (password !== password2) return setError("パスワードが一致しません");
     setSaving(true);
     try {
@@ -92,8 +95,12 @@ export default function RecoverAccountForm() {
         setSaving(false);
         return;
       }
+      // 2026-12-13 日次 #2: 復旧直後の自動ログインでも、この端末の
+      // プッシュ購読を復旧したアカウントへ付け替える。失敗しても
+      // 復旧は止めない。
+      await transferPushToCurrentUser().catch(() => false);
       setDone(true);
-      setTimeout(() => router.replace("/home"), 800);
+      setTimeout(() => { window.location.href = "/home"; }, 800); // 2026-12-13 日次 #16: 前アカウントのSWRキャッシュ残留防止のため全リロード
     } catch {
       setError("通信に失敗しました。");
       setSaving(false);
@@ -136,7 +143,7 @@ export default function RecoverAccountForm() {
 
               {error && <div className="text-sm p-3 rounded-xl bg-red-500/20 text-red-400">{error}</div>}
               <div><label className="block text-sm text-muted mb-1">表示名</label><input className="input" value={displayName} onChange={(e) => setDisplayName(e.target.value.slice(0, 30))} /></div>
-              <div><label className="block text-sm text-muted mb-1">自己紹介</label><textarea className="input min-h-24 resize-none" value={bio} onChange={(e) => setBio(e.target.value.slice(0, 300))} /></div>
+              <div><label className="block text-sm text-muted mb-1">自己紹介</label><textarea className="input min-h-24 resize-none" value={bio} onChange={(e) => setBio(e.target.value.slice(0, 160))} /></div>
               <div className="grid sm:grid-cols-2 gap-3">
                 <div><label className="block text-sm text-muted mb-1">X</label><input className="input" value={xHandle} onChange={(e) => setXHandle(e.target.value.replace(/^@+/, "").slice(0, 50))} placeholder="ユーザー名（任意）" /></div>
                 <div><label className="block text-sm text-muted mb-1">Instagram</label><input className="input" value={instagramHandle} onChange={(e) => setInstagramHandle(e.target.value.replace(/^@+/, "").slice(0, 50))} placeholder="ユーザー名（任意）" /></div>

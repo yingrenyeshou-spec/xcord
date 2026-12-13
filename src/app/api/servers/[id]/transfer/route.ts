@@ -3,7 +3,8 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { logAudit } from "@/lib/auditLog";
-import { pushServerEvent, pushUserEvent } from "@/lib/realtimeNotify";
+import { pushServerEvent, pushUserEvent, recheckServerVoiceAccess } from "@/lib/realtimeNotify";
+import { broadcastAllStageSpeakers } from "@/lib/stage";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { isRateLimited } from "@/lib/rateLimit";
 
@@ -65,6 +66,11 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   ]);
 
   pushServerEvent(params.id, "server:update", { serverId: params.id, ownerId: target.userId });
+  // 2026-12-13 1341 #6: 譲渡で旧オーナーが非公開ステージの閲覧権・
+  // 発言権を失っても追い出されず話し続けられた。再確認スイープと
+  // 全ステージへのスピーカー再配信を行う。
+  recheckServerVoiceAccess(params.id);
+  void broadcastAllStageSpeakers(params.id);
   pushUserEvent(session.user.id, "server:list-changed", { action: "updated", serverId: params.id });
   pushUserEvent(target.userId, "server:list-changed", { action: "updated", serverId: params.id });
 

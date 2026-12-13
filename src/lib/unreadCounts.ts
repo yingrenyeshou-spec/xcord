@@ -40,6 +40,12 @@ async function countUnreadByKey({
               ON s.ord = k.ord
             WHERE m."userId" <> ${me}
               AND m."createdAt" > s."since"
+              -- 2026-12-13 連続スイープ 1541 #6: システム行と、履歴GETで
+              -- 隠れる作者 (ミュート＋双方向ブロック) は未読に数えない。
+              AND NOT m."isSystem"
+              AND m."userId" NOT IN (SELECT "mutedId" FROM "Mute" WHERE "muterId" = ${me})
+              AND m."userId" NOT IN (SELECT "blockedId" FROM "Block" WHERE "blockerId" = ${me})
+              AND m."userId" NOT IN (SELECT "blockerId" FROM "Block" WHERE "blockedId" = ${me})
             GROUP BY m."channelId"
           `)
         : await prisma.$queryRaw<{ conversationId: string; count: number }[]>(Prisma.sql`
@@ -77,11 +83,28 @@ async function countUnreadByKey({
     table === "GroupMessage"
       ? (await prisma.block.findMany({ where: { blockerId: me }, select: { blockedId: true } })).map((b) => b.blockedId)
       : [];
+  // 2026-12-13 連続スイープ 1541 #6: フォールバックでもチャンネル側に
+  // ミュート＋双方向ブロックの除外を付ける (集計SQL分岐と同じ)。
+  const channelExcludedIds =
+    table === "ChannelMessage"
+      ? Array.from(
+          new Set([
+            ...(await prisma.mute.findMany({ where: { muterId: me }, select: { mutedId: true } })).map((m) => m.mutedId),
+            ...(await prisma.block.findMany({ where: { blockerId: me }, select: { blockedId: true } })).map((b) => b.blockedId),
+            ...(await prisma.block.findMany({ where: { blockedId: me }, select: { blockerId: true } })).map((b) => b.blockerId),
+          ])
+        )
+      : [];
   const counts = await Promise.all(
     thresholds.map((t) =>
       table === "ChannelMessage"
         ? prisma.channelMessage.count({
-            where: { channelId: t.key, createdAt: { gt: t.since }, userId: { not: me } },
+            where: {
+              channelId: t.key,
+              createdAt: { gt: t.since },
+              isSystem: false,
+              userId: { not: me, ...(channelExcludedIds.length > 0 ? { notIn: channelExcludedIds } : {}) },
+            },
           })
         : prisma.groupMessage.count({
             // 消えるメッセージ: 期限切れは未読に数えない (集計 SQL 分岐と同じ条件)。

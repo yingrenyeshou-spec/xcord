@@ -55,6 +55,10 @@ export default function HashtagPage() {
   useEffect(() => {
     setExtraPosts([]);
     setHasMore(true);
+    // 2026-12-13 連続スイープ 0741 #39: タグ切替時に loadingMore を戻す。
+    // 旧リクエストの finally は世代不一致で戻さないため、切替中に
+    // loadMore 中だと「もっと見る」が固まっていた。
+    setLoadingMore(false);
     setMoreError(false);
     exhaustedRef.current = false;
     loadMoreSeqRef.current++;

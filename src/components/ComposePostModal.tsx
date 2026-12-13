@@ -5,7 +5,7 @@
 // ハッシュ変更で完結してしまい、mount専用のuseEffectが再実行されず「何も起きない」
 // バグの原因になっていた。
 // → FABはページ遷移をせず、この共通モーダルを直接開く方式にする(ページに依存しない)。
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import dynamic from "next/dynamic";
 
@@ -18,6 +18,28 @@ const PostComposer = dynamic(() => import("./PostComposer"), { ssr: false });
 export default function ComposePostModal() {
   const [open, setOpen] = useState(false);
   const panelRef = useRef<HTMLDivElement>(null);
+  // 2026-12-13 日次 #11: 閉じる前にコンポーザーの自動下書きを即時保存
+  // する。保存できないときだけ確認を出す (従来は8秒未満の書きかけが
+  // 無確認で消えていた)。
+  const flushDraftRef = useRef<(() => Promise<boolean>) | null>(null);
+  const registerFlushDraft = useCallback((fn: (() => Promise<boolean>) | null) => {
+    flushDraftRef.current = fn;
+  }, []);
+  const closingRef = useRef(false);
+  const requestClose = useCallback(async () => {
+    if (closingRef.current) return;
+    closingRef.current = true;
+    try {
+      const flush = flushDraftRef.current;
+      if (flush) {
+        const saved = await flush().catch(() => false);
+        if (!saved && !window.confirm("入力中の内容を下書きに保存できませんでした。閉じると消えます。閉じますか？")) return;
+      }
+      setOpen(false);
+    } finally {
+      closingRef.current = false;
+    }
+  }, []);
 
   useEffect(() => {
     const openHandler = () => setOpen(true);
@@ -28,7 +50,7 @@ export default function ComposePostModal() {
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key === "Escape") void requestClose();
     };
     window.addEventListener("keydown", onKey);
     // 開いた直後にテキストエリアへフォーカスする。PERF-1207-A: PostComposer
@@ -48,14 +70,14 @@ export default function ComposePostModal() {
       window.clearInterval(iv);
       window.clearTimeout(stop);
     };
-  }, [open]);
+  }, [open, requestClose]);
 
   if (!open) return null;
 
   return (
     <div
       className="modal-overlay fixed inset-0 flex items-end md:items-start justify-center z-[70] p-0 md:p-4 md:pt-[8vh]"
-      onClick={() => setOpen(false)}
+      onClick={() => void requestClose()}
     >
       <div
         ref={panelRef}
@@ -69,7 +91,7 @@ export default function ComposePostModal() {
         <div className="flex items-center justify-between px-4 py-2">
           <h3 className="text-base font-bold tracking-tight">投稿する</h3>
           <button
-            onClick={() => setOpen(false)}
+            onClick={() => void requestClose()}
             className="text-muted hover:text-primary p-1.5 rounded-full hover:bg-tertiary transition-colors"
             aria-label="閉じる"
           >
@@ -78,6 +100,7 @@ export default function ComposePostModal() {
         </div>
         <div className="border-t border-app">
           <PostComposer
+            registerFlushDraft={registerFlushDraft}
             onPosted={(post, opts) => {
               // 2026-11-28 0341 #1: モーダルからの投稿もホームへ即時反映する。
               // 従来は onPosted={() => setOpen(false)} で投稿を捨てるだけだったため、

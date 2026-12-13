@@ -45,13 +45,24 @@ export async function POST(req: Request) {
   if (!deviceId) {
     return NextResponse.json({ error: "端末情報が必要です" }, { status: 400 });
   }
-  // 既存の未使用トークンは無効化してから新しいものを発行する (有効なトークンは端末ごとに 1 本)。
+  // 既存トークンは無効化してから新しいものを発行する (有効なトークンは端末ごとに 1 本)。
   // 2026-11-29 日次 #5: 削除は現在の deviceId に限定する。ユーザー単位で全削除すると、
   // 別端末でログインしただけで元の端末の未使用トークンが消え、ワンタップ切り替えが
-  // 401「期限切れ」になる。ローテーション済み (lastUsedAt 付き) のものは残す。
-  await prisma.accountSwitchToken.deleteMany({ where: { userId, deviceId, lastUsedAt: null } }).catch(() => {});
-  await prisma.accountSwitchToken.create({ data: { userId, tokenHash, deviceId, expiresAt: new Date(Date.now() + 14 * 86400000) } });
-  await prisma.accountSwitchToken.deleteMany({ where: { userId, expiresAt: { lt: new Date() } } }).catch(() => {});
+  // 401「期限切れ」になる。
+  // 2026-12-13 連続スイープ 0741 #2: 使用済み (lastUsedAt 付き) も含めて
+  // 同一 userId+deviceId の既存行を全削除する。従来は未使用だけ消して
+  // いたため、activate でローテーション済みの行が持つ現行トークンの
+  // コピーが、次回パスワードログイン時の再発行後も14日間有効なまま
+  // 新トークンと並行していた。
+  // 2026-12-13 連続スイープ 1541 #49: 削除→作成をユーザー+端末単位
+  // ロック内の単一 Tx で行う。従来は非原子的で、並走発行で有効な
+  // 切替トークンが 2 本並行しえた。
+  await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"switch-token:" + userId + ":" + deviceId}))`;
+    await tx.accountSwitchToken.deleteMany({ where: { userId, deviceId } });
+    await tx.accountSwitchToken.create({ data: { userId, tokenHash, deviceId, expiresAt: new Date(Date.now() + 14 * 86400000) } });
+    await tx.accountSwitchToken.deleteMany({ where: { userId, expiresAt: { lt: new Date() } } });
+  });
   return NextResponse.json({ switchToken: raw, username: (session.user as any).name || null });
 }
 

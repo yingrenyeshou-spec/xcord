@@ -104,7 +104,10 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
       if (updated.count === 0) return false;
       await tx.friendship.upsert({
         where: { userAId_userBId: { userAId, userBId } },
-        update: {},
+        // 2026-12-13 連続スイープ 0741 #5: 相互フォロー由来の auto 行が
+        // 既にある場合も手動承認で manual へ昇格させる。従来は update: {}
+        // のため auto のままで、後でフォローを外すとフレンド関係ごと消えた。
+        update: { source: "manual" },
         create: { userAId, userBId, source: "manual" },
       });
       // 2026-12-07 連続スイープ 2341 #6: 逆方向の pending が残っている

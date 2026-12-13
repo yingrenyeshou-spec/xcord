@@ -2,7 +2,9 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { canManageMessagesInChannel } from "@/lib/permissions";
+import { canManageMessagesInChannel, hasServerPermission } from "@/lib/permissions";
+import { canUseSpecialMention } from "@/lib/channelAudience";
+import { findBlockedWord } from "@/lib/serverSafety";
 import { dmSchema } from "@/lib/validation";
 import { pushChannelMessageEdited, pushChannelMessageDeleted } from "@/lib/realtimeNotify";
 import { notifyChannelMentions, removeChannelMessageMentions, resolveChannelMentionRecipientIds, updateChannelMessageMentionPreviews } from "@/lib/channelMentions";
@@ -19,7 +21,7 @@ async function getContext(msgId: string) {
           archivedAt: true,
           allowedRoles: true,
           allowedMembers: true,
-          server: { select: { ownerId: true } },
+          server: { select: { ownerId: true, blockedWords: true } },
         },
       },
     },
@@ -106,10 +108,57 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   if (!parsedContent.success) return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
   const content = parsedContent.data;
 
-  const updated = await prisma.channelMessage.update({
-    where: { id: params.msgId },
+  // 2026-12-13 日次 #12: 編集でも通常送信 (messages/route.ts) と同じ
+  // タイムアウト・ブロックワード・全体メンション制限を通す。従来は
+  // 編集で全て迂回でき、@everyone を後付けして全体通知を連打できた。
+  {
+    const serverId = msg.channel.serverId;
+    const isOwner = msg.channel.server.ownerId === session.user.id;
+    const member = await prisma.serverMember.findUnique({
+      where: { userId_serverId: { userId: session.user.id, serverId } },
+      include: { roles: { include: { role: true } } },
+    });
+    if (member?.timeoutUntil && new Date(member.timeoutUntil) > new Date()) {
+      return NextResponse.json({ error: "タイムアウト中はメッセージを送信できません" }, { status: 403 });
+    }
+    const roles = member?.roles.map((r) => r.role) || [];
+    const bypass = isOwner || hasServerPermission("MANAGE_MESSAGES", { isOwner: false, roles });
+    if (!bypass && msg.channel.server.blockedWords?.length && findBlockedWord(content, msg.channel.server.blockedWords)) {
+      return NextResponse.json({ error: "このサーバーでは使用できない言葉が含まれています" }, { status: 403 });
+    }
+    // 全体メンションは「増えた分」だけ制限する。既に含まれていた
+    // @everyone/@here を残すだけの編集は二重カウントしない。
+    const usesSpecial = (text: string) => {
+      const lower = text.toLowerCase();
+      return {
+        everyone: /(^|[^a-z0-9_])@everyone(?![a-z0-9_])/.test(lower),
+        here: /(^|[^a-z0-9_])@here(?![a-z0-9_])/.test(lower),
+      };
+    };
+    const before = usesSpecial(msg.content);
+    const after = usesSpecial(content);
+    const specialAdded = (after.everyone && !before.everyone) || (after.here && !before.here);
+    if (
+      specialAdded &&
+      (await canUseSpecialMention(serverId, session.user.id, msg.channel.server.ownerId)) &&
+      isRateLimited(`special-mention:${serverId}:${session.user.id}`, 5, 10 * 60_000)
+    ) {
+      return NextResponse.json({ error: "全体メンションは10分に5回までです。少し待ってください" }, { status: 429 });
+    }
+  }
+
+  // 2026-12-13 連続スイープ 1541 #9: 旧本文を条件にした CAS で並行編集を
+  // 直列化する。両方が同じ旧本文から差分計算するとメンション通知が
+  // 二重化していた (作成側の冪等化と合わせて防ぐ)。
+  const cas = await prisma.channelMessage.updateMany({
+    where: { id: params.msgId, content: msg.content },
     data: { content, editedAt: new Date() },
   });
+  if (cas.count === 0) {
+    return NextResponse.json({ error: "他の場所で編集されました。最新の内容を確認してから再度編集してください" }, { status: 409 });
+  }
+  const updated = await prisma.channelMessage.findUnique({ where: { id: params.msgId } });
+  if (!updated) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
   // 2026-11-23 設定班 0741 #3: 編集でメンションが増減したら通知に反映する。
   // 減った分は掃除し、増えた分だけ新規通知する (変わらない分は二重通知しない)。
   // 返信先は編集前後で同じため、両方の集合に入り差分から消える。
@@ -117,7 +166,7 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     const replyToUserId = msg.replyToId
       ? (await prisma.channelMessage.findUnique({ where: { id: msg.replyToId }, select: { userId: true } }))?.userId ?? null
       : null;
-    const base = { channelId: params.id, serverId: msg.channel.serverId, actorId: msg.userId, messageId: params.msgId, replyToUserId };
+    const base = { channelId: params.id, serverId: msg.channel.serverId, actorId: msg.userId, messageId: params.msgId, replyToUserId, messageCreatedAt: msg.createdAt };
     const [oldIds, newIds] = await Promise.all([
       resolveChannelMentionRecipientIds({ ...base, content: msg.content }),
       resolveChannelMentionRecipientIds({ ...base, content }),
@@ -170,12 +219,12 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   // 2026-11-23 設定班 0741 #3: 削除前にメンション宛先を求め、削除後に
   // そのメンション通知を掃除する (preview null 化 + MentionReadState 減算)。
   // 削除してからでは本文から宛先が求められないため、削除前に解決しておく。
-  let deleteMentionCtx: { channelId: string; serverId: string; actorId: string; content: string; messageId: string; replyToUserId: string | null } | null = null;
+  let deleteMentionCtx: { channelId: string; serverId: string; actorId: string; content: string; messageId: string; replyToUserId: string | null; messageCreatedAt: Date } | null = null;
   try {
     const replyToUserId = msg.replyToId
       ? (await prisma.channelMessage.findUnique({ where: { id: msg.replyToId }, select: { userId: true } }))?.userId ?? null
       : null;
-    deleteMentionCtx = { channelId: params.id, serverId: msg.channel.serverId, actorId: msg.userId, content: msg.content, messageId: params.msgId, replyToUserId };
+    deleteMentionCtx = { channelId: params.id, serverId: msg.channel.serverId, actorId: msg.userId, content: msg.content, messageId: params.msgId, replyToUserId, messageCreatedAt: msg.createdAt };
   } catch {
     deleteMentionCtx = null;
   }

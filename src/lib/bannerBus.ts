@@ -81,13 +81,29 @@ export function dismissBanner(tag: string): void {
   dispatch(BANNER_EVENTS.dismiss, { tag });
 }
 
+// 2026-12-13 連続スイープ 2141 #50: 現在の着信を保持する。TopBannerCenter は
+// フルスクリーン用ホストが後からマウントされるため、イベント受信時だけ
+// state 化すると着信中にフルスクリーンへ入った場合にバナーが出なかった。
+// 後発マウントが初期 state として読めるよう、ここに残す。
+let currentIncomingCall: { info: IncomingCallInfo; startedAt: number } | null = null;
+
+/** 現在表示中の着信（後発マウントの TopBannerCenter の初期 state 用）。 */
+export function getCurrentIncomingCallState(): { info: IncomingCallInfo; startedAt: number } | null {
+  return currentIncomingCall;
+}
+
 /** 通話の着信を全バナーホストへ知らせる（GlobalCallManager が呼ぶ） */
 export function emitIncomingCall(info: IncomingCallInfo): void {
+  // 同じ通話の再送（video フラグ更新含む）では着信開始時刻を維持する。
+  const startedAt =
+    currentIncomingCall?.info.callId === info.callId ? currentIncomingCall.startedAt : Date.now();
+  currentIncomingCall = { info, startedAt };
   dispatch(BANNER_EVENTS.callIncoming, info);
 }
 
 /** 着信の終了（応答・拒否・相手キャンセル・タイムアウト）を知らせる */
 export function clearIncomingCall(callId?: string): void {
+  if (!callId || currentIncomingCall?.info.callId === callId) currentIncomingCall = null;
   dispatch(BANNER_EVENTS.callCleared, { callId });
 }
 

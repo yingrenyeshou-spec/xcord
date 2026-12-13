@@ -64,6 +64,11 @@ export async function POST(req: Request) {
     if (!isValidGameKey(game)) {
       return err(400, `game が不正です: ${game} ([a-z0-9-_]、最大64文字)`);
     }
+    // 2026-12-13 連続スイープ 0741 #9: data: null は 400 (progress PUT と
+    // 同じ。Json 列へ null を渡すと createMany が throw して 500 になる)。
+    if (data === null || data === undefined) {
+      return err(400, `data が必要です: ${game}`);
+    }
     if (jsonByteSize(data) > MAX_DATA_BYTES) {
       return err(413, `data が大きすぎます: ${game} (上限 256KB)`);
     }
@@ -88,7 +93,10 @@ export async function POST(req: Request) {
   // 同じ Tx 内で行い、途中失敗時は全部ロールバックして再送できる。
   const entries = Object.entries(progress);
   const result = await prisma.$transaction(async (tx) => {
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"account-migrate:" + userId}))`;
+    // 2026-12-13 連続スイープ 1541 #39: migrate/progress/draft で
+    // ロックキーを "account-sync:" に統一する。従来は別キーで、
+    // 並走すると上限・重複チェックをすり抜けた。
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"account-sync:" + userId}))`;
     let migratedAt: Date | null = null;
     try {
       const rows = await tx.$queryRaw<Array<{ progressMigratedAt: Date | null }>>`
@@ -97,7 +105,7 @@ export async function POST(req: Request) {
     } catch {
       migratedAt = null;
     }
-    if (migratedAt) return { skipped: true, imported: 0, draftImported: false, flagSet: true };
+    if (migratedAt) return { skipped: true, imported: 0, draftImported: false, flagSet: true, skippedEntries: 0 };
 
     const existingRows = await tx.$queryRaw<Array<{ game: string; bytes: number }>>`
       SELECT game, octet_length(data::text) AS bytes FROM "GameProgress" WHERE "userId" = ${userId}`;
@@ -106,11 +114,22 @@ export async function POST(req: Request) {
     let keyCount = existingRows.length;
     // 2341 #11: キー数・総量の上限を超える分は取り込まない。
     const toImport: { userId: string; game: string; data: never }[] = [];
+    // 2026-12-13 連続スイープ 0741 #10: 上限超過で取り込めなかった件数。
+    // スキップがある間は移行済みフラグを立てず、容量が空いた後の
+    // 再送で残りを取り込めるようにする (既存キーの上書き回避は
+    // スキップに数えない)。
+    let skippedEntries = 0;
     for (const [game, data] of entries) {
       if (existingGames.has(game)) continue;
       const bytes = jsonByteSize(data);
-      if (keyCount >= MAX_PROGRESS_KEYS) break;
-      if (totalBytes + bytes > MAX_PROGRESS_TOTAL_BYTES) continue;
+      if (keyCount >= MAX_PROGRESS_KEYS) {
+        skippedEntries += 1;
+        continue;
+      }
+      if (totalBytes + bytes > MAX_PROGRESS_TOTAL_BYTES) {
+        skippedEntries += 1;
+        continue;
+      }
       toImport.push({ userId, game, data: data as never });
       existingGames.add(game);
       keyCount += 1;
@@ -134,14 +153,19 @@ export async function POST(req: Request) {
       }
     }
 
+    // 2026-12-13 連続スイープ 0741 #10: スキップ分がある間は
+    // progressMigratedAt を立てない。従来は上限超過分を捨てたまま
+    // フラグが立ち、再送しても skipped で残りを取り込めなかった。
     let flagSet = false;
-    try {
-      await tx.$executeRaw`UPDATE "User" SET "progressMigratedAt" = NOW() WHERE id = ${userId}`;
-      flagSet = true;
-    } catch {
-      flagSet = false;
+    if (skippedEntries === 0) {
+      try {
+        await tx.$executeRaw`UPDATE "User" SET "progressMigratedAt" = NOW() WHERE id = ${userId}`;
+        flagSet = true;
+      } catch {
+        flagSet = false;
+      }
     }
-    return { skipped: false, imported, draftImported, flagSet };
+    return { skipped: false, imported, draftImported, flagSet, skippedEntries };
   });
   return NextResponse.json({ ok: true, ...result });
 }

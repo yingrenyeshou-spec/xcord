@@ -122,6 +122,13 @@ export default function StagePanel({
       const next = (await res.json().catch(() => null)) as StageState | null;
       if (next) void mutate(next, false);
       else void mutate();
+    } catch {
+      // 2026-12-13 連続スイープ 2141 #52: fetch の reject を無言にしない。
+      window.dispatchEvent(
+        new CustomEvent("app:toast", {
+          detail: { text: "操作に失敗しました。", kind: "discord" },
+        }),
+      );
     } finally {
       setBusy(false);
     }

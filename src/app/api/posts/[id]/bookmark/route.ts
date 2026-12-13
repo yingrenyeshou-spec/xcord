@@ -34,12 +34,29 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
     throw e;
   }
-  const folderRaw = typeof body?.folder === "string" ? body.folder.trim().slice(0, 30) : "";
+  // 2026-12-13 連続スイープ 0741 #37: folder が非文字列 (数値・null 等)
+  // のとき、従来はフォルダ未指定扱いになり既存ブックマークが解除されて
+  // いた。キーが存在して文字列でない場合は 400。30文字超も無言で
+  // 切り捨てず 400。
+  if (body && typeof body === "object" && "folder" in body && typeof body.folder !== "string") {
+    return NextResponse.json({ error: "フォルダ名は文字列で入力してください" }, { status: 400 });
+  }
+  const folderRaw = typeof body?.folder === "string" ? body.folder.trim() : "";
+  if (folderRaw.length > 30) {
+    return NextResponse.json({ error: "フォルダ名は30文字までです" }, { status: 400 });
+  }
   // 2026-12-12 連続スイープ 1541 #9: "all" は一覧側で「全フォルダ」の
   // 予約名 (folder=all) のため、同名フォルダを作るとそのフォルダだけ
   // 表示できない。大小違い・前後空白 (trim 済み) 含めて拒否する。
+  // 2026-12-13 連続スイープ 0741 #37: "default" は「未分類」の実体名
+  // のため予約する。正確に "default" の指定は未分類そのもの (UI の
+  // フォルダ移動セレクトが送る) として許可し、大小違い ("Default" 等)
+  // の別フォルダ化だけ拒否する。フォルダ作成 UI 側でも "default" を弾く。
   if (folderRaw.toLowerCase() === "all") {
     return NextResponse.json({ error: "「all」というフォルダ名は使用できません" }, { status: 400 });
+  }
+  if (folderRaw.toLowerCase() === "default" && folderRaw !== "default") {
+    return NextResponse.json({ error: "「default」というフォルダ名は使用できません" }, { status: 400 });
   }
   // 17:41 11-16 #4: フォルダ名にも制御文字チェックを通す（空なら default）。
   let folder = "default";
@@ -53,12 +70,18 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     // フォルダ指定付きの呼び出しは「フォルダ移動」で、解除はしない
     if (typeof body?.folder === "string") {
       if (existing.folder !== folder) {
-        await prisma.bookmark.update({ where: { id: existing.id }, data: { folder } });
+        // 2026-12-13 連続スイープ 0341 #18: 別タブで解除済みだと update が
+        // P2025 の 500 になっていたため updateMany にし、0件なら実際の
+        // 状態 (解除済み) を返す。
+        const moved = await prisma.bookmark.updateMany({ where: { id: existing.id }, data: { folder } });
+        if (moved.count === 0) return NextResponse.json({ bookmarked: false });
       }
       return NextResponse.json({ bookmarked: true, folder });
     }
     // 解除は自分の既存データを消すだけで情報を漏らさないため、ゲートなしで許可する
-    await prisma.bookmark.delete({ where: { id: existing.id } });
+    // 2026-12-13 連続スイープ 0341 #18: 2タブ同時解除で片方が P2025 の
+    // 500 になっていたため deleteMany にする (0件でも解除済みとして扱う)。
+    await prisma.bookmark.deleteMany({ where: { id: existing.id } });
     return NextResponse.json({ bookmarked: false });
   }
 

@@ -12,6 +12,7 @@ import { getSocket } from "@/lib/socket";
 import { useMeCached } from "@/hooks/useSharedData";
 import { ALL_MUSIC_SONGS, getMusicArtist, getMusicSong } from "@/lib/musicLibrary";
 import { playIllitQueue } from "@/lib/illitBgm";
+import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 const MAX_LEN = 60;
@@ -24,7 +25,7 @@ function NoteMedia({ note }: { note: { gifUrl?: string | null; songId?: string |
   if (!note.gifUrl && !song) return null;
   return (
     <>
-      {note.gifUrl && (
+      {note.gifUrl && isAllowedPostImageUrl(note.gifUrl) && (
         // eslint-disable-next-line @next/next/no-img-element
         <img
           src={note.gifUrl}
@@ -280,7 +281,7 @@ export default function NotesBar() {
                   </div>
 
                   {/* 選んだ GIF のプレビュー */}
-                  {gifUrl && (
+                  {gifUrl && isAllowedPostImageUrl(gifUrl) && (
                     <div className="relative mt-2 inline-block">
                       {/* eslint-disable-next-line @next/next/no-img-element */}
                       <img src={gifUrl} alt="選択したGIF" className="w-24 h-24 object-cover rounded-lg border border-app" />

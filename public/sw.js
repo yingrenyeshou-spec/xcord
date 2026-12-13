@@ -16,11 +16,16 @@ self.addEventListener("push", (event) => {
       if (text) data.body = text;
     } catch (_) {}
   }
+  // 2026-12-13 日次 低優先b: renotify: true で、同じ tag (同じ相手・
+  // 会話) の2通目以降も音・振動で知らせる。従来は無音で上書きされ
+  // 気づけなかった。renotify は tag がある場合のみ有効だが、ここは
+  // 常に tag を付けるため問題ない。
   const promise = self.registration.showNotification(data.title || "xcord", {
     body: data.body || "",
     icon: "/icon-192.png",
     badge: "/icon-192.png",
     tag: data.tag || "xcord",
+    renotify: true,
     data: { url: data.url || "/notifications" },
   });
   event.waitUntil(promise);
@@ -44,15 +49,15 @@ self.addEventListener("notificationclick", (event) => {
           return false;
         }
       });
-      // 同じ pathname のタブを優先し、無ければ同一オリジンの先頭タブを使う。
-      const client =
-        sameOrigin.find((c) => {
-          try {
-            return new URL(c.url).pathname === targetUrl.pathname;
-          } catch (_) {
-            return false;
-          }
-        }) || sameOrigin[0];
+      // 2026-12-13 連続スイープ 1541 #19: 同じ pathname のタブだけを使う。
+      // 無関係なタブ (編集中・ゲーム中) を navigate で奪わず、新規タブを開く。
+      const client = sameOrigin.find((c) => {
+        try {
+          return new URL(c.url).pathname === targetUrl.pathname;
+        } catch (_) {
+          return false;
+        }
+      });
       if (client) {
         try {
           const clientUrl = new URL(client.url);
@@ -69,5 +74,51 @@ self.addEventListener("notificationclick", (event) => {
       if (self.clients.openWindow) return self.clients.openWindow(url);
       return undefined;
     });
+  event.waitUntil(promise);
+});
+
+// 2026-12-13 連続スイープ 0741 #19: ブラウザが購読をローテーション
+// したとき (pushsubscriptionchange) に再購読してサーバーへ登録し
+// 直す。ハンドラが無いと古い endpoint への送信が 410 で削除され、
+// Push が静かに止まっていた。
+self.addEventListener("pushsubscriptionchange", (event) => {
+  const promise = (async () => {
+    let sub = event.newSubscription || null;
+    if (!sub) {
+      let applicationServerKey =
+        event.oldSubscription && event.oldSubscription.options
+          ? event.oldSubscription.options.applicationServerKey
+          : null;
+      if (!applicationServerKey) {
+        // 旧購読から鍵が取れない場合はサーバーから公開鍵を取得する。
+        try {
+          const res = await fetch("/api/me/push-subscriptions", { credentials: "same-origin" });
+          if (res.ok) {
+            const data = await res.json();
+            if (data && data.publicKey) {
+              const padding = "=".repeat((4 - (data.publicKey.length % 4)) % 4);
+              const b64 = (data.publicKey + padding).replace(/-/g, "+").replace(/_/g, "/");
+              const raw = atob(b64);
+              const out = new Uint8Array(raw.length);
+              for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+              applicationServerKey = out;
+            }
+          }
+        } catch (_) {}
+      }
+      if (!applicationServerKey) return;
+      sub = await self.registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey,
+      });
+    }
+    const json = sub.toJSON();
+    await fetch("/api/me/push-subscriptions", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ endpoint: sub.endpoint, keys: json.keys, userAgent: self.navigator ? self.navigator.userAgent : null }),
+    });
+  })().catch(() => {});
   event.waitUntil(promise);
 });

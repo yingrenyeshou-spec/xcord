@@ -5,7 +5,7 @@
 // - モバイルではスクロール可能、PC ではホバーで拡大
 import { useQuickEmojis } from "@/hooks/useRecentEmojis";
 import { recordEmojiUse } from "@/lib/recentEmojis";
-import { optimizedImageUrl } from "@/lib/imagekitUrl";
+import { isAllowedPostImageUrl, optimizedImageUrl } from "@/lib/imagekitUrl";
 import useSWR from "swr";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
@@ -50,7 +50,7 @@ export default function QuickEmojiBar({
             className="quick-emoji-btn text-lg hover:bg-tertiary rounded p-1 transition-colors press-scale flex items-center justify-center"
             title={`${q.emoji}(${q.count}回使用)`}
           >
-            {custom ? (
+            {custom && isAllowedPostImageUrl(custom.imageUrl) ? (
               <img loading="lazy"
                 src={optimizedImageUrl(custom.imageUrl, 64)}
                 alt={name}

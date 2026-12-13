@@ -231,6 +231,13 @@ const nextConfig = {
           { key: "Content-Security-Policy", value: "frame-ancestors 'self'; object-src 'none'; base-uri 'self'; form-action 'self';" },
           // MIMEスニッフィングによるXSSの糸口を防ぐ
           { key: "X-Content-Type-Options", value: "nosniff" },
+          // 2026-12-13 連続スイープ: COOP/CORP 未設定だった。
+          // COOP same-origin: OAuth 等のポップアップ連携は無く (credentials
+          // 認証のみ、window.open は noopener 付き) 副作用なし。
+          // CORP same-site: 自リソースを他サイトの no-cors 埋め込みから守る。
+          // 外部画像・埋め込みの読み込みは相手側ヘッダの話で影響しない。
+          { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
+          { key: "Cross-Origin-Resource-Policy", value: "same-site" },
           // 他サイトへ遷移する際にフルURL(トークン付きURL等)を渡さない
           { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
           // 通話機能で使うカメラ/マイク/画面共有は自サイトのみ許可、それ以外の強力な機能は無効化

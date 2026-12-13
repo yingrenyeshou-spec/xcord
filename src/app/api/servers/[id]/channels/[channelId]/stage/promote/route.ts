@@ -52,11 +52,28 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     return NextResponse.json({ error: "ボイスチャンネルに参加していないメンバーはスピーカーにできません" }, { status: 403 });
   }
 
-  await prisma.stageSpeaker.upsert({
-    where: { channelId_userId: { channelId: params.channelId, userId: targetId } },
-    create: { channelId: params.channelId, userId: targetId, promotedById: me },
-    update: {},
+  // 2026-12-13 連続スイープ 2141 #41: メンバー確認→upsert が非原子的で、
+  // キック掃除 (removeStageSpeakerFromServer) の後に upsert が走ると
+  // 非メンバーの StageSpeaker 行が復活し、再参加で即スピーカーになった。
+  // チャンネル削除掃除との競合でも孤児行が残った。Tx 内で対象メンバー行と
+  // チャンネル行を FOR UPDATE でロックしてから再確認＋upsert する:
+  // キック／チャンネル削除の DELETE はロック解放まで待ち、その後の掃除
+  // (stageSpeaker.deleteMany) がこの行も消すため、どちらが先でも残らない。
+  const promoted = await prisma.$transaction(async (tx) => {
+    const memberRows = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT id FROM "ServerMember" WHERE "userId" = ${targetId} AND "serverId" = ${params.id} FOR UPDATE`;
+    if (memberRows.length === 0) return false;
+    const channelRows = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT id FROM "Channel" WHERE id = ${params.channelId} AND "serverId" = ${params.id} FOR UPDATE`;
+    if (channelRows.length === 0) return false;
+    await tx.stageSpeaker.upsert({
+      where: { channelId_userId: { channelId: params.channelId, userId: targetId } },
+      create: { channelId: params.channelId, userId: targetId, promotedById: me },
+      update: {},
+    });
+    return true;
   });
+  if (!promoted) return NextResponse.json({ error: "対象が見つかりません" }, { status: 404 });
   lowerHand(params.channelId, targetId);
   await broadcastStageSpeakers(params.id, params.channelId, ctx.server.ownerId);
 

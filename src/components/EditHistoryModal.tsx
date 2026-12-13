@@ -26,7 +26,7 @@ export default function EditHistoryModal({ postId, currentContent, currentImages
   currentImages?: string[];
   onClose: () => void;
 }) {
-  const { data, error } = useSWR<any[]>(`/api/posts/${postId}/edits`, fetcher);
+  const { data, error, isLoading } = useSWR<any[]>(`/api/posts/${postId}/edits`, fetcher);
   const edits = Array.isArray(data) ? data : [];
   const panelRef = useRef<HTMLDivElement>(null);
   // D4: Esc閉じ・フォーカストラップ・フォーカス復帰を共通フックへ統一。
@@ -49,6 +49,10 @@ export default function EditHistoryModal({ postId, currentContent, currentImages
           </div>
           {error ? (
             <div className="text-sm text-red-500">履歴を読み込めませんでした</div>
+          ) : isLoading ? (
+            // 2026-12-13 連続スイープ 0341 #21: 読込中に「過去のバージョンは
+            // ありません。」と出ていたため、ローディング表示を挟む。
+            <div className="text-sm text-muted">読み込み中…</div>
           ) : edits.length === 0 ? (
             <div className="text-sm text-muted">過去のバージョンはありません。</div>
           ) : (

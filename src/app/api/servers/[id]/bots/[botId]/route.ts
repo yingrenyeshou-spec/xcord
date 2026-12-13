@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { hasServerPermission } from "@/lib/permissions";
 import { isRateLimited } from "@/lib/rateLimit";
+import { removeStageSpeakerFromServer } from "@/lib/stage";
 
 // Bot の削除（B-53）。トークンとサーバーメンバーシップを消す。
 // Bot ユーザー行は残す（過去の投稿の表示が壊れないように）。
@@ -34,5 +35,8 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   }
   await prisma.botToken.delete({ where: { id: params.botId } });
   await prisma.serverMember.deleteMany({ where: { serverId: params.id, userId: bot.botUserId } });
+  // 2026-12-13 1341 #15: Bot削除もメンバー退出と同型のため StageSpeaker
+  // 行・挙手を消す (再追加で自動スピーカー復活させない)。
+  await removeStageSpeakerFromServer(params.id, bot.botUserId, server.ownerId);
   return NextResponse.json({ ok: true });
 }

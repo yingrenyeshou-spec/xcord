@@ -18,7 +18,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   }
   const member = await prisma.serverMember.findUnique({
     where: { userId_serverId: { userId: me, serverId: params.id } },
-    select: { id: true },
+    select: { id: true, notifyLevel: true },
   });
   if (!member) return NextResponse.json({ error: "このサーバーのメンバーではありません" }, { status: 403 });
   const body = await req.json().catch(() => ({}));
@@ -28,6 +28,13 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   // 「通知しない」はミュートと同じ扱いにする（レールのアイコン表示と集計で使う）。
   if (data.notifyLevel === "none") data.muted = true;
   if (data.notifyLevel && data.notifyLevel !== "none" && data.muted === undefined) data.muted = false;
+  // 2026-12-13 連続スイープ 0741 #22: 「通知しない (none)」後の
+  // ミュート解除トグルは {muted:false} のみ送るため、level が none の
+  // まま残って解除が効かなかった。muted:false 単独時は none を
+  // all に戻す (level 明示時はそちらを優先)。
+  if (data.muted === false && data.notifyLevel === undefined && member.notifyLevel === "none") {
+    data.notifyLevel = "all";
+  }
   if (Object.keys(data).length === 0) return NextResponse.json({ error: "指定が不正です" }, { status: 400 });
   const updated = await prisma.serverMember.update({ where: { id: member.id }, data, select: { muted: true, notifyLevel: true } });
   return NextResponse.json({ serverId: params.id, ...updated });

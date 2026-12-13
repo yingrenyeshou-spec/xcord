@@ -47,13 +47,24 @@ try {
         }
       } else if (d.type === "release" && typeof d.callId === "string" && typeof d.tabId === "string") {
         // リーダーがタブを閉じた：主張を消し、自分が次点なら鳴らし始める。
-        claimsByCall.get(d.callId)?.delete(d.tabId);
+        const claims = claimsByCall.get(d.callId);
+        claims?.delete(d.tabId);
+        // 2026-12-13 1341 #29e: 空になった主張記録は残さない。
+        if (claims && claims.size === 0) claimsByCall.delete(d.callId);
         if (ringingCallId === d.callId && ringTimer === null && !isRingtoneMuted() && isLeader(d.callId)) {
           startRingTimer();
         }
       } else if (d.type === "stop" && typeof d.callId === "string") {
         // 他タブで着信が終わった：このタブでも止める（再送はしない）。
+        // 2026-12-13 1341 #29e: 話し中／DND でこのタブが鳴らしていなくても
+        // 主張記録は消す。従来は ringingCallId 一致時しか消えず、鳴らさ
+        // なかったタブに着信ごとの記録が溜まり続けた。
         if (ringingCallId === d.callId) stopRingtoneLocal();
+        else claimsByCall.delete(d.callId);
+      } else if (d.type === "mute" && typeof (d as { muted?: unknown }).muted === "boolean") {
+        // 2026-12-13 連続スイープ 0541 #30: 他タブで着信音ミュートが
+        // 切り替わったらこのタブにも反映する（再送はしない）。
+        applyRingtoneMuted((d as { muted: boolean }).muted);
       }
     };
     // リーダーのタブが閉じるとき、他タブへ譲る（close だけでは他タブは気づけない）。
@@ -99,10 +110,8 @@ export function isRingtoneMuted(): boolean {
   }
 }
 
-export function setRingtoneMuted(muted: boolean): void {
-  try {
-    localStorage.setItem(MUTE_KEY, muted ? "1" : "0");
-  } catch {}
+/** ミュート状態をこのタブの再生に反映する（他タブへの再送はしない）。 */
+function applyRingtoneMuted(muted: boolean): void {
   if (muted) {
     // 2026-12-07 blitz #3: 音だけ止め、着信中の callId は残す。
     // stopRingtone() は ringingCallId も消すため、解除時の再開ができない。
@@ -117,6 +126,29 @@ export function setRingtoneMuted(muted: boolean): void {
   // #10: リーダーでなければ鳴らさない（force で再評価する）。
   if (ringingCallId) startRingtone(ringingCallId, { force: true });
 }
+
+export function setRingtoneMuted(muted: boolean): void {
+  try {
+    localStorage.setItem(MUTE_KEY, muted ? "1" : "0");
+  } catch {}
+  applyRingtoneMuted(muted);
+  // 2026-12-13 連続スイープ 0541 #30: ミュート切替を他タブへも伝える。
+  // 従来は localStorage を書くだけで、鳴らしているリーダータブ以外で
+  // ミュートしても音は止まらなかった（storage イベントも購読していなかった）。
+  try {
+    ringChannel?.postMessage({ type: "mute", muted });
+  } catch {}
+}
+
+// 2026-12-13 連続スイープ 0541 #30: BroadcastChannel が使えない環境向けに
+// storage イベントでも他タブのミュート切替を拾う（同一タブでは発火しない）。
+try {
+  if (typeof window !== "undefined") {
+    window.addEventListener("storage", (e) => {
+      if (e.key === MUTE_KEY) applyRingtoneMuted(e.newValue === "1");
+    });
+  }
+} catch {}
 
 function getCtx(): AudioContext | null {
   if (typeof window === "undefined") return null;
@@ -208,12 +240,13 @@ export function startRingtone(callId: string, opts?: { force?: boolean }): void 
 }
 
 export function stopRingtone(): void {
-  // 他タブへも止める（このタブが実際に鳴らしていた場合のみ送る）。
-  // 受信側は再送しないため、往復のループにはならない。
-  const wasRinging = ringTimer !== null;
+  // 他タブへも止める。受信側は再送しないため、往復のループにはならない。
+  // 2026-12-13 連続スイープ 0541 #30: 実際に鳴らしていた（リーダーの）
+  // タブからしか送っていなかったため、非リーダータブで応答・拒否しても
+  // リーダータブが鳴り続けた。着信中と記録しているタブなら誰からでも送る。
   const callId = ringingCallId;
   stopRingtoneLocal();
-  if (wasRinging && callId) {
+  if (callId) {
     try {
       ringChannel?.postMessage({ type: "stop", callId });
     } catch {}

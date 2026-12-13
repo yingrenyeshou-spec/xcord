@@ -35,14 +35,20 @@ export default function FullscreenCallBar() {
       // 2026-12-09 日次 #17: audioEnabled／elapsed が無いイベント
       // （通話の開始・終了時）では直前の値を残す。丸ごと置き換えると
       // ミュート表示が初期値に戻ってしまう。
-      setDmCall((prev) => ({
-        active: !!d?.active,
-        partnerName: d?.partnerName,
-        callId: d?.callId,
-        audioEnabled: d?.audioEnabled ?? prev.audioEnabled ?? true,
-        elapsed: d?.elapsed ?? prev.elapsed ?? 0,
-        deafened: d?.deafened ?? prev.deafened ?? false,
-      }));
+      // 2026-12-13 連続スイープ 0541 #30: ただし通話終了（active=false）と
+      // 別通話への切替では前回値を残さない。従来は次回通話の開始直後に
+      // 前回のミュート／デフン／通話時間が一瞬（値が届くまで）表示された。
+      setDmCall((prev) => {
+        const keepPrev = !!d?.active && (!d?.callId || !prev.callId || d.callId === prev.callId);
+        return {
+          active: !!d?.active,
+          partnerName: d?.partnerName,
+          callId: d?.callId,
+          audioEnabled: d?.audioEnabled ?? (keepPrev ? prev.audioEnabled : undefined) ?? true,
+          elapsed: d?.elapsed ?? (keepPrev ? prev.elapsed : undefined) ?? 0,
+          deafened: d?.deafened ?? (keepPrev ? prev.deafened : undefined) ?? false,
+        };
+      });
     };
     window.addEventListener("app:dm-call-state", onDmState);
     return () => {
@@ -70,14 +76,16 @@ export default function FullscreenCallBar() {
                 <div className="text-[10px] text-white/60 leading-none">ボイス接続中・{formatCallDuration(voice.callElapsedSec)}</div>
                 <div className="text-sm font-medium truncate max-w-[120px]">{voice.channelName}</div>
               </div>
+              {/* 2026-12-13 連続スイープ 2141 #47: PTT中は audioEnabled が
+                  常時 true のため、pttActive で表示する (VoiceStatusBar と同型)。 */}
               <button
                 type="button"
                 onClick={voice.toggleAudio}
                 disabled={voice.deafened || voice.pttEnabled || voice.stageAudience}
-                className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 disabled:opacity-60 ${voice.audioEnabled ? "bg-white/10" : "bg-red-500 text-white"}`}
-                title={voice.stageAudience ? "ステージの聴衆はマイクを使えません" : voice.audioEnabled ? "ミュート" : "ミュート解除"}
+                className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 disabled:opacity-60 ${voice.pttEnabled ? (voice.pttActive ? "bg-emerald-500 text-white" : "bg-red-500 text-white") : (voice.audioEnabled ? "bg-white/10" : "bg-red-500 text-white")}`}
+                title={voice.stageAudience ? "ステージの聴衆はマイクを使えません" : voice.pttEnabled ? "プッシュトゥトーク中（Vキーで話す）" : voice.audioEnabled ? "ミュート" : "ミュート解除"}
               >
-                {voice.audioEnabled ? <Mic size={14} /> : <MicOff size={14} />}
+                {(voice.pttEnabled ? voice.pttActive : voice.audioEnabled) ? <Mic size={14} /> : <MicOff size={14} />}
               </button>
               <button
                 type="button"

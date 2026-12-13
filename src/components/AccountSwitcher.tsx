@@ -73,6 +73,9 @@ export default function AccountSwitcher({
   const others = accounts.filter((a) => a.username !== currentUsername);
 
   const switchTo = async (username: string) => {
+    // 2026-12-13 日次 #低c: 切替中の二重タップで activate を二重に
+    // 走らせない (トークンのローテーション競合を防ぐ)。
+    if (switching) return;
     setError("");
     setErrorKind("");
     setErrorUsername("");
@@ -178,7 +181,7 @@ export default function AccountSwitcher({
               <button
                 type="button"
                 onClick={() => (tokenStatus === "valid" ? switchTo(a.username) : (window.location.href = `/login?add=1&username=${encodeURIComponent(a.username)}`))}
-                disabled={switching !== "" && switching !== a.username}
+                disabled={switching !== ""}
                 className="flex flex-1 min-w-0 items-center gap-3 px-2 py-2 rounded-xl hover:bg-tertiary transition-colors text-left disabled:opacity-50"
               >
                 <Avatar src={a.avatarUrl} name={a.displayName || a.username} size={38} className="shrink-0" />

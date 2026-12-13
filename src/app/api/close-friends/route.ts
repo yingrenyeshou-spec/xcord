@@ -8,6 +8,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
+import { lockBlockPair, isBlockedPair } from "@/lib/blockPairLock";
 
 const MAX_CLOSE_FRIENDS = 100;
 
@@ -49,6 +50,12 @@ export async function GET() {
 export async function POST(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-13 連続スイープ 1541 #58: DB 照会の前に試行用レート制限を
+  // 付ける (従来は対象解決・ブロック確認の後で、存在しない相手への
+  // 試行で DB を叩き放題だった)。新規追加の本制限 (30回/分) は従来通り。
+  if (isRateLimited(`close-friends-attempt:${session.user.id}`, 60, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
 
   // 2026-12-12 連続スイープ 2341 #14: parseJsonBody (1MB 上限・413)。
   let body: any;
@@ -58,8 +65,19 @@ export async function POST(req: Request) {
     if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
     throw e;
   }
-  const username = String(body.username || "").trim().toLowerCase();
-  const userId = typeof body.userId === "string" ? body.userId : null;
+  // 1541 #58: 型・長さを検証する (従来は String() 強制で数値や
+  // オブジェクトも文字列化され、長さも無制限だった)。
+  if (typeof body !== "object" || Array.isArray(body)) {
+    return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
+  }
+  if (body.username !== undefined && (typeof body.username !== "string" || body.username.length > 64)) {
+    return NextResponse.json({ error: "username が不正です" }, { status: 400 });
+  }
+  if (body.userId !== undefined && (typeof body.userId !== "string" || body.userId.length > 64)) {
+    return NextResponse.json({ error: "userId が不正です" }, { status: 400 });
+  }
+  const username = typeof body.username === "string" ? body.username.trim().toLowerCase() : "";
+  const userId = typeof body.userId === "string" && body.userId ? body.userId : null;
   if (!username && !userId) return NextResponse.json({ error: "username か userId が必要です" }, { status: 400 });
 
   const target = userId
@@ -91,6 +109,10 @@ export async function POST(req: Request) {
   // ユーザー単位のアドバイザリロックで直列化してから件数を数え直す。
   const added = await prisma.$transaction(async (tx) => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"close-friends:" + session.user.id}))`;
+    // 2026-12-13 連続スイープ 1541 #25: ブロック掃除と競合しないよう、
+    // block-pair ロック内でブロック関係を再確認してから作る。
+    await lockBlockPair(tx, session.user.id, target.id);
+    if (await isBlockedPair(tx, session.user.id, target.id)) return "blocked" as const;
     const alreadyAdded = await tx.closeFriend.findUnique({
       where: { ownerId_targetId: { ownerId: session.user.id, targetId: target.id } },
       select: { id: true },
@@ -101,6 +123,9 @@ export async function POST(req: Request) {
     await tx.closeFriend.create({ data: { ownerId: session.user.id, targetId: target.id } });
     return true;
   });
+  if (added === "blocked") {
+    return NextResponse.json({ error: "この相手は追加できません" }, { status: 403 });
+  }
   if (!added) {
     return NextResponse.json({ error: `親しい友達は${MAX_CLOSE_FRIENDS}人までです` }, { status: 400 });
   }

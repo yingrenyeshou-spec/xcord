@@ -7,6 +7,7 @@ import { pushPost, pushPostReply, pushPostToUsers } from "@/lib/realtimeNotify";
 import { shapePoll } from "@/lib/pollTypes";
 import { applyReactionSummaries } from "@/lib/reactionSummary";
 import { isRateLimited } from "@/lib/rateLimit";
+import { hasActiveTimeout } from "@/lib/timeout";
 
 // ゴミ箱からの復元 (2026-11-21)。投稿者本人または管理者のみ。
 // deletedAt を null に戻すだけなので、公開範囲・返信・引用・投票は
@@ -32,15 +33,33 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
   if (post.authorId !== session.user.id && !(await requireAdminSession())) {
     return NextResponse.json({ error: "権限がありません" }, { status: 403 });
   }
+  // 2026-12-13 連続スイープ 1941 #9: 復元は再公開＋ライブ配信のため、
+  // 投稿作成・編集と同じくタイムアウト中はできない (従来は素通りで
+  // タイムアウト中に一斉再公開できた)。判定は編集 PATCH と同じく行為者。
+  if (await hasActiveTimeout(session.user.id)) {
+    return NextResponse.json({ error: "タイムアウト中は復元できません" }, { status: 403 });
+  }
 
   // 2026-12-04 連続スイープ 1141 #4: 作成時と同じく poll・quotePost も含める。
   // 無いとライブで届いた復元行だけ投票・引用枠が消える (リロードすると出る)。
-  const restored = await prisma.post.update({
+  // 2026-12-13 連続スイープ 1941 #19: ゴミ箱状態遷移の CAS。deletedAt が
+  // 付いている行だけを復元し、勝った側だけが配信する (2タブ同時復元の
+  // 二重配信・復元と完全削除の競合を防ぐ。完全削除側も同じ条件で消す)。
+  // 取得まで同じトランザクション内で行い、復元直後の再ゴミ箱化と競合しても
+  // 取得結果が消えないようにする (行ロックで直列化される)。
+  const restored = await prisma.$transaction(async (tx) => {
+    const claimed = await tx.post.updateMany({
+      where: { id: params.id, deletedAt: { not: null } },
+      data: { deletedAt: null },
+    });
+    if (claimed.count === 0) return null;
+    return tx.post.findUnique({
     where: { id: params.id },
-    data: { deletedAt: null },
     include: {
       author: { select: { id: true, username: true, displayName: true, avatarUrl: true, isPrivate: true, isVerified: true, isAdmin: true } },
-      _count: { select: { reposts: true, replies: true } },
+      // 2026-12-13 連続スイープ 0341 #17: quotedBy が無く、復元配信の
+      // 引用件数が常に 0 になっていた (作成・リポスト配信と同じ形にする)。
+      _count: { select: { reposts: true, replies: true, quotedBy: true } },
       poll: {
         include: {
           options: { include: { _count: { select: { votes: true } } } },
@@ -71,7 +90,9 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
         },
       },
     },
+    });
   });
+  if (!restored) return NextResponse.json({ error: "ゴミ箱にこの投稿がありません" }, { status: 404 });
   // 作成時と同じ形に整形する (生の poll だと件数が NaN になるため shapePoll を通す)。
   const shaped = {
     ...restored,
@@ -108,6 +129,15 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
       await pushPostReply(broadcast);
     } else {
       await pushPost(broadcast);
+      // 2026-12-13 連続スイープ 0341 #16: 鍵アカの公開投稿は pushPost では
+      // guardTimelinePost が落とすため、作成時・予約ワーカーと同じく
+      // フォロワー＋作者本人へ targeted 配信する。
+      if (restored.author?.isPrivate) {
+        const targets = await prisma.follow
+          .findMany({ where: { followingId: restored.authorId }, select: { followerId: true } })
+          .catch(() => [] as { followerId: string }[]);
+        await pushPostToUsers(broadcast, [...targets.map((t) => t.followerId), restored.authorId], { allowPrivateAuthor: true });
+      }
     }
   } else if (restored.visibility === "followers" && !restored.parentId) {
     // 2026-12-04 連続スイープ 1141 #2: フォロワー限定の復元もフォロワーの
@@ -118,7 +148,9 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
     const targets = await prisma.follow
       .findMany({ where: { followingId: restored.authorId }, select: { followerId: true } })
       .catch(() => [] as { followerId: string }[]);
-    await pushPostToUsers(broadcast, [...targets.map((t) => t.followerId), restored.authorId]);
+    // 2026-12-13 連続スイープ 0341 #16: 送り先は DB のフォロワーで検証済み
+    // のため、鍵アカ作者でも落とさず送る (作成時の followers 分岐と同じ)。
+    await pushPostToUsers(broadcast, [...targets.map((t) => t.followerId), restored.authorId], { allowPrivateAuthor: true });
   } else if (restored.visibility === "close" && !restored.parentId) {
     // 2026-12-07 blitz 1941 #2: close 限定の復元にも配信経路を作る
     // (従来は無く、親しい友達もリロード必須だった)。送り先は親しい友達
@@ -126,11 +158,13 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
     const targets = await prisma.closeFriend
       .findMany({ where: { ownerId: restored.authorId }, select: { targetId: true } })
       .catch(() => [] as { targetId: string }[]);
-    await pushPostToUsers(broadcast, [...targets.map((t) => t.targetId), restored.authorId]);
+    // 2026-12-13 連続スイープ 0341 #16: 鍵アカ作者の close 復元も落とさず送る。
+    await pushPostToUsers(broadcast, [...targets.map((t) => t.targetId), restored.authorId], { allowPrivateAuthor: true });
   } else if (restored.visibility === "self" && !restored.parentId) {
     // 2026-12-07 blitz 1941 #2: self 限定の復元は作者本人だけに送る
     // (リポストの self 分岐と同じ)。
-    await pushPostToUsers(broadcast, [restored.authorId]);
+    // 2026-12-13 連続スイープ 0341 #16: 鍵アカ作者の self 復元も落とさず送る。
+    await pushPostToUsers(broadcast, [restored.authorId], { allowPrivateAuthor: true });
   }
   return NextResponse.json({ ok: true, post: shaped });
 }

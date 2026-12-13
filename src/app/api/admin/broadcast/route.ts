@@ -83,27 +83,31 @@ export async function POST(req: Request) {
         preview: content.slice(0, 140),
       })),
     });
-    // 全ユーザー分を一括プッシュ。actor は post.author から使い回し、
+    // 全ユーザー分をプッシュ。actor は post.author から使い回し、
     // 受信者ごとにDBへ問い合わせが発生しないようにしている(大量配信を想定)
-    await Promise.all(
-      recipients.map((u) =>
-        pushNotification({
-          recipientId: u.id,
-          type: "announcement",
-          actorId: session.user.id,
-          entityId: post.id,
-          // 2026-12-12 連続スイープ 0741 #5: DB行と同じ140字に切る。
-          // 従来は全文で、バナー／OS通知だけ全文が出ていた。
-          preview: content.slice(0, 140),
-          actor: {
-            id: post.author.id,
-            username: post.author.username,
-            displayName: post.author.displayName,
-            avatarUrl: post.author.avatarUrl,
-          },
-        })
-      )
-    );
+    // 2026-12-13 連続スイープ 0741 #20: 全件並行ではなく100件チャンク。
+    for (let ci = 0; ci < recipients.length; ci += 100) {
+      const chunk = recipients.slice(ci, ci + 100);
+      await Promise.all(
+        chunk.map((u) =>
+          pushNotification({
+            recipientId: u.id,
+            type: "announcement",
+            actorId: session.user.id,
+            entityId: post.id,
+            // 2026-12-12 連続スイープ 0741 #5: DB行と同じ140字に切る。
+            // 従来は全文で、バナー／OS通知だけ全文が出ていた。
+            preview: content.slice(0, 140),
+            actor: {
+              id: post.author.id,
+              username: post.author.username,
+              displayName: post.author.displayName,
+              avatarUrl: post.author.avatarUrl,
+            },
+          })
+        )
+      );
+    }
   }
 
   // 2026-12-10 日次 #1: サイト管理者の操作を監査ログに残す (serverId は NULL)。

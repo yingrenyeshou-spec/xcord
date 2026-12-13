@@ -4,6 +4,9 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 
+// DMピンの上限。グループピン (groups/[id]/pin) と同じ 20 件。
+const MAX_PINNED_DMS = 20;
+
 // DM欄でこの相手とのDMをピン留め/解除する
 export async function POST(_: Request, context: { params: Promise<{ userId: string }> }) {
   const params = await context.params;
@@ -15,6 +18,11 @@ export async function POST(_: Request, context: { params: Promise<{ userId: stri
   // 他の DM 設定系（通知・プライバシー）と同じ 10回/分にした。
   if (isRateLimited(`dm-pin:${session.user.id}`, 10, 60_000)) {
     return NextResponse.json({ error: "ピン留めの変更が多すぎます。しばらくしてからお試しください" }, { status: 429 });
+  }
+  // 2026-12-13 連続スイープ 0541 #29: 異常に長い ID をそのまま
+  // pinnedDmIds に積ませない。
+  if (typeof params.userId !== "string" || params.userId.length > 128) {
+    return NextResponse.json({ error: "ユーザーが見つかりません" }, { status: 404 });
   }
 
   const me = await prisma.user.findUnique({ where: { id: session.user.id }, select: { pinnedDmIds: true } });
@@ -35,15 +43,33 @@ export async function POST(_: Request, context: { params: Promise<{ userId: stri
         const current = await tx.user.findUnique({ where: { id: session.user.id }, select: { pinnedDmIds: true } });
         if (!current) throw new Error("USER_NOT_FOUND");
         const isPinned = current.pinnedDmIds.includes(params.userId);
+        // 2026-12-13 連続スイープ 0541 #29: 従来は相手の存在確認・
+        // 自分自身・上限が無く、任意 ID を無制限に積めた。実在する
+        // ユーザーだけを数え (削除済み・任意 ID・自分自身・重複は
+        // この書き戻しで落とす)、追加時のみ存在・自分・上限を見る。
+        // 解除はいつでもできる (死んだ ID の解除も含む)。
+        const liveUsers = await tx.user.findMany({
+          where: { id: { in: [...current.pinnedDmIds, params.userId] } },
+          select: { id: true },
+        });
+        const liveIds = new Set(liveUsers.map((u) => u.id));
+        const livePinnedIds = Array.from(new Set(current.pinnedDmIds.filter((id) => liveIds.has(id) && id !== session.user.id)));
+        if (!isPinned) {
+          if (params.userId === session.user.id) throw new Error("SELF_PIN");
+          if (!liveIds.has(params.userId)) throw new Error("PARTNER_NOT_FOUND");
+          if (livePinnedIds.length >= MAX_PINNED_DMS) throw new Error("PIN_LIMIT");
+        }
         const pinnedDmIds = isPinned
-          ? current.pinnedDmIds.filter((id) => id !== params.userId)
-          : [...current.pinnedDmIds, params.userId];
+          ? livePinnedIds.filter((id) => id !== params.userId)
+          : [...livePinnedIds, params.userId];
         await tx.user.update({ where: { id: session.user.id }, data: { pinnedDmIds } });
         return !isPinned;
       }, { isolationLevel: "Serializable" });
       break;
     } catch (e: any) {
-      if (e?.message === "USER_NOT_FOUND") return NextResponse.json({ error: "ユーザーが見つかりません" }, { status: 404 });
+      if (e?.message === "USER_NOT_FOUND" || e?.message === "PARTNER_NOT_FOUND") return NextResponse.json({ error: "ユーザーが見つかりません" }, { status: 404 });
+      if (e?.message === "SELF_PIN") return NextResponse.json({ error: "自分自身はピン留めできません" }, { status: 400 });
+      if (e?.message === "PIN_LIMIT") return NextResponse.json({ error: `ピン留めは${MAX_PINNED_DMS}件までです` }, { status: 400 });
       if (e?.code === "P2034" && attempt < 2) continue;
       throw e;
     }

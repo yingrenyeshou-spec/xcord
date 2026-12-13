@@ -30,7 +30,7 @@ export async function GET(_: Request, context: { params: Promise<{ username: str
     return NextResponse.json({ state: "self", isFollowing: false, isFriend: false, request: null });
   }
 
-  const [fwd, rev, request, existingFriend] = await Promise.all([
+  const [fwd, rev, request, existingFriend, blockedRelation] = await Promise.all([
     prisma.follow.findUnique({ where: { followerId_followingId: { followerId: me, followingId: target.id } } }),
     prisma.follow.findUnique({ where: { followerId_followingId: { followerId: target.id, followingId: me } } }),
     prisma.friendRequest.findFirst({
@@ -41,10 +41,22 @@ export async function GET(_: Request, context: { params: Promise<{ username: str
       orderBy: { createdAt: "desc" },
     }),
     areFriends(me, target.id),
+    prisma.block.findFirst({
+      where: {
+        OR: [
+          { blockerId: me, blockedId: target.id },
+          { blockerId: target.id, blockedId: me },
+        ],
+      },
+      select: { id: true },
+    }),
   ]);
 
-  const isFollowing = !!fwd;
-  const theyFollowYou = !!rev;
+  // 2026-12-13 連続スイープ 1541 #54: ブロック関係では申請
+  // メッセージを返さない (競合で残った pending 行の本文漏れ防止)。
+  const isBlockedRelation = !!blockedRelation;
+  const isFollowing = !isBlockedRelation && !!fwd;
+  const theyFollowYou = !isBlockedRelation && !!rev;
   const mutual = isFollowing && theyFollowYou;
   // 2026-12-07 blitz C1 (2341 #1): GET から書き込みはしない。従来は
   // 相互フォロー時に ensureMutualFollowFriendship を呼び、プロフィール
@@ -56,7 +68,7 @@ export async function GET(_: Request, context: { params: Promise<{ username: str
   // 保留中のフレンド申請は従来どおり表示上は隠す (state は friend-auto)。
   const isFriend = existingFriend;
   let effectiveRequest = request;
-  if (mutual) effectiveRequest = null;
+  if (mutual || isBlockedRelation) effectiveRequest = null;
 
   const state = isFriend
     ? mutual

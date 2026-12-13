@@ -4,10 +4,11 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { logAudit } from "@/lib/auditLog";
 import { hasServerPermission, topRolePosition } from "@/lib/permissions";
-import { pushServerEvent, pushUserEvent } from "@/lib/realtimeNotify";
+import { pushServerEvent, pushServerMemberRemoved, pushUserEvent } from "@/lib/realtimeNotify";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { isRateLimited } from "@/lib/rateLimit";
 import { safeText } from "@/lib/validation";
+import { removeStageSpeakerFromServer } from "@/lib/stage";
 
 async function ensureCanBan(serverId: string, userId: string) {
   const server = await prisma.server.findUnique({ where: { id: serverId } });
@@ -117,6 +118,12 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     }),
   ]);
 
+  // 2026-12-13 1341 #15: BANした人の StageSpeaker 行・挙手を全ステージ分
+  // 消す (非メンバーへのBANでも過去の行が残っていれば掃除する)。
+  await removeStageSpeakerFromServer(params.id, targetUserId, check.server.ownerId);
+  // 2026-12-13 連続スイープ 0541 #1: BANした人をボイス部屋と
+  // voice-list: 購読から追い出す (キック／退出と同じ)。
+  await pushServerMemberRemoved(params.id, targetUserId);
   // メンバー一覧と、BANされた本人のサーバーレール/画面に反映する
   pushServerEvent(params.id, "server:member-update", { action: "banned", memberId: target?.id ?? null, userId: targetUserId });
   pushUserEvent(targetUserId, "server:list-changed", { action: "removed", serverId: params.id });

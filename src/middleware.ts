@@ -30,6 +30,19 @@ const BODY_LIMIT_EXEMPT_API_PREFIXES = ["/api/upload", "/api/ai/"];
 // 使わないため対象外 (PUBLIC_API_PREFIXES の素通りより後ろの判定でも二重に除外)。
 const CSRF_EXEMPT_API_PREFIXES = ["/api/webhooks/", "/api/bot/"];
 
+// 2026-12-13 連続スイープ: プレフィックス判定はパス境界付きにする。
+// 境界なし前方一致だと /api/healthXYZ や /api/support-evil のような
+// 別ルート (将来追加された場合) まで公開・免除扱いになる。
+// 末尾スラッシュ付き (/api/webhooks/ 等) はそのまま前方一致、
+// それ以外は完全一致か「プレフィックス + /」で始まるものだけ通す。
+// 既存ルート確認済み: /api/register・/api/health は完全一致、
+// /api/auth・/api/support は完全一致+配下、account-switch /
+// account-recovery / internal / webhooks / bot は配下のみで効く。
+function matchesPathPrefix(pathname: string, prefix: string): boolean {
+  if (prefix.endsWith("/")) return pathname.startsWith(prefix);
+  return pathname === prefix || pathname.startsWith(prefix + "/");
+}
+
 function isSameOriginRequest(req: NextRequest): boolean {
   // 比較対象は Host ヘッダー (ブラウザが実際に使ったホスト)。
   // req.nextUrl.origin は使えない: カスタムサーバー (server.js) が
@@ -64,7 +77,7 @@ export async function middleware(req: NextRequest) {
     pathname.startsWith("/api/") &&
     req.method !== "GET" &&
     req.method !== "HEAD" &&
-    !BODY_LIMIT_EXEMPT_API_PREFIXES.some((p) => pathname.startsWith(p))
+    !BODY_LIMIT_EXEMPT_API_PREFIXES.some((p) => matchesPathPrefix(pathname, p))
   ) {
     const len = Number(req.headers.get("content-length") || 0);
     if (Number.isFinite(len) && len > MAX_API_BODY_BYTES) {
@@ -73,7 +86,7 @@ export async function middleware(req: NextRequest) {
   }
 
   const isPublicPage = PUBLIC_PATHS.some((p) => pathname === p || pathname.startsWith(p + "/"));
-  const isPublicApi = PUBLIC_API_PREFIXES.some((p) => pathname.startsWith(p));
+  const isPublicApi = PUBLIC_API_PREFIXES.some((p) => matchesPathPrefix(pathname, p));
   if (isPublicPage || isPublicApi) return NextResponse.next();
 
   // 招待リンクの OGP: X / Discord / LINE のクローラは Cookie を持たないため、
@@ -104,7 +117,7 @@ export async function middleware(req: NextRequest) {
     pathname.startsWith("/api/") &&
     req.method !== "GET" &&
     req.method !== "HEAD" &&
-    !CSRF_EXEMPT_API_PREFIXES.some((p) => pathname.startsWith(p)) &&
+    !CSRF_EXEMPT_API_PREFIXES.some((p) => matchesPathPrefix(pathname, p)) &&
     !isSameOriginRequest(req)
   ) {
     return NextResponse.json({ error: "オリジンが一致しません" }, { status: 403 });

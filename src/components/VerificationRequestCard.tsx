@@ -49,7 +49,9 @@ export default function VerificationRequestCard() {
       const body = await res.json().catch(() => ({}));
       if (!res.ok) { setError(body.error || "申請に失敗しました"); return; }
       setReason("");
-      void mutate();
+      // 2026-12-13 連続スイープ 1541 #47: 再取得完了まで submitting を
+      // 保持する（先に解除すると二重申請でエラー表示になった）。
+      await mutate();
     } catch {
       setError("申請に失敗しました。通信状況を確認してもう一度お試しください");
     } finally {

@@ -1,12 +1,12 @@
 "use client";
 import { useMemo, useState } from "react";
 import { signIn } from "next-auth/react";
-import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { ArrowLeft, ArrowRight, Check, Instagram, UserRound } from "lucide-react";
 import { LogoMark } from "@/components/Logo";
 import { compressImage } from "@/lib/upload";
 import { cacheCurrentSessionToken, ensureDeviceId } from "@/lib/savedAccounts";
+import { transferPushToCurrentUser } from "@/lib/pushClient";
 
 const steps = ["アカウント", "プロフィール", "SNS", "完了"];
 
@@ -23,11 +23,13 @@ export default function RegisterForm({ isAddMode = false }: { isAddMode?: boolea
   const [avatarPreview, setAvatarPreview] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const router = useRouter();
 
   const canAdvance = useMemo(() => {
-    if (step === 0) return /^[a-zA-Z0-9_]{3,20}$/.test(username) && password.length >= 6 && password === password2;
-    if (step === 1) return displayName.trim().length <= 30 && bio.length <= 300;
+    // 2026-12-13 日次 #低b: サーバー検証 (validation.ts: パスワード
+    // 8〜128字・bio 160字) に合わせる。従来は 6字/300字まで進めて
+    // 最後の画面で英語の zod エラーになっていた。
+    if (step === 0) return /^[a-zA-Z0-9_]{3,20}$/.test(username) && password.length >= 8 && password.length <= 128 && password === password2;
+    if (step === 1) return displayName.trim().length <= 30 && bio.length <= 160;
     return true;
   }, [step, username, password, password2, displayName, bio]);
 
@@ -35,7 +37,7 @@ export default function RegisterForm({ isAddMode = false }: { isAddMode?: boolea
     setError("");
     if (step === 0) {
       if (!/^[a-zA-Z0-9_]{3,20}$/.test(username)) return setError("ユーザー名は英数字と_のみ、3〜20文字です");
-      if (password.length < 6) return setError("パスワードは6文字以上です");
+      if (password.length < 8 || password.length > 128) return setError("パスワードは8〜128文字です");
       if (password !== password2) return setError("パスワードが一致しません");
     }
     setStep((s) => Math.min(2, s + 1));
@@ -75,6 +77,10 @@ export default function RegisterForm({ isAddMode = false }: { isAddMode?: boolea
       // 作ったばかりのアカウントもこの端末に保存しておく (元の
       // アカウントへワンタップで戻れるようにするため)。
       await cacheCurrentSessionToken({ username: username.trim(), displayName: displayName.trim() || undefined });
+      // 2026-12-13 日次 #2: 登録直後の自動ログインでも、この端末の
+      // プッシュ購読を新アカウントへ付け替える (旧アカウントの通知が
+      // 届き続けるのを防ぐ)。失敗しても登録は止めない。
+      await transferPushToCurrentUser().catch(() => false);
 
       if (avatarFile) {
         try {
@@ -86,7 +92,7 @@ export default function RegisterForm({ isAddMode = false }: { isAddMode?: boolea
       }
 
       setStep(3);
-      setTimeout(() => router.push("/home"), 900);
+      setTimeout(() => { window.location.href = "/home"; }, 900); // 2026-12-13 日次 #16: 前アカウントのSWRキャッシュ残留防止のため全リロード
     } catch {
       setError("通信に失敗しました。もう一度お試しください");
       setLoading(false);
@@ -137,7 +143,7 @@ export default function RegisterForm({ isAddMode = false }: { isAddMode?: boolea
                 <input type="file" accept="image/*" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) pickAvatar(f); }} />
               </label>
               <div><label className="block text-sm text-muted mb-1">表示名</label><input className="input" value={displayName} onChange={(e) => setDisplayName(e.target.value.slice(0, 30))} placeholder="表示名" autoFocus /></div>
-              <div><label className="block text-sm text-muted mb-1">自己紹介</label><textarea className="input min-h-28 resize-none" value={bio} onChange={(e) => setBio(e.target.value.slice(0, 300))} placeholder="好きなこと、ひとことなど" /><div className="text-right text-xs text-muted mt-1">{bio.length}/300</div></div>
+              <div><label className="block text-sm text-muted mb-1">自己紹介</label><textarea className="input min-h-28 resize-none" value={bio} onChange={(e) => setBio(e.target.value.slice(0, 160))} placeholder="好きなこと、ひとことなど" /><div className="text-right text-xs text-muted mt-1">{bio.length}/160</div></div>
             </div>
           )}
 

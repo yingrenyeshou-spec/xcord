@@ -4,7 +4,8 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { logAudit } from "@/lib/auditLog";
 import { SERVER_PERMISSIONS, hasServerPermission, effectivePermissions, topRolePosition } from "@/lib/permissions";
-import { pushServerEvent } from "@/lib/realtimeNotify";
+import { pushServerEvent, recheckServerVoiceAccess } from "@/lib/realtimeNotify";
+import { broadcastAllStageSpeakers } from "@/lib/stage";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { safeText } from "@/lib/validation";
 import { isRateLimited } from "@/lib/rateLimit";
@@ -116,6 +117,12 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   }
   const role = await prisma.role.update({ where: { id: params.roleId }, data });
   pushServerEvent(params.id, "server:role-update", { action: "updated", role });
+  // 2026-12-13 連続スイープ 0541 #1: 権限を外したロールで非公開
+  // チャンネルの閲覧権を失った人をボイス部屋・購読から追い出す。
+  recheckServerVoiceAccess(params.id);
+  // 2026-12-13 1341 #6: MANAGE_CHANNELS の増減でステージ発言権が
+  // 変わるため、全ステージへスピーカー状態を再配信する。
+  void broadcastAllStageSpeakers(params.id);
   await logAudit({ serverId: params.id, actorId: session.user.id, action: "role.update", targetType: "role", targetId: role.id, targetName: role.name });
   return NextResponse.json(role);
 }
@@ -138,5 +145,9 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   await prisma.role.delete({ where: { id: params.roleId } });
   await logAudit({ serverId: params.id, actorId: session.user.id, action: "role.delete", targetType: "role", targetId: params.roleId, targetName: deletedRole?.name || null });
   pushServerEvent(params.id, "server:role-update", { action: "deleted", roleId: params.roleId });
+  // 0541 #1: ロール削除で閲覧権を失った人をボイス部屋・購読から追い出す。
+  recheckServerVoiceAccess(params.id);
+  // 2026-12-13 1341 #6: ロール削除でも全ステージへ再配信する。
+  void broadcastAllStageSpeakers(params.id);
   return NextResponse.json({ ok: true });
 }

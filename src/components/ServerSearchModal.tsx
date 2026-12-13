@@ -24,6 +24,9 @@ export default function ServerSearchModal({ serverId, initialQuery = "", onClose
   // 読み込む」で世代を進め、飛行中の旧クエリの応答は破棄する（探索・
   // タグ・リスト詳細ページと同じ方式）。
   const loadSeqRef = useRef(0);
+  // 2026-12-13 連続スイープ 0741 #30: サーバー返却の次カーソルを保持する。
+  // 一致0件＋hasMore (窓満杯) でも窓末尾から次窓へ進める。
+  const nextCursorRef = useRef<{ createdAt: string; id: string } | null>(null);
 
   useEffect(() => {
     const t = window.setTimeout(() => setDebounced(query), 300);
@@ -33,11 +36,11 @@ export default function ServerSearchModal({ serverId, initialQuery = "", onClose
   const load = async (before?: string | null, beforeId?: string | null) => {
     const seq = ++loadSeqRef.current;
     const q = debounced.trim();
-    if (!q) { setResults([]); setHasMore(false); setSearched(false); setError(""); return; }
+    if (!q) { setResults([]); setHasMore(false); setSearched(false); setError(""); nextCursorRef.current = null; return; }
     // 新しいクエリの検索開始時は旧結果を消す（読み込み中も旧結果が
     // 残り続け、ローディング表示が出ないのを防ぐ）。「さらに読み込む」
     // (before 付き) のときは残す。
-    if (!before) { setResults([]); setHasMore(false); }
+    if (!before) { setResults([]); setHasMore(false); nextCursorRef.current = null; }
     setLoading(true);
     setError("");
     try {
@@ -47,8 +50,16 @@ export default function ServerSearchModal({ serverId, initialQuery = "", onClose
       if (!res.ok) throw new Error(String((data as any)?.error || "検索に失敗しました"));
       if ((data as any)?.error) throw new Error(String((data as any).error));
       if (seq !== loadSeqRef.current) return;
-      setResults((prev) => (before ? [...prev, ...(data.results || [])] : data.results || []));
+      setResults((prev) => {
+        if (!before) return data.results || [];
+        const seen = new Set(prev.map((r: any) => r.id));
+        return [...prev, ...(data.results || []).filter((r: any) => !seen.has(r.id))];
+      });
       setHasMore(!!data.hasMore);
+      nextCursorRef.current =
+        data.nextCursorCreatedAt && data.nextCursorId
+          ? { createdAt: data.nextCursorCreatedAt, id: data.nextCursorId }
+          : null;
       setSearched(true);
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
@@ -125,7 +136,14 @@ export default function ServerSearchModal({ serverId, initialQuery = "", onClose
           {hasMore && (
             <button
               className="btn-ghost border border-app text-sm w-full mt-2"
-              onClick={() => load(results[results.length - 1].createdAt, results[results.length - 1].id)}
+              onClick={() => {
+                const cursor =
+                  nextCursorRef.current ??
+                  (results.length > 0
+                    ? { createdAt: results[results.length - 1].createdAt, id: results[results.length - 1].id }
+                    : null);
+                if (cursor) load(cursor.createdAt, cursor.id);
+              }}
               disabled={loading}
             >さらに読み込む</button>
           )}

@@ -9,6 +9,7 @@ import { pushNotification } from "@/lib/realtimeNotify";
 import { ensureMutualFollowFriendship } from "@/lib/friends";
 import { isRateLimited } from "@/lib/rateLimit";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
+import { lockBlockPair, isBlockedPair } from "@/lib/blockPairLock";
 
 export async function PATCH(req: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
@@ -67,73 +68,71 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     return NextResponse.json({ ok: true, action: "rejected" });
   }
 
-  // 承認: pending 条件付き更新で approved にしてから Follow を作る
-  // (1541 #6)。既にフォロー済み
-  // (承認済みの別経路など) の場合は重複作成しない。
-  // 2026-11-21 B2 (0741 #2): 承認時にブロック関係があれば 403 にする。
-  // ブロック中に承認すると、解除後に鍵アカのフォロワーになってしまうため。
-  const blockedRelation = await prisma.block.findFirst({
-    where: {
-      OR: [
-        { blockerId: session.user.id, blockedId: request.requesterId },
-        { blockerId: request.requesterId, blockedId: session.user.id },
-      ],
-    },
-    select: { id: true },
-  });
-  if (blockedRelation) {
-    return NextResponse.json({ error: "ブロック関係のため承認できません" }, { status: 403 });
-  }
-  // 2026-12-12 連続スイープ 1541 #6: Follow を作る前に pending 条件付き
-  // 更新で承認を確定させる。従来は Follow 作成後に無条件 update して
-  // いたため、間に申請取消 (行削除) が挟まると「500 なのにフォロー
-  // 成立」になった。0件なら Follow 作成・通知をせず現在状態を返す。
-  // 2026-12-12 連続スイープ 2341 #1: 旧データの同ペア approved 行が
-  // 残っていると @@unique 違反 (P2002) で承認できないため先に消す。
-  await prisma.followRequest.deleteMany({
-    where: { requesterId: request.requesterId, targetId: request.targetId, status: "approved", id: { not: params.id } },
-  });
-  const approved = await prisma.followRequest.updateMany({
-    where: { id: params.id, status: "pending" },
-    data: { status: "approved", resolvedAt: new Date() },
-  });
-  if (approved.count === 0) {
+  // 承認: 2026-12-13 連続スイープ 1541 #38/#25: 確定 (approved 化)〜
+  // Follow 作成〜通知行の付け替えを単一 Tx にし、block-pair ロック内で
+  // ブロック関係を再確認する。従来は非原子的で、途中失敗すると
+  // 「承認済みなのに未フォロー」で詰まり、ブロック掃除との競合で
+  // ブロック中に承認が成立することもあった。
+  // 通知可否 (ミュート・設定) は Tx 前に判定し、通知行の作成だけ
+  // Tx 内で行う。プッシュとフレンド同期はコミット後。
+  const approveExcluded = await getNotifyExcludedRecipientIds(session.user.id, [request.requesterId]);
+  const shouldSendApproveNotice =
+    !approveExcluded.has(request.requesterId) && (await shouldNotify(request.requesterId, "follow"));
+  let outcome: "approved" | "blocked" | string;
+  try {
+    outcome = await prisma.$transaction(async (tx) => {
+      await lockBlockPair(tx, session.user.id, request.requesterId);
+      if (await isBlockedPair(tx, session.user.id, request.requesterId)) return "blocked" as const;
+      // 旧データの同ペア approved 行が残っていると @@unique 違反に
+      // なるため先に消す。
+      await tx.followRequest.deleteMany({
+        where: { requesterId: request.requesterId, targetId: request.targetId, status: "approved", id: { not: params.id } },
+      });
+      const approved = await tx.followRequest.updateMany({
+        where: { id: params.id, status: "pending" },
+        data: { status: "approved", resolvedAt: new Date() },
+      });
+      if (approved.count === 0) {
+        const current = await tx.followRequest.findUnique({
+          where: { id: params.id },
+          select: { status: true },
+        });
+        return current?.status ?? "cancelled";
+      }
+      await tx.follow.createMany({
+        data: [{ followerId: request.requesterId, followingId: request.targetId }],
+        skipDuplicates: true,
+      });
+      // 承認済みの申請通知は残さない。
+      await tx.notification.deleteMany({
+        where: { type: "follow_request", recipientId: session.user.id, actorId: request.requesterId },
+      });
+      // 申請者へは「フォローが承認された」ことを通知する (type は既存の follow)。
+      if (shouldSendApproveNotice) {
+        await tx.notification.create({
+          data: { type: "follow", recipientId: request.requesterId, actorId: session.user.id },
+        });
+      }
+      return "approved" as const;
+    });
+  } catch (e: any) {
+    if (e?.code !== "P2002") throw e;
+    // 並走経路で先に確定していた場合は現在状態を返す。
     const current = await prisma.followRequest.findUnique({
       where: { id: params.id },
       select: { status: true },
     });
     return NextResponse.json({ ok: true, action: current?.status ?? "cancelled" });
   }
-  const existing = await prisma.follow.findUnique({
-    where: {
-      followerId_followingId: { followerId: request.requesterId, followingId: request.targetId },
-    },
-  });
-  if (!existing) {
-    try {
-      await prisma.follow.create({
-        data: { followerId: request.requesterId, followingId: request.targetId },
-      });
-    } catch (e: any) {
-      // B1 (2026-11-18 23:41): 2タブで同時承認すると片方の create が
-      // P2002 になる。既にフォロー済み＝承認済みとして扱い、500 にしない。
-      // フォロー API (src/app/api/users/[username]/follow/route.ts) と同じ方式。
-      if (e?.code !== "P2002") throw e;
-    }
-    await ensureMutualFollowFriendship(request.requesterId, request.targetId);
+  if (outcome === "blocked") {
+    return NextResponse.json({ error: "ブロック関係のため承認できません" }, { status: 403 });
   }
-  // 承認済みの申請通知は残さない (申請者へは下の「フォローが承認された」
-  // 通知が別途飛ぶため、申請通知自体は不要)。
-  await prisma.notification.deleteMany({
-    where: { type: "follow_request", recipientId: session.user.id, actorId: request.requesterId },
-  });
-  // 申請者へは「フォローが承認された」ことを通知する (type は既存の follow)。
-  // 2026-11-22 0741 #6: 申請者が承認者をミュートしている場合は送らない。
-  const approveExcluded = await getNotifyExcludedRecipientIds(session.user.id, [request.requesterId]);
-  if (!approveExcluded.has(request.requesterId) && (await shouldNotify(request.requesterId, "follow"))) {
-    await prisma.notification.create({
-      data: { type: "follow", recipientId: request.requesterId, actorId: session.user.id },
-    });
+  if (outcome !== "approved") {
+    return NextResponse.json({ ok: true, action: outcome });
+  }
+  // 相互フォローならフレンド同期 (全体 prisma を使うためコミット後)。
+  await ensureMutualFollowFriendship(request.requesterId, request.targetId);
+  if (shouldSendApproveNotice) {
     await pushNotification({ recipientId: request.requesterId, type: "follow", actorId: session.user.id });
   }
   return NextResponse.json({ ok: true, action: "approved" });

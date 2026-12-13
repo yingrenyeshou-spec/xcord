@@ -28,15 +28,73 @@ const MAX_BUCKETS = 50_000;
  * @param windowMs 判定する時間幅(ミリ秒)
  * @returns 制限に達している場合 true
  */
-export function isRateLimited(key: string, limit: number, windowMs: number): boolean {
-  const now = Date.now();
+// 2026-12-13 連続スイープ 0141 #4: 認証系バケットは上限到達時の
+// 追い出し対象から外す。ダミーキーを大量に作って上限に到達させると、
+// 挿入順の古い login / password-change 等の制限まで無差別に消えて
+// リセットできていた。
+const PROTECTED_KEY_PREFIXES = ["login:", "password-change:", "account-delete:", "verification:"];
+
+// キー長の上限。未検証パラメータ直結のキーが長大化してもメモリを
+// 圧迫しないよう、長いキーは先頭＋ハッシュに畳む (衝突しても制限が
+// 共有されるだけで、制限回避にはならない)。
+function boundKey(key: string): string {
+  if (key.length <= 256) return key;
+  let h = 5381;
+  for (let i = 0; i < key.length; i++) h = ((h << 5) + h + key.charCodeAt(i)) >>> 0;
+  return `${key.slice(0, 128)}#${h.toString(36)}`;
+}
+
+// 2026-12-13 日次 #7: 「チェックのみ」と「記録」を分ける。
+// ログイン制限は失敗時だけ数えたい (成功まで数えると学校の共有 IP や
+// 被害者ロックアウトで正規ログインを弾く) ため、isRateLimited
+// (チェック＋記録) に加えて下の 3 つを用意する。既存呼び出しは不変。
+function ensureBucketCapacity(key: string): void {
   if (buckets.size >= MAX_BUCKETS && !buckets.has(key)) {
     let toDrop = Math.ceil(MAX_BUCKETS * 0.1);
     for (const k of buckets.keys()) {
+      if (PROTECTED_KEY_PREFIXES.some((p) => k.startsWith(p))) continue;
       buckets.delete(k);
       if (--toDrop <= 0) break;
     }
+    // 認証系だけで上限を超えている場合は、メモリ上限を守るため
+    // 古い順に捨てる (通常は到達しない)。
+    if (toDrop > 0) {
+      for (const k of buckets.keys()) {
+        buckets.delete(k);
+        if (--toDrop <= 0) break;
+      }
+    }
   }
+}
+
+/** チェックのみ (カウントしない)。制限に達している場合 true。 */
+export function checkRateLimited(rawKey: string, limit: number, windowMs: number): boolean {
+  const key = boundKey(rawKey);
+  const now = Date.now();
+  const timestamps = (buckets.get(key) || []).filter((t) => now - t < windowMs);
+  if (timestamps.length === 0) buckets.delete(key);
+  else buckets.set(key, timestamps);
+  return timestamps.length >= limit;
+}
+
+/** 1 回分を記録する (チェックはしない)。 */
+export function recordRateLimitHit(rawKey: string): void {
+  const key = boundKey(rawKey);
+  ensureBucketCapacity(key);
+  const timestamps = buckets.get(key) || [];
+  timestamps.push(Date.now());
+  buckets.set(key, timestamps);
+}
+
+/** バケットを消す (ログイン成功時に失敗カウントを戻す用)。 */
+export function resetRateLimit(rawKey: string): void {
+  buckets.delete(boundKey(rawKey));
+}
+
+export function isRateLimited(rawKey: string, limit: number, windowMs: number): boolean {
+  const key = boundKey(rawKey);
+  const now = Date.now();
+  ensureBucketCapacity(key);
   const timestamps = (buckets.get(key) || []).filter((t) => now - t < windowMs);
   if (timestamps.length >= limit) {
     buckets.set(key, timestamps);

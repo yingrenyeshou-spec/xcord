@@ -195,7 +195,7 @@ export default function ListsPage() {
               value={name}
               maxLength={50}
               onChange={(e) => setName(e.target.value)}
-              onKeyDown={(e) => { if (e.key === "Enter") void createList(); }}
+              onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) void createList(); }}
             />
             <label className="inline-flex items-center gap-1.5 text-sm shrink-0 cursor-pointer">
               <input type="checkbox" checked={isPublic} onChange={(e) => setIsPublic(e.target.checked)} />

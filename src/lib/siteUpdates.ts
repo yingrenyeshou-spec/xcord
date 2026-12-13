@@ -137,18 +137,22 @@ export async function publishPendingSiteUpdates(): Promise<PublishResult> {
       isVerified: aiUser.isVerified,
       isAdmin: aiUser.isAdmin,
     };
-    await Promise.all(
-      finalRecipients.map((u) =>
-        pushNotification({
-          recipientId: u.id,
-          type: "announcement",
-          actorId: aiUser.id,
-          actor,
-          entityId: post.id,
-          preview: content.slice(0, 140),
-        })
-      )
-    );
+    // 2026-12-13 連続スイープ 0741 #20: 全件並行ではなく100件チャンク。
+    for (let ci = 0; ci < finalRecipients.length; ci += 100) {
+      const chunk = finalRecipients.slice(ci, ci + 100);
+      await Promise.all(
+        chunk.map((u) =>
+          pushNotification({
+            recipientId: u.id,
+            type: "announcement",
+            actorId: aiUser.id,
+            actor,
+            entityId: post.id,
+            preview: content.slice(0, 140),
+          })
+        )
+      );
+    }
   }
 
   logger.info("siteUpdates: daily digest posted", { postId: post.id, noteCount: pending.length });

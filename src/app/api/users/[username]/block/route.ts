@@ -4,7 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
-import { decrementMentionBadgesForActor } from "@/lib/mentionBadgeCleanup";
+import { notifyNotificationsRemoved } from "@/lib/realtimeNotify";
 
 export async function POST(req: Request, context: { params: Promise<{ username: string }> }) {
   const params = await context.params;
@@ -15,6 +15,9 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
   // 2026-11-26 日次 #15: 解除専用の意図を受け付ける。action が
   // "unblock" のときは解除だけを行い、既に解除済みなら何も作らない
   // （冪等）。指定がなければ従来どおりトグル動作（他画面の互換用）。
+  // 2026-12-13 連続スイープ 0741 #3: "block" も desired-state として
+  // 受け付ける。既にブロック中でも解除に反転せず、掃除を冪等に
+  // 再実行して blocked: true を返す。
   let body: any = null;
   try {
     body = await parseJsonBody(req);
@@ -23,6 +26,9 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
     throw e;
   }
   const action = typeof body?.action === "string" ? body.action : null;
+  if (action !== null && action !== "block" && action !== "unblock") {
+    return NextResponse.json({ error: "action が不正です" }, { status: 400 });
+  }
   const target = await prisma.user.findUnique({ where: { username: params.username.toLowerCase() } });
   if (!target) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
   if (target.id === session.user.id) return NextResponse.json({ error: "自分は不可" }, { status: 400 });
@@ -32,6 +38,16 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
     return NextResponse.json({ error: "ブロックの回数が多すぎます。少し待ってください" }, { status: 429 });
   }
 
+  // 2026-12-13 連続スイープ 0741 #3: ブロック行の作成/削除と後段の
+  // 掃除 (フォロー・Friendship・DM申請・通知・返信グループ等) を
+  // 単一トランザクションで行う。従来は非原子的で、途中失敗で500でも
+  // ブロック行だけ残り、同じPOSTの再送がトグル解除になっていた。
+  // ペア単位のアドバイザリロックで並走する block/unblock も直列化する。
+  // 本体の prisma 参照は tx を指すようシャドウする (掃除本体は不変)。
+  const result = await prisma.$transaction(
+    async (tx) => {
+      const prisma: any = tx;
+      await prisma.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"block-pair:" + [session.user.id, target.id].sort().join(":")}))`;
   const existing = await prisma.block.findUnique({
     where: { blockerId_blockedId: { blockerId: session.user.id, blockedId: target.id } },
   });
@@ -45,7 +61,7 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
     }
     return NextResponse.json({ blocked: false });
   }
-  if (existing) {
+  if (existing && action !== "block") {
     // 並走した解除リクエストが先に消していた場合は現状 (解除済み) を返す。
     try {
       await prisma.block.delete({ where: { id: existing.id } });
@@ -54,13 +70,12 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
     }
     return NextResponse.json({ blocked: false });
   }
-  try {
+  if (!existing) {
+    // アドバイザリロックで直列化済みのため、ここで P2002 にはならない
+    // (ブロック行を作る経路はこのルートだけ)。
     await prisma.block.create({ data: { blockerId: session.user.id, blockedId: target.id } });
-  } catch (e: any) {
-    // 並走したブロックリクエストが先に作っていた場合は現状 (ブロック中) を返す。
-    if (e?.code === "P2002") return NextResponse.json({ blocked: true });
-    throw e;
   }
+  // action: "block" で既存行がある場合はここから掃除を冪等に再実行する。
   // ブロックすると相互フォローも解除
   await prisma.follow.deleteMany({
     where: {
@@ -179,7 +194,32 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
   // ブロック相手の行が一覧・バッジに残っていた。
   // 2026-12-12 連続スイープ 2341 #26: mention 行を消す前に、未読
   // チャンネルメンション分だけ MentionReadState (赤バッジ) を減算する。
-  await decrementMentionBadgesForActor(session.user.id, target.id);
+  // 0741 #3: decrementMentionBadgesForActor は全体 prisma を使うため
+  // Tx の外でコミットされてしまう。同じ減算を tx 上でインライン実行し、
+  // 通知行の削除と原子的にする (失敗時は全体ロールバック)。
+  const mentionGroups = await prisma.notification.groupBy({
+    by: ["entityId"],
+    where: {
+      recipientId: session.user.id,
+      actorId: target.id,
+      type: "mention",
+      read: false,
+      serverId: { not: null },
+      entityId: { not: null },
+    },
+    _count: { _all: true },
+  });
+  for (const g of mentionGroups) {
+    if (!g.entityId || g._count._all <= 0) continue;
+    await prisma.mentionReadState.updateMany({
+      where: { userId: session.user.id, channelId: g.entityId },
+      data: { count: { decrement: g._count._all } },
+    });
+    await prisma.mentionReadState.updateMany({
+      where: { userId: session.user.id, channelId: g.entityId, count: { lte: 0 } },
+      data: { count: 0, read: true },
+    });
+  }
   await prisma.notification.deleteMany({
     where: {
       recipientId: session.user.id,
@@ -195,10 +235,17 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
   // リプライ者（ブロック／ミュート相手を除く）に更新する。0件に
   // なった行は消す。返信が通知グループを作らなかった場合（通知設定
   // OFF 等）もあり得るため、減算はライブの返信数からの近似とする。
-  const myReplyGroups = await prisma.postReplyNotifState.findMany({
-    where: { userId: session.user.id },
-    select: { postId: true, count: true, lastActorId: true },
-  });
+  // 0741 #3: 返信グループの減算はライブ返信数からの近似で冪等でない
+  // (再実行すると二重に減る) ため、新規ブロック時のみ行う。途中失敗
+  // 時は Tx ごとロールバックしてブロック行も消えるため、再送は新規
+  // ブロックとして一度だけ減算される。既存ブロックへの action:"block"
+  // 再送では他の deleteMany 掃除だけを冪等に再実行する。
+  const myReplyGroups = existing
+    ? []
+    : await prisma.postReplyNotifState.findMany({
+        where: { userId: session.user.id },
+        select: { postId: true, count: true, lastActorId: true },
+      });
   if (myReplyGroups.length > 0) {
     const groupPostIds = myReplyGroups.map((g) => g.postId);
     const blockedReplyCounts = await prisma.post
@@ -249,5 +296,17 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
       }
     }
   }
-  return NextResponse.json({ blocked: true });
+  return { blocked: true as const, notifyRemoved: true as const };
+    },
+    { maxWait: 10_000, timeout: 60_000 },
+  );
+  if (!(result instanceof NextResponse)) {
+    // 2026-12-13 連続スイープ 0741 #23: 掃除で消えた分 (両方向) の
+    // バッジを即更新する (キャッシュ無効化＋他端末へ unread:changed)。
+    // 0741 #3: Tx コミット後に呼ぶ (コミット前だと再取得が旧状態を
+    // 読んでキャッシュし直す恐れがある)。
+    if (result.notifyRemoved) notifyNotificationsRemoved([session.user.id, target.id]);
+    return NextResponse.json({ blocked: result.blocked });
+  }
+  return result;
 }

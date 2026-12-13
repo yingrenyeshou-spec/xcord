@@ -5,6 +5,9 @@
 // - 単一/複数選択の切替
 import { useEffect, useState } from "react";
 import { Plus, X, Vote } from "lucide-react";
+// 2026-12-13 連続スイープ 1941 #32: 文字数クランプは書記素単位で切る
+// (UTF-16 slice / ネイティブ maxLength は上限境界の絵文字を割る)。
+import { sliceToMaxUnits } from "@/lib/grapheme";
 
 export type PollComposerValue = {
   question: string;
@@ -48,7 +51,8 @@ export default function PollComposer({
 
   const setOption = (i: number, v: string) => {
     const options = [...local.options];
-    options[i] = v.slice(0, 60);
+    // 2026-12-13 連続スイープ 1941 #32: 書記素単位で 60 字に切る。
+    options[i] = sliceToMaxUnits(v, 60);
     setLocalAndEmit({ options });
   };
 
@@ -90,8 +94,7 @@ export default function PollComposer({
         className="input w-full mb-2 text-sm"
         placeholder="質問(任意)"
         value={local.question}
-        maxLength={140}
-        onChange={(e) => setLocalAndEmit({ question: e.target.value })}
+        onChange={(e) => setLocalAndEmit({ question: sliceToMaxUnits(e.target.value, 140) })}
       />
       <div className="space-y-1.5">
         {local.options.map((opt, i) => (
@@ -103,7 +106,6 @@ export default function PollComposer({
               className="input flex-1 text-sm"
               placeholder={`選択肢 ${i + 1}`}
               value={opt}
-              maxLength={60}
               onChange={(e) => setOption(i, e.target.value)}
             />
             {local.options.length > 2 && (

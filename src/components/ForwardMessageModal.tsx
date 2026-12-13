@@ -77,19 +77,26 @@ export default function ForwardMessageModal({ serverId, message, onClose, source
         : resolvedSourceType === "dm"
           ? `/api/dm/${resolvedSourceId}/messages/${message.id}/forward`
           : `/api/groups/${resolvedSourceId}/messages/${message.id}/forward`;
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    const data = await res.json().catch(() => ({}));
-    setSaving(false);
-    if (!res.ok) {
-      setError(data.error || "転送に失敗しました");
-      return;
+    // 2026-12-13 日次 低優先d: 通信失敗 (fetch の reject) でも「転送中…」の
+    // まま固まらないよう try/catch/finally で必ず saving を戻す。
+    try {
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data.error || "転送に失敗しました");
+        return;
+      }
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "転送しました", kind: "discord" } }));
+      onClose();
+    } catch {
+      setError("転送に失敗しました。通信環境を確認して再度お試しください");
+    } finally {
+      setSaving(false);
     }
-    window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "転送しました", kind: "discord" } }));
-    onClose();
   };
 
   return (

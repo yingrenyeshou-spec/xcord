@@ -30,6 +30,14 @@ const GIPHY_HOST_SUFFIX = "." + ["giphy", "com"].join(".");
 const GIPHY_HOST = ["giphy", "com"].join(".");
 
 export function isAllowedPostImageUrl(url: string): boolean {
+  // 2026-12-13 連続スイープ 0141 #2: CSS url() を閉じたり文字列を
+  // 壊したりできる文字を含む URL は許可しない。バナー URL は
+  // backgroundImage に補間されるため、パス中の `),url(https://evil/…)`
+  // で allowlist を迂回して第2レイヤーを仕込めた (閲覧者全員が攻撃者
+  // ホストへ GET)。描画側の cssBackgroundUrl クォートと二重に防ぐ。
+  // カンマは ImageKit 変換パラメータ (?tr=w-1200,q-auto) で正規に
+  // 使われるため弾かない (クォート内では無害)。
+  if (/[\s"'()<>`\\]/.test(url)) return false;
   try {
     const u = new URL(url);
     if (u.protocol !== "https:") return false;
@@ -38,7 +46,9 @@ export function isAllowedPostImageUrl(url: string): boolean {
     if (u.username || u.password) return false;
     const host = u.hostname.toLowerCase().replace(/\.$/, "");
     if (isOwnImageKitUrl(u)) return true;
-    if (host === GIPHY_HOST || host.endsWith(GIPHY_HOST_SUFFIX)) return true;
+    // 2026-12-13 連続スイープ: Giphy 分岐にもポート検査 (ImageKit 分岐と
+    // 同じく既定 443 のみ。:8443 等の別ポートは弾く)。
+    if ((host === GIPHY_HOST || host.endsWith(GIPHY_HOST_SUFFIX)) && (!u.port || u.port === "443")) return true;
     return false;
   } catch {
     return false;
@@ -80,6 +90,36 @@ function isOwnImageKitUrl(u: URL): boolean {
       return baseHost !== IMAGEKIT_HOST && !baseHost.endsWith(IMAGEKIT_HOST_SUFFIX);
     }
     return u.pathname === basePath || u.pathname.startsWith(basePath + "/");
+  } catch {
+    return false;
+  }
+}
+
+// 2026-12-13 連続スイープ 0141 #2: backgroundImage 等の CSS url() へ
+// URL を入れるときは必ずこれを通す。未クォート補間 `url(${url})` は
+// URL 内の `)` で url() を閉じて別レイヤーを追加できるため、ダブル
+// クォートで囲み、内部の " と \ をエスケープする。
+export function cssBackgroundUrl(url: string): string {
+  return `url("${url.replace(/["\\]/g, "\\$&")}")`;
+}
+
+// 2026-12-13 連続スイープ 0741 #8: プロフィール画像 (アバター/バナー)
+// 専用の厳格判定をここへ共有する。従来は me/route.ts 内のローカル関数で、
+// 復旧経路 (account-recovery/restore) が isAllowedPostImageUrl のみで
+// DM フォルダ配下・非画像拡張子の URL をアバターに設定できていた。
+// 許可ホスト判定に加え、画像拡張子 (アップロード検証で許可される
+// jpeg/png/gif/webp) であることと、DM フォルダ配下でないことを要求する。
+// Giphy は GIF ピッカー由来のため従来どおり許可する。
+export function isValidProfileImageUrl(v: string): boolean {
+  if (!isAllowedPostImageUrl(v)) return false;
+  try {
+    const u = new URL(v);
+    const host = u.hostname.toLowerCase();
+    if (host === GIPHY_HOST || host.endsWith(GIPHY_HOST_SUFFIX)) return true;
+    const segments = u.pathname.toLowerCase().split("/").filter(Boolean);
+    if (segments.includes("dm")) return false;
+    const last = segments[segments.length - 1] || "";
+    return /\.(jpe?g|png|gif|webp)$/.test(last);
   } catch {
     return false;
   }

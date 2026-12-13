@@ -60,3 +60,10 @@ export async function countUnreadNotificationsCached(
   countCache.set(me, { at: Date.now(), count });
   return count;
 }
+
+// 2026-12-13 連続スイープ 0741 #23: server.js 直書きのグループ通話
+// 通知 (作成・削除) からもキャッシュを捨てられるよう global に公開
+// する (server.js からは TS モジュールを require できないため)。
+// モジュール未読込の間はキャッシュ自体も空のため、フック不在でも
+// 古い件数は残らない。
+(global as any)._invalidateNotificationCountCache = invalidateNotificationCountCache;

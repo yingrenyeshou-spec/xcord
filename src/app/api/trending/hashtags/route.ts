@@ -42,7 +42,14 @@ type TrendingEntry = {
 // キャッシュに載せるのはタグごとの投稿者別内訳 (時間帯別件数 + 最終使用時刻)。
 // これがあれば、閲覧者のブロック/ミュート除外を適用したうえで
 // スコア・件数を正しく再計算できる (集計済みの数値だけでは再計算できない)。
-type TrendingAuthorStats = { hourly: number[]; lastUsedAt: Date };
+type TrendingAuthorStats = {
+  hourly: number[];
+  lastUsedAt: Date;
+  // 2026-12-13 連続スイープ 1541 #68: 投稿単位の「興味なし」を集計から
+  // 引けるよう、寄与した投稿 (引用タグは引用元・引用先の両 id) と
+  // バケットを保持する。キャッシュは共有のため除外は返却時に当てる。
+  posts: { hideIds: string[]; bucket: number; createdAt: Date }[];
+};
 type TrendingInternal = { tag: string; byAuthor: Map<string, TrendingAuthorStats> };
 
 let cache: { at: number; trending: TrendingInternal[] } | null = null;
@@ -68,7 +75,7 @@ async function computeTrending(now: number): Promise<TrendingInternal[]> {
           visibility: "public",
           author: { isPrivate: false },
         },
-        select: { content: true, authorId: true, createdAt: true, quotePost: { select: { content: true, deletedAt: true, visibility: true, author: { select: { isPrivate: true } } } } },
+        select: { id: true, content: true, authorId: true, createdAt: true, quotePost: { select: { id: true, content: true, deletedAt: true, visibility: true, authorId: true, author: { select: { isPrivate: true } } } } },
         orderBy: { createdAt: "desc" },
         take: 1000,
       })
@@ -82,31 +89,35 @@ async function computeTrending(now: number): Promise<TrendingInternal[]> {
     const ageHours = (now - new Date(p.createdAt).getTime()) / (60 * 60 * 1000);
     const bucket = BUCKETS.findIndex((b) => ageHours < b.hours);
     if (bucket < 0) continue;
-    const tags = Array.from(
-      new Set([
-        ...extractHashtags(p.content || ""),
-        // 2026-12-11 連続スイープ 1541 #8: 引用先の本文の #タグも集計する
-        // （検索スコープの 2341 #20・ハッシュタグスコープの 1541 #9 と同形）。
-        // ゴミ箱行き・非公開・鍵アカの引用先は対象外（公開投稿のみ集計の原則）。
-        ...(() => {
-          const qp = (p as any).quotePost;
-          if (!qp || qp.deletedAt || qp.visibility !== "public" || qp.author?.isPrivate) return [] as string[];
-          return extractHashtags(qp.content || "");
-        })(),
-      ])
-    );
-    for (const tag of tags) {
+    // 2026-12-13 連続スイープ 0741 #34: 引用先の #タグは引用者ではなく
+    // 引用先作者の名義で集計する。従来は引用者名義だったため、ブロック／
+    // ミュート／「興味なし」の相手のタグが引用経由でトレンドに残った。
+    // ゴミ箱行き・非公開・鍵アカの引用先は対象外（公開投稿のみ集計の原則）。
+    const qp = (p as any).quotePost;
+    const ownTags = new Set(extractHashtags(p.content || ""));
+    // 2026-12-13 連続スイープ 1541 #69: 1投稿につきタグは1回だけ数える。
+    // 従来は本文と引用先の両方にあるタグが二重計上されていた (本文側を優先)。
+    const tagOwners: { tag: string; authorId: string; hideIds: string[] }[] = [
+      ...Array.from(ownTags).map((tag) => ({ tag, authorId: p.authorId, hideIds: [p.id] })),
+      ...(qp && !qp.deletedAt && qp.visibility === "public" && !qp.author?.isPrivate
+        ? Array.from(new Set(extractHashtags(qp.content || "")))
+            .filter((tag) => !ownTags.has(tag))
+            .map((tag) => ({ tag, authorId: qp.authorId as string, hideIds: [p.id, qp.id] }))
+        : []),
+    ];
+    for (const { tag, authorId, hideIds } of tagOwners) {
       let authors = counts.get(tag);
       if (!authors) {
         authors = new Map();
         counts.set(tag, authors);
       }
-      let entry = authors.get(p.authorId);
+      let entry = authors.get(authorId);
       if (!entry) {
-        entry = { hourly: BUCKETS.map(() => 0), lastUsedAt: p.createdAt };
-        authors.set(p.authorId, entry);
+        entry = { hourly: BUCKETS.map(() => 0), lastUsedAt: p.createdAt, posts: [] };
+        authors.set(authorId, entry);
       }
       entry.hourly[bucket] += 1;
+      entry.posts.push({ hideIds, bucket, createdAt: p.createdAt });
       if (p.createdAt > entry.lastUsedAt) entry.lastUsedAt = p.createdAt;
     }
   }
@@ -117,21 +128,42 @@ async function computeTrending(now: number): Promise<TrendingInternal[]> {
 // 投稿者別内訳から公開用の集計を作る。excluded に入っている投稿者は
 // 件数・スコア・多様性のすべてから除く (2026-11-21 B2: トレンドが
 // ブロック/ミュートを無視する問題の修正)。
-function toPublicEntries(internal: TrendingInternal[], excluded?: Set<string>): TrendingEntry[] {
+function toPublicEntries(internal: TrendingInternal[], excluded?: Set<string>, mutedWords?: string[], hiddenPostIds?: Set<string>): TrendingEntry[] {
   const out: TrendingEntry[] = [];
   for (const e of internal) {
+    // 2026-12-13 連続スイープ 0741 #34: ミュートワードに当たるタグは
+    // 出さない (ミュートワード自体がタグ名の場合含む。本文の部分一致と
+    // 同じく、タグ名がミュートワードを含む場合も隠す)。
+    if (mutedWords && mutedWords.length > 0) {
+      const tagLower = e.tag.toLowerCase();
+      if (mutedWords.some((w) => w && tagLower.includes(w))) continue;
+    }
     let rawScore = 0;
     let postCount = 0;
     let authorCount = 0;
     let lastUsedAt: Date | null = null;
     for (const [authorId, v] of e.byAuthor) {
       if (excluded?.has(authorId)) continue;
+      // 2026-12-13 連続スイープ 1541 #68: 投稿単位で「興味なし」にした
+      // 投稿の寄与を引いて数え直す (全て消えた作者は数えない)。
+      let hourly = v.hourly;
+      let authorLastUsedAt = v.lastUsedAt;
+      if (hiddenPostIds && hiddenPostIds.size > 0) {
+        const kept = v.posts.filter((post) => !post.hideIds.some((id) => hiddenPostIds.has(id)));
+        if (kept.length === 0) continue;
+        hourly = BUCKETS.map(() => 0);
+        authorLastUsedAt = kept[0].createdAt;
+        for (const post of kept) {
+          hourly[post.bucket] += 1;
+          if (post.createdAt > authorLastUsedAt) authorLastUsedAt = post.createdAt;
+        }
+      }
       authorCount += 1;
       for (let i = 0; i < BUCKETS.length; i++) {
-        rawScore += v.hourly[i] * BUCKETS[i].weight;
-        postCount += v.hourly[i];
+        rawScore += hourly[i] * BUCKETS[i].weight;
+        postCount += hourly[i];
       }
-      if (!lastUsedAt || v.lastUsedAt > lastUsedAt) lastUsedAt = v.lastUsedAt;
+      if (!lastUsedAt || authorLastUsedAt > lastUsedAt) lastUsedAt = authorLastUsedAt;
     }
     if (authorCount === 0 || !lastUsedAt) continue;
     const diversity = Math.min(1, authorCount / 3);
@@ -175,8 +207,28 @@ export async function GET(req: Request) {
 
   // 2026-11-21 B2: ブロック/ミュートした相手の投稿を集計から除く。
   // 未ログイン時は除外なし。
-  const excluded = meId ? await getExcludedAuthorIds(meId) : undefined;
-  const trending = toPublicEntries(internal, excluded);
+  // 2026-12-13 連続スイープ 0741 #34: 「興味なし」(feedHide 作者単位) も
+  // 除外に加え、ミュートワードに当たるタグ自体も出さない。
+  let excluded: Set<string> | undefined;
+  let mutedWords: string[] | undefined;
+  let hiddenPostIds: Set<string> | undefined;
+  if (meId) {
+    const [excludedIds, hides, mutedWordRows] = await Promise.all([
+      getExcludedAuthorIds(meId),
+      prisma.feedHide.findMany({ where: { userId: meId }, select: { authorId: true, postId: true } }).catch(() => [] as { authorId: string | null; postId: string | null }[]),
+      prisma.mutedWord.findMany({ where: { userId: meId }, select: { word: true } }).catch(() => [] as { word: string }[]),
+    ]);
+    excluded = new Set<string>(excludedIds);
+    hiddenPostIds = new Set<string>();
+    for (const h of hides) {
+      if (h.authorId) excluded.add(h.authorId);
+      if (h.postId) hiddenPostIds.add(h.postId);
+    }
+    mutedWords = mutedWordRows
+      .map((w) => w.word.trim().toLowerCase().replace(/^[#＃]/, ""))
+      .filter(Boolean);
+  }
+  const trending = toPublicEntries(internal, excluded, mutedWords, hiddenPostIds);
 
   return NextResponse.json({ trending: trending.slice(0, limit), meId: meId || null });
 }

@@ -5,7 +5,7 @@ import { fetchPollinationsImage } from "@/lib/ai";
 import { getImageKit } from "@/lib/imagekit-server";
 import { isRateLimited } from "@/lib/rateLimit";
 import { logger } from "@/lib/logger";
-import { fetchTrustedImage } from "@/lib/safeRemoteImage";
+import { fetchTrustedImage, fetchWithDeadline } from "@/lib/safeRemoteImage";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 export const runtime = "nodejs";
@@ -68,14 +68,14 @@ async function editWithGemini(prompt: string, imageInput: string) {
       try {
         // 画像編集は時間がかかることがあるため 1 回の試行は 120 秒まで。
         // タイムアウト時は次のモデル/キーへフォールオーバーする。
-        const editController = new AbortController();
-        const editTimer = setTimeout(() => editController.abort(), 120_000);
-        let response: Response;
-        try {
-          response = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
+        // 2026-12-13 連続スイープ: デッドラインは本文 (base64 画像 JSON)
+        // を読み切るまで保持し、上限 32MB を付ける (従来はヘッダ受信で
+        // タイマー解除・本文無上限だった)。
+        const response = await fetchWithDeadline(
+          "https://generativelanguage.googleapis.com/v1beta/interactions",
+          {
             method: "POST",
             headers: { "x-goog-api-key": key, "Content-Type": "application/json" },
-            signal: editController.signal,
             body: JSON.stringify({
               model,
               input: [
@@ -90,10 +90,10 @@ async function editWithGemini(prompt: string, imageInput: string) {
               ],
               response_format: { type: "image", mime_type: "image/png", image_size: "1K" },
             }),
-          });
-        } finally {
-          clearTimeout(editTimer);
-        }
+          },
+          120_000,
+          32_000_000,
+        );
         if (!response.ok) {
           const text = await response.text().catch(() => "");
           throw new Error(`Gemini image edit ${response.status}: ${text.slice(0, 300)}`);
@@ -136,7 +136,12 @@ export async function POST(req: Request) {
     body = {};
   }
   const prompt = String(body.prompt || "").trim().slice(0, 1800);
-  const template = typeof body.template === "string" && TEMPLATE_PRESETS[body.template] ? body.template : "icon";
+  // Object.hasOwn: "constructor" 等の継承プロパティを通さない
+  // (通ると preset.suffix が undefined のまま生成へ進んでいた)。
+  const template =
+    typeof body.template === "string" && Object.hasOwn(TEMPLATE_PRESETS, body.template)
+      ? body.template
+      : "icon";
   const editImage = typeof body.editImage === "string" ? body.editImage : "";
   const editImageUrl = typeof body.editImageUrl === "string" ? body.editImageUrl : "";
   if (!prompt) return NextResponse.json({ error: "画像への指示を入力してください" }, { status: 400 });

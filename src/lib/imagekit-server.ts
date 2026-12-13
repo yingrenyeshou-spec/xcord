@@ -62,21 +62,57 @@ function normalizeAttachmentUrl(url: string): string {
 }
 
 /**
- * 添付 URL が他のメッセージ行から参照されているか。ボイス URL は
+ * 添付 URL が他の行から参照されているか。ボイス URL は
  * "#voice" 付きで保存されるため、生 URL・正規化形・正規化形+"#voice"
- * の 3 バリアントで imageUrl／images[] を見る。
+ * の 3 バリアントで見る。
+ * 2026-12-13 連続スイープ 1541 #26: メッセージ3種だけでなく、
+ * URL を持つ全モデル (プロフィール・投稿・ストーリー・リスト/
+ * サーバー/グループのバナー/アイコン・絵文字・サウンド・
+ * トーナメント候補など) を横断確認する共通ヘルパーにする。
+ * 従来はアバター差し替え時の旧画像削除が User/Post しか見ず、
+ * リストバナー等で使われている同一 URL を消して壊していた。
+ * 呼び出し側は対象行の更新/削除後に呼ぶ前提 (残る参照は生きた行)。
  */
 export async function isAttachmentUrlReferenced(url: string): Promise<boolean> {
   if (!url) return false;
   const clean = normalizeAttachmentUrl(url);
   const variants = [...new Set([url, clean, `${clean}#voice`])];
-  const where = { OR: [{ imageUrl: { in: variants } }, { images: { hasSome: variants } }] };
-  const [dm, gm, cm] = await Promise.all([
-    prisma.directMessage.findFirst({ where, select: { id: true } }),
-    prisma.groupMessage.findFirst({ where, select: { id: true } }),
-    prisma.channelMessage.findFirst({ where, select: { id: true } }),
+  const inV = { in: variants };
+  const hasV = { hasSome: variants };
+  const msgWhere = { OR: [{ imageUrl: inV }, { images: hasV }] };
+  const sel = { id: true } as const;
+  const refs = await Promise.all([
+    prisma.user.findFirst({ where: { OR: [{ avatarUrl: inV }, { bannerUrl: inV }] }, select: sel }),
+    prisma.post.findFirst({
+      where: {
+        AND: [
+          { OR: [{ deletedAt: null }, { deletedAt: { not: null } }] },
+          { OR: [{ imageUrl: inV }, { images: hasV }] },
+        ],
+      },
+      select: sel,
+    }),
+    prisma.postEdit.findFirst({ where: { images: hasV }, select: sel }),
+    prisma.story.findFirst({ where: { mediaUrl: inV }, select: sel }),
+    prisma.directMessage.findFirst({ where: msgWhere, select: sel }),
+    prisma.groupMessage.findFirst({ where: msgWhere, select: sel }),
+    prisma.channelMessage.findFirst({
+      where: { OR: [{ imageUrl: inV }, { images: hasV }, { webhookAvatarUrl: inV }] },
+      select: sel,
+    }),
+    prisma.scheduledPost.findFirst({ where: { images: hasV }, select: sel }),
+    prisma.postDraft.findFirst({ where: { images: hasV }, select: sel }),
+    prisma.userList.findFirst({ where: { bannerUrl: inV }, select: sel }),
+    prisma.server.findFirst({ where: { OR: [{ iconUrl: inV }, { bannerUrl: inV }] }, select: sel }),
+    prisma.groupConversation.findFirst({ where: { iconUrl: inV }, select: sel }),
+    prisma.webhook.findFirst({ where: { avatarUrl: inV }, select: sel }),
+    prisma.serverEmoji.findFirst({ where: { imageUrl: inV }, select: sel }),
+    prisma.serverSound.findFirst({ where: { audioUrl: inV }, select: sel }),
+    prisma.gameStep.findFirst({ where: { imageUrl: inV }, select: sel }),
+    prisma.tournamentCandidate.findFirst({ where: { imageUrl: inV }, select: sel }),
+    prisma.note.findFirst({ where: { gifUrl: inV }, select: sel }),
   ]);
-  return !!(dm || gm || cm);
+  return refs.some(Boolean);
 }
 
 /** 公開 CDN URL から ImageKit 内の filePath (例: "/dm/abc-123.jpg") を抜く。 */

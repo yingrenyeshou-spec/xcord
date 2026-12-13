@@ -10,6 +10,11 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-13 連続スイープ 0141 #4: DM既読と同じく、パラメータ長を
+  // RL キー作成前に制限する (バケット量産・認証系追い出し防止)。
+  if (typeof params.id !== "string" || params.id.length > 128) {
+    return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+  }
   // 2026-11-29 連続スイープ 2141 #4: DM既読と同じく 10回/分まで。
   // 呼ぶたびに DB 書き込み＋pushUnreadChanged が走るため。
   if (isRateLimited(`group-read:${session.user.id}:${params.id}`, 10, 60_000)) {

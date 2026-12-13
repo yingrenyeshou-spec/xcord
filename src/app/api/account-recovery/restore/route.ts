@@ -6,8 +6,9 @@ import crypto from "node:crypto";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
-import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
+import { isValidProfileImageUrl } from "@/lib/imagekitUrl";
 import { bioSchema, forbiddenControlChars, parseSocialHandle, passwordSchema } from "@/lib/validation";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 const bodySchema = z.object({
   // 2026-12-12 連続スイープ 2341 #21: 設定時と同じ 8〜128字
@@ -42,7 +43,16 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "復旧できるログイン情報が見つかりません" }, { status: 401 });
   }
 
-  const parsed = bodySchema.safeParse(await req.json().catch(() => null));
+  // 2026-12-13 連続スイープ 1541 K1: 生 req.json() を parseJsonBody
+  // (1MB 上限・413) に寄せる。
+  let rawBody: unknown;
+  try {
+    rawBody = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
+  const parsed = bodySchema.safeParse(rawBody);
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.errors[0]?.message || "入力内容を確認してください" }, { status: 400 });
   }
@@ -60,7 +70,9 @@ export async function POST(req: NextRequest) {
   if (parsedInstagramHandle === undefined) {
     return NextResponse.json({ error: "Instagramハンドルは英数字と _ のみ使用できます" }, { status: 400 });
   }
-  if (parsed.data.avatarUrl && !isAllowedPostImageUrl(parsed.data.avatarUrl)) {
+  // 2026-12-13 連続スイープ 0741 #8: PATCH /api/me と同じ厳格判定
+  // (DM フォルダ・非画像拡張子を拒否) を通す。
+  if (parsed.data.avatarUrl && !isValidProfileImageUrl(parsed.data.avatarUrl)) {
     return NextResponse.json({ error: "アバター画像はアップロードした画像を指定してください" }, { status: 400 });
   }
 
@@ -111,7 +123,7 @@ export async function POST(req: NextRequest) {
   // 修正前 (2026-11-20 07:41 以前) の任意ホスト値が残る行だと、body の
   // avatarUrl チェックを迂回して書き戻されてしまう。許可外なら null。
   const rawImage = parsed.data.avatarUrl || (typeof token.picture === "string" ? token.picture : null);
-  const restoredImage = rawImage && isAllowedPostImageUrl(rawImage) ? rawImage : null;
+  const restoredImage = rawImage && isValidProfileImageUrl(rawImage) ? rawImage : null;
 
   try {
     const user = await prisma.user.create({

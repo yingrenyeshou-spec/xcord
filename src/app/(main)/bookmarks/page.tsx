@@ -148,7 +148,12 @@ export default function BookmarksPage() {
   ].filter((v, i, a) => a.indexOf(v) === i);
   const folderLabel = (f: string) => (f === "default" ? "未分類" : f);
 
+  // 2026-12-13 連続スイープ 1541 #71: 投稿単位の busy。連打で同じ投稿の
+  // 移動が競合しないよう、送信中はその行のセレクトを無効化する。
+  const [movingPostIds, setMovingPostIds] = useState<Set<string>>(new Set());
   const moveToFolder = async (postId: string, target: string) => {
+    if (movingPostIds.has(postId)) return;
+    setMovingPostIds((prev) => new Set(prev).add(postId));
     // 2026-11-23 1141 #16: 失敗時に無言だったため alert を出し、mutate() で
     // 表示を戻す (セレクトは SWR データ制御のため、失敗しても表示が戻らなかった)。
     let res: Response | null = null;
@@ -161,13 +166,29 @@ export default function BookmarksPage() {
     } catch {
       res = null;
     }
-    if (res?.ok) {
-      await mutate();
-      await mutateFolders();
-    } else {
-      const data = await res?.json().catch(() => ({}));
-      alert(data?.error || "フォルダの移動に失敗しました");
-      await mutate();
+    try {
+      if (res?.ok) {
+        // 2026-12-13 連続スイープ 1541 #71: 追加ページ分 (extraPosts) にも
+        // 移動を反映する。従来は1ページ目だけ再取得するため、追加分の
+        // セレクト表示が古いまま・絞り込み中フォルダから外れても残っていた。
+        setExtraPosts((prev) =>
+          folder !== "all" && target !== folder
+            ? prev.filter((p: any) => p.id !== postId)
+            : prev.map((p: any) => (p.id === postId ? { ...p, bookmarkFolder: target } : p))
+        );
+        await mutate();
+        await mutateFolders();
+      } else {
+        const data = await res?.json().catch(() => ({}));
+        alert(data?.error || "フォルダの移動に失敗しました");
+        await mutate();
+      }
+    } finally {
+      setMovingPostIds((prev) => {
+        const next = new Set(prev);
+        next.delete(postId);
+        return next;
+      });
     }
   };
 
@@ -178,6 +199,11 @@ export default function BookmarksPage() {
     // (サーバーも拒否する)。作れてしまうとそのフォルダだけ表示できない。
     if (name.toLowerCase() === "all") {
       alert("「all」というフォルダ名は使用できません");
+      return;
+    }
+    // 2026-12-13 連続スイープ 0741 #37: "default" は「未分類」の予約名。
+    if (name.toLowerCase() === "default") {
+      alert("「default」というフォルダ名は使用できません");
       return;
     }
     setExtraFolders((prev) => (prev.includes(name) ? prev : [...prev, name]));
@@ -224,7 +250,7 @@ export default function BookmarksPage() {
                 <input
                   value={newFolderName}
                   onChange={(e) => setNewFolderName(e.target.value.slice(0, 30))}
-                  onKeyDown={(e) => { if (e.key === "Enter") createFolder(); }}
+                  onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) createFolder(); }}
                   placeholder="フォルダ名"
                   autoFocus
                   className="w-28 bg-tertiary rounded-full px-2.5 py-1 text-xs outline-none"
@@ -273,7 +299,10 @@ export default function BookmarksPage() {
           </div>
         )}
 
-        {[...(posts || []), ...extraPosts].map((p: any, i: number) => (
+        {/* 2026-12-13 連続スイープ 0741 #38: 再取得で先頭ページが詰まると
+            追加ページ分と重なるため、描画時に id で dedup する
+            (ハッシュタグページと同じ方式)。 */}
+        {[...(posts || []), ...extraPosts.filter((p: any) => !(posts || []).some((q: any) => q.id === p.id))].map((p: any, i: number) => (
           <div key={p.id}>
             <PostCard
               post={p}
@@ -291,6 +320,7 @@ export default function BookmarksPage() {
               <span className="shrink-0">フォルダ:</span>
               <select
                 value={p.bookmarkFolder || "default"}
+                disabled={movingPostIds.has(p.id)}
                 onChange={(e) => moveToFolder(p.id, e.target.value)}
                 className="bg-tertiary rounded-full px-2 py-1 text-xs outline-none"
                 aria-label="ブックマークのフォルダ"

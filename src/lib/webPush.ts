@@ -117,12 +117,21 @@ export async function sendWebPushToUser(
     if (!recipient || recipient.status === "dnd") return { sent: 0, skipped: true };
     // 2026-12-12 日次 #1 (通知班): オンライン中は Web Push を送らない。
     // ソケット経由のバナー・OS通知が既に届くため、二重通知になる。
-    // _presenceControl は server.js が公開する在席情報
-    // (server.js:1250 isOnline)。存在しない環境 (next dev 単体など)
-    // ではオフライン扱いにして送る (フォールバック)。
+    // _presenceControl は server.js が公開する在席情報。存在しない
+    // 環境 (next dev 単体など) ではオフライン扱いにして送る
+    // (フォールバック)。
+    // 2026-12-13 日次 #15: 判定は表示用在席 isOnline ではなく
+    // ソケット接続の有無 isConnected を使う。isOnline はオンライン
+    // 非表示 (hideOnlineStatus) 中に false になるため、非表示中は
+    // バナー・OS通知と Web Push が二重に届いていた。isConnected が
+    // 無い古い server.js では isOnline にフォールバックする。
     try {
       const ctl = (global as any)._presenceControl;
-      if (ctl?.isOnline?.(userId)) return { sent: 0, skipped: true };
+      const connected =
+        typeof ctl?.isConnected === "function"
+          ? ctl.isConnected(userId)
+          : ctl?.isOnline?.(userId);
+      if (connected) return { sent: 0, skipped: true };
     } catch {
       // 在席判定の失敗は送信を止めない。
     }

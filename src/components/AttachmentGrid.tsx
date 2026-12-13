@@ -29,9 +29,14 @@ function waveformBars(url: string): number[] {
 export default function AttachmentGrid({
   urls,
   maxSize = 220,
+  protectedMode = false,
+  watermarkText,
 }: {
   urls: string[];
   maxSize?: number;
+  // 2026-12-13 連続スイープ 0541 #31: DMスクショ防止をライトボックスへ伝える。
+  protectedMode?: boolean;
+  watermarkText?: string;
 }) {
   const [openIndex, setOpenIndex] = useState<number | null>(null);
 
@@ -108,7 +113,7 @@ export default function AttachmentGrid({
         );
       })}
       {openIndex !== null && (
-        <Lightbox images={safeUrls} index={openIndex} onClose={() => setOpenIndex(null)} onChangeIndex={setOpenIndex} />
+        <Lightbox images={safeUrls} index={openIndex} onClose={() => setOpenIndex(null)} onChangeIndex={setOpenIndex} protectedMode={protectedMode} watermarkText={watermarkText} />
       )}
     </div>
   );
