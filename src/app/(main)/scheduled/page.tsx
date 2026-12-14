@@ -127,7 +127,7 @@ export default function ScheduledPage() {
         <CalendarClock size={18} />
         <h1 className="font-bold text-lg">予約投稿</h1>
       </div>
-      <div className="p-4 space-y-3 max-w-2xl">
+      <div className="p-4 sm:p-6 space-y-3 w-full max-w-4xl mx-auto">
         <p className="text-sm text-muted">予約は30日先まで{!scheduledError && `、${posts.length}件予約中です`}</p>
         {scheduledError && (
           <div className="p-8 text-center text-muted animate-fade-in">

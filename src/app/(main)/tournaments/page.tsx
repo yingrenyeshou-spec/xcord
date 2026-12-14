@@ -29,7 +29,7 @@ export default function TournamentListPage() {
       : [];
 
   return (
-    <div className="mx-auto max-w-2xl px-4 py-4">
+    <div className="mx-auto w-full max-w-6xl px-4 py-4 sm:px-6">
       <div className="flex items-center gap-2">
         <h1 className="text-xl font-bold">トーナメント</h1>
         <span className="flex-1" />

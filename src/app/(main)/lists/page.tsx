@@ -177,7 +177,7 @@ export default function ListsPage() {
 
   return (
     <div className="flex-1 overflow-y-auto min-w-0">
-      <div className="max-w-2xl mx-auto w-full">
+      <div className="max-w-4xl mx-auto w-full">
         <header className="sticky top-0 bg-primary/90 backdrop-blur-xl border-b border-app z-10 px-4 py-3 flex items-center gap-3">
           <Link href="/home" className="text-muted hover:text-primary"><ArrowLeft size={20} /></Link>
           <ListPlus size={20} className="text-muted shrink-0" />

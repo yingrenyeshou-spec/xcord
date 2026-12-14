@@ -58,7 +58,7 @@ export default function DiscoverServersPage() {
   };
 
   return (
-    <div className="flex-1 overflow-y-auto p-6 max-w-3xl mx-auto w-full">
+    <div className="flex-1 overflow-y-auto p-6 max-w-6xl mx-auto w-full">
       <div className="flex items-center gap-3 mb-4">
         <Link href="/home" className="text-muted hover:text-primary"><ArrowLeft size={20} /></Link>
         <h1 className="text-2xl font-bold flex-1">サーバーを探す</h1>

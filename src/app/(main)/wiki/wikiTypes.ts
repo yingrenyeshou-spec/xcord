@@ -14,6 +14,22 @@ export type WikiPageSummary = {
   charCount: number;
   updatedAt: string;
   author: WikiAuthor;
+  categories?: string[];
+};
+
+export type WikiCategory = {
+  name: string;
+  count: number;
+};
+
+export type WikiRecentRevision = {
+  id: string;
+  slug: string;
+  title: string;
+  editor: WikiAuthor | string;
+  charsAdded: number;
+  editSummary?: string | null;
+  createdAt: string;
 };
 
 export type WikiPageDetail = {
@@ -28,6 +44,7 @@ export type WikiPageDetail = {
   lastEditor?: WikiAuthor | null;
   isProtected?: boolean;
   canProtect?: boolean;
+  categories?: string[];
 };
 
 export type WikiRevision = {
@@ -61,6 +78,32 @@ export const wikiFetcher = async (url: string) => {
   }
   return r.json();
 };
+
+/** ランダム記事の slug を取得する。exclude と同じ記事は最大3回まで引き直す。 */
+export async function fetchRandomWikiSlug(excludeSlug?: string): Promise<string> {
+  let slug = "";
+  for (let i = 0; i < 3; i++) {
+    const res = await wikiFetcher("/api/wiki/random");
+    slug = typeof res?.slug === "string" ? res.slug : "";
+    if (!slug) throw new Error("ランダム記事が見つかりませんでした");
+    if (slug !== excludeSlug) break;
+  }
+  return slug;
+}
+
+/** 本文中の [[カテゴリ:X]] を出現順・重複なしで抽出する。 */
+export function extractWikiCategories(content: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const m of content.matchAll(/\[\[カテゴリ:([^\]]+)\]\]/g)) {
+    const name = m[1].trim();
+    if (name && !seen.has(name)) {
+      seen.add(name);
+      out.push(name);
+    }
+  }
+  return out;
+}
 
 export function formatWikiDate(iso: string): string {
   const d = new Date(iso);

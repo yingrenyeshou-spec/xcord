@@ -5,8 +5,9 @@
 // dangerouslySetInnerHTML は使わない(React要素だけを返すため、AI出力中の
 // <script> や javascript: リンクが実行される心配がない)。
 // 対応: 見出し(#-######)・太字・斜体・打ち消し・インラインコード・リンク・
-// 画像・脚注・タスクリスト・箇条書き・番号付きリスト(ネスト可)・引用・
-// 水平線・表・段落内改行。
+// Wiki内部リンク([[slug]] / [[slug|表示]]。[[カテゴリ:名前]] は本文に
+// 出さない)・画像・脚注・タスクリスト・箇条書き・番号付きリスト(ネスト可)・
+// 引用・水平線・表・段落内改行。
 import type { ReactNode } from "react";
 import React from "react";
 import { isAllowedPostImageUrl } from "./imagekitUrl";
@@ -192,6 +193,46 @@ function isSafeLink(href: string): boolean {
   return false;
 }
 
+// Wiki内部リンク [[slug]] / [[slug|表示]] とカテゴリ指定
+// [[カテゴリ:名前]] / [[Category:名前]] の判定 (2026-12-14 Wiki品質改善)。
+// slug は英数・ハイフンのみ・100字まで (wikiSlugSchema と同じ上限。
+// 実在 slug は小文字のみのため href は小文字化する)。カテゴリ名の規則は
+// src/lib/wiki.ts の extractWikiCategories と同じ (前後空白を落とし
+// 1〜50字、[ ] | 制御文字なし、|以降はソートキーとして捨てる)。
+// どちらにも当てはまらない [[...]] は素テキストのまま描く。
+// 内側全体の上限200字は抽出側の正規表現と揃えてある。
+const MAX_WIKI_LINK_INNER = 200;
+
+type WikiInner =
+  | { kind: "category"; name: string }
+  | { kind: "link"; slug: string; display: string };
+
+function parseWikiInner(inner: string): WikiInner | null {
+  if (/[\[\]\u0000-\u001f\u007f]/.test(inner)) return null;
+  const categoryPrefix = inner.startsWith("カテゴリ:")
+    ? "カテゴリ:"
+    : inner.startsWith("Category:")
+      ? "Category:"
+      : null;
+  if (categoryPrefix) {
+    const name = inner.slice(categoryPrefix.length).split("|")[0].trim();
+    if (!name || name.length > 50) return null;
+    return { kind: "category", name };
+  }
+  const pipe = inner.indexOf("|");
+  const slugRaw = (pipe === -1 ? inner : inner.slice(0, pipe)).trim();
+  const display = pipe === -1 ? "" : inner.slice(pipe + 1).trim();
+  if (
+    slugRaw.length === 0 ||
+    slugRaw.length > 100 ||
+    !/^[A-Za-z0-9-]+$/.test(slugRaw) ||
+    !/[A-Za-z0-9]/.test(slugRaw)
+  ) {
+    return null;
+  }
+  return { kind: "link", slug: slugRaw.toLowerCase(), display: display || slugRaw };
+}
+
 // 単一 * の閉じ位置を探す(** の一部は閉じとして認めない)。
 function findSingleStarEnd(text: string, from: number): number {
   for (let j = from; j < text.length; j++) {
@@ -231,6 +272,23 @@ function parseInline(text: string): InlineNode[] {
     const pos = text.indexOf("]", from);
     closeBracketFrom = from;
     closeBracketPos = pos;
+    return pos;
+  };
+  // 「]]」位置も同じ理由でキャッシュする (「[[」の繰り返しで
+  // indexOf("]]") が二次式にならないように。2026-12-14 Wiki品質改善)。
+  let closeDoubleFrom = -1;
+  let closeDoublePos = -2;
+  const findCloseDouble = (from: number): number => {
+    if (
+      closeDoubleFrom !== -1 &&
+      from >= closeDoubleFrom &&
+      (closeDoublePos === -1 || from <= closeDoublePos)
+    ) {
+      return closeDoublePos;
+    }
+    const pos = text.indexOf("]]", from);
+    closeDoubleFrom = from;
+    closeDoublePos = pos;
     return pos;
   };
   const flush = () => {
@@ -323,6 +381,31 @@ function parseInline(text: string): InlineNode[] {
           i = closeBracket + 1;
           continue;
         }
+      }
+    }
+    // Wiki内部リンク [[slug]] / [[slug|表示]] とカテゴリ指定
+    // [[カテゴリ:名前]] (2026-12-14 Wiki品質改善)。カテゴリ指定は
+    // 本文に表示しない。不正な slug・カテゴリ名は素テキストのまま残す
+    // (作者が書き間違いに気付けるように)。コードスパン内は手前の
+    // `...` 処理で消費済みのため、ここには来ない。
+    if (text.startsWith("[[", i)) {
+      const closeDouble = findCloseDouble(i + 2);
+      if (closeDouble > i + 2 && closeDouble - (i + 2) <= MAX_WIKI_LINK_INNER) {
+        const inner = text.slice(i + 2, closeDouble);
+        const parsed = parseWikiInner(inner);
+        if (parsed?.kind === "category") {
+          i = closeDouble + 2;
+          continue;
+        }
+        if (parsed?.kind === "link") {
+          flush();
+          nodes.push({ kind: "link", text: parsed.display, href: `/wiki/${parsed.slug}` });
+          i = closeDouble + 2;
+          continue;
+        }
+        buf += text.slice(i, closeDouble + 2);
+        i = closeDouble + 2;
+        continue;
       }
     }
     // リンク [text](url)
@@ -552,13 +635,27 @@ function stripItalicStars(text: string): string {
   return parts.join("");
 }
 
+// Wiki内部リンクの除去 (2026-12-14 Wiki品質改善)。[[slug|表示]] は
+// 表示だけ、[[slug]] は slug だけ残し、有効な [[カテゴリ:名前]] は
+// 消す。不正なものは描画と同じく素テキストのまま残す。内側に [ ] を
+// 含めないため [[ の繰り返しでも線形に近い。
+function stripWikiLinks(text: string): string {
+  return text.replace(/\[\[([^\[\]\n]{1,200})\]\]/g, (whole, inner: string) => {
+    const parsed = parseWikiInner(inner);
+    if (!parsed) return whole;
+    return parsed.kind === "category" ? "" : parsed.display;
+  });
+}
+
 export function stripAiMarkdown(text: string): string {
   return stripItalicStars(
-    stripMdLinks(text)
-      .replace(/```[a-zA-Z0-9_+-]*\n?/g, "")
-      .replace(/```/g, "")
-      .replace(/(\*\*|__)(.*?)\1/g, "$2")
-      .replace(/~~(.*?)~~/g, "$1")
+    stripMdLinks(
+      stripWikiLinks(text)
+        .replace(/```[a-zA-Z0-9_+-]*\n?/g, "")
+        .replace(/```/g, "")
+        .replace(/(\*\*|__)(.*?)\1/g, "$2")
+        .replace(/~~(.*?)~~/g, "$1")
+    )
   )
     // 斜体 _..._ (前後が空白・括弧・文頭/文末のものだけ。snake_case は残す)
     .replace(/(^|[\s(「『（])_([^_\n]+)_(?=$|[\s)。.！？!?,。、」』）])/g, "$1$2")

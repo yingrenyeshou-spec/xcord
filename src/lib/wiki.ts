@@ -119,6 +119,36 @@ export function decodeWikiCursor(cursor: string): { k: string | number; id: stri
   }
 }
 
+/**
+ * 本文中のカテゴリ指定 [[カテゴリ:名前]] / [[Category:名前]] を
+ * 出現順・重複なしで抽出する (2026-12-14 Wiki品質改善)。
+ * MediaWiki 互換のソートキー付き [[カテゴリ:名前|キー]] も名前だけ取る。
+ * 名前は前後の空白を落とし、1〜50字で [ ] | 改行・制御文字を含まない
+ * ものだけ有効 (51字以上は切り詰めず無効として捨てる。切り詰めると
+ * 本文に無いカテゴリ名が生まれ、カテゴリ絞り込みと食い違うため)。
+ * 最大10件。描画側 (aiMarkdown.tsx) も同じ規則で本文から隠すが、
+ * あちらはクライアント用でこのファイル (next-auth/prisma) を
+ * import できないため、判定は両所に置いてある。規則を変えるときは
+ * 両方と /api/wiki のカテゴリ絞り込みを揃えること。
+ * 正規表現は内側に [ ] を含めないため、[[ の繰り返しでも線形に近い。
+ */
+export function extractWikiCategories(content: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const re = /\[\[(?:カテゴリ|Category):([^\[\]\n]{1,200})\]\]/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(content)) !== null) {
+    const name = m[1].split("|")[0].trim();
+    if (!name || name.length > 50) continue;
+    if (/[\[\]|\u0000-\u001f\u007f]/.test(name)) continue;
+    if (seen.has(name)) continue;
+    seen.add(name);
+    out.push(name);
+    if (out.length >= 10) break;
+  }
+  return out;
+}
+
 /** 空文字の summary は null 扱いにする ("" を保存しない)。 */
 export function normalizeWikiSummary(summary: string | null | undefined): string | null {
   if (summary == null) return null;

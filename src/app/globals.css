@@ -30,7 +30,7 @@
   /* 2026-12-11 wiki改善第1波: --accent-btn は白文字ボタン用 (--accent は
      リンク・テキスト用のまま)。--accent-you は「あなた」バッジ文字色。
      --text-error/ok/warn は全テーマで bg-primary/bg-secondary 上 4.5:1 以上
-     (WCAG実測済み)。値は各テーマブロックで上書きする。
+     (WCAG実測済み)。値は各テーマブロックで上書きする。 */
   --accent-gold: #c7a96b;
   --discord-blurple: #7c89ff;
   --discord-green: #23A55A;
@@ -6676,4 +6676,51 @@ html[data-ui-mode="hybrid"] .x-post-btn {
   .tn-confetti { display: none; }
   .tn-card, .tn-row-clickable, .tn-vote-bar-fill { transition: none !important; }
   .tn-card:hover, .tn-row-clickable:hover, .tn-row-clickable:active { transform: none; }
+}
+
+/* ===============================================================
+   2026-12-14 サイト全体の雰囲気 (atmosphere layer)
+   AIっぽい無機質さを消すための最終上書き層。CSSのみ・軽量。
+   色は全てテーマ変数経由 (ダーク/ライト/各テーマ追従)。
+   =============================================================== */
+:root{
+  --xc-elev-1: 0 1px 2px rgba(0,0,0,.18), 0 4px 14px rgba(0,0,0,.12);
+  --xc-elev-2: 0 2px 6px rgba(0,0,0,.22), 0 14px 34px rgba(0,0,0,.20);
+  --xc-hairline: color-mix(in srgb, var(--text-primary) 9%, transparent);
+  --xc-hover-wash: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+html.light{ --xc-elev-1:0 1px 2px rgba(30,35,60,.07),0 6px 18px rgba(30,35,60,.07);
+  --xc-elev-2:0 2px 6px rgba(30,35,60,.09),0 16px 36px rgba(30,35,60,.12); }
+body{ -webkit-font-smoothing:antialiased; text-rendering:optimizeLegibility; }
+h1,h2,h3{ letter-spacing:-.01em; text-wrap:balance; }
+p,li{ text-wrap:pretty; }
+/* カード・パネルに奥行き (ベタ塗り感を消す) */
+.card,.modal-panel{ box-shadow:var(--xc-elev-1); border-color:var(--xc-hairline); }
+.modal-panel{ box-shadow:var(--xc-elev-2); }
+/* 押せるものは全部、指に吸い付く反応を */
+:where(button,a,[role="button"]){ -webkit-tap-highlight-color:transparent; }
+:where(button):not(:disabled){ transition:background-color var(--motion-fast) var(--motion-ease),color var(--motion-fast) var(--motion-ease),border-color var(--motion-fast) var(--motion-ease),box-shadow var(--motion-fast) var(--motion-ease),transform var(--motion-fast) var(--motion-spring); }
+:where(button):not(:disabled):active{ transform:scale(.97); }
+@media (hover:hover){
+  :where(a[href]):hover{ text-decoration:none; }
+}
+/* 入力欄: フォーカスでふわっと光る */
+:where(input,textarea,select){ transition:border-color var(--motion-fast) var(--motion-ease),box-shadow var(--motion-fast) var(--motion-ease),background-color var(--motion-fast) var(--motion-ease); }
+:where(input,textarea,select):focus{ box-shadow:0 0 0 3px var(--accent-soft); }
+/* 画像: 読み込み時の白フラッシュと角の硬さを抑える */
+img{ background:color-mix(in srgb,var(--bg-tertiary) 55%,transparent); }
+/* ページ入場: ほんの少し浮き上がる (transform/opacityのみ) */
+@keyframes xcPageIn{ from{opacity:0;transform:translateY(6px)} to{opacity:1;transform:none} }
+main > *{ animation:xcPageIn .32s var(--motion-spring) both; }
+/* リスト行・カードのホバー持ち上がり用ユーティリティ */
+.xc-lift{ transition:transform var(--motion-fast) var(--motion-spring),box-shadow var(--motion-fast) var(--motion-ease),border-color var(--motion-fast) var(--motion-ease),background-color var(--motion-fast) var(--motion-ease); }
+@media (hover:hover){ .xc-lift:hover{ transform:translateY(-2px); box-shadow:var(--xc-elev-2); border-color:color-mix(in srgb,var(--accent) 35%,transparent); } }
+.xc-lift:active{ transform:scale(.99); }
+/* 見出しのアクセント下線ユーティリティ */
+.xc-title{ position:relative; padding-bottom:.35em; }
+.xc-title::after{ content:""; position:absolute; left:0; bottom:0; width:2.2em; height:3px; border-radius:99px;
+  background:linear-gradient(90deg,var(--accent),color-mix(in srgb,var(--accent) 25%,transparent)); }
+@media (prefers-reduced-motion:reduce){
+  main > *{ animation:none; }
+  .xc-lift:hover,:where(button):not(:disabled):active{ transform:none; }
 }

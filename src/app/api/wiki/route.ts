@@ -15,6 +15,7 @@ import {
   decodeWikiCursor,
   encodeWikiCursor,
   ensureUniqueWikiSlug,
+  extractWikiCategories,
   getWikiViewer,
   normalizeWikiSummary,
   slugifyWikiTitle,
@@ -33,14 +34,38 @@ function escapeLike(q: string): string {
   return q.replace(/[\\%_]/g, (c) => `\\${c}`);
 }
 
-// GET /api/wiki?q=&sort=updated|views|chars&limit=&cursor=
-// { pages: [{ slug, title, summary, viewCount, charCount, updatedAt, author }], nextCursor }
+// 一覧の各記事に categories を付ける (2026-12-14 Wiki品質改善)。
+// 本文はクライアントへ送らない。表示する pageRows 分 (最大50件) の
+// content だけを別クエリで取り、サーバー側で抽出する。本文全文を
+// 一覧クエリに混ぜるとカーソル用の余分な1件まで転送するため分ける。
+async function fetchCategoriesById(ids: string[]): Promise<Map<string, string[]>> {
+  const map = new Map<string, string[]>();
+  if (ids.length === 0) return map;
+  const rows = await prisma.wikiPage.findMany({
+    where: { id: { in: ids } },
+    select: { id: true, content: true },
+  });
+  for (const r of rows) map.set(r.id, extractWikiCategories(r.content));
+  return map;
+}
+
+// GET /api/wiki?q=&category=&sort=updated|views|chars&limit=&cursor=
+// { pages: [{ slug, title, summary, viewCount, charCount, updatedAt, author, categories }], nextCursor }
+// category は本文中の [[カテゴリ:名前]] / [[Category:名前]] (ソートキー
+// 付き [[カテゴリ:名前|キー]] も含む) での絞り込み。q は title / slug /
+// summary / content を対象にする。
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
   // 2026-12-13 連続スイープ 0141 #3: 検索語に長さ上限 (他検索と同じ
   // 200字)。従来は無制限で、未認証のまま本文全文への部分一致スキャンに
   // 巨大な検索語を渡せた。
   const q = (searchParams.get("q") ?? "").trim().slice(0, 200);
+  // カテゴリ名は extractWikiCategories と同じ規則 (1〜50字、[ ] | と
+  // 制御文字なし)。空は絞り込みなし。不正な指定は黙って全件にせず 400。
+  const category = (searchParams.get("category") ?? "").trim();
+  if (category && (category.length > 50 || /[\[\]|\u0000-\u001f\u007f]/.test(category))) {
+    return NextResponse.json({ error: "カテゴリが不正です" }, { status: 400 });
+  }
   const sort = searchParams.get("sort") ?? "updated";
   if (sort !== "updated" && sort !== "views" && sort !== "chars") {
     return NextResponse.json({ error: "sort は updated / views / chars のいずれかです" }, { status: 400 });
@@ -79,11 +104,24 @@ export async function GET(req: Request) {
         OR: [
           { title: { contains: q, mode: "insensitive" as const } },
           { slug: { contains: q, mode: "insensitive" as const } },
+          { summary: { contains: q, mode: "insensitive" as const } },
           { content: { contains: q, mode: "insensitive" as const } },
         ],
       }
     : {};
-  const where = { AND: [visibilityWhere, searchWhere, { deletedAt: null }] };
+  // カテゴリ絞り込みは本文中の指定そのものへの部分一致 (大文字小文字は
+  // 区別する。抽出側も Category: の綴りと名前をそのまま扱うため)。
+  const categoryWhere = category
+    ? {
+        OR: [
+          { content: { contains: `[[カテゴリ:${category}]]` } },
+          { content: { contains: `[[カテゴリ:${category}|` } },
+          { content: { contains: `[[Category:${category}]]` } },
+          { content: { contains: `[[Category:${category}|` } },
+        ],
+      }
+    : {};
+  const where = { AND: [visibilityWhere, searchWhere, categoryWhere, { deletedAt: null }] };
 
   const take = limit + 1;
 
@@ -122,7 +160,12 @@ export async function GET(req: Request) {
       AND p."deletedAt" IS NULL
       ${
         q
-          ? Prisma.sql`AND (p."title" ILIKE ${`%${escapeLike(q)}%`} ESCAPE '\' OR p."slug" ILIKE ${`%${escapeLike(q)}%`} ESCAPE '\' OR p."content" ILIKE ${`%${escapeLike(q)}%`} ESCAPE '\')`
+          ? Prisma.sql`AND (p."title" ILIKE ${`%${escapeLike(q)}%`} ESCAPE '\' OR p."slug" ILIKE ${`%${escapeLike(q)}%`} ESCAPE '\' OR p."summary" ILIKE ${`%${escapeLike(q)}%`} ESCAPE '\' OR p."content" ILIKE ${`%${escapeLike(q)}%`} ESCAPE '\')`
+          : Prisma.empty
+      }
+      ${
+        category
+          ? Prisma.sql`AND (p."content" LIKE ${`%[[カテゴリ:${escapeLike(category)}]]%`} ESCAPE '\' OR p."content" LIKE ${`%[[カテゴリ:${escapeLike(category)}|%`} ESCAPE '\' OR p."content" LIKE ${`%[[Category:${escapeLike(category)}]]%`} ESCAPE '\' OR p."content" LIKE ${`%[[Category:${escapeLike(category)}|%`} ESCAPE '\')`
           : Prisma.empty
       }
       ${
@@ -136,6 +179,7 @@ export async function GET(req: Request) {
     const hasMore = rows.length > limit;
     const pageRows = hasMore ? rows.slice(0, limit) : rows;
     const last = pageRows[pageRows.length - 1];
+    const categoriesById = await fetchCategoriesById(pageRows.map((r) => r.id));
     return NextResponse.json({
       pages: pageRows.map((r) => ({
         slug: r.slug,
@@ -144,6 +188,7 @@ export async function GET(req: Request) {
         viewCount: r.viewCount,
         charCount: Number(r.charCount),
         updatedAt: r.updatedAt,
+        categories: categoriesById.get(r.id) ?? [],
         author: {
           id: r.authorId,
           username: r.authorUsername,
@@ -204,6 +249,7 @@ export async function GET(req: Request) {
           last.id,
         )
       : null;
+  const categoriesById = await fetchCategoriesById(pageRows.map((p) => p.id));
   return NextResponse.json({
     pages: pageRows.map((p) => ({
       slug: p.slug,
@@ -212,6 +258,7 @@ export async function GET(req: Request) {
       viewCount: p.viewCount,
       charCount: charCounts.get(p.id) ?? 0,
       updatedAt: p.updatedAt,
+      categories: categoriesById.get(p.id) ?? [],
       author: p.author,
     })),
     nextCursor,
