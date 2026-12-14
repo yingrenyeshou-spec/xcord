@@ -78,10 +78,18 @@ export async function GET(req: Request, { params }: { params: Promise<{ slug: st
     : `wiki:view:${slug}:ip:${getClientIp(req.headers)}`;
   let viewCount = page.viewCount;
   if (!isRateLimited(viewKey, 1, 60 * 60_000)) {
-    const updated = await prisma.wikiPage
-      .update({ where: { id: page.id }, data: { viewCount: { increment: 1 } }, select: { viewCount: true } })
+    // 2026-12-14 競合誤検出修正: prisma.wikiPage.update は @updatedAt を
+    // 進めるため、閲覧しただけで updatedAt が変わり、編集保存時の
+    // baseUpdatedAt 照合が必ず不一致 (409) になっていた。
+    // 生 SQL で viewCount だけを増やし、updatedAt は触らない。
+    const rows = await prisma
+      .$queryRaw<Array<{ viewCount: number }>>`
+        UPDATE "WikiPage" SET "viewCount" = "viewCount" + 1
+        WHERE "id" = ${page.id}
+        RETURNING "viewCount" AS "viewCount"
+      `
       .catch(() => null);
-    if (updated) viewCount = updated.viewCount;
+    if (rows?.[0]) viewCount = rows[0].viewCount;
   }
 
   return NextResponse.json(toDetail({ ...page, viewCount }, viewer));

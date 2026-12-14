@@ -155,7 +155,7 @@ function WikiNewPageInner() {
   }
 
   return (
-    <div className="flex-1 overflow-y-auto">
+    <div className="flex-1 min-h-0 overflow-y-auto">
       <div className="sticky top-0 z-10 bg-primary/80 backdrop-blur border-b border-app px-4 py-3 flex items-center gap-2">
         <BookOpen size={18} />
         <h1 className="font-bold text-lg">記事を作成</h1>

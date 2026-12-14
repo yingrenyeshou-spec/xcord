@@ -38,6 +38,7 @@ function webPushUrlFor(params: {
   actor?: { username?: string | null } | null;
 }): string {
   const { type, entityId, serverId, channelId, messageId } = params;
+  if (type === "bdr_post") return "/log?tab=bdr";
   if (type === "dm") return params.actorId ? `/dm/${params.actorId}` : "/notifications";
   if ((type === "mention" || type === "channel_message") && serverId && entityId) {
     return messageId

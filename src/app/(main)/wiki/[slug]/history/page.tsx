@@ -212,7 +212,7 @@ export default function WikiHistoryPage() {
   }
 
   return (
-    <div className="mx-auto max-w-2xl px-4 py-4">
+    <div className="flex-1 min-h-0 w-full overflow-y-auto"><div className="mx-auto max-w-2xl px-4 py-4">
       <div className="flex items-center gap-2">
         <History size={20} />
         <h1 className="text-xl font-bold">履歴</h1>
@@ -456,6 +456,7 @@ export default function WikiHistoryPage() {
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 }

@@ -6,6 +6,7 @@ import { Sparkles, RefreshCw, Pin, TrendingUp, Hash, Clapperboard, MoreHorizonta
 import PostComposer from "@/components/PostComposer";
 import PostCard from "@/components/PostCard";
 import StoriesBar from "@/components/StoriesBar";
+import BdrStrip from "@/components/BdrStrip";
 import { getSocket } from "@/lib/socket";
 import Avatar from "@/components/Avatar";
 import { EmptyState } from "@/components/SiteCraft";
@@ -1973,6 +1974,7 @@ export default function HomePage() {
         )}
 
 
+        <BdrStrip />
         <div id="mobile-compose-anchor" className="hidden md:block">
           <PostComposer onPosted={prependPost} />
         </div>

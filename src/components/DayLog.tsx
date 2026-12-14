@@ -31,8 +31,11 @@ function shiftDay(dayKey: string, diff: number): string {
 
 export default function DayLog() {
   const [tab, setTab] = useState<"log" | "bdr">("log");
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("tab") === "bdr") setTab("bdr");
+  }, []);
   return (
-    <div className="mx-auto max-w-3xl px-4 py-4">
+    <div className="mx-auto w-full max-w-6xl px-4 py-4 sm:px-6">
       <div className="flex items-center gap-3">
         <h1 className="text-xl font-bold">今ログ</h1>
         <div className="ml-auto flex rounded-full border border-app p-1">
@@ -313,30 +316,74 @@ function Bdr() {
   const [err, setErr] = useState("");
   const promptAt = data?.promptAt ? new Date(data.promptAt) : null;
   const promptLabel = promptAt ? `${promptAt.toLocaleTimeString("ja-JP", { hour: "numeric", minute: "2-digit", timeZone: "Asia/Tokyo" })}` : "";
+  const posted = data?.friendPostedCount ?? 0;
 
   return (
     <div className="mt-4">
       {!data ? <p className="text-sm text-muted">読み込み中…</p> : (
         <>
-          <div className="flex items-center gap-3 rounded-2xl border border-app bg-secondary px-4 py-3">
-            <Camera size={22} />
-            <div className="min-w-0 flex-1">
-              <p className="text-sm font-bold">{data.prompted ? "BeRealタイム" : `今日の合図は ${promptLabel}`}</p>
-              <p className="text-xs text-muted">{data.mine ? "投稿済み。友達の今日が見えるよ" : data.prompted ? "前と後ろを撮って投稿すると、友達の今日が見えるよ" : "合図が来たら撮ろう"}</p>
+          <div className="overflow-hidden rounded-3xl bg-black text-white">
+            <div className="flex items-center gap-3 px-4 py-4">
+              <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-white text-black">
+                <Camera size={24} />
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className="text-base font-black">
+                  {data.mine ? "今日のBeReal、投稿済み" : posted > 0 ? `友達${posted}人の今日が待ってる` : "今日の今を撮ろう"}
+                </p>
+                <p className="text-xs text-white/70">
+                  {data.mine
+                    ? "撮り直すと今の自分に差し替わるよ"
+                    : data.prompted
+                      ? `合図は ${promptLabel} だったけど、いつでも撮れるよ`
+                      : `合図は ${promptLabel}。待たなくても今撮れるよ`}
+                  {data.streak > 1 && <span className="ml-2 font-bold text-orange-400">🔥{data.streak}日連続</span>}
+                </p>
+              </div>
+              <button type="button" onClick={() => setCapture(true)}
+                className="shrink-0 rounded-full bg-white px-5 py-2.5 text-sm font-black text-black">
+                {data.mine ? "撮り直す" : "撮る"}
+              </button>
             </div>
-            {data.prompted && !data.mine && (
-              <button type="button" onClick={() => setCapture(true)} className="rounded-full bg-accent px-4 py-2 text-sm font-bold text-white">撮る</button>
-            )}
           </div>
           {err && <p className="mt-2 text-sm text-red-500">{err}</p>}
-          {data.mine && (
-            <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <BdrCard post={data.mine} onDelete={async () => { await fetch("/api/bdr", { method: "DELETE" }); mutate(); }} />
-              {data.friends.map((p: any) => <BdrCard key={p.id} post={p} />)}
-            </div>
-          )}
-          {data.mine && data.friends.length === 0 && (
-            <p className="mt-6 text-center text-sm text-muted">友達はまだ今日を投稿してないよ</p>
+
+          {data.mine ? (
+            <>
+              <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <BdrCard post={data.mine} onDelete={async () => { await fetch("/api/bdr", { method: "DELETE" }); mutate(); }} />
+                {data.friends.map((p: any) => <BdrCard key={p.id} post={p} />)}
+              </div>
+              {data.friends.length === 0 && (
+                <p className="mt-6 text-center text-sm text-muted">
+                  友達はまだ今日を投稿してないよ{data.friendCount > 0 ? `（フレンド${data.friendCount}人）` : ""}
+                </p>
+              )}
+            </>
+          ) : (data.teasers?.length ?? 0) > 0 ? (
+            <>
+              <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3">
+                {data.teasers.map((t: any) => (
+                  <button key={t.id} type="button" onClick={() => setCapture(true)}
+                    className="relative aspect-[3/4] overflow-hidden rounded-3xl bg-neutral-800 text-left">
+                    {t.author?.avatarUrl && (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={t.author.avatarUrl} alt="" className="absolute inset-0 h-full w-full scale-150 object-cover blur-2xl" />
+                    )}
+                    <span className="absolute inset-0 bg-black/35" />
+                    <span className="absolute inset-x-0 bottom-0 p-3 text-white">
+                      <span className="block truncate text-sm font-bold">{t.author?.displayName}</span>
+                      <span className="text-xs text-white/80">{t.scene}に投稿</span>
+                    </span>
+                    <span className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white px-3 py-1.5 text-xs font-black text-black">
+                      撮ると見える
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </>
+          ) : (
+            <p className="mt-8 text-center text-sm text-muted">一番乗りで今日を残そう。学校でも、家でも、帰り道でも。</p>
           )}
         </>
       )}
@@ -374,7 +421,10 @@ function BdrCard({ post, onDelete }: { post: any; onDelete?: () => void }) {
       </button>
       <figcaption className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/70 to-transparent px-3 pb-2 pt-8 text-white">
         <span className="text-sm font-bold">{post.author.displayName}</span>
-        {post.isLate && <span className="ml-2 rounded-full bg-white/25 px-2 py-0.5 text-[11px] font-bold">遅れて投稿</span>}
+        <span className="ml-2 rounded-full bg-white/25 px-2 py-0.5 text-[11px] font-bold">
+          {post.scene} {new Date(post.createdAt).toLocaleTimeString("ja-JP", { hour: "numeric", minute: "2-digit", timeZone: "Asia/Tokyo" })}
+        </span>
+        {post.onTime && <span className="ml-1 rounded-full bg-amber-400 px-2 py-0.5 text-[11px] font-black text-black">合図ぴったり</span>}
         {post.caption && <span className="ml-2 text-sm">{post.caption}</span>}
       </figcaption>
       {onDelete && (
@@ -486,13 +536,17 @@ function BdrCapture({ onClose, onSend }: { onClose: () => void; onSend: (f: Blob
           <>
             <input value={caption} onChange={(e) => setCaption(e.target.value)} placeholder="ひとこと" maxLength={60}
               className="min-w-0 flex-1 rounded-full bg-white/15 px-4 py-2.5 text-sm placeholder:text-white/60" />
-            <button type="button" disabled={!front || !back} className="rounded-full bg-accent px-5 py-2.5 text-sm font-bold disabled:opacity-50"
+            <button type="button" className="rounded-full bg-white/15 px-3 py-2.5 text-sm font-bold"
+              onClick={async () => { setFront(null); setBack(null); setStep("front"); await openCam("user"); }}>
+              撮り直す
+            </button>
+            <button type="button" disabled={!front || !back} className="rounded-full bg-white px-6 py-2.5 text-sm font-black text-black disabled:opacity-50"
               onClick={async () => { if (!front || !back) return; setStep("sending"); await onSend(front, back, caption); }}>
               投稿
             </button>
           </>
         ) : step === "front" || step === "back" ? (
-          <button type="button" onClick={shoot} className="mx-auto h-16 w-16 rounded-full border-4 border-white bg-white/90" aria-label="撮る" />
+          <button type="button" onClick={shoot} className="mx-auto h-20 w-20 rounded-full border-[6px] border-white bg-white/90 active:scale-95" aria-label="撮る" />
         ) : step === "sending" ? <span className="text-sm">投稿中…</span> : null}
       </div>
     </div>

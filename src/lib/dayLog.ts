@@ -73,3 +73,41 @@ export function newInviteCode(rand: () => number = Math.random): string {
 export const logMemberSelect = {
   id: true, username: true, displayName: true, avatarUrl: true, isVerified: true,
 } as const;
+
+// 2026-12-14 作り直し: 合図は「きっかけ」であって締切ではない。
+// 学校に行ってる子は授業中撮れないし、行ってない子は昼に撮れる。
+// いつ撮ってもその子の「今日」として並ぶよう、時刻は生活シーンで見せる。
+export function bdrSceneLabel(date: Date): string {
+  const h = jstHour(date);
+  if (h < 5) return "深夜";
+  if (h < 8) return "朝";
+  if (h < 12) return "午前";
+  if (h < 14) return "昼";
+  if (h < 17) return "放課後";
+  if (h < 20) return "夕方";
+  if (h < 23) return "夜";
+  return "深夜";
+}
+
+/** 合図から2分以内 = ぴったり。それ以外は遅れではなく自分のタイミング。 */
+export function bdrOnTime(promptAt: Date, postedAt: Date): boolean {
+  const diff = postedAt.getTime() - promptAt.getTime();
+  return diff >= 0 && diff <= BDR_ON_TIME_WINDOW_MS;
+}
+
+/** 連続記録日数。今日未投稿でも昨日まで続いていれば途切れ扱いにしない。 */
+export function bdrStreak(dayKeys: string[], todayKey: string): number {
+  const set = new Set(dayKeys);
+  let cursor = set.has(todayKey) ? todayKey : shiftDayKey(todayKey, -1);
+  let streak = 0;
+  while (set.has(cursor)) {
+    streak++;
+    cursor = shiftDayKey(cursor, -1);
+  }
+  return streak;
+}
+
+export function shiftDayKey(dayKey: string, diff: number): string {
+  const start = jstDayStart(dayKey).getTime();
+  return jstDayKey(new Date(start + diff * 24 * 60 * 60_000 + 12 * 60 * 60_000));
+}

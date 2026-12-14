@@ -674,6 +674,8 @@ function linkFor(n: any): string | null {
       return "/settings?tab=privacy";
     // 伝言ゲームの開催通知: チャンネルを開いてゲームパネルを直接開く。
     // channelId は一覧 API が Game から補完して返す (DB 行には無い)。
+    case "bdr_post":
+      return "/log?tab=bdr";
     case "game_hosted":
       return n.serverId && n.channelId && n.entityId
         ? `/servers/${n.serverId}/channels/${n.channelId}?game=${n.entityId}`
@@ -768,6 +770,7 @@ function label(type: string, n?: any) {
     case "dm": return " からメッセージが届きました";
     case "channel_message": return " がチャンネルにメッセージを送信しました";
     case "game_hosted": return " が伝言ゲームを始めました";
+    case "bdr_post": return " が今日のBeRealを投稿しました";
     // 2026-11-22 2341 #11: グループ招待・管理人任命／解任の文言。
     case "group_invite": return " があなたをグループに招待しました";
     case "group_admin_promoted": return " があなたをグループの管理人に任命しました";
