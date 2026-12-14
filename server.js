@@ -249,6 +249,30 @@ function scheduleScheduledPostPublish() {
   publishDueScheduledPosts().catch(() => {});
 }
 
+// --- BeReal 合図通知チェック (2026-12-14 今ログ) ---
+// 60秒ごとに内部APIへ判定させる。合図時刻は日付から決定的に決まり、
+// 送信済みマーカー (BdrPromptLog) で1日1回だけ送る。
+async function checkBdrPrompt() {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/api/internal/bdr-prompt`, {
+      method: "POST",
+      headers: { "x-internal-secret": process.env.INTERNAL_API_SECRET },
+    });
+    const body = await res.json().catch(() => ({}));
+    if (res.ok && body?.sent > 0) {
+      process.stdout.write(`[info] BeReal prompt push sent: ${body.sent}\n`);
+    }
+  } catch (err) {
+    process.stderr.write(`[error] checkBdrPrompt failed: ${err instanceof Error ? err.message : String(err)}\n`);
+  }
+}
+
+function scheduleBdrPromptCheck() {
+  const timer = setInterval(() => checkBdrPrompt().catch(() => {}), 60 * 1000);
+  if (typeof timer.unref === "function") timer.unref();
+  checkBdrPrompt().catch(() => {});
+}
+
 // --- 期限切れ DM 掃除用の ImageKit 削除 (2026-11-27 1341 #1, Team A) ---
 // server.js は plain node (CommonJS) で直実行され ts-node が無いため、
 // TS の src/lib/imagekit-server.ts (deleteImageKitAttachments) を
@@ -853,6 +877,39 @@ app.prepare().then(() => {
     const prev = socket.data._pendingCallState.get(callId) || {};
     socket.data._pendingCallState.set(callId, { ...prev, ...patch });
     return true;
+  }
+
+  // 2026-12-14 連続スイープ 1341 #2: join/subscribe 処理中の leave/
+  // unsubscribe を失わないための取消意図。参加系ハンドラは開始時に
+  // ソケット単位の連番を取り、離脱系は「その時点までの試行」を取消済みに
+  // する。挿入直前に自分の連番が取消済みか確認し、取消済みなら挿入しない
+  // (退出表示なのに後からゴースト参加者が入るのを防ぐ)。離脱後に始まった
+  // 再参加は新しい連番になるため取消の影響を受けない。別タブ (別ソケット)
+  // の参加は対象外。試行が無い ID への離脱では記録を作らない (連打で
+  // Map を肥大化させない)。
+  function beginJoinAttempt(socket, kind, id) {
+    if (!socket.data._joinAttemptSeq) socket.data._joinAttemptSeq = new Map();
+    const key = `${kind}:${id}`;
+    const seq = (socket.data._joinAttemptSeq.get(key) || 0) + 1;
+    socket.data._joinAttemptSeq.set(key, seq);
+    return seq;
+  }
+  function markJoinAttemptCancelled(socket, kind, id) {
+    const key = `${kind}:${id}`;
+    const seq = socket.data._joinAttemptSeq?.get(key);
+    if (!seq) return;
+    if (!socket.data._joinCancelledSeq) socket.data._joinCancelledSeq = new Map();
+    socket.data._joinCancelledSeq.set(key, seq);
+  }
+  function isJoinAttemptCancelled(socket, kind, id, seq) {
+    return (socket.data._joinCancelledSeq?.get(`${kind}:${id}`) || 0) >= seq;
+  }
+  function finishJoinAttempt(socket, kind, id, seq) {
+    const key = `${kind}:${id}`;
+    // より新しい試行が始まっていたら、その試行の終了時に掃除する。
+    if (socket.data._joinAttemptSeq?.get(key) !== seq) return;
+    socket.data._joinAttemptSeq.delete(key);
+    socket.data._joinCancelledSeq?.delete(key);
   }
 
   // 2026-12-13 連続スイープ 0541 #1: 対象ユーザーを1つのボイス部屋から
@@ -2108,15 +2165,20 @@ app.prepare().then(() => {
   // DM 送信・承認はフォローを要求しないため、ここは「ブロック無し＋
   // DM申請が不要／承認済み」にする。条件は src/lib/dmRequests.ts の
   // dmRequestNeeded と同じ (受信者が送信者をフォロー、または申請が承認済み)。
-  // 2026-11-29 2141 #2: フォロー判定を対称化 (a follows b OR b follows a)。
-  // 片方向フォローの場合、フォローしている側が join:dm / dm:typing で
-  // 弾かれライブ更新が一切届かなかったため。フォローは DM 送信の必須条件
-  // ではなく「DM のやり取りが許される関係」の証拠の1つなので、どちらか
-  // 一方のフォローで十分。ブロック確認と申請承認済みの判定は不変。
+  // 2026-12-14 連続スイープ 1341 #3: フォロー判定は「受信者が行為者を
+  // フォローしている」方向だけに限定する (dmRequests.ts の
+  // dmRequestNeeded と同じ)。従来の対称判定 (どちらか一方がフォロー) では、
+  // 申請者 A が B をフォローしているだけで承認前の B が join:dm で部屋に
+  // 入れ、編集・リアクション・削除のライブ配信が承認前に届いた。
+  // 承認済み (accepted) 申請は従来通り両方向を見る (ensureDMRequest が
+  // 両方向 accepted を作る運用だが、片方向だけ残っている場合にも通す)。
+  // ブロック・却下クールダウン・取消の判定も従来通り両方向。
+  // 呼び出し側は (行為者, 受信者) の順で渡す: dm:typing は (送信者, 宛先)、
+  // join:dm は (相手, 自分) — 部屋に入る自分がライブ更新の受信者のため。
   // server.js は TS を require できないため同じクエリを直書きする。
-  // 逆方向の承認済み申請も見る (ensureDMRequest が両方向 accepted を作る
-  // 運用だが、片方向だけ残っている場合にも通すため)。
-  async function canDmTypeBetween(a, b) {
+  async function canDmTypeBetween(actorId, recipientId) {
+    const a = actorId;
+    const b = recipientId;
     if (!a || !b || a === b) return false;
     const blocked = await prisma.block.findFirst({
       where: { OR: [{ blockerId: a, blockedId: b }, { blockerId: b, blockedId: a }] },
@@ -2124,7 +2186,7 @@ app.prepare().then(() => {
     }).catch(() => null);
     if (blocked) return false;
     const [follows, req, declinedRows, cancelledOrPendingRows] = await Promise.all([
-      prisma.follow.findFirst({ where: { OR: [{ followerId: a, followingId: b }, { followerId: b, followingId: a }] }, select: { followerId: true } }).catch(() => null),
+      prisma.follow.findFirst({ where: { followerId: recipientId, followingId: actorId }, select: { followerId: true } }).catch(() => null),
       prisma.dMRequest.findFirst({ where: { OR: [{ fromUserId: a, toUserId: b }, { fromUserId: b, toUserId: a }], status: "accepted" }, select: { id: true } }).catch(() => null),
       // 2026-12-07 連続スイープ 0541 #4: クールダウン内の却下行があれば
       // 入力中表示を出さない。判定は src/lib/dmRequests.ts の
@@ -36162,6 +36224,88 @@ const TETRIS_MAX_SCORE = 100_000_000; // /api/games/results の tetris 上限と
 const TETRIS_FINISHED_TTL_MS = 10 * 60 * 1000; // 終了済み試合の保持 (再戦用)
 const TETRIS_WAITING_TTL_MS = 60 * 60 * 1000; // 誰も来ない部屋の保持
 
+// ---- テトリス戦闘力 (2026-12-14) ----
+// クイックマッチだけが対象 (部屋対戦・招待はフリー)。Elo 方式・シーズンなし。
+// 表示定義は src/lib/tetrisRank.ts と揃えること。
+const TETRIS_RATING_INITIAL = 1500;
+const TETRIS_RATING_MIN = 100;
+const TETRIS_RATING_MAX = 4000;
+const TETRIS_PROVISIONAL_GAMES = 10; // 認定戦 (K が大きい)
+const TETRIS_RANK_BANDS = [
+  [2500, "レジェンド"], [2300, "グランドマスター"], [2100, "マスター"],
+  [1900, "ダイヤ"], [1700, "プラチナ"], [1500, "ゴールド"],
+  [1300, "シルバー"], [1100, "ブロンズ"], [0, "アイアン"],
+];
+function tetrisRankName(rating) {
+  for (const [min, name] of TETRIS_RANK_BANDS) if (rating >= min) return name;
+  return "アイアン";
+}
+function tetrisEloExpected(ra, rb) {
+  return 1 / (1 + Math.pow(10, (rb - ra) / 400));
+}
+function tetrisRatingK(games, rating) {
+  if (games < TETRIS_PROVISIONAL_GAMES) return 48;
+  return rating >= 2100 ? 24 : 32;
+}
+// 勝敗の増減を計算する純関数。winner/loser は { rating, wins, losses, streak }。
+// - 開始8秒未満の退出・切断は無効試合 (事故・稼ぎ防止)。KO は対象外。
+// - 退出・切断勝ちは勝者の増加が半分、連勝ボーナスなし (敗者は通常通り減る)。
+// - 同じ相手とのリマッチ連戦は増減が 1 → 0.7 → 0.5 倍に減衰する。
+// - 3連勝目から連勝ボーナス +2 ずつ (最大 +8)。
+function tetrisComputeDeltas(winner, loser, reason, durationMs, rematchCount) {
+  if (reason !== "ko" && durationMs < 8000) {
+    return { voidMatch: true, winnerDelta: 0, loserDelta: 0, streakBonus: 0 };
+  }
+  const mult = rematchCount <= 0 ? 1 : rematchCount === 1 ? 0.7 : 0.5;
+  const ew = tetrisEloExpected(winner.rating, loser.rating);
+  const kw = tetrisRatingK(winner.wins + winner.losses, winner.rating);
+  const kl = tetrisRatingK(loser.wins + loser.losses, loser.rating);
+  let winnerDelta = Math.max(1, Math.round(kw * (1 - ew) * mult));
+  const loserDelta = -Math.max(1, Math.round(kl * (1 - ew) * mult)); // 敗者の期待勝率は 1-ew
+  let streakBonus = 0;
+  if (reason === "ko") {
+    const streakAfter = (winner.streak || 0) + 1;
+    if (streakAfter >= 3) streakBonus = Math.min(8, (streakAfter - 2) * 2);
+  } else {
+    winnerDelta = Math.floor(winnerDelta / 2);
+  }
+  return { voidMatch: false, winnerDelta: winnerDelta + streakBonus, loserDelta, streakBonus };
+}
+// 待機時間に応じた戦闘力差の許容幅。±150 から 1 秒ごとに ±25 広がり、
+// 25 秒待ったら誰とでも当たる (人が少ない時間帯でも試合が始まる)。
+function tetrisMatchWindow(waitMs) {
+  if (waitMs >= 25000) return Infinity;
+  return Math.min(800, 150 + Math.floor(waitMs / 1000) * 25);
+}
+// キューから組むペアを選ぶ純関数。古い順に、許容幅内で一番近い相手と組む。
+// 戻り値は [i, j] (i<j) か null。
+function tetrisPickPair(queue, now) {
+  for (let i = 0; i < queue.length; i++) {
+    const a = queue[i];
+    let best = -1;
+    let bestDiff = Infinity;
+    for (let j = i + 1; j < queue.length; j++) {
+      const b = queue[j];
+      if (a.userId === b.userId) continue;
+      const diff = Math.abs((a.rating ?? TETRIS_RATING_INITIAL) - (b.rating ?? TETRIS_RATING_INITIAL));
+      const window = Math.max(tetrisMatchWindow(now - a.enqueuedAt), tetrisMatchWindow(now - b.enqueuedAt));
+      if (diff <= window && diff < bestDiff) { best = j; bestDiff = diff; }
+    }
+    if (best !== -1) return [i, best];
+  }
+  return null;
+}
+async function tetrisGetRating(userId) {
+  const fallback = { rating: TETRIS_RATING_INITIAL, wins: 0, losses: 0, peak: TETRIS_RATING_INITIAL, streak: 0, bestStreak: 0 };
+  try {
+    const row = await prisma.tetrisRating.findUnique({ where: { userId } });
+    if (!row) return fallback;
+    return { rating: row.rating, wins: row.wins, losses: row.losses, peak: row.peak, streak: row.streak, bestStreak: row.bestStreak };
+  } catch {
+    return fallback; // migration 未着地・DB 不調でも対戦は止めない
+  }
+}
+
 // ガベージ表 (契約 §4 v1。Tetris Wiki 一般表に準拠。コーディネーター裁定 2026-12-07)。
 // 基本: Single 0 / Double 1 / Triple 2 / Tetris 4。
 // T-Spin フル: Single 2 / Double 4 / Triple 6。ミニ: Single 0 / Double 1 / Triple 0
@@ -36237,7 +36381,14 @@ function tetrisOtherPlayer(match, userId) {
 
 function tetrisPublicPlayer(p) {
   if (!p) return null;
-  return { userId: p.userId, name: p.name };
+  return {
+    userId: p.userId,
+    name: p.name,
+    rating: typeof p.rating === "number" ? p.rating : null,
+    wins: typeof p.wins === "number" ? p.wins : null,
+    losses: typeof p.losses === "number" ? p.losses : null,
+    streak: typeof p.streak === "number" ? p.streak : null,
+  };
 }
 
 function tetrisNewPlayer(socket) {
@@ -36252,7 +36403,21 @@ function tetrisNewPlayer(socket) {
     lastGarbageSeq: 0,
     lastGarbageAt: 0,
     totalGarbageSent: 0,
+    rating: null,
+    wins: null,
+    losses: null,
+    streak: null,
   };
+}
+
+// プレイヤー表示用に戦闘力を読み込む (失敗しても対戦は続行)。
+async function tetrisAttachRating(player) {
+  if (!player) return;
+  const r = await tetrisGetRating(player.userId);
+  player.rating = r.rating;
+  player.wins = r.wins;
+  player.losses = r.losses;
+  player.streak = r.streak;
 }
 
 function tetrisClearDisconnectTimer(match, userId) {
@@ -36286,6 +36451,7 @@ function tetrisMaybeStart(match) {
       seed: match.seed,
       startsAt,
       youAre: i + 1,
+      ranked: match.ranked === true,
       opponent: tetrisPublicPlayer(match.players[1 - i]),
     });
   }
@@ -36310,13 +36476,71 @@ function tetrisFinishMatch(match, winnerUserId, loserUserId, reason) {
     winnerUserId,
     loserUserId,
     reason,
+    ranked: match.ranked === true,
     winnerScore: winner && winner.lastState ? winner.lastState.score : undefined,
     loserScore: loser && loser.lastState ? loser.lastState.score : undefined,
   };
   for (const p of match.players) {
     if (p) io.to(p.socketId).emit("tetris:result", payload);
   }
+  if (match.ranked && !match.ratingApplied) {
+    match.ratingApplied = true;
+    tetrisApplyRating(match, winnerUserId, loserUserId, reason).catch((e) => {
+      process.stderr.write("[error] tetris rating failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
+    });
+  }
   return true;
+}
+
+// クイックマッチの結果を戦闘力へ反映し、両者へ tetris:rating を送る。
+async function tetrisApplyRating(match, winnerUserId, loserUserId, reason) {
+  const [w, l] = await Promise.all([tetrisGetRating(winnerUserId), tetrisGetRating(loserUserId)]);
+  const durationMs = Math.max(0, (match.finishedAt || Date.now()) - (match.startedAt || match.finishedAt || Date.now()));
+  const d = tetrisComputeDeltas(w, l, reason, durationMs, match.rematchCount || 0);
+  const clamp = (v) => Math.min(TETRIS_RATING_MAX, Math.max(TETRIS_RATING_MIN, v));
+  const wAfter = clamp(w.rating + d.winnerDelta);
+  const lAfter = clamp(l.rating + d.loserDelta);
+  const wStreak = d.voidMatch ? w.streak : w.streak + 1;
+  if (!d.voidMatch) {
+    await prisma.$transaction([
+      prisma.tetrisRating.upsert({
+        where: { userId: winnerUserId },
+        create: { userId: winnerUserId, rating: wAfter, wins: 1, losses: 0, peak: Math.max(TETRIS_RATING_INITIAL, wAfter), streak: wStreak, bestStreak: wStreak },
+        update: { rating: wAfter, wins: { increment: 1 }, peak: Math.max(w.peak, wAfter), streak: wStreak, bestStreak: Math.max(w.bestStreak, wStreak) },
+      }),
+      prisma.tetrisRating.upsert({
+        where: { userId: loserUserId },
+        create: { userId: loserUserId, rating: lAfter, wins: 0, losses: 1, peak: TETRIS_RATING_INITIAL, streak: 0, bestStreak: 0 },
+        update: { rating: lAfter, losses: { increment: 1 }, streak: 0 },
+      }),
+    ]);
+  }
+  const info = (before, after, delta, wins, losses, streak) => ({
+    matchId: match.id,
+    ranked: true,
+    voidMatch: d.voidMatch,
+    before,
+    after,
+    delta: after - before,
+    streakBonus: delta === d.winnerDelta ? d.streakBonus : 0,
+    wins,
+    losses,
+    streak,
+    rankUp: tetrisRankName(after) !== tetrisRankName(before) && after > before ? tetrisRankName(after) : null,
+    rankDown: tetrisRankName(after) !== tetrisRankName(before) && after < before ? tetrisRankName(after) : null,
+  });
+  const wInfo = info(w.rating, wAfter, d.winnerDelta, w.wins + (d.voidMatch ? 0 : 1), w.losses, wStreak);
+  const lInfo = info(l.rating, lAfter, d.loserDelta, l.wins, l.losses + (d.voidMatch ? 0 : 1), 0);
+  // 試合オブジェクト側の表示値も新しい戦闘力に揃える (リマッチ画面用)。
+  for (const p of match.players) {
+    if (!p) continue;
+    const mine = p.userId === winnerUserId ? wInfo : lInfo;
+    p.rating = mine.after;
+    p.wins = mine.wins;
+    p.losses = mine.losses;
+    p.streak = mine.streak;
+    io.to(p.socketId).emit("tetris:rating", mine);
+  }
 }
 
 function tetrisDeleteMatch(match) {
@@ -36327,25 +36551,47 @@ function tetrisDeleteMatch(match) {
   tetrisMatches.delete(match.id);
 }
 
-// 待機キューが 2 人揃えばマッチを作る (先着順)。
+// 待機キューから戦闘力の近い同士でマッチを作る (クイックマッチ=ランク戦)。
 function tetrisTryMatchQueue() {
-  while (tetrisQueue.length >= 2) {
-    const a = tetrisQueue.shift();
-    const b = tetrisQueue.shift();
-    if (a.userId === b.userId) {
-      // 同一ユーザーの二重待機が残っていた場合は片方だけ戻す。
-      tetrisQueue.unshift(b);
-      continue;
+  for (;;) {
+    // 同一ユーザーの二重待機は古い方だけ残す。
+    const seen = new Set();
+    for (let i = tetrisQueue.length - 1; i >= 0; i--) {
+      if (seen.has(tetrisQueue[i].userId)) tetrisQueue.splice(i, 1);
+      else seen.add(tetrisQueue[i].userId);
     }
+    const pair = tetrisPickPair(tetrisQueue, Date.now());
+    if (!pair) return;
+    const [ai, bi] = pair;
+    const b = tetrisQueue[bi];
+    const a = tetrisQueue[ai];
+    tetrisQueue.splice(bi, 1);
+    tetrisQueue.splice(ai, 1);
     const code = tetrisMakeCode();
+    const mkPlayer = (q) => ({
+      userId: q.userId,
+      name: q.name,
+      socketId: q.socketId,
+      ready: false,
+      lastStateSeq: 0,
+      lastStateAt: 0,
+      lastState: null,
+      lastGarbageSeq: 0,
+      lastGarbageAt: 0,
+      totalGarbageSent: 0,
+      rating: q.rating ?? TETRIS_RATING_INITIAL,
+      wins: q.wins ?? 0,
+      losses: q.losses ?? 0,
+      streak: q.streak ?? 0,
+    });
     const match = {
       id: code,
       code,
       status: "ready",
-      players: [
-        { ...a, socketId: a.socketId, ready: false, lastStateSeq: 0, lastStateAt: 0, lastState: null, lastGarbageSeq: 0, lastGarbageAt: 0, totalGarbageSent: 0 },
-        { ...b, socketId: b.socketId, ready: false, lastStateSeq: 0, lastStateAt: 0, lastState: null, lastGarbageSeq: 0, lastGarbageAt: 0, totalGarbageSent: 0 },
-      ],
+      ranked: true,
+      rematchCount: 0,
+      ratingApplied: false,
+      players: [mkPlayer(a), mkPlayer(b)],
       seed: tetrisMakeSeed(),
       createdAt: Date.now(),
       startedAt: 0,
@@ -36355,18 +36601,20 @@ function tetrisTryMatchQueue() {
       rematchFrom: null,
       disconnectTimers: {},
     };
-    // players の形を tetrisNewPlayer と揃える (queue には name/userId しかないため)。
-    match.players[0].name = a.name;
-    match.players[1].name = b.name;
     tetrisMatches.set(code, match);
     const sockA = io.sockets.sockets.get(a.socketId);
     const sockB = io.sockets.sockets.get(b.socketId);
     if (sockA) sockA.data.tetrisMatchId = code;
     if (sockB) sockB.data.tetrisMatchId = code;
-    io.to(a.socketId).emit("tetris:matched", { matchId: code, code, opponent: { userId: b.userId, name: b.name }, seed: match.seed, youAre: 1 });
-    io.to(b.socketId).emit("tetris:matched", { matchId: code, code, opponent: { userId: a.userId, name: a.name }, seed: match.seed, youAre: 2 });
+    io.to(a.socketId).emit("tetris:matched", { matchId: code, code, ranked: true, opponent: tetrisPublicPlayer(match.players[1]), seed: match.seed, youAre: 1 });
+    io.to(b.socketId).emit("tetris:matched", { matchId: code, code, ranked: true, opponent: tetrisPublicPlayer(match.players[0]), seed: match.seed, youAre: 2 });
   }
 }
+
+// 許容幅は待機時間で広がるため、キューが残っている間は定期的に組み直す。
+setInterval(() => {
+  try { if (tetrisQueue.length >= 2) tetrisTryMatchQueue(); } catch { /* noop */ }
+}, 2000).unref();
 
 // 切断時の処理。キューからは即外す。試合中は 3 秒の再接続猶予を設け、
 // 猶予切れで切断側の負け (playing) / 試合破棄 (waiting・ready)。
@@ -36531,10 +36779,13 @@ setInterval(() => {
       if (a && b && [a, b].includes(socket.data.userId)) {
         // 2026-11-22 05:41 #5: ソケット部屋の参加にもブロック＋申請のゲートを付ける。
         // 従来はペアの一方であることしか確認せず、ブロックされた相手が dm: ルームに
-        // 入ったままになれた。REST 側の拒否に依存せず、canDmTypeBetween
-        // (ブロック無し＋どちらか一方がフォロー／申請承認済み。2026-11-29 2141 #2
-        // でフォロー判定を対称化) と同じ条件で二重化する。dm:typing と同じゲート。
-        if (!(await canDmTypeBetween(a, b))) {
+        // 入ったままになれた。REST 側の拒否に依存せず、canDmTypeBetween と
+        // 同じ条件で二重化する。dm:typing と同じゲート。
+        // 2026-12-14 連続スイープ 1341 #3: 部屋に入る自分がライブ更新の
+        // 受信者なので (相手=行為者, 自分=受信者) の順で渡す。ペイロードの
+        // a/b の並びには依存しない (自分でない方を相手とする)。
+        const dmOtherPartyId = a === socket.data.userId ? b : a;
+        if (!(await canDmTypeBetween(dmOtherPartyId, socket.data.userId))) {
           socket.emit("room:denied", { type: "dm", id: [a, b].sort().join(":"), reason: "denied" });
           reply({ ok: false, error: "denied" });
           return;
@@ -36651,10 +36902,24 @@ setInterval(() => {
         reply({ ok: false, error: "denied" });
         return;
       }
+      // 2026-12-14 連続スイープ 1341 #7: 現在の通話参加状態を本人へ1回
+      // 送る。参加者0人でも空の group:call-state を送る (従来は0人のとき
+      // 何も送らず、終了済み通話のバナーが残ったままになった)。
+      const emitCurrentGroupCallState = () => {
+        const room = voiceRooms.get(`group:${conversationId}`);
+        socket.emit("group:call-state", {
+          groupId: conversationId,
+          participants: room
+            ? Array.from(room.values()).map((p) => ({ userId: p.userId, displayName: p.displayName, avatarUrl: p.avatarUrl }))
+            : [],
+        });
+      };
       // 2026-12-13 連続スイープ 0541 #29: 既に参加済みの再送は制限枠を
       // 消費させず、制限に当たった場合は無言で落とさず room:denied＋ack で
       // 知らせる (従来は制限超過でライブ更新が無言停止した)。
-      if (socket.rooms.has(`group:${conversationId}`)) { reply({ ok: true }); return; }
+      // 再送時も現在状態を返す (クライアント側の表示だけ初期化された場合に
+      // 空/参加中のどちらでも揃えられるように。送信先は本人のみ)。
+      if (socket.rooms.has(`group:${conversationId}`)) { emitCurrentGroupCallState(); reply({ ok: true }); return; }
       // 2026-12-10 連続スイープ 0541 通話 #13: join:dm と同じ 10回/分
       // (canJoinGroup は毎回 DB へのメンバー確認を行うため)。
       if (gameRateLimited(`join:group:${socket.data.userId}`, 10, 60 * 1000)) {
@@ -36667,14 +36932,9 @@ setInterval(() => {
       try {
         if (await canJoinGroup(socket.data.userId, conversationId)) {
           socket.join(`group:${conversationId}`);
-          // 既に通話中なら、開いた直後からバナーが出るよう今の参加状態を1回送る。
-          const room = voiceRooms.get(`group:${conversationId}`);
-          if (room && room.size > 0) {
-            socket.emit("group:call-state", {
-              groupId: conversationId,
-              participants: Array.from(room.values()).map((p) => ({ userId: p.userId, displayName: p.displayName, avatarUrl: p.avatarUrl })),
-            });
-          }
+          // 開いた直後からバナーが正しく出るよう今の参加状態を1回送る
+          // (0人なら空状態を送って古いバナーを消す。1341 #7)。
+          emitCurrentGroupCallState();
           reply({ ok: true });
         } else {
           socket.emit("room:denied", { type: "group", id: conversationId, reason: "denied" });
@@ -41193,6 +41453,9 @@ setInterval(() => {
       // 場合は保留分も捨てる。
       if (!socket.data._callJoinInFlight) socket.data._callJoinInFlight = new Set();
       socket.data._callJoinInFlight.add(callId);
+      // 2026-12-14 連続スイープ 1341 #2: 処理中の call:leave で取消できる
+      // よう試行連番を取る (挿入直前に確認する)。
+      const callJoinAttemptSeq = beginJoinAttempt(socket, "call", callId);
       try {
       // 通話部屋への参加も発信者ごとに制限する (invite と同じ 5回/分)。
       // 2026-11-19: 拒否を無言で捨てるとクライアントは「呼び出し中…」のまま
@@ -41345,6 +41608,10 @@ setInterval(() => {
       // 部屋へ挿入しない (切断ハンドラは挿入前だと掃除できず、ゴースト
       // 参加者が残って本人のボイス参加・発信を塞ぎ続けた)。
       if (!socket.connected) return;
+      // 2026-12-14 連続スイープ 1341 #2: 処理中に call:leave が来ていたら
+      // 挿入しない (退出したはずのゴースト参加を防ぐ。クライアントは
+      // 既に退出済みのため join-denied は送らない)。
+      if (isJoinAttemptCancelled(socket, "call", callId, callJoinAttemptSeq)) return;
       // 2026-12-11 連続スイープ 0541 通話 #5: 別タブでボイスチャンネルに
       // 入ったまま DM通話に応答すると両方のマイクが生きる。voice:join の
       // DM通話中ガード（callRooms 走査）の逆方向。参加者がいずれかの
@@ -41443,6 +41710,7 @@ setInterval(() => {
       }
       } finally {
         socket.data._callJoinInFlight?.delete(callId);
+        finishJoinAttempt(socket, "call", callId, callJoinAttemptSeq);
         if (!callRooms.get(callId)?.has(socket.id)) {
           socket.data._pendingCallState?.delete(callId);
         }
@@ -41555,6 +41823,9 @@ setInterval(() => {
       // 5回/分のため通常の退出では当たらない)。
       if (!isSocketTokenValid(socket)) return;
       if (typeof callId !== "string" || !callId || callId.length > 128) return;
+      // 2026-12-14 連続スイープ 1341 #2: call:join 処理中なら取消意図を
+      // 記録する (未挿入のまま下の除去だけでは後から挿入されてしまう)。
+      markJoinAttemptCancelled(socket, "call", callId);
       // 2026-12-13 連続スイープ 2141 #42: 退出の除去はレート制限で
       // 握り潰さない。従来は偽 leave 30回で本物の退出が捨てられ部屋に
       // 残留した。peer-left は実際に在室していた場合のみ送るため、
@@ -41606,6 +41877,12 @@ setInterval(() => {
       const ids = Array.isArray(channelIds)
         ? [...new Set(channelIds.slice(0, 200).filter((id) => typeof id === "string" && id && id.length <= 128))]
         : [];
+      // 2026-12-14 連続スイープ 1341 #2: 全 ID 分の試行連番をループ前に
+      // 取る。逐次処理中に後ろの ID へ unsubscribe が来ても取消を記録
+      // できるようにするため (挿入直前に確認する)。
+      const subscribeAttemptSeqs = new Map(
+        ids.map((id) => [id, beginJoinAttempt(socket, "voice-subscribe", id)]),
+      );
       for (const channelId of ids) {
         if (socket.rooms.has(`voice-list:${channelId}`)) continue;
         // 2141 #5: subscribe 処理中として登録し、権限再確認・削除
@@ -41626,7 +41903,10 @@ setInterval(() => {
           if (!channelId.startsWith("group:") && deletedVoiceChannels.has(channelId)) continue;
           // 2026-12-13 1341 #2: DB 待ちの間に切断していたら購読部屋へ
           // 入れない (ゴースト購読防止。join 系と同型)。
-          if (!socket.connected) return;
+          if (!socket.connected) break;
+          // 2026-12-14 連続スイープ 1341 #2: 処理中に unsubscribe が
+          // 来ていたら購読部屋へ入れない (解除したはずの購読の復活防止)。
+          if (isJoinAttemptCancelled(socket, "voice-subscribe", channelId, subscribeAttemptSeqs.get(channelId))) continue;
           socket.join(`voice-list:${channelId}`);
           // 2026-12-13 1341 #14: 初期状態は購読者本人にだけ返す。従来は
           // broadcastVoiceState で voice: / voice-list: 両部屋全員へ配信し、
@@ -41643,6 +41923,9 @@ setInterval(() => {
           unregisterVoiceAccessInFlight(channelId, socket.data.userId);
         }
       }
+      for (const [id, seq] of subscribeAttemptSeqs) {
+        finishJoinAttempt(socket, "voice-subscribe", id, seq);
+      }
     });
     socket.on("voice:unsubscribe", ({ channelIds } = {}) => {
       // 2026-12-13 ソケット監査 #15: 兄弟 voice:subscribe と同じく
@@ -41658,7 +41941,12 @@ setInterval(() => {
       const ids = Array.isArray(channelIds)
         ? [...new Set(channelIds.slice(0, 200).filter((id) => typeof id === "string" && id && id.length <= 128))]
         : [];
-      ids.forEach((channelId) => socket.leave(`voice-list:${channelId}`));
+      // 2026-12-14 連続スイープ 1341 #2: subscribe 処理中なら取消意図も
+      // 記録する (未挿入のまま leave だけでは後から購読が復活する)。
+      ids.forEach((channelId) => {
+        markJoinAttemptCancelled(socket, "voice-subscribe", channelId);
+        socket.leave(`voice-list:${channelId}`);
+      });
     });
 
     socket.on("voice:join", async ({ channelId, name, video, audio = true, displayName, avatarUrl, screenSharing, deafened } = {}) => {
@@ -41675,6 +41963,9 @@ setInterval(() => {
       // できなかった場合は保留分も捨てる。
       if (!socket.data._voiceJoinInFlight) socket.data._voiceJoinInFlight = new Set();
       socket.data._voiceJoinInFlight.add(channelId);
+      // 2026-12-14 連続スイープ 1341 #2: 処理中の voice:leave で取消
+      // できるよう試行連番を取る (挿入直前に確認する)。
+      const voiceJoinAttemptSeq = beginJoinAttempt(socket, "voice", channelId);
       // 2141 #5/#6: 権限再確認・削除追い出しの候補に含めるため登録する。
       registerVoiceAccessInFlight(channelId, socket.data.userId);
       try {
@@ -41877,6 +42168,12 @@ setInterval(() => {
       // ゴーストが userLimit を占有し続けた)。ここから挿入までは
       // await が無いため、この確認で足りる。
       if (!socket.connected) return;
+      // 2026-12-14 連続スイープ 1341 #2: 処理中に voice:leave が来て
+      // いたら挿入しない (退出したはずのゴースト参加・userLimit 占有・
+      // 在室ガードによるブロックを防ぐ。クライアントは既に退出済みの
+      // ため join-denied は送らない。置き換え・他チャンネル追い出しも
+      // この確認より後なので、別タブの在室も壊さない)。
+      if (isJoinAttemptCancelled(socket, "voice", channelId, voiceJoinAttemptSeq)) return;
       // 2141 #6: 削除墓標を挿入直前 (同期区間) で再確認する。
       if (!isGroupCall && deletedVoiceChannels.has(channelId)) {
         socket.emit("voice:join-denied", { channelId, reason: "denied" });
@@ -41907,6 +42204,13 @@ setInterval(() => {
       // と同じく voiceChannelId を消し、後の disconnect 掃除が二重に
       // peer-left を送らないようにする。
       const prevVoiceRoom = voiceRooms.get(channelId);
+      // 2026-12-14 連続スイープ 1341 #28: 「空→1人目」判定用の在籍
+      // ユーザー数は置き換えで旧ソケットを消す前に数える。従来は消した
+      // 後で数えていたため、1人グループ通話中の別タブ再参加 (置き換え) が
+      // 「空→1人目」になり、60秒超で開始通知＋Push が再送された。
+      const distinctUsersBeforeJoin = prevVoiceRoom
+        ? new Set(Array.from(prevVoiceRoom.values()).map((p) => p.userId)).size
+        : 0;
       if (prevVoiceRoom) {
         for (const [sid, p] of Array.from(prevVoiceRoom.entries())) {
           if (p.userId === userId && sid !== socket.id) {
@@ -41947,12 +42251,10 @@ setInterval(() => {
       // 他チャンネルのボイス部屋に残る同一ユーザーを追い出す (従来は
       // 同一ソケットの旧チャンネル退出しか無く、複数ボイス同時参加できた)。
       evictUserFromOtherVoiceChannels(userId, channelId, socket.id);
-      // 2026-12-07 blitz J班 #20: 挿入前の在籍者数で「空→1人目」かを判定する
-      // (グループ通話の開始通知の発火条件。置き換え・移動で旧ソケットが
-      // 抜けた直後のため、ソケット数ではなく distinct ユーザー数で見る)。
-      const roomBeforeInsert = voiceRooms.get(channelId);
-      const wasEmptyBeforeJoin = !roomBeforeInsert
-        || new Set(Array.from(roomBeforeInsert.values()).map((p) => p.userId)).size === 0;
+      // 2026-12-07 blitz J班 #20: 「空→1人目」かでグループ通話の開始
+      // 通知の発火を判定する。人数は置き換え前の distinct ユーザー数
+      // (distinctUsersBeforeJoin。1341 #28) を使う。
+      const wasEmptyBeforeJoin = distinctUsersBeforeJoin === 0;
       // 2026-12-09 日次 #8: 猶予内の再 voice:join で切断タイマーを取り消す
       // (DM通話の call:join 側の解除と同型。タイマー発火前に戻れば
       // voice:peer-left は送られず、他参加者には何も見えない)。
@@ -42036,6 +42338,7 @@ setInterval(() => {
       }
       } finally {
         socket.data._voiceJoinInFlight?.delete(channelId);
+        finishJoinAttempt(socket, "voice", channelId, voiceJoinAttemptSeq);
         unregisterVoiceAccessInFlight(channelId, socket.data.userId);
         if (!voiceRooms.get(channelId)?.has(socket.id)) {
           socket.data._pendingVoiceState?.delete(channelId);
@@ -42070,6 +42373,11 @@ setInterval(() => {
         // ここでは使わない、という 0541 #1 の方針を維持)。
         // 2026-11-23 0541 #1: ステージの聴衆はカメラを出せない。OFF にする
         // 分は通す (降格時に残った映像を消せるように)。
+        // 2026-12-14 連続スイープ 1341 #24: 参加者単位の連番。非スロットル
+        // 側の DB await 中に来た後続トグル (スロットル側が即書き込み) より
+        // 古い試行は、await 復帰後に書き込み・配信・trailing 取消をしない。
+        participant._toggleSeqVideo = (participant._toggleSeqVideo || 0) + 1;
+        const toggleSeq = participant._toggleSeqVideo;
         const now = Date.now();
         const throttled = now - (participant._lastToggleVideoAt || 0) < 200;
         // 2026-12-13 ソケット監査 #3: スロットル時刻は canSpeak の await
@@ -42088,6 +42396,9 @@ setInterval(() => {
           : await canSpeakInVoiceChannel(socket.data.userId, channelId);
         // await の間に退出・追い出しされていたら書かない・送らない。
         if (voiceRooms.get(channelId)?.get(socket.id) !== participant) return;
+        // 1341 #24: await 中に新しいトグルが来ていたら古い値を書かない
+        // (後続の OFF が先行 ON に上書きされ、trailing も取り消されていた)。
+        if (participant._toggleSeqVideo !== toggleSeq) return;
         if (!throttled && socket.data.voiceCanSpeak !== canSpeakCacheBefore) {
           canSpeak = socket.data.voiceCanSpeak !== false;
         }
@@ -42125,6 +42436,9 @@ setInterval(() => {
         // クライアント側の強制ミュートは PTT (Vキー) 経路では audioEnabled が
         // 変わらないため発火せず、すり抜けていた。強制した結果はそのまま
         // 全員へ配信し、クライアントの表示もミュートに揃える。
+        // 2026-12-14 連続スイープ 1341 #24: toggle-video と同じ連番方式。
+        participant._toggleSeqAudio = (participant._toggleSeqAudio || 0) + 1;
+        const toggleSeq = participant._toggleSeqAudio;
         const now = Date.now();
         const throttled = now - (participant._lastToggleAudioAt || 0) < 200;
         // 2026-12-13 ソケット監査 #3: スロットル時刻は canSpeak の await
@@ -42142,6 +42456,8 @@ setInterval(() => {
           ? socket.data.voiceCanSpeak !== false
           : await canSpeakInVoiceChannel(socket.data.userId, channelId);
         if (voiceRooms.get(channelId)?.get(socket.id) !== participant) return;
+        // 1341 #24: await 中に新しいトグルが来ていたら古い値を書かない。
+        if (participant._toggleSeqAudio !== toggleSeq) return;
         if (!throttled && socket.data.voiceCanSpeak !== canSpeakCacheBefore) {
           canSpeak = socket.data.voiceCanSpeak !== false;
         }
@@ -42286,6 +42602,9 @@ setInterval(() => {
         // fresh に確認する (昇格・降格の反映を遅らせない)。
         // 2026-11-23 0541 #1: ステージの聴衆は画面共有も出せない
         // (toggle-video と同じ方式。OFF にする分は通す)。
+        // 2026-12-14 連続スイープ 1341 #24: toggle-video と同じ連番方式。
+        participant._toggleSeqScreenshare = (participant._toggleSeqScreenshare || 0) + 1;
+        const toggleSeq = participant._toggleSeqScreenshare;
         const now = Date.now();
         const throttled = now - (participant._lastToggleScreenshareAt || 0) < 200;
         // 2026-12-13 ソケット監査 #3: スロットル時刻は canSpeak の await
@@ -42303,6 +42622,8 @@ setInterval(() => {
           ? socket.data.voiceCanSpeak !== false
           : await canSpeakInVoiceChannel(socket.data.userId, channelId);
         if (voiceRooms.get(channelId)?.get(socket.id) !== participant) return;
+        // 1341 #24: await 中に新しいトグルが来ていたら古い値を書かない。
+        if (participant._toggleSeqScreenshare !== toggleSeq) return;
         if (!throttled && socket.data.voiceCanSpeak !== canSpeakCacheBefore) {
           canSpeak = socket.data.voiceCanSpeak !== false;
         }
@@ -42358,6 +42679,9 @@ setInterval(() => {
       // 型・長さガードを追加する (join:channel と同じ形)。
       if (!channelId) return;
       if (typeof channelId !== "string" || channelId.length > 128) return;
+      // 2026-12-14 連続スイープ 1341 #2: voice:join 処理中なら取消意図を
+      // 記録する (未挿入のまま下の除去だけでは後から挿入されてしまう)。
+      markJoinAttemptCancelled(socket, "voice", channelId);
       // 2026-12-08 0541 #5: 離脱そのものはレート制限の対象外にする。
       // 制限時に return すると部屋から外れず、チャンネル移動では切断掃除も
       // 走らないため旧チャンネルにゴースト参加者が残る。制限するのは重い
@@ -42398,7 +42722,7 @@ setInterval(() => {
     // ---- テトリス・オンライン対戦 (B班 2026-12-07) ----
     // 契約: ~/workspace/xcord-impl/tetris-online-contract.md (暫定 v1)。
     // 既存の fighter:* ハンドラは書き換えていない。ここから下が tetris:* のみ。
-    socket.on("tetris:queue", (payload, acknowledge) => {
+    socket.on("tetris:queue", async (payload, acknowledge) => {
       const reply = typeof acknowledge === "function" ? acknowledge : () => {};
       try {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
@@ -42409,12 +42733,15 @@ setInterval(() => {
         if (cur && cur.status !== "finished") return reply({ ok: false, error: "in-match" });
         if (cur && cur.status === "finished") socket.data.tetrisMatchId = null;
         const existing = tetrisQueue.find((q) => q.userId === userId);
-        if (existing) return reply({ ok: true, queued: true, position: tetrisQueue.indexOf(existing) + 1 });
-        tetrisQueue.push({ socketId: socket.id, userId, name: socket.data.displayName || "プレイヤー", enqueuedAt: Date.now() });
+        if (existing) return reply({ ok: true, queued: true, position: tetrisQueue.indexOf(existing) + 1, rating: existing.rating });
+        const r = await tetrisGetRating(userId);
+        // 読み込み中に別タブ等でキュー入りしていたら二重に入れない。
+        if (tetrisQueue.some((q) => q.userId === userId)) return reply({ ok: true, queued: true, rating: r.rating });
+        tetrisQueue.push({ socketId: socket.id, userId, name: socket.data.displayName || "プレイヤー", enqueuedAt: Date.now(), rating: r.rating, wins: r.wins, losses: r.losses, streak: r.streak });
         tetrisTryMatchQueue();
         const pos = tetrisQueue.findIndex((q) => q.userId === userId);
-        if (pos === -1) return reply({ ok: true, queued: false, matched: true });
-        return reply({ ok: true, queued: true, position: pos + 1 });
+        if (pos === -1) return reply({ ok: true, queued: false, matched: true, rating: r.rating });
+        return reply({ ok: true, queued: true, position: pos + 1, rating: r.rating });
       } catch (e) {
         process.stderr.write("[error] tetris:queue failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
         reply({ ok: false, error: "failed" });
@@ -42432,7 +42759,7 @@ setInterval(() => {
       }
     });
 
-    socket.on("tetris:create-room", (payload, acknowledge) => {
+    socket.on("tetris:create-room", async (payload, acknowledge) => {
       const reply = typeof acknowledge === "function" ? acknowledge : () => {};
       try {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
@@ -42448,6 +42775,9 @@ setInterval(() => {
           id: code,
           code,
           status: "waiting",
+          ranked: false,
+          rematchCount: 0,
+          ratingApplied: false,
           players: [tetrisNewPlayer(socket), null],
           seed: tetrisMakeSeed(),
           createdAt: Date.now(),
@@ -42460,7 +42790,8 @@ setInterval(() => {
         };
         tetrisMatches.set(code, match);
         socket.data.tetrisMatchId = code;
-        return reply({ ok: true, code, matchId: code });
+        await tetrisAttachRating(match.players[0]);
+        return reply({ ok: true, code, matchId: code, ranked: false });
       } catch (e) {
         process.stderr.write("[error] tetris:create-room failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
         reply({ ok: false, error: "failed" });
@@ -42469,7 +42800,7 @@ setInterval(() => {
 
     // 部屋への参加。試合中の同一 userId からの参加は再接続の復帰として扱う
     // (ソケット差し替え + 切断タイマー解除 + 相手へ opponent-rejoined)。
-    socket.on("tetris:join-room", (payload, acknowledge) => {
+    socket.on("tetris:join-room", async (payload, acknowledge) => {
       const reply = typeof acknowledge === "function" ? acknowledge : () => {};
       try {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
@@ -42504,8 +42835,9 @@ setInterval(() => {
         match.createdAt = Date.now();
         socket.data.tetrisMatchId = match.id;
         const other = tetrisOtherPlayer(match, userId);
+        await Promise.all([tetrisAttachRating(match.players[emptySlot]), tetrisAttachRating(other)]);
         if (other) io.to(other.socketId).emit("tetris:opponent-joined", { matchId: match.id, opponent: tetrisPublicPlayer(match.players[emptySlot]) });
-        return reply({ ok: true, matchId: match.id, youAre: emptySlot + 1, opponent: tetrisPublicPlayer(other) });
+        return reply({ ok: true, matchId: match.id, youAre: emptySlot + 1, ranked: match.ranked === true, opponent: tetrisPublicPlayer(other) });
       } catch (e) {
         process.stderr.write("[error] tetris:join-room failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
         reply({ ok: false, error: "failed" });
@@ -42732,6 +43064,8 @@ setInterval(() => {
         if (accept === true) {
           if (match.rematchFrom !== other.userId) return reply({ ok: false, error: "no-request" });
           match.seed = tetrisMakeSeed();
+          match.rematchCount = (match.rematchCount || 0) + 1;
+          match.ratingApplied = false;
           match.status = "playing";
           match.startedAt = Date.now();
           match.finishedAt = 0;
@@ -42751,7 +43085,7 @@ setInterval(() => {
           const startsAt = Date.now() + 3000;
           for (let i = 0; i < 2; i++) {
             const p = match.players[i];
-            io.to(p.socketId).emit("tetris:start", { matchId: match.id, seed: match.seed, startsAt, youAre: i + 1, opponent: tetrisPublicPlayer(match.players[1 - i]) });
+            io.to(p.socketId).emit("tetris:start", { matchId: match.id, seed: match.seed, startsAt, youAre: i + 1, ranked: match.ranked === true, opponent: tetrisPublicPlayer(match.players[1 - i]) });
           }
           return reply({ ok: true, accepted: true, started: true });
         }
@@ -42949,6 +43283,14 @@ setInterval(() => {
           if (room.size <= 1) {
             room.delete(socket.id);
             voiceRooms.delete(vc);
+            // 2026-12-14 連続スイープ 1341 #7: 1人だけの切断でも終了状態を
+            // 配信する。ボイス部屋内に相手はいなくても、voice-list:
+            // 購読者とグループメンバー (group:call-state 空＋
+            // group:call-ended＋進行中記録の掃除) には知らせる必要がある。
+            // 従来は部屋削除のみで終了が伝わらず、次回通話が旧記録を
+            // 再利用していた。
+            broadcastVoiceState(vc);
+            broadcastGroupCallState(vc);
           } else {
             const voiceTimerKey = `${vc}:${socket.data.userId}`;
             const prevVoiceTimer = voicePeerLeftTimers.get(voiceTimerKey);
@@ -43080,6 +43422,7 @@ setInterval(() => {
     scheduleDailyUpdateDigest();
     scheduleAutoPostCheck();
     scheduleScheduledPostPublish();
+    scheduleBdrPromptCheck();
     scheduleExpiredDmCleanup();
     scheduleTrashPurge();
   });
