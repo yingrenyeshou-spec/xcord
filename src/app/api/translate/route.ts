@@ -15,6 +15,7 @@ import { getServerSession } from "next-auth";
 import { createHash } from "crypto";
 import { authOptions } from "@/lib/auth";
 import { isRateLimited } from "@/lib/rateLimit";
+import { fetchWithDeadline } from "@/lib/safeRemoteImage";
 
 const MYMEMORY_BASE = "https://api.mymemory.translated.net";
 const GOOGLE_BASE = "https://translate.googleapis.com/translate_a/single";
@@ -90,11 +91,15 @@ async function translateMyMemoryChunk(text: string): Promise<string | null> {
   const params = new URLSearchParams({ q: text, langpair: "autodetect|ja" });
   let res: Response;
   try {
-    res = await fetch(`${MYMEMORY_BASE}/get?${params}`, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+    // #19: 本文サイズ上限付きで読む (従来は時間制限のみ)。
+    res = await fetchWithDeadline(`${MYMEMORY_BASE}/get?${params}`, {}, FETCH_TIMEOUT_MS, 1_000_000);
   } catch {
     return null;
   }
-  if (!res.ok) return null;
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => {});
+    return null;
+  }
   const body: any = await res.json().catch(() => null);
   if (body?.responseStatus !== 200) return null;
   const translated = body?.responseData?.translatedText;
@@ -111,14 +116,19 @@ async function translateGoogleChunk(text: string): Promise<string | null> {
   const params = new URLSearchParams({ client: "gtx", sl: "auto", tl: "ja", dt: "t", q: text });
   let res: Response;
   try {
-    res = await fetch(`${GOOGLE_BASE}?${params}`, {
-      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-      headers: { "User-Agent": BROWSER_UA },
-    });
+    res = await fetchWithDeadline(
+      `${GOOGLE_BASE}?${params}`,
+      { headers: { "User-Agent": BROWSER_UA } },
+      FETCH_TIMEOUT_MS,
+      1_000_000
+    );
   } catch {
     return null;
   }
-  if (!res.ok) return null;
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => {});
+    return null;
+  }
   const body: any = await res.json().catch(() => null);
   if (!Array.isArray(body?.[0])) return null;
   const out = body[0].map((seg: any) => (typeof seg?.[0] === "string" ? seg[0] : "")).join("");

@@ -3,11 +3,12 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { requireAdminSession } from "@/lib/requireAdmin";
-import { pushPost, pushPostReply, pushPostToUsers } from "@/lib/realtimeNotify";
+import { postAudienceUserIds, pushPost, pushPostReply, pushPostToUsers } from "@/lib/realtimeNotify";
 import { shapePoll } from "@/lib/pollTypes";
 import { applyReactionSummaries } from "@/lib/reactionSummary";
 import { isRateLimited } from "@/lib/rateLimit";
 import { hasActiveTimeout } from "@/lib/timeout";
+import { canInteractWithPost } from "@/lib/postAccess";
 
 // ゴミ箱からの復元 (2026-11-21)。投稿者本人または管理者のみ。
 // deletedAt を null に戻すだけなので、公開範囲・返信・引用・投票は
@@ -94,11 +95,27 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
   });
   if (!restored) return NextResponse.json({ error: "ゴミ箱にこの投稿がありません" }, { status: 404 });
   // 作成時と同じ形に整形する (生の poll だと件数が NaN になるため shapePoll を通す)。
+  // 引用先が削除・限定化・鍵アカ化・ブロックで見られなくなっている
+  // 場合は復元応答にも引用本文を出さない (詳細 shape と同じ。配信は
+  // guardTimelinePost が非公開引用を落とす)。
+  const restorerIsAdmin = session.user.isAdmin ? !!(await requireAdminSession()) : false;
+  const rawQuote = (restored as any).quotePost;
+  const quoteVisibleToRestorer =
+    !!rawQuote &&
+    !rawQuote.deletedAt &&
+    (await canInteractWithPost({
+      meId: session.user.id,
+      isAdmin: restorerIsAdmin,
+      authorId: rawQuote.authorId,
+      visibility: rawQuote.visibility,
+      authorPrivate: rawQuote.author?.isPrivate,
+    }));
   const shaped = {
     ...restored,
-    quotePost: (restored as any).quotePost
-      ? { ...(restored as any).quotePost, poll: (restored as any).quotePost.poll ? shapePoll((restored as any).quotePost.poll, session.user.id) : null }
+    quotePost: quoteVisibleToRestorer
+      ? { ...rawQuote, poll: rawQuote.poll ? shapePoll(rawQuote.poll, session.user.id) : null }
       : null,
+    quoteHidden: !!(restored as any).quotePostId && !quoteVisibleToRestorer,
     poll: (restored as any).poll ? shapePoll((restored as any).poll, session.user.id) : null,
   };
 
@@ -155,11 +172,10 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
     // 2026-12-07 blitz 1941 #2: close 限定の復元にも配信経路を作る
     // (従来は無く、親しい友達もリロード必須だった)。送り先は親しい友達
     // 対象＋作者本人 (リポストの close 分岐と同じ)。
-    const targets = await prisma.closeFriend
-      .findMany({ where: { ownerId: restored.authorId }, select: { targetId: true } })
-      .catch(() => [] as { targetId: string }[]);
+    // 鍵アカ作者は親しい友達∩フォロワーのみ (作成時と同じ)。
+    const targets = await postAudienceUserIds(restored.authorId, "close").catch(() => [restored.authorId]);
     // 2026-12-13 連続スイープ 0341 #16: 鍵アカ作者の close 復元も落とさず送る。
-    await pushPostToUsers(broadcast, [...targets.map((t) => t.targetId), restored.authorId], { allowPrivateAuthor: true });
+    await pushPostToUsers(broadcast, targets, { allowPrivateAuthor: true });
   } else if (restored.visibility === "self" && !restored.parentId) {
     // 2026-12-07 blitz 1941 #2: self 限定の復元は作者本人だけに送る
     // (リポストの self 分岐と同じ)。

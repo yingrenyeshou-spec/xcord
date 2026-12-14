@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
+import { getClientIp } from "@/lib/clientIp";
 import { getCloseFriendOwnerIds, getFollowingIds } from "@/lib/visibility";
 import { getExcludedAuthorIds } from "@/lib/postAccess";
 import { storyCreateSchema } from "@/lib/validation";
@@ -43,9 +44,18 @@ function buildStoryVisibilityWhere({
 
 // GET: 自分が閲覧できる有効期限内のストーリーを、投稿者ごとにグループ化して返す。
 // 並び順: 自分 → 未読がある人(新しい順) → 全部既読の人
-export async function GET() {
+export async function GET(req: Request) {
   const session = await getServerSession(authOptions);
   const meId = session?.user?.id;
+  // 2026-12-14 連続スイープ 0941 #7: 未認証可・RL なし・take なしで
+  // 期限内ストーリー全件 (_count.views 付き) を連打で引けた。ユーザー／
+  // IP 30回/分＋take 500 にする。カーソル化は応答形 (投稿者グループ
+  // 配列) を壊すため見送り、新しい順 500 件に絞ってから従来どおり
+  // グループ化する (古い順のまま take すると新規が落ちるため desc で
+  // 取って昇順に戻す)。
+  if (isRateLimited(`stories-list:${meId ?? `ip:${getClientIp(req.headers)}`}`, 30, 60_000)) {
+    return NextResponse.json({ error: "取得が多すぎます" }, { status: 429 });
+  }
 
   const [followingIds, closeFriendOwnerIds, excludedAuthorIds] = await Promise.all([
     getFollowingIds(meId),
@@ -71,8 +81,10 @@ export async function GET() {
       views: meId ? { where: { viewerId: meId }, select: { id: true } } : false,
       _count: { select: { views: true } },
     },
-    orderBy: { createdAt: "asc" },
+    orderBy: { createdAt: "desc" },
+    take: 500,
   });
+  stories.reverse();
 
   const groups = new Map<string, { author: any; items: any[]; hasUnviewed: boolean; latestAt: Date }>();
   for (const s of stories) {

@@ -75,6 +75,11 @@ function parseQuery(q: string): { text: string[]; from: string | null; has: stri
       if (!from) return { text: [], from: null, has: null, before: null, after: null, error: "from: の後にユーザー名を入力してください（例: from:名前）" };
       continue;
     }
+    // 2026-12-13 連続スイープ 2341 #48: 値なし has: は共通パーサーと
+    // 同じ文言で 400 (従来は未知演算子の汎用文言になっていた)。
+    if (/^has:$/i.test(t)) {
+      return { text: [], from: null, has: null, before: null, after: null, error: "has: の後に image / video / file / link / voice のいずれかを入力してください（例: has:image）" };
+    }
     const hum = t.match(/^has:(.+)$/i);
     if (hum) {
       // 2026-12-13 連続スイープ 0741 #33: 共通パーサーと同じく has: の
@@ -89,7 +94,7 @@ function parseQuery(q: string): { text: string[]; from: string | null; has: stri
       has = kind;
       continue;
     }
-    const bm = t.match(/^before:(\d{4}-\d{2}-\d{2})$/);
+    const bm = t.match(/^before:(\d{4}-\d{2}-\d{2})$/i);
     if (bm) {
       const d = parseJstDate(bm[1], true);
       if (!d) return { text: [], from: null, has: null, before: null, after: null, error: `日付が正しくありません: ${bm[1]}` };
@@ -97,7 +102,7 @@ function parseQuery(q: string): { text: string[]; from: string | null; has: stri
       before = d;
       continue;
     }
-    const am = t.match(/^after:(\d{4}-\d{2}-\d{2})$/);
+    const am = t.match(/^after:(\d{4}-\d{2}-\d{2})$/i);
     if (am) {
       const d = parseJstDate(am[1], false);
       if (!d) return { text: [], from: null, has: null, before: null, after: null, error: `日付が正しくありません: ${am[1]}` };
@@ -108,7 +113,7 @@ function parseQuery(q: string): { text: string[]; from: string | null; has: stri
     // 2026-12-07 連続スイープ 2341 #14: since:/until: を before:/after:
     // の別名として追加する（投稿検索と同じ JST 解釈・形式チェック）。
     // since: は after:、until: は before: と同じ変数に入る。
-    const sm = t.match(/^since:(\d{4}-\d{2}-\d{2})$/);
+    const sm = t.match(/^since:(\d{4}-\d{2}-\d{2})$/i);
     if (sm) {
       const d = parseJstDate(sm[1], false);
       if (!d) return { text: [], from: null, has: null, before: null, after: null, error: `日付が正しくありません: ${sm[1]}` };
@@ -116,7 +121,7 @@ function parseQuery(q: string): { text: string[]; from: string | null; has: stri
       after = d;
       continue;
     }
-    const um = t.match(/^until:(\d{4}-\d{2}-\d{2})$/);
+    const um = t.match(/^until:(\d{4}-\d{2}-\d{2})$/i);
     if (um) {
       const d = parseJstDate(um[1], true);
       if (!d) return { text: [], from: null, has: null, before: null, after: null, error: `日付が正しくありません: ${um[1]}` };
@@ -151,9 +156,10 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   const me = session.user.id;
 
   const { searchParams } = new URL(req.url);
-  // 2026-12-08 連続スイープ 0741 #7: 投稿検索と同じく 200 字で切り詰める
-  // （巨大な LIKE パターンを DB に投げない）。
-  const q = (searchParams.get("q") || "").trim().slice(0, 200);
+  // 2026-12-13 連続スイープ 2341 #53: 200字超過は無言で切り捨てず 400
+  // (切り捨てると別クエリの結果が返る。巨大な LIKE 対策も兼ねる)。
+  const q = (searchParams.get("q") || "").trim();
+  if (q.length > 200) return NextResponse.json({ error: "検索クエリは200字までです" }, { status: 400 });
   if (!q) return NextResponse.json({ results: [], hasMore: false, nextCursorCreatedAt: null, nextCursorId: null });
   const { text, from, has, before, after, error } = parseQuery(q);
   if (error) return NextResponse.json({ error }, { status: 400 });

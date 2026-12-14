@@ -85,7 +85,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
           channelId: true,
           userId: true,
           createdAt: true,
-          channel: { select: { serverId: true } },
+          channel: { select: { serverId: true, name: true, threadOfId: true, rootMessageId: true } },
         },
       });
       await prisma.channelMessage.deleteMany({ where: { id: report.targetId } });
@@ -95,11 +95,26 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
           channelId: targetMsg.channelId,
           serverId: targetMsg.channel.serverId,
           actorId: targetMsg.userId,
-          content: targetMsg.content,
+          // 2026-12-13 連続スイープ 2341 #18: フォーラム初投稿は
+          // タイトル中のメンションでも通知が作られるため、通常削除と
+          // 同じくタイトルを前置して宛先解決する。
+          content:
+            targetMsg.channel.threadOfId && targetMsg.channel.rootMessageId === targetMsg.id
+              ? `${targetMsg.channel.name}\n${targetMsg.content}`
+              : targetMsg.content,
           messageId: targetMsg.id,
           messageCreatedAt: targetMsg.createdAt,
         }).catch(() => null);
       }
+    } else if (report.targetType === "fighter_replay") {
+      // O-NEW102: 共有リプレイの通報。removed 時はリプレイ行と Yeah! 行を消す。
+      const targetReplay = await prisma.fighterReplay.findUnique({
+        where: { id: report.targetId },
+        select: { userId: true },
+      });
+      if (targetReplay) targetAuthorId = targetReplay.userId;
+      await prisma.fighterReplayYeah.deleteMany({ where: { replayId: report.targetId } });
+      await prisma.fighterReplay.deleteMany({ where: { id: report.targetId } });
     } else {
       return NextResponse.json({ error: "ユーザーの通報は削除で対応できません（ブロック等で対応してください）" }, { status: 400 });
     }
@@ -147,7 +162,9 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
       const preview =
         report.targetType === "post"
           ? "あなたの投稿が通報への対応で削除されました。ゴミ箱から復元できます。"
-          : "あなたのメッセージが通報への対応で削除されました。チャンネルメッセージは復元できません。";
+          : report.targetType === "fighter_replay"
+            ? "あなたの共有リプレイが通報への対応で削除されました。復元できません。"
+            : "あなたのメッセージが通報への対応で削除されました。チャンネルメッセージは復元できません。";
       const excluded = await getNotifyExcludedRecipientIds(session.user.id, [targetAuthorId]);
       if (!excluded.has(targetAuthorId) && (await shouldNotify(targetAuthorId, "report_removed"))) {
         await prisma.notification.create({

@@ -281,7 +281,59 @@ export async function checkAiUserCap(userId: string): Promise<AiUserCapStatus> {
   return { allowed: true, dailyUsed, dailyLimit: settings.userDailyLimit, monthlyUsed, monthlyLimit: settings.userMonthlyLimit };
 }
 
-// AI呼び出しの成否をログする。管理画面の集計用なので、失敗しても本処理には影響させない(fire-and-forget)。
+// 2026-12-13 連続スイープ 2341 #33: 飛行中の AI 呼び出しを予約として
+// 数える。従来はチェック (checkAiUserCap) と記録 (成功後の
+// AiUsageEvent) が離れていたため、上限直前で並列送信すると全て
+// チェックを通って上限を突破できた。予約は DB 照会の前に同期的に
+// 加算し、判定では「記録済み＋他の飛行中予約」を上限と比べる。
+// 呼び出し側は成否によらず release() すること (成功時は記録が
+// DB に入ってから release すれば二重にも漏れにもならない)。
+const aiUserInFlight = new Map<string, number>();
+
+export async function reserveAiUserCap(
+  userId: string
+): Promise<{ status: AiUserCapStatus; release: () => void }> {
+  const inFlight = (aiUserInFlight.get(userId) ?? 0) + 1;
+  aiUserInFlight.set(userId, inFlight);
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    const next = (aiUserInFlight.get(userId) ?? 1) - 1;
+    if (next <= 0) aiUserInFlight.delete(userId);
+    else aiUserInFlight.set(userId, next);
+  };
+  try {
+    const base = await checkAiUserCap(userId);
+    // 自分以外の飛行中予約分も使用済みとして数える。
+    const others = inFlight - 1;
+    const dailyUsed = base.dailyUsed + others;
+    const monthlyUsed = base.monthlyUsed + others;
+    if (dailyUsed >= base.dailyLimit) {
+      release();
+      return {
+        status: { ...base, allowed: false, dailyUsed, monthlyUsed, period: "daily" },
+        release,
+      };
+    }
+    if (monthlyUsed >= base.monthlyLimit) {
+      release();
+      return {
+        status: { ...base, allowed: false, dailyUsed, monthlyUsed, period: "monthly" },
+        release,
+      };
+    }
+    return { status: { ...base, allowed: true, dailyUsed, monthlyUsed }, release };
+  } catch (err) {
+    release();
+    throw err;
+  }
+}
+
+// AI呼び出しの成否をログする。管理画面の集計用なので、失敗しても本処理には影響させない。
+// 2026-12-13 連続スイープ 2341 #33: 予約の release 前に記録の完了を
+// 待てるよう Promise を返す (待たない呼び出し側は従来どおり
+// fire-and-forget。失敗は内部で握るため reject しない)。
 export function recordAiUsage(params: {
   provider: AiProvider;
   model?: string | null;
@@ -290,8 +342,8 @@ export function recordAiUsage(params: {
   rateLimited?: boolean;
   // P2-8: 呼び出し元のユーザー。システム経路 (自動投稿・学習など) は未指定のまま。
   userId?: string | null;
-}): void {
-  prisma.aiUsageEvent
+}): Promise<void> {
+  return prisma.aiUsageEvent
     .create({
       data: {
         provider: params.provider,
@@ -302,6 +354,7 @@ export function recordAiUsage(params: {
         userId: params.userId ?? null,
       },
     })
+    .then(() => undefined)
     .catch((err) => {
       logger.error("recordAiUsage failed", { message: err instanceof Error ? err.message : String(err) });
     });

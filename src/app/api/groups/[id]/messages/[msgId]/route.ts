@@ -111,6 +111,11 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
       conversationId: params.id,
       senderId: session.user.id,
       isSystem: false,
+      // 2026-12-13 連続スイープ 2341 #24: 旧本文 (暗号化済み文字列)
+      // を条件にした CAS で並行編集を直列化する (チャンネル側と同じ)。
+      // 従来は両方が同じ旧本文から追加メンションを計算し、通知が
+      // 二重に出ていた (DB 行が無いため冪等化も効かない)。
+      content: msg.content,
       AND: [notExpiredWhere()],
       conversation: { members: { some: { userId: session.user.id } } },
     },
@@ -119,9 +124,12 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   if (editRes.count === 0) {
     const stillThere = await prisma.groupMessage.findFirst({
       where: { id: params.msgId, conversationId: params.id, AND: [notExpiredWhere()] },
-      select: { id: true },
+      select: { id: true, content: true },
     });
     if (!stillThere) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+    if (stillThere.content !== msg.content) {
+      return NextResponse.json({ error: "他の場所で編集されました。最新の内容を確認してから再度編集してください" }, { status: 409 });
+    }
     return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
   }
   const updated = await prisma.groupMessage.findUnique({ where: { id: params.msgId } });

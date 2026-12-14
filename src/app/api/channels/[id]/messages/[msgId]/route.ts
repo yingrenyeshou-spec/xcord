@@ -18,6 +18,9 @@ async function getContext(msgId: string) {
       channel: {
         select: {
           serverId: true,
+          name: true,
+          threadOfId: true,
+          rootMessageId: true,
           archivedAt: true,
           allowedRoles: true,
           allowedMembers: true,
@@ -31,6 +34,16 @@ async function getContext(msgId: string) {
 }
 
 type MsgContext = NonNullable<Awaited<ReturnType<typeof getContext>>>;
+
+// 2026-12-13 連続スイープ 2341 #18: フォーラム初投稿 (スレッドの
+// rootMessage) は作成時にタイトル＋本文でメンション通知が作られる。
+// 編集・削除の宛先解決でもタイトルを前置し、タイトルだけのメンション
+// 受信者が差分・掃除から漏れないようにする。
+function mentionContentOf(msg: MsgContext, content: string): string {
+  return msg.channel.threadOfId && msg.channel.rootMessageId === msg.id
+    ? `${msg.channel.name}\n${content}`
+    : content;
+}
 
 // チャンネルごとの MANAGE_MESSAGES 上書き (拒否>許可>サーバー権限) を見る。
 // 従来はサーバー権限のみの判定で、上書きで拒否されたメンバーが API 直叩きで
@@ -167,25 +180,34 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
       ? (await prisma.channelMessage.findUnique({ where: { id: msg.replyToId }, select: { userId: true } }))?.userId ?? null
       : null;
     const base = { channelId: params.id, serverId: msg.channel.serverId, actorId: msg.userId, messageId: params.msgId, replyToUserId, messageCreatedAt: msg.createdAt };
-    const [oldIds, newIds] = await Promise.all([
-      resolveChannelMentionRecipientIds({ ...base, content: msg.content }),
-      resolveChannelMentionRecipientIds({ ...base, content }),
+    const oldContent = mentionContentOf(msg, msg.content);
+    const newContent = mentionContentOf(msg, content);
+    // 2026-12-13 連続スイープ 2341 #20: 差分は 20 人上限を掛ける前の
+    // 集合で取る。上限後の集合で比べると、上限境界をまたぐ編集で
+    // まだメンションされている人の通知が消えたり、境界の外から入った
+    // 人へ新規 Push が出たりしていた。追加通知は新本文の上限内
+    // (先頭 20 人) に入った分だけに絞る。
+    const [oldIds, newIds, newCappedIds] = await Promise.all([
+      resolveChannelMentionRecipientIds({ ...base, content: oldContent }, { uncapped: true }),
+      resolveChannelMentionRecipientIds({ ...base, content: newContent }, { uncapped: true }),
+      resolveChannelMentionRecipientIds({ ...base, content: newContent }),
     ]);
     const oldSet = new Set(oldIds);
     const newSet = new Set(newIds);
+    const newCappedSet = new Set(newCappedIds);
     const removed = oldIds.filter((id) => !newSet.has(id));
-    const added = newIds.filter((id) => !oldSet.has(id));
+    const added = newIds.filter((id) => !oldSet.has(id) && newCappedSet.has(id));
     if (removed.length > 0) {
-      await removeChannelMessageMentions({ ...base, content: msg.content, recipientIds: removed }).catch(() => null);
+      await removeChannelMessageMentions({ ...base, content: oldContent, recipientIds: removed }).catch(() => null);
     }
     if (added.length > 0) {
-      await notifyChannelMentions({ ...base, content, recipientIds: added }).catch(() => null);
+      await notifyChannelMentions({ ...base, content: newContent, recipientIds: added }).catch(() => null);
     }
     // 2026-12-10 連続スイープ 1541 #9: 宛先が変わらない受信者の既存行の
     // preview も新しい文面に書き換える (増減だけでは古い文面が残る)。
     const unchanged = oldIds.filter((id) => newSet.has(id));
     if (unchanged.length > 0) {
-      await updateChannelMessageMentionPreviews({ ...base, content, recipientIds: unchanged }).catch(() => null);
+      await updateChannelMessageMentionPreviews({ ...base, content: newContent, recipientIds: unchanged }).catch(() => null);
     }
   } catch {
     // メンション差分の失敗で編集自体を失敗させない。
@@ -224,7 +246,7 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
     const replyToUserId = msg.replyToId
       ? (await prisma.channelMessage.findUnique({ where: { id: msg.replyToId }, select: { userId: true } }))?.userId ?? null
       : null;
-    deleteMentionCtx = { channelId: params.id, serverId: msg.channel.serverId, actorId: msg.userId, content: msg.content, messageId: params.msgId, replyToUserId, messageCreatedAt: msg.createdAt };
+    deleteMentionCtx = { channelId: params.id, serverId: msg.channel.serverId, actorId: msg.userId, content: mentionContentOf(msg, msg.content), messageId: params.msgId, replyToUserId, messageCreatedAt: msg.createdAt };
   } catch {
     deleteMentionCtx = null;
   }

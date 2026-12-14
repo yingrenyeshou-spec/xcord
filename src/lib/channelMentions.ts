@@ -3,7 +3,7 @@
 // 通常送信 (POST /api/channels/[id]/messages) は従来のインライン実装のまま。
 // 2026-11-23 設定班: 0741 #3 (編集・削除の反映) / 0741 #5 (Bot/Webhook の通知漏れ)。
 import { prisma } from "./prisma";
-import { extractMentions } from "./mentions";
+import { extractMentions, MENTION_BOUNDARY_SOURCE } from "./mentions";
 import { filterNotifiable, getNotifyExcludedRecipientIds } from "./notifyPrefs";
 import { notifyNotificationsRemoved, pushNotification } from "./realtimeNotify";
 import { getChannelNotifyLevels, canPushMention, canPushPlain } from "./channelNotify";
@@ -35,50 +35,118 @@ type MentionCtx = {
   messageCreatedAt?: Date | string | null;
 };
 
+// 2026-12-13 連続スイープ 2341 #20: 候補の並びを決定的にする。
+// 返信先を最優先にし、個別メンションとロールメンションは本文での
+// 出現順 (同じトークンでは個別→ロール、ロール内は username 順) に
+// 並べる。従来は orderBy なし照会の順序で 20 人上限が切られ、
+// 無関係な編集でも旧・新の 20 人が食い違って通知の付け外しが起きた。
+// 通常送信 (channels/[id]/messages) のインライン実装と共有する。
+export function orderMentionCandidateIds(args: {
+  content: string;
+  userIdByUsername: Map<string, string>;
+  roleMembersByName: Map<string, { id: string; username: string }[]>;
+  replyToUserId?: string | null;
+}): string[] {
+  const ordered: string[] = [];
+  const seen = new Set<string>();
+  const add = (id: string | null | undefined) => {
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      ordered.push(id);
+    }
+  };
+  add(args.replyToUserId);
+  type Ev = { index: number; kind: number; ids: string[] };
+  const events: Ev[] = [];
+  // 個別メンションは extractMentions と同じ直前境界で位置を取る。
+  const boundaryRe = new RegExp(`^${MENTION_BOUNDARY_SOURCE}$`);
+  const userRe = /@([a-zA-Z0-9_]{3,20})(?![a-zA-Z0-9_])/g;
+  let m: RegExpExecArray | null;
+  while ((m = userRe.exec(args.content))) {
+    const prev = m.index > 0 ? args.content[m.index - 1] : "";
+    if (prev && !boundaryRe.test(prev)) continue;
+    const id = args.userIdByUsername.get(m[1].toLowerCase());
+    if (id) events.push({ index: m.index, kind: 0, ids: [id] });
+  }
+  const roleRe = /@([\p{L}\p{N}_]{1,30})/gu;
+  while ((m = roleRe.exec(args.content))) {
+    const members = args.roleMembersByName.get(m[1].toLowerCase());
+    if (!members || members.length === 0) continue;
+    const ids = [...members]
+      .sort((a, b) => a.username.localeCompare(b.username) || a.id.localeCompare(b.id))
+      .map((x) => x.id);
+    events.push({ index: m.index, kind: 1, ids });
+  }
+  events.sort((a, b) => a.index - b.index || a.kind - b.kind);
+  for (const ev of events) for (const id of ev.ids) add(id);
+  return ordered;
+}
+
 // 本文から通知候補の受信者 ID を求める (通常送信と同じ判定)。
 // ユーザー名メンション + ロールメンション + @everyone/@here (権限持ちのみ) + 返信先。
 // チャンネルを見られない人・ブロック/ミュート関係・通知 OFF・
 // チャンネルミュート/通知レベル「なし」の人は除外する。最大20人。
-export async function resolveChannelMentionRecipientIds(ctx: MentionCtx): Promise<string[]> {
-  return (await resolveChannelMentionTargets(ctx)).map((t) => t.id);
+// uncapped 指定時は 20 人上限を外す (編集差分を上限前集合で取るため)。
+export async function resolveChannelMentionRecipientIds(
+  ctx: MentionCtx,
+  opts?: { uncapped?: boolean }
+): Promise<string[]> {
+  return (await resolveChannelMentionTargets(ctx, opts)).map((t) => t.id);
 }
 
 // 2026-12-13 連続スイープ 0741 #17: 宛先に silent (ミュート・
 // notifyLevel "none": 行と赤バッジは作るがバナー・Web Push は
 // 出さない) を付けて返す内部版。通常送信・転送と同じ扱い。
 async function resolveChannelMentionTargets(
-  ctx: MentionCtx
+  ctx: MentionCtx,
+  opts?: { uncapped?: boolean }
 ): Promise<{ id: string; silent: boolean }[]> {
   const audience = await getChannelAudience(ctx.channelId);
   if (!audience) return [];
   const audienceIds = audience.memberUserIds.filter((id) => id !== ctx.actorId);
   const audienceSet = new Set(audienceIds);
-  const candidateIds = new Set<string>();
   const mentionedRaw = extractMentions(ctx.content, { specialMentionsEnabled: true });
+  const userIdByUsername = new Map<string, string>();
   if (mentionedRaw.length > 0) {
-    const users = await prisma.user.findMany({ where: { username: { in: mentionedRaw } }, select: { id: true } });
-    for (const u of users) candidateIds.add(u.id);
+    const users = await prisma.user.findMany({
+      where: { username: { in: mentionedRaw } },
+      select: { id: true, username: true },
+    });
+    for (const u of users) userIdByUsername.set(u.username.toLowerCase(), u.id);
   }
   // @ロール名 (mentionable なロールのみ)。@everyone は下の特殊メンション経路で扱う。
-  const tokens = Array.from(ctx.content.matchAll(/@([\p{L}\p{N}_]{1,30})/gu)).map((m) => m[1].toLowerCase());
+  const tokens = Array.from(ctx.content.matchAll(/@([\p{L}\p{N}_]{1,30})/gu)).map((mm) => mm[1].toLowerCase());
   const uniqueTokens = Array.from(new Set(tokens)).filter((t) => t !== "everyone" && t !== "here");
+  const roleMembersByName = new Map<string, { id: string; username: string }[]>();
   if (uniqueTokens.length > 0) {
     const mentionableRoles = await prisma.role.findMany({
       where: { serverId: ctx.serverId, mentionable: true, isEveryone: false },
       select: { id: true, name: true },
     });
-    const matchedRoleIds = mentionableRoles
-      .filter((r) => uniqueTokens.includes(r.name.toLowerCase()))
-      .map((r) => r.id);
-    if (matchedRoleIds.length > 0) {
+    const matchedRoles = mentionableRoles.filter((r) => uniqueTokens.includes(r.name.toLowerCase()));
+    if (matchedRoles.length > 0) {
       const roleMembers = await prisma.serverMemberRole.findMany({
-        where: { roleId: { in: matchedRoleIds } },
-        include: { member: { select: { userId: true } } },
+        where: { roleId: { in: matchedRoles.map((r) => r.id) } },
+        include: { member: { select: { userId: true, user: { select: { username: true } } } } },
       });
-      for (const rm of roleMembers) candidateIds.add(rm.member.userId);
+      const nameByRoleId = new Map(matchedRoles.map((r) => [r.id, r.name.toLowerCase()]));
+      for (const rm of roleMembers) {
+        const name = nameByRoleId.get(rm.roleId);
+        if (!name) continue;
+        const list = roleMembersByName.get(name) ?? [];
+        list.push({ id: rm.member.userId, username: rm.member.user.username });
+        roleMembersByName.set(name, list);
+      }
     }
   }
-  if (ctx.replyToUserId) candidateIds.add(ctx.replyToUserId);
+  const candidateIds = new Set<string>(
+    orderMentionCandidateIds({
+      content: ctx.content,
+      userIdByUsername,
+      roleMembersByName,
+      replyToUserId: ctx.replyToUserId,
+    })
+  );
   const rawLower = ctx.content.toLowerCase();
   const usesEveryone = /(^|[^a-z0-9_])@everyone(?![a-z0-9_])/.test(rawLower);
   const usesHere = /(^|[^a-z0-9_])@here(?![a-z0-9_])/.test(rawLower);
@@ -106,12 +174,22 @@ async function resolveChannelMentionTargets(
   }
   // @everyone/@here だけ上限なし (全員に Notification 行 +
   // MentionReadState を作る)。それ以外は従来どおり最大 20 人。
-  return isSpecialMention ? mentionedTargets : mentionedTargets.slice(0, MAX_MENTION_TARGETS);
+  return isSpecialMention || opts?.uncapped
+    ? mentionedTargets
+    : mentionedTargets.slice(0, MAX_MENTION_TARGETS);
 }
 
 // メンション通知を作る (DB 行 + MentionReadState + リアルタイム push)。
 // recipientIds を渡すとその宛先だけに送る (編集時の追加分など)。
-export async function notifyChannelMentions(ctx: MentionCtx & { recipientIds?: string[] }): Promise<string[]> {
+export async function notifyChannelMentions(
+  ctx: MentionCtx & {
+    recipientIds?: string[];
+    // 2026-12-13 連続スイープ 2341 #23: Webhook 投稿のメンション通知も
+    // 平文 (notifyPlainChannelMessage) と同じく Webhook の表示名・
+    // アバターで出す (従来は作成者本人の名前で届いていた)。
+    actorOverride?: { displayName?: string | null; avatarUrl?: string | null } | null;
+  }
+): Promise<string[]> {
   // recipientIds 指定時 (編集の追加分) もミュート判定で silent を付ける。
   let targetObjs: { id: string; silent: boolean }[];
   if (ctx.recipientIds) {
@@ -129,7 +207,7 @@ export async function notifyChannelMentions(ctx: MentionCtx & { recipientIds?: s
   const targets = targetObjs.map((t) => t.id);
   const silentIds = new Set(targetObjs.filter((t) => t.silent).map((t) => t.id));
   if (targets.length === 0) return [];
-  const [channel, actor] = await Promise.all([
+  const [channel, actorRow] = await Promise.all([
     prisma.channel.findUnique({
       where: { id: ctx.channelId },
       select: { name: true, server: { select: { name: true } } },
@@ -139,7 +217,12 @@ export async function notifyChannelMentions(ctx: MentionCtx & { recipientIds?: s
       select: { id: true, username: true, displayName: true, avatarUrl: true, isAdmin: true },
     }),
   ]);
-  if (!channel || !actor) return [];
+  if (!channel || !actorRow) return [];
+  const actor = {
+    ...actorRow,
+    displayName: ctx.actorOverride?.displayName || actorRow.displayName,
+    avatarUrl: ctx.actorOverride?.avatarUrl || actorRow.avatarUrl,
+  };
   const contextLabel = `${channel.server.name} ・ #${channel.name}`;
   const preview = ctx.content.slice(0, MENTION_PREVIEW_LEN);
   // 2026-12-13 連続スイープ 1541 #9: 並行編集で同じ宛先へ二重に通知行・
@@ -326,15 +409,21 @@ export async function updateChannelMessageMentionPreviews(ctx: MentionCtx & { re
 //   deleteMany＋100件チャンクの減算に置き換える。
 const NOTIFICATION_MESSAGE_ID_MIGRATION_AT = new Date("2026-12-07T00:00:00+09:00");
 export async function removeChannelMessageMentions(ctx: MentionCtx & { recipientIds?: string[] }): Promise<string[]> {
-  const targets = ctx.recipientIds ?? (await resolveChannelMentionRecipientIds(ctx));
-  if (targets.length === 0) return [];
+  // 2026-12-13 連続スイープ 2341 #18/#20: 削除時は上限前集合で宛先を
+  // 求める (20 人上限の外にいた受信者の行も掃除対象にする)。
+  const targets = ctx.recipientIds ?? (await resolveChannelMentionRecipientIds(ctx, { uncapped: true }));
+  // recipientIds 無し (削除) で messageId がある場合は、本文から求めた
+  // 宛先に居なくてもそのメッセージのメンション行を全て消す。フォーラム
+  // 初投稿はタイトル中のメンションでも通知が作られるため、本文だけでは
+  // 宛先に現れず、削除後もタイトル＋旧本文プレビューと未読が残っていた。
+  if (targets.length === 0 && (ctx.recipientIds || !ctx.messageId)) return [];
   const unreadByRecipient = new Map<string, number>();
   const deletedRecipients = new Set<string>();
 
   if (ctx.messageId) {
     const where = {
       type: "mention",
-      recipientId: { in: targets },
+      ...(ctx.recipientIds ? { recipientId: { in: targets } } : {}),
       actorId: ctx.actorId,
       entityId: ctx.channelId,
       serverId: ctx.serverId,
@@ -408,7 +497,7 @@ export async function removeChannelMessageMentions(ctx: MentionCtx & { recipient
   if (decrementEntries.length > 0) {
     // 減算で 0 を下回った分を 0 に戻す。
     await prisma.mentionReadState
-      .updateMany({ where: { userId: { in: targets }, channelId: ctx.channelId, count: { lt: 0 } }, data: { count: 0 } })
+      .updateMany({ where: { userId: { in: decrementEntries.map(([id]) => id) }, channelId: ctx.channelId, count: { lt: 0 } }, data: { count: 0 } })
       .catch(() => null);
   }
   if (deletedRecipients.size > 0) {

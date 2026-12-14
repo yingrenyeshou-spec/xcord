@@ -41,8 +41,9 @@ export async function GET(req: Request, context: { params: Promise<{ username: s
   // フォロワー・管理者にも常に 0 を返していた。未ログイン時は
   // 公開アカウントのみ、ログイン時は後段判定で確定させる。
   let canView = meId ? true : !user.isPrivate;
+  const isLiveAdmin =
+    meId && meId !== user.id && session?.user?.isAdmin ? !!(await requireAdminSession()) : false;
   if (canView && meId && meId !== user.id) {
-    const isLiveAdmin = session?.user?.isAdmin ? !!(await requireAdminSession()) : false;
     if (!isLiveAdmin) {
       const [f, bb] = await Promise.all([
         prisma.follow.findUnique({ where: { followerId_followingId: { followerId: meId, followingId: user.id } } }),
@@ -54,13 +55,63 @@ export async function GET(req: Request, context: { params: Promise<{ username: s
   if (!canView) return NextResponse.json({ days: 0 });
 
   // JST の日付だけを DISTINCT で取る（自作投稿＋リポスト）。
+  // 2026-12-13 連続スイープ 2341 #6: 投稿タブと同じ可視性・除外で
+  // 数える。従来は visibility 条件が無く、「自分のみ」投稿だけでも
+  // 活動日が漏れた。自作は visibility (public / followers は
+  // フォロー中 / close は親しい友達指定あり / self は本人・管理者)
+  // と feedHide を、リポストは元投稿の鍵・visibility・
+  // ブロック/ミュート除外・feedHide を DB 側 EXISTS で判定する。
+  const viewerId = meId ?? "";
   const rows = await prisma.$queryRaw<Array<{ d: Date | string }>>(Prisma.sql`
-    SELECT DISTINCT ("createdAt" AT TIME ZONE 'Asia/Tokyo')::date AS d
-    FROM "Post" WHERE "authorId" = ${user.id} AND "deletedAt" IS NULL
+    SELECT DISTINCT (p."createdAt" AT TIME ZONE 'Asia/Tokyo')::date AS d
+    FROM "Post" p
+    WHERE p."authorId" = ${user.id} AND p."deletedAt" IS NULL
+      AND (
+        ${isLiveAdmin}::boolean OR ${viewerId} = p."authorId"
+        OR p."visibility" = 'public'
+        OR (p."visibility" = 'followers' AND EXISTS (
+          SELECT 1 FROM "Follow" f
+          WHERE f."followerId" = ${viewerId} AND f."followingId" = p."authorId"))
+        OR (p."visibility" = 'close' AND EXISTS (
+          SELECT 1 FROM "CloseFriend" c
+          WHERE c."ownerId" = p."authorId" AND c."targetId" = ${viewerId}))
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM "FeedHide" h
+        WHERE h."userId" = ${viewerId} AND h."postId" = p."id")
     UNION
     SELECT DISTINCT (r."createdAt" AT TIME ZONE 'Asia/Tokyo')::date AS d
-    FROM "Repost" r JOIN "Post" p ON p."id" = r."postId"
+    FROM "Repost" r
+    JOIN "Post" p ON p."id" = r."postId"
+    JOIN "User" au ON au."id" = p."authorId"
     WHERE r."userId" = ${user.id} AND p."deletedAt" IS NULL
+      AND (
+        ${isLiveAdmin}::boolean OR ${viewerId} = p."authorId"
+        OR (
+          (NOT au."isPrivate" OR EXISTS (
+            SELECT 1 FROM "Follow" f
+            WHERE f."followerId" = ${viewerId} AND f."followingId" = p."authorId"))
+          AND (
+            p."visibility" = 'public'
+            OR (p."visibility" = 'followers' AND EXISTS (
+              SELECT 1 FROM "Follow" f
+              WHERE f."followerId" = ${viewerId} AND f."followingId" = p."authorId"))
+            OR (p."visibility" = 'close' AND EXISTS (
+              SELECT 1 FROM "CloseFriend" c
+              WHERE c."ownerId" = p."authorId" AND c."targetId" = ${viewerId}))
+          )
+        )
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM "Block" bl
+        WHERE (bl."blockerId" = ${viewerId} AND bl."blockedId" = p."authorId")
+           OR (bl."blockerId" = p."authorId" AND bl."blockedId" = ${viewerId}))
+      AND NOT EXISTS (
+        SELECT 1 FROM "Mute" m
+        WHERE m."muterId" = ${viewerId} AND m."mutedId" = p."authorId")
+      AND NOT EXISTS (
+        SELECT 1 FROM "FeedHide" h
+        WHERE h."userId" = ${viewerId} AND h."postId" = p."id")
     ORDER BY d DESC LIMIT 4000
   `);
   const daySet = new Set(

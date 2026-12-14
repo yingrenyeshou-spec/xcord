@@ -1,7 +1,7 @@
 "use client";
 // 保存済みの下書き一覧を開き、選んで復元 / 削除するメニュー。
 // PostComposer のヘッダに配置し、バッジで下書き件数を表示する。
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { FileText, Trash2, RefreshCw, ChevronDown, Save } from "lucide-react";
 import { formatClockTime } from "@/lib/utils";
 
@@ -40,15 +40,22 @@ export default function DraftsMenu({
   const [drafts, setDrafts] = useState<DraftRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  // 読み込みの競合対策: 遅れて届いた古い応答が新しい一覧 (削除後など) を
+  // 上書きして消した下書きが復活しないよう、最新の要求だけ反映する。
+  const loadSeqRef = useRef(0);
+  const deletingIdsRef = useRef<Set<string>>(new Set());
 
   // 2026-11-24 19:41 #16: 通信失敗時に未処理の reject になっていた
   // (try/finally のみで catch が無く、useEffect／onClick から漏れていた)。
   // 401等の非配列レスポンスでも drafts を壊さず、エラー表示を出す。
   const load = async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     try {
       const res = await fetch("/api/drafts");
       const data = await res.json();
+      if (seq !== loadSeqRef.current) return;
       if (Array.isArray(data)) {
         setDrafts(data);
         setLoadError(false);
@@ -56,11 +63,32 @@ export default function DraftsMenu({
         setLoadError(true);
       }
     } catch {
-      setLoadError(true);
+      if (seq === loadSeqRef.current) setLoadError(true);
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   };
+
+  // 外側クリック / Escape で閉じる。Escape はモーダル側へ伝播させない
+  // (メニューだけ閉じるつもりが投稿モーダルごと閉じないため)。
+  useEffect(() => {
+    if (!open) return;
+    const onClick = (e: MouseEvent) => {
+      if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onClick);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onClick);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
 
   useEffect(() => {
     load();
@@ -69,19 +97,27 @@ export default function DraftsMenu({
   }, []);
 
   const remove = async (id: string) => {
+    if (deletingIdsRef.current.has(id)) return;
     // 2026-11-23 日次 #12: 1クリックで即削除だったため、確認を挟む
     // (削除した下書きの復元手段はない)。
     if (!window.confirm("この下書きを削除しますか？")) return;
+    deletingIdsRef.current.add(id);
     // 2026-11-23 0341 #22: 楽観削除の失敗時は行を戻して知らせる
     // (従来はレスポンスを見ず、失敗しても消えたままに見えた)。
     const target = drafts.find((d) => d.id === id);
     setDrafts((prev) => prev.filter((d) => d.id !== id));
+    // 削除中の一覧再取得でこの行が復活しないよう、進行中の読み込みを無効化する。
+    loadSeqRef.current += 1;
     try {
       const res = await fetch(`/api/drafts/${id}`, { method: "DELETE" });
       if (!res.ok) throw new Error("delete failed");
+      // コンポーザー側の保存済み扱い (autoDraftId / consumeDraftId) を解く。
+      window.dispatchEvent(new CustomEvent("app:draft-deleted", { detail: { id } }));
     } catch {
       if (target) setDrafts((prev) => [target, ...prev]);
       alert("下書きの削除に失敗しました。通信状態を確認してください");
+    } finally {
+      deletingIdsRef.current.delete(id);
     }
   };
 
@@ -89,7 +125,7 @@ export default function DraftsMenu({
   const autoDraft = drafts.find((d) => d.isAuto);
 
   return (
-    <div className="relative inline-block">
+    <div className="relative inline-block" ref={rootRef}>
       <button
         type="button"
         onClick={(e) => { e.stopPropagation(); setOpen((v) => !v); if (!open) load(); }}
@@ -106,7 +142,7 @@ export default function DraftsMenu({
         <ChevronDown size={12} className="opacity-60" />
       </button>
       {open && (
-        <div className="absolute left-0 top-full mt-2 w-80 rounded-2xl border border-app bg-secondary shadow-2xl overflow-hidden z-50">
+        <div className="absolute left-0 top-full mt-2 w-80 max-w-[85vw] rounded-2xl border border-app bg-secondary shadow-2xl overflow-hidden z-50">
           <div className="px-3 py-2 text-[11px] font-bold text-muted uppercase tracking-wider border-b border-app flex items-center">
             <span>保存済み下書き</span>
             <button type="button" onClick={load} className="ml-auto icon-action icon-action-round text-muted hover:text-primary" title="更新">

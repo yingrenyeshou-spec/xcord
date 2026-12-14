@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { requireAdminSession } from "@/lib/requireAdmin";
+import { isRateLimited } from "@/lib/rateLimit";
 
 // 投稿の分析（B-47）。X の「アクティビティを表示」と同じく、
 // 投稿者本人（または管理者）だけが見られる。
@@ -10,6 +11,9 @@ export async function GET(_: Request, context: { params: Promise<{ id: string }>
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  if (isRateLimited(`post-analytics:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const post = await prisma.post.findUnique({
     where: { id: params.id },
     select: {

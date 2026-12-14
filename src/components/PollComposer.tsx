@@ -103,7 +103,7 @@ export default function PollComposer({
               {String.fromCharCode(65 + i)}
             </span>
             <input
-              className="input flex-1 text-sm"
+              className="input flex-1 min-w-0 text-sm"
               placeholder={`選択肢 ${i + 1}`}
               value={opt}
               onChange={(e) => setOption(i, e.target.value)}

@@ -164,7 +164,9 @@ export async function GET(req: Request, context: { params: Promise<{ userId: str
   // 直近 500 件を復号してから JS で絞る (DM本文は暗号化のため DB 側の
   // contains 検索はできない)。ブロック／承認待ち／却下の 403 ゲートは上で
   // 済ませてある。結果は新しい順に最大 50 件。
-  const qParam = (searchParams.get("q") || "").trim().slice(0, 200);
+  const qParam = (searchParams.get("q") || "").trim();
+  // 2026-12-13 連続スイープ 2341 #53: 200字超過は無言で切り捨てず 400。
+  if (qParam.length > 200) return NextResponse.json({ error: "検索クエリは200字までです" }, { status: 400 });
   if (qParam) {
     if (isRateLimited(`dm-msg-search:${me}`, 30, 60_000)) {
       return NextResponse.json({ error: "検索回数が多すぎます。少し待ってください" }, { status: 429 });
@@ -185,6 +187,12 @@ export async function GET(req: Request, context: { params: Promise<{ userId: str
       // ブロック＋ミュート) を当てる。従来は全ユーザー対象で、除外相手の
       // 存在確認オラクルになっていた (チャンネル・グループ検索と同じ)。
       const excludedIds = await getExcludedAuthorIds(me);
+      // 2026-12-13 連続スイープ 2341 #47: 自分と会話相手は除外集合から
+      // 外す。ミュートした相手でもキーワード検索では結果が返るのに
+      // from:相手 だけ「見つかりません」400 になっていた (1:1 の会話
+      // 相手の存在は既知のため、存在オラクルにはならない)。
+      excludedIds.delete(me);
+      excludedIds.delete(other);
       const fromExists = await prisma.user.findFirst({
         where: {
           ...(excludedIds.size > 0 ? { id: { notIn: Array.from(excludedIds) } } : {}),

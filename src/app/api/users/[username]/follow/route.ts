@@ -118,6 +118,15 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
   // 2026-12-13 連続スイープ 1541 #25: ブロック掃除と競合しないよう、
   // block-pair ロック内でブロック関係・鍵状態・既存関係を再確認して
   // から Follow / FollowRequest を作る。
+  // 2026-12-13 連続スイープ 2341 #4: 通知可否は Tx 前に判定し、
+  // 通知行の作成は block-pair ロック内の Tx で行う。従来は
+  // コミット後に作成していたため、ブロック掃除の後に通知が
+  // 復活した。プッシュはコミット後 (作成できた場合のみ)。
+  const notifyExcluded = await getNotifyExcludedRecipientIds(session.user.id, [target.id]);
+  const shouldSendRequestNotice =
+    !notifyExcluded.has(target.id) && (await shouldNotify(target.id, "follow_request"));
+  const shouldSendFollowNotice =
+    !notifyExcluded.has(target.id) && (await shouldNotify(target.id, "follow"));
   let outcome: "followed" | "requested" | "already-following" | "already-requested" | "blocked" | "cooldown";
   try {
     outcome = await prisma.$transaction(async (tx) => {
@@ -158,6 +167,11 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
         await tx.followRequest.create({
           data: { requesterId: session.user.id, targetId: target.id, status: "pending" },
         });
+        if (shouldSendRequestNotice) {
+          await tx.notification.create({
+            data: { type: "follow_request", recipientId: target.id, actorId: session.user.id },
+          });
+        }
         return "requested" as const;
       }
       await tx.follow.create({
@@ -170,6 +184,11 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
       await tx.notification.deleteMany({
         where: { type: "follow_request", recipientId: target.id, actorId: session.user.id },
       });
+      if (shouldSendFollowNotice) {
+        await tx.notification.create({
+          data: { type: "follow", recipientId: target.id, actorId: session.user.id },
+        });
+      }
       return "followed" as const;
     });
   } catch (e: any) {
@@ -200,24 +219,15 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
     return NextResponse.json({ following: false, requested: true });
   }
   if (outcome === "requested") {
-    // 受信者が申請者をミュートしている場合は申請通知を送らない。
-    const requestExcluded = await getNotifyExcludedRecipientIds(session.user.id, [target.id]);
-    if (!requestExcluded.has(target.id) && (await shouldNotify(target.id, "follow_request"))) {
-      await prisma.notification.create({
-        data: { type: "follow_request", recipientId: target.id, actorId: session.user.id },
-      });
+    if (shouldSendRequestNotice) {
       await pushNotification({ recipientId: target.id, type: "follow_request", actorId: session.user.id });
     }
     return NextResponse.json({ following: false, requested: true });
   }
   // 相互フォロー成立で自動的に Friendship を作成
+  // (ensureMutualFollowFriendship 自体が block-pair ロック内で再確認する)
   const autoFriend = await ensureMutualFollowFriendship(session.user.id, target.id);
-  // 受信者がフォロワーをミュートしている場合はフォロー通知を送らない。
-  const followExcluded = await getNotifyExcludedRecipientIds(session.user.id, [target.id]);
-  if (!followExcluded.has(target.id) && (await shouldNotify(target.id, "follow"))) {
-    await prisma.notification.create({
-      data: { type: "follow", recipientId: target.id, actorId: session.user.id },
-    });
+  if (shouldSendFollowNotice) {
     await pushNotification({ recipientId: target.id, type: "follow", actorId: session.user.id });
   }
   return NextResponse.json({ following: true, requested: false, autoFriendCreated: !!autoFriend });

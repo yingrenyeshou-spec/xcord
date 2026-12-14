@@ -245,6 +245,94 @@ async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs =
   return fetchWithDeadline(url, init, timeoutMs, 2_000_000);
 }
 
+// DuckDuckGo 結果HTMLの線形パース (2026-12-14 連続スイープ 0941 #19)。
+// 従来の1本の regex は snippet の無い result__a アンカーが並ぶと
+// [\s\S]*? の探索が二次式になった (アンカー400件・約17KBで1秒超)。
+// アンカー間の距離 (タイトル長・snippet までの距離・snippet 長) に
+// 上限を掛けた indexOf 走査に替える。上限を超えた結果は、旧 regex が
+// 後続の別結果の snippet と誤って対応付けていたケースも含め、
+// その結果だけを飛ばす。
+const DDG_MAX_TITLE_CHARS = 2000;
+const DDG_MAX_SNIPPET_DISTANCE = 4000;
+const DDG_MAX_SNIPPET_CHARS = 4000;
+
+function parseDdgResults(
+  html: string,
+  limit: number
+): { href: string; titleHtml: string; snippetHtml: string }[] {
+  const results: { href: string; titleHtml: string; snippetHtml: string }[] = [];
+  let pos = 0;
+  while (results.length < limit) {
+    const classIdx = html.indexOf('class="result__a"', pos);
+    if (classIdx === -1) break;
+    const tagStart = html.lastIndexOf("<a", classIdx);
+    const tagEnd = html.indexOf(">", classIdx);
+    if (tagStart === -1 || tagEnd === -1 || html.slice(tagStart, classIdx).includes(">")) {
+      pos = classIdx + 1;
+      continue;
+    }
+    const hrefIdx = html.indexOf('href="', classIdx);
+    if (hrefIdx === -1 || hrefIdx > tagEnd) {
+      pos = tagEnd + 1;
+      continue;
+    }
+    const hrefEnd = html.indexOf('"', hrefIdx + 6);
+    if (hrefEnd === -1 || hrefEnd > tagEnd) {
+      pos = tagEnd + 1;
+      continue;
+    }
+    const href = html.slice(hrefIdx + 6, hrefEnd);
+    if (!href) {
+      pos = tagEnd + 1;
+      continue;
+    }
+    const titleStart = tagEnd + 1;
+    const titleEndRel = html
+      .slice(titleStart, titleStart + DDG_MAX_TITLE_CHARS + 4)
+      .indexOf("</a>");
+    if (titleEndRel === -1) {
+      pos = titleStart;
+      continue;
+    }
+    const titleEnd = titleStart + titleEndRel;
+    const afterTitle = titleEnd + 4;
+    const snippetClassRel = html
+      .slice(afterTitle, afterTitle + DDG_MAX_SNIPPET_DISTANCE)
+      .indexOf('class="result__snippet"');
+    if (snippetClassRel === -1) {
+      pos = afterTitle;
+      continue;
+    }
+    const snippetClassIdx = afterTitle + snippetClassRel;
+    const snippetTagStart = html.lastIndexOf("<a", snippetClassIdx);
+    const snippetTagEnd = html.indexOf(">", snippetClassIdx);
+    if (
+      snippetTagStart < afterTitle ||
+      snippetTagEnd === -1 ||
+      html.slice(snippetTagStart, snippetClassIdx).includes(">")
+    ) {
+      pos = afterTitle;
+      continue;
+    }
+    const snippetStart = snippetTagEnd + 1;
+    const snippetEndRel = html
+      .slice(snippetStart, snippetStart + DDG_MAX_SNIPPET_CHARS + 4)
+      .indexOf("</a>");
+    if (snippetEndRel === -1) {
+      pos = afterTitle;
+      continue;
+    }
+    const snippetEnd = snippetStart + snippetEndRel;
+    results.push({
+      href,
+      titleHtml: html.slice(titleStart, titleEnd),
+      snippetHtml: html.slice(snippetStart, snippetEnd),
+    });
+    pos = snippetEnd + 4;
+  }
+  return results;
+}
+
 // ---- web_search: DuckDuckGo HTML版をスクレイピング(APIキー不要) ----
 // aiAutoPost.ts(自主投稿)からも、実世界の話題を拾うために再利用する。
 export async function toolWebSearch(query: string): Promise<string> {
@@ -259,8 +347,6 @@ export async function toolWebSearch(query: string): Promise<string> {
   const html = (await readCappedBody(res, 2_000_000)).toString("utf8");
 
   const results: { title: string; url: string; snippet: string }[] = [];
-  const blockRe = /<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>[\s\S]*?<a[^>]*class="result__snippet"[^>]*>([\s\S]*?)<\/a>/g;
-  let m: RegExpExecArray | null;
   const stripTags = (s: string) => s.replace(/<[^>]*>/g, "").replace(/\s+/g, " ").trim();
   const decodeEntities = (s: string) =>
     s
@@ -270,8 +356,8 @@ export async function toolWebSearch(query: string): Promise<string> {
       .replace(/&quot;/g, '"')
       .replace(/&#39;/g, "'");
 
-  while ((m = blockRe.exec(html)) !== null && results.length < 6) {
-    let url = m[1];
+  for (const raw of parseDdgResults(html, 6)) {
+    let url = raw.href;
     // DuckDuckGoのリダイレクトURL(//duckduckgo.com/l/?uddg=...)を実URLに戻す
     const uddgMatch = url.match(/[?&]uddg=([^&]+)/);
     if (uddgMatch) {
@@ -283,9 +369,9 @@ export async function toolWebSearch(query: string): Promise<string> {
     }
     if (url.startsWith("//")) url = "https:" + url;
     results.push({
-      title: decodeEntities(stripTags(m[2])),
+      title: decodeEntities(stripTags(raw.titleHtml)),
       url,
-      snippet: decodeEntities(stripTags(m[3])),
+      snippet: decodeEntities(stripTags(raw.snippetHtml)),
     });
   }
 

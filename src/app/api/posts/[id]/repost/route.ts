@@ -237,7 +237,19 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
   let repost: { id: string };
   let repostCreated = true;
   try {
-    repost = await prisma.repost.create({ data: { userId, postId } });
+    // 可視性チェック後に削除・限定化された投稿をリポストしないよう
+    // 投稿行をロックして判定時の状態と一致するか確認してから作る。
+    const created = await prisma.$transaction(async (tx) => {
+      const locked = await tx.$queryRaw<{ deletedAt: Date | null; visibility: string; authorId: string }[]>`
+        SELECT "deletedAt", visibility, "authorId" FROM "Post" WHERE id = ${postId} FOR UPDATE
+      `;
+      if (locked.length === 0 || locked[0].deletedAt || locked[0].visibility !== post.visibility || locked[0].authorId !== post.authorId) {
+        return null;
+      }
+      return tx.repost.create({ data: { userId, postId } });
+    });
+    if (!created) return NextResponse.json({ error: "この投稿は表示できません" }, { status: 403 });
+    repost = created;
   } catch (e: any) {
     if (e?.code !== "P2002") throw e;
     repostCreated = false;

@@ -7,9 +7,41 @@
 // それ以外は URL をそのまま返す (表示は壊さない)。
 // next.config.js の remotePatterns には触っていない。
 
+// 2026-12-14 連続スイープ 0941 #4: 保存 URL の ImageKit 変換パラメータ
+// (?tr=w-9999,h-9999 等) がユーザー指定のまま表示されていた。自前で
+// 付ける変換 (optimizedImageUrl / videoPosterUrl) は既存 tr= を上書きし、
+// 保存・描画の許可判定 (isAllowedPostImageUrl) では安全な形の tr= 以外を
+// 弾く。パス形式の変換 (/tr:w-9999/ セグメント) も同じく弾く／外す。
+const SAFE_TR_COMPONENT =
+  /^(?:w-(?:[1-9]\d{0,2}|1[0-5]\d\d|1600)|h-(?:[1-9]\d{0,2}|1[0-5]\d\d|1600)|q-auto|q-(?:[1-9]\d?|100)|f-(?:auto|jpg|jpeg|png|webp|avif|gif)|so-(?:\d|[1-9]\d|[1-5]\d\d|600))$/;
+
+function isSafeTransformValue(tr: string): boolean {
+  if (!tr || tr.length > 80) return false;
+  return tr.split(",").every((part) => SAFE_TR_COMPONENT.test(part.trim()));
+}
+
+function hasPathTransform(pathname: string): boolean {
+  return pathname.split("/").some((seg) => /^tr[:,-]/i.test(seg));
+}
+
+/** 既存の tr= (クエリ・パス形式とも) を外して自前の変換を付け直す。 */
 function withTransform(url: string, tr: string): string {
-  const sep = url.includes("?") ? "&" : "?";
-  return `${url}${sep}tr=${tr}`;
+  try {
+    const u = new URL(url);
+    u.searchParams.delete("tr");
+    u.pathname = u.pathname
+      .split("/")
+      .filter((seg) => !/^tr[:,-]/i.test(seg))
+      .join("/");
+    // tr のカンマは URLSearchParams だと %2C に化けるため手で付ける。
+    const hash = u.hash;
+    u.hash = "";
+    const base = u.toString();
+    return `${base}${u.search ? "&" : "?"}tr=${tr}${hash}`;
+  } catch {
+    const sep = url.includes("?") ? "&" : "?";
+    return `${url}${sep}tr=${tr}`;
+  }
 }
 
 // ImageKit CDN のホスト名 (文字列結合で組み立てる。ここでは完全なホスト名を
@@ -45,6 +77,12 @@ export function isAllowedPostImageUrl(url: string): boolean {
     // ImageKit でも認証情報が URL に載るのは表示詐称・漏洩の元になる。
     if (u.username || u.password) return false;
     const host = u.hostname.toLowerCase().replace(/\.$/, "");
+    // #4: ユーザー指定の巨大変換 (?tr=w-9999 や /tr:w-9999/) を保存・
+    // 描画の両方で弾く。自前の最適化・動画ポスターの形だけ許可する。
+    if (hasPathTransform(u.pathname)) return false;
+    for (const tr of u.searchParams.getAll("tr")) {
+      if (!isSafeTransformValue(tr)) return false;
+    }
     if (isOwnImageKitUrl(u)) return true;
     // 2026-12-13 連続スイープ: Giphy 分岐にもポート検査 (ImageKit 分岐と
     // 同じく既定 443 のみ。:8443 等の別ポートは弾く)。
@@ -138,8 +176,9 @@ function isImageKitUrl(url: string): boolean {
 // q-auto: ImageKit 側の自動画質、f-auto: 対応ブラウザに webp/avif を返す。
 export function optimizedImageUrl(url: string, width = 800): string {
   if (!url || !isImageKitUrl(url)) return url;
-  if (/[?&]tr=/.test(url)) return url; // 既に変換パラメータ付きの場合は重ねない
-  return withTransform(url, `w-${width},q-auto,f-auto`);
+  // #4: 既存 tr= (ユーザー指定含む) は素通りさせず自前パラメータで上書き。
+  const w = Math.max(16, Math.min(1600, Math.round(width) || 800));
+  return withTransform(url, `w-${w},q-auto,f-auto`);
 }
 
 export function optimizedAvatarUrl(url: string, size = 36): string {
@@ -155,10 +194,11 @@ export function optimizedAvatarUrl(url: string, size = 36): string {
 // 無効な場合はポスター URL を開いても画像が返らないため、表示側は
 // poster が読めなければ preload="metadata" の先頭フレームにフォールバックする
 // (TimelineVideo は poster 属性だけを渡し、読み込み失敗時の特別処理はしない)。
-// ImageKit 以外の URL・既に tr= 付きの URL はポスターを作れないため null。
+// ImageKit 以外の URL はポスターを作れないため null。既存 tr= は
+// #4 のとおり外して自前のポスター変換を付け直す。
 export function videoPosterUrl(url: string, seconds = 1, width = 800): string | null {
   if (!url || !isImageKitUrl(url)) return null;
-  if (/[?&]tr=/.test(url)) return null;
   const s = Math.max(0, Math.min(600, Math.round(seconds)));
-  return withTransform(url, `so-${s},f-jpg,w-${width},q-auto`);
+  const w = Math.max(16, Math.min(1600, Math.round(width) || 800));
+  return withTransform(url, `so-${s},f-jpg,w-${w},q-auto`);
 }

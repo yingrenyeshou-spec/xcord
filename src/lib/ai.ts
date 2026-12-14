@@ -19,7 +19,7 @@
 // キーが未設定の環境でも他機能が壊れないよう、呼び出し側は try/catch で握りつぶす想定。
 
 import { logger } from "./logger";
-import { recordAiUsage, checkAiUserCap, AiCapExceededError } from "./aiProviderRouter";
+import { recordAiUsage, reserveAiUserCap, AiCapExceededError } from "./aiProviderRouter";
 import { readCappedBody, fetchWithDeadline } from "./safeRemoteImage";
 
 export type AiProvider = "openrouter" | "gemini" | "groq";
@@ -250,21 +250,29 @@ async function withUsageLogging<T>(
   fn: () => Promise<T>,
   userId?: string | null
 ): Promise<T> {
+  // 2026-12-13 連続スイープ 2341 #33: チェックだけでは並列送信で
+  // 上限を突破できるため、呼び出し前に予約として数える。成功時は
+  // 記録 (AiUsageEvent) の完了を待ってから予約を外し、失敗時は
+  // 記録後に予約を戻す (失敗分は上限に数えない従来仕様のまま)。
+  let releaseReservation: (() => void) | null = null;
   if (userId) {
-    const cap = await checkAiUserCap(userId);
-    if (!cap.allowed) {
+    const reservation = await reserveAiUserCap(userId);
+    if (!reservation.status.allowed) {
       recordAiUsage({ provider, model: modelHint, feature, success: false, rateLimited: true, userId });
-      throw new AiCapExceededError(cap);
+      throw new AiCapExceededError(reservation.status);
     }
+    releaseReservation = reservation.release;
   }
   try {
     const result = await fn();
-    recordAiUsage({ provider, model: modelHint, feature, success: true, userId: userId ?? null });
+    await recordAiUsage({ provider, model: modelHint, feature, success: true, userId: userId ?? null });
     return result;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    recordAiUsage({ provider, model: modelHint, feature, success: false, rateLimited: /\b429\b/.test(message), userId: userId ?? null });
+    await recordAiUsage({ provider, model: modelHint, feature, success: false, rateLimited: /\b429\b/.test(message), userId: userId ?? null });
     throw err;
+  } finally {
+    releaseReservation?.();
   }
 }
 

@@ -86,7 +86,21 @@ export async function GET() {
     }
     if (count > 0) dmByUser[g.senderId] = (dmByUser[g.senderId] || 0) + count;
   }
-  for (const c of missedCalls) { if (mutedPartnerIds.has(c.fromId) || cancelledHiddenSet.has(c.fromId)) continue; if ((pendingSenders.includes(c.fromId) || declinedHiddenSet.has(c.fromId)) && !followedPartnerIds.has(c.fromId)) continue; dmByUser[c.fromId] = (dmByUser[c.fromId] || 0) + c._count._all; }
+  for (const c of missedCalls) {
+    if (mutedPartnerIds.has(c.fromId) || cancelledHiddenSet.has(c.fromId)) continue;
+    if ((pendingSenders.includes(c.fromId) || declinedHiddenSet.has(c.fromId)) && !followedPartnerIds.has(c.fromId)) continue;
+    let count = c._count._all;
+    // 2026-12-13 連続スイープ 2341 #25: DM 未読と同じく、取消・却下前
+    // (hiddenBefore 以前) の不在着信は数えない。従来は境界が無く、
+    // 開く手段の無いバッジが残っていた。
+    const hiddenBefore = hiddenBeforeByPartner.get(c.fromId);
+    if (hiddenBefore) {
+      count -= await prisma.dMCallLog.count({
+        where: { fromId: c.fromId, toId: me, status: "missed", calleeSeenAt: null, endedAt: { not: null, lte: hiddenBefore } },
+      });
+    }
+    if (count > 0) dmByUser[c.fromId] = (dmByUser[c.fromId] || 0) + count;
+  }
 
   // P0-10: 従来はグループごとに count を 1 回ずつ発行していた（N+1）。
   // しきい値（グループごとの既読位置）付きの集計クエリ 1 回に置き換える。

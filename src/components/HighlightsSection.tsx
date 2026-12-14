@@ -200,7 +200,8 @@ export default function HighlightsSection({ user, isMe }: { user: any; isMe: boo
   const coverOf = (h: any) => {
     if (!h.items?.length) return null;
     const cover = h.items.find((it: any) => it.id === h.coverStoryId) || h.items[0];
-    if (cover.mediaType === "video") return { kind: "video" as const, url: cover.posterUrl || null };
+    // #19: posterUrl も描画時に allowlist を通す (旧行の任意ホスト対策)。
+    if (cover.mediaType === "video") return { kind: "video" as const, url: cover.posterUrl && isAllowedPostImageUrl(cover.posterUrl) ? cover.posterUrl : null };
     // C1 (2026-11-19): 修正前に保存された外部ホストのストーリー画像はカバーに表示しない。
     return { kind: "image" as const, url: isAllowedPostImageUrl(cover.mediaUrl) ? cover.mediaUrl : null };
   };

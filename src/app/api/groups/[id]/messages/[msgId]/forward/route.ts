@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { decrypt } from "@/lib/dmCrypto";
 import { notExpiredWhere } from "@/lib/dmPrivacy";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
+import { isRateLimited } from "@/lib/rateLimit";
 import { forwardToDm, forwardToGroup, stripForwardControlChars } from "@/lib/messageForward";
 
 // POST /api/groups/[id]/messages/[msgId]/forward
@@ -17,6 +18,13 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const me = session.user.id;
+
+  // 2026-12-14 連続スイープ 0941 #6: 試行用 RL を認証直後・ボディ解析
+  // 前に消費する。従来は DB 照会の後にしか制限が無く、不存在 ID 等への
+  // 失敗試行が枠を消費せず無制限に DB を叩けた (転送3経路共通)。
+  if (isRateLimited(`forward-attempt:${me}`, 30, 60_000)) {
+    return NextResponse.json({ error: "転送回数が多すぎます。しばらくしてからお試しください" }, { status: 429 });
+  }
 
   const member = await prisma.groupMember.findUnique({
     where: { conversationId_userId: { conversationId: params.id, userId: me } },

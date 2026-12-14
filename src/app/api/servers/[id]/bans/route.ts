@@ -29,12 +29,19 @@ export async function GET(_: Request, context: { params: Promise<{ id: string }>
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-14 連続スイープ 0941 #14: RL なし・take なしだった。
+  // 権限確認 (DB) より前に試行枠を消費し、新しい順 500 件までに絞る
+  // (カーソル化は応答形を壊すため take のみ)。
+  if (isRateLimited(`server-bans:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "取得が多すぎます" }, { status: 429 });
+  }
   const check = await ensureCanBan(params.id, session.user.id);
   if (!check.ok) return NextResponse.json({ error: check.error }, { status: check.status });
 
   const bans = await prisma.serverBan.findMany({
     where: { serverId: params.id },
     orderBy: { createdAt: "desc" },
+    take: 500,
     include: {
       user: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
       issuedBy: { select: { id: true, username: true, displayName: true } },

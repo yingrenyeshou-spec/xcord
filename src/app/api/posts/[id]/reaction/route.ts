@@ -53,12 +53,15 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
 
   const userId = session.user.id;
   const postId = params.id;
+  const existing = await prisma.postReaction.findUnique({ where: { userId_postId_emoji: { userId, postId, emoji } } });
   const post = await prisma.post.findUnique({
     where: { id: postId },
     include: { author: { select: { isPrivate: true } } },
   });
-  if (!post) return NextResponse.json({ error: "投稿が見つかりません" }, { status: 404 });
-  const existing = await prisma.postReaction.findUnique({ where: { userId_postId_emoji: { userId, postId, emoji } } });
+  // 解除は投稿がゴミ箱入り・不可視になっていても自分の行を消せる
+  // (repost/bookmark の解除と同じ。従来は削除済みだと 404 で外せず、
+  // 復元時にリアクションが残っていた)。新規作成だけ投稿必須。
+  if (!post && !existing) return NextResponse.json({ error: "投稿が見つかりません" }, { status: 404 });
 
   let reacted: boolean;
   if (existing) {
@@ -81,7 +84,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
         emoji: emoji === "❤️" ? "❤️" : { not: "❤️" },
       },
     });
-    if (remainingSameType === 0) {
+    if (remainingSameType === 0 && post) {
       const removedNotif = await prisma.notification.deleteMany({
         where: {
           type: emoji === "❤️" ? "like" : "reaction",
@@ -94,6 +97,8 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
       // 無効化＋他端末へ unread:changed を送る。
       if (removedNotif.count > 0) notifyNotificationsRemoved([post.authorId]);
     }
+  } else if (!post) {
+    return NextResponse.json({ error: "投稿が見つかりません" }, { status: 404 });
   } else {
     // F3: タイムアウト中はリアクションできない (解除は自分の既存データの
     // 削除なのでゲートなしで許可する。上記の if (existing) 分岐を参照)。
@@ -123,6 +128,14 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
       if (isSuperEmoji(emoji)) {
         const outcome = await prisma.$transaction(async (tx) => {
           await lockSuperReactionUser(tx, userId);
+          // 可視性チェック後に投稿が削除・限定化された競合を塞ぐ:
+          // 投稿行をロックして状態が判定時と同じか確認してから作る。
+          const locked = await tx.$queryRaw<{ deletedAt: Date | null; visibility: string; authorId: string }[]>`
+            SELECT "deletedAt", visibility, "authorId" FROM "Post" WHERE id = ${postId} FOR UPDATE
+          `;
+          if (locked.length === 0 || locked[0].deletedAt || locked[0].visibility !== post.visibility || locked[0].authorId !== post.authorId) {
+            return "gone" as const;
+          }
           const already = await tx.postReaction.findUnique({
             where: { userId_postId_emoji: { userId, postId, emoji } },
             select: { id: true },
@@ -137,8 +150,19 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
           return NextResponse.json({ error: `スーパーリアクションは1日${SUPER_DAILY_LIMIT}回までです` }, { status: 429 });
         }
         if (outcome === "exists") return NextResponse.json({ emoji, reacted: true, userId });
+        if (outcome === "gone") return NextResponse.json({ error: "この投稿は表示できません" }, { status: 403 });
       } else {
-        await prisma.postReaction.create({ data: { userId, postId, emoji } });
+        const created = await prisma.$transaction(async (tx) => {
+          const locked = await tx.$queryRaw<{ deletedAt: Date | null; visibility: string; authorId: string }[]>`
+            SELECT "deletedAt", visibility, "authorId" FROM "Post" WHERE id = ${postId} FOR UPDATE
+          `;
+          if (locked.length === 0 || locked[0].deletedAt || locked[0].visibility !== post.visibility || locked[0].authorId !== post.authorId) {
+            return false;
+          }
+          await tx.postReaction.create({ data: { userId, postId, emoji } });
+          return true;
+        });
+        if (!created) return NextResponse.json({ error: "この投稿は表示できません" }, { status: 403 });
       }
     } catch (e: any) {
       // 19:41 #3: 並行 POST で片方が先に作った場合 (P2002) は、
@@ -188,7 +212,9 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     }
   }
   // 2026-11-20 11:41 #10: いいね／解除の両方で最新の件数を配信する。
-  const counts = await getPostCounts(postId);
-  pushPostCounts(postId, counts.likes, counts.reposts, undefined, counts.superLikes);
+  if (post) {
+    const counts = await getPostCounts(postId);
+    pushPostCounts(postId, counts.likes, counts.reposts, undefined, counts.superLikes);
+  }
   return NextResponse.json({ emoji, reacted, userId });
 }

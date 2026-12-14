@@ -46,9 +46,9 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   const me = session.user.id;
 
   const { searchParams } = new URL(req.url);
-  // 2026-12-08 連続スイープ 0741 #7: 投稿検索と同じく 200 字で切り詰める
-  // （巨大な LIKE パターンを DB に投げない）。
-  const q = (searchParams.get("q") || "").trim().slice(0, 200);
+  // 2026-12-13 連続スイープ 2341 #53: 200字超過は無言で切り捨てず 400。
+  const q = (searchParams.get("q") || "").trim();
+  if (q.length > 200) return NextResponse.json({ error: "検索クエリは200字までです" }, { status: 400 });
   if (!q) return NextResponse.json({ results: [], hasMore: false, nextCursorCreatedAt: null, nextCursorId: null });
   const { text, from, since, until, has, error } = parseQuery(q);
   if (error) return NextResponse.json({ error }, { status: 400 });

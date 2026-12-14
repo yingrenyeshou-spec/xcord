@@ -1,6 +1,6 @@
 import { prisma } from "./prisma";
 import { callGeminiParts, callGroqTranscription, safeAiCall } from "./ai";
-import { extractMentions } from "./mentions";
+import { extractMentions, MAX_BARE_URL_LENGTH, MAX_BARE_URL_RAW_LENGTH, trimUrlTrailingPunct } from "./mentions";
 import { toolXcordTrending } from "./aiTools";
 import { fetchPinnedBuffer, fetchPinnedText } from "./safeRemoteImage";
 import { extractTitleInner, stripHtmlToText } from "./htmlText";
@@ -28,7 +28,14 @@ function stripHtml(html: string): string {
 }
 
 export function extractUrls(text: string): string[] {
-  return unique((text.match(URL_RE) || []).map((url) => url.replace(/[.,;:!?)\]}'"]+$/, "")));
+  // 2026-12-14 連続スイープ 0941 #2: 長さ上限を剥離前に掛け、末尾
+  // 句読点は線形走査で剥がす (旧 /[...]+$/ は二次式。mentions と共通)。
+  return unique(
+    ((text.match(URL_RE) as string[] | null) || [])
+      .filter((url) => url.length <= MAX_BARE_URL_RAW_LENGTH)
+      .map((url) => trimUrlTrailingPunct(url, ".,;:!?)]}'\""))
+      .filter((url) => url.length <= MAX_BARE_URL_LENGTH)
+  );
 }
 
 // URL の内容取得はピン留めフェッチ (safeRemoteImage.ts) 経由にする。

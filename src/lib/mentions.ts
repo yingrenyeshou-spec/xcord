@@ -77,7 +77,19 @@ export type ContentToken =
   | { type: "emoji"; value: string }
   | { type: "hashtag"; value: string };
 
-const TRAILING_PUNCT = /[.,;:!?)\]}'"]+$/;
+// 2026-12-14 連続スイープ 0941 #2: 素URL末尾句読点の線形剥離。
+// 従来の /[...]+$/ 置換は「https://」+ 句読点1.6万字 +「a」のような
+// 入力で二次式になり数秒止まった (aiMarkdown / aiRichContext の双子と
+// 共通化)。末尾から1文字ずつ剥がす線形走査にし、剥離前に長さ上限
+// (safeHref と同じ2048字 + 末尾句読点の許容64字) を掛ける。
+export const MAX_BARE_URL_LENGTH = 2048;
+export const MAX_BARE_URL_RAW_LENGTH = MAX_BARE_URL_LENGTH + 64;
+
+export function trimUrlTrailingPunct(url: string, punct: string): string {
+  let end = url.length;
+  while (end > 0 && punct.includes(url[end - 1])) end--;
+  return end === url.length ? url : url.slice(0, end);
+}
 
 // contentを解析して { type, value } のトークン配列に分割(表示用)
 // mention: @username / url: http(s)://... / emoji: :name: (カスタム絵文字ショートコード) / hashtag: #タグ
@@ -106,9 +118,21 @@ export function tokenizeContent(content: string): ContentToken[] {
       parts.push({ type: "mention", value: match[1].slice(1) });
       lastIndex = match.index + match[0].length;
     } else if (match[2]) {
+      // 2026-12-14 連続スイープ 0941 #2: 長さ上限を剥離前に掛け、
+      // 剥離は線形走査で行う。上限超のURLはリンク化せず平文にする
+      // (safeHref でも弾かれる長さのため。OGP取得にも回さない)。
       let url = match[2];
-      const trailing = url.match(TRAILING_PUNCT);
-      if (trailing) url = url.slice(0, url.length - trailing[0].length);
+      if (url.length > MAX_BARE_URL_RAW_LENGTH) {
+        parts.push({ type: "text", value: match[0] });
+        lastIndex = match.index + match[0].length;
+        continue;
+      }
+      url = trimUrlTrailingPunct(url, ".,;:!?)]}'\"");
+      if (url.length > MAX_BARE_URL_LENGTH) {
+        parts.push({ type: "text", value: match[0] });
+        lastIndex = match.index + match[0].length;
+        continue;
+      }
       parts.push({ type: "url", value: url });
       lastIndex = match.index + url.length;
     } else if (match[3]) {
@@ -156,19 +180,62 @@ export function analyzeEmojiOnlyContent(content: string): { isEmojiOnly: boolean
 }
 
 const HTML_DOC_MARKER_RE = /<!doctype html|<html[\s>]|<head[\s>]|<body[\s>]/i;
-const HTML_TAG_RE = /<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s+[^<>]*)?\/?>/g;
 
+// 2026-12-14 連続スイープ 0941 #9: タグ判定の線形スキャナ。
+// 従来の /<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s+[^<>]*)?\/?>/g は
+// 「<a」+ 空白1990字 +「<」のような入力で \s+ と [^<>]* が空白を
+// 取り合って二次式になり、一覧の再描画ごとに増幅した。
+// 旧 regex と同じ意味を手続き型で再現する: タグ名の直後は「>」か
+// 「/>」か、空白で始まって次の「<」より前に「>」が来る属性部だけが
+// 一致する (属性部に「>」は含められないため、最初に現れる「<」か
+// 「>」のどちらが先かで決まる)。属性部の走査で「<」に当たった場合、
+// 次の候補はその「<」に限られる (区間内に「<」は無い) ので、
+// 全体の走査は線形になる。旧 regex との一致はランダム2万件で確認。
 export function looksLikeHtmlSnippet(content: string): boolean {
   const trimmed = content.trim();
   if (!trimmed) return false;
 
   if (HTML_DOC_MARKER_RE.test(trimmed)) return true;
 
-  const tags: string[] = trimmed.match(HTML_TAG_RE) || [];
-  if (tags.length < 2) return false;
-
-  const tagCharCount = tags.reduce((sum, t) => sum + t.length, 0);
-  return tagCharCount / trimmed.length >= 0.3;
+  const n = trimmed.length;
+  let tagCount = 0;
+  let tagCharCount = 0;
+  let i = 0;
+  while (i < n) {
+    const lt = trimmed.indexOf("<", i);
+    if (lt === -1) break;
+    let j = lt + 1;
+    if (trimmed[j] === "/") j++;
+    const first = trimmed[j];
+    if (!first || !/[a-zA-Z]/.test(first)) {
+      i = lt + 1;
+      continue;
+    }
+    j++;
+    while (j < n && /[a-zA-Z0-9-]/.test(trimmed[j])) j++;
+    let end = -1;
+    let nextSearch = -1;
+    if (trimmed[j] === ">") {
+      end = j + 1;
+    } else if (trimmed[j] === "/" && trimmed[j + 1] === ">") {
+      end = j + 2;
+    } else if (j < n && /\s/.test(trimmed[j])) {
+      let k = j + 1;
+      while (k < n && trimmed[k] !== "<" && trimmed[k] !== ">") k++;
+      if (trimmed[k] === ">") end = k + 1;
+      else nextSearch = k;
+    }
+    if (end === -1) {
+      if (nextSearch >= n) break;
+      i = nextSearch === -1 ? lt + 1 : nextSearch;
+      continue;
+    }
+    tagCount++;
+    tagCharCount += end - lt;
+    if (tagCount >= 2 && tagCharCount / n >= 0.3) return true;
+    i = end;
+  }
+  return tagCount >= 2 && tagCharCount / n >= 0.3;
 }
 
 import { isReservedTopLevelPath } from "./reserved-paths";

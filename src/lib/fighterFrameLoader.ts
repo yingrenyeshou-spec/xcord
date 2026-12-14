@@ -1,6 +1,8 @@
 // VS画面のフレーム読み込み待ち (Team A 2026-11-27、Team 1 が 2026-11-27 に範囲拡大・欠け計数)。
 // 契約: 選択キャラ分の manifest + 待ち範囲内のコマを読み、全部終わったら resolve する。
-// 待ち範囲 (NEW22): 基本状態は先頭 60 コマまで (60fps で 1 秒分)、攻撃技は先頭 6 コマ。
+// 待ち範囲 (2026-12-14 体感改善): 基本状態は先頭 16 コマ、回避・崖行動は先頭 12 コマ、
+// 攻撃技は先頭 3 コマだけ待つ。残りは試合中に段階取得する (描画側は未到着コマを
+// 直前コマ保持で出す)。旧: 基本 60・攻撃 6 で 2 人 1,200〜1,600 コマ・15〜23MB 待ち。
 // 全コマ待ちは現実的でないため (2人で最大 2003 コマ・約 28MB。rob 1070 コマ・15.6MB、
 // krool 933 コマ・12.4MB、マリオ 979 コマ・12.1MB)。基本状態の全コマ待ちも、マリオだけ
 // 動画ダンプ (platdrop 208F・dash 173F・airdrift 125F) で 841 コマ・10.2MB になるため、
@@ -27,25 +29,40 @@ const LOADER_MOVES: string[] = [
   "idle", "walk", "run", "dash", "airdrift", "fullhop", "crouch", "shield",
   "jumpsquat", "ledge", "platdrop", "shorthop", "doublejump", "fastfall",
   "airdodge", "helpless", "wallcling", "walljump", "landlag", "turnaround", "footstool",
+  // 回避・崖行動 (NEW258/260・ledgeJump。試合開始直後から起こりうる)
+  "rollForward", "rollBack", "spotdodge", "ledgeAttack", "ledgeRoll", "ledgeJump",
   // 攻撃
   "jab", "dashAttack", "fair", "nair", "bair", "uair", "dair",
   "ftilt", "utilt", "dtilt", "fsmash", "usmash", "dsmash",
   "neutralB", "sideB", "upB", "downB",
+  // V-2911-NEW254/NEW250: スマッシュため・しゃがみ歩き (選択キャラ分のみ)。
+  "fsmash_charge", "usmash_charge", "dsmash_charge", "crouchwalk",
   // カズヤのコマンド技・斜め強・しゃがみジャブ (Team B 2026-11-27 追加。
   // FighterGame.tsx の FRAME_PRELOAD_MOVES 相当にするための補完。無いと
   // カズヤのこれらの技の先頭コマが待ちの対象から漏れる)。
   "uftilt", "dftilt", "crouchJab",
+  // V-2911-NEW255: カズヤ斜め強4技 + crouchSpinKick。
+  "btilt", "dbtilt", "ubtilt", "crouchDftilt", "crouchSpinKick",
   "wgf", "ewgf", "demonGodFist", "dragonUppercut", "gatesOfHell",
   "rageDrive", "spinningDemon", "doubleDashAttack",
   "grab", "fthrow", "bthrow", "uthrow", "dthrow", "pummel",
 ];
 
-const FIRST_N = 6;
-// 基本状態の待ち上限 (60fps で 1 秒分。NEW22)。
-// 基本状態は試合中ずっと出るため全コマ待つが、60 コマ超はマリオの動画ダンプ
-// (platdrop 208F・dash 173F・airdrift 125F) だけで、実プレイでは 1 秒を超える
-// 別コマは出ないため上限を付ける。超えた分は試合中の段階取得に回る。
-const BASIC_FIRST_N = 60;
+const FIRST_N = 3;
+// 基本状態の待ち上限 (2026-12-14: 60 → 16)。循環アニメは先頭数コマで開始でき、
+// 1ショット状態も直前コマ保持で成立するため、残りは試合中の段階取得に回す。
+const BASIC_FIRST_N = 16;
+// 回避・崖行動の待ち上限。総F (30〜56F) の前半だけ待てば開始直後の使用に足りる。
+const EARLY_FIRST_N = 12;
+const EARLY_MOVES = new Set([
+  "rollForward", "rollBack", "spotdodge", "ledgeAttack", "ledgeRoll", "ledgeJump",
+]);
+// キャラ限定フォルダ (NEW261)。該当キャラのときだけ待ち対象に足す。
+const CHAR_EXTRA_MOVES: Record<string, string[]> = {
+  joker: ["jab_arsene", "fsmash_arsene", "nair_arsene"],
+  samus: ["zair", "neutralBCharge"],
+  chrom: ["neutralBCharge"],
+};
 const BASIC_MOVES = new Set([
   "idle", "walk", "run", "dash", "airdrift", "fullhop", "crouch", "shield",
   "jumpsquat", "ledge", "platdrop", "shorthop", "doublejump", "fastfall",
@@ -131,13 +148,13 @@ export async function loadFighterFramesForChars(
     const jobs: { charId: string; move: string; file: string }[] = [];
     const manifests = await Promise.all(
       todo.flatMap((charId) =>
-        LOADER_MOVES.map(async (move) => ({ charId, move, man: await fetchManifest(charId, move) })),
+        [...LOADER_MOVES, ...(CHAR_EXTRA_MOVES[charId] ?? [])].map(async (move) => ({ charId, move, man: await fetchManifest(charId, move) })),
       ),
     );
     for (const { charId, move, man } of manifests) {
       const frames = man?.frames ?? [];
-      // 基本状態は先頭 60 コマまで、攻撃技は先頭 6 コマまで (NEW22)。
-      const n = BASIC_MOVES.has(move) ? BASIC_FIRST_N : FIRST_N;
+      // 基本状態は先頭 16 コマ、回避・崖行動は先頭 12 コマ、攻撃技は先頭 3 コマまで。
+      const n = BASIC_MOVES.has(move) ? BASIC_FIRST_N : EARLY_MOVES.has(move) ? EARLY_FIRST_N : FIRST_N;
       for (const fr of frames.slice(0, n)) jobs.push({ charId, move, file: fr.file });
     }
     total += jobs.length;

@@ -116,8 +116,11 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   // 2026-12-13 連続スイープ 1541 #60: pinCount は所有者の非公開化確認に
   // しか使わないため、非所有者の詳細取得では数えない (配列カラムの
   // 全件走査を毎回踏まない。索引は GIN マイグレーションで別途付ける)。
+  // 2026-12-13 連続スイープ 2341 #46: 非公開リストでは非公開化確認の
+  // 警告自体が出ない (UI は isPublic のときだけ pinCount を使う) ため、
+  // 所有者の非公開リスト詳細でも数えない。
   const pinCount =
-    list.ownerId === session.user.id
+    list.ownerId === session.user.id && list.isPublic
       ? await prisma.user.count({
           where: { pinnedListIds: { has: id }, id: { not: list.ownerId } },
         })
@@ -174,12 +177,12 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
       await removeListPinFromUsers(id, session.user.id);
     }
     // 2026-12-12 日次 #14: PATCH 返却に pinnedCount を付ける (案A)。
-    // 非公開化直後は掃除済みのため 0 になる。
-    // 2026-12-12 連続スイープ 2341 #43: 詳細 GET と同じく所有者自身の
-    // ピンは数えない (非公開化直後は掃除済みで 0 になる)。
-    const pinnedCount = await prisma.user.count({
-      where: { pinnedListIds: { has: id }, id: { not: session.user.id } },
-    });
+    // 2026-12-13 連続スイープ 2341 #46: 名前変更等のたびに配列カラムの
+    // 全件走査をしない。返却値は UI 未使用で、正確な値は詳細 GET
+    // (公開時のみ数える) で取り直す。非公開化直後は掃除済みで 0 確定、
+    // 公開化直後も非公開中に他人のピンは掃除済みのため数え直さない。
+    // 公開設定を変えていない PATCH では 0 を返す (詳細 GET が正)。
+    const pinnedCount = 0;
     return NextResponse.json({ ...updated, pinnedCount });
   } catch (err) {
     return prismaErrorResponse(err, "PATCH /api/lists/[id]");
@@ -198,7 +201,10 @@ export async function DELETE(_req: Request, { params }: { params: Promise<{ id: 
   if (!list || list.ownerId !== session.user.id) {
     return NextResponse.json({ error: "リストが見つかりません" }, { status: 404 });
   }
-  await prisma.userList.delete({ where: { id } });
+  // 2026-12-13 連続スイープ 2341 #45: 二重実行・並行削除で P2025 の
+  // 500 にしない。deleteMany なら既に消えていても冪等に成功する
+  // (所有者確認は上で済ませてある。ピン掃除もそのまま続ける)。
+  await prisma.userList.deleteMany({ where: { id, ownerId: session.user.id } });
   // 2026-11-21 B2 (daily #13): 削除したリストの id が各ユーザーの
   // pinnedListIds に残ると、固定枠 (5つ) を永久に消費する。
   // ピンしている全ユーザーから当該 id を外す。

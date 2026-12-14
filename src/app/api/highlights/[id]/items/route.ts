@@ -29,6 +29,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   if (!body) return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
   const storyId = typeof body?.storyId === "string" ? body.storyId.trim() : "";
   if (!storyId) return NextResponse.json({ error: "storyId が必要です" }, { status: 400 });
+  // 2026-12-13 連続スイープ 2341 #58: cuid は25文字。超過した ID を
+  // そのまま DB 照合へ投げず 400 にする。
+  if (storyId.length > 25) return NextResponse.json({ error: "storyId が不正です" }, { status: 400 });
   const highlight = await prisma.storyHighlight.findUnique({ where: { id }, select: { ownerId: true } });
   if (!highlight || highlight.ownerId !== session.user.id) {
     return NextResponse.json({ error: "ハイライトが見つかりません" }, { status: 404 });
@@ -80,10 +83,32 @@ export async function DELETE(req: Request, { params }: { params: Promise<{ id: s
   const { searchParams } = new URL(req.url);
   const storyId = (searchParams.get("storyId") || "").trim();
   if (!storyId) return NextResponse.json({ error: "storyId が必要です" }, { status: 400 });
+  // 2026-12-13 連続スイープ 2341 #58: cuid 長 (25文字) 超過は 400。
+  if (storyId.length > 25) return NextResponse.json({ error: "storyId が不正です" }, { status: 400 });
   const highlight = await prisma.storyHighlight.findUnique({ where: { id }, select: { ownerId: true } });
   if (!highlight || highlight.ownerId !== session.user.id) {
     return NextResponse.json({ error: "ハイライトが見つかりません" }, { status: 404 });
   }
-  await prisma.storyHighlightItem.deleteMany({ where: { highlightId: id, storyId } });
+  // 2026-12-13 連続スイープ 2341 #45/#59: カバーに指定中のアイテムを
+  // 外したら coverStoryId を残りの先頭 (無ければ null) へ付け替える。
+  // 従来は存在しない storyId が宙吊りで残った。カバー指定 PATCH と
+  // 同じハイライト単位ロックで直列化する。
+  try {
+  await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"highlight-items:" + id}))`;
+    await tx.storyHighlightItem.deleteMany({ where: { highlightId: id, storyId } });
+    const current = await tx.storyHighlight.findUnique({ where: { id }, select: { coverStoryId: true } });
+    if (current?.coverStoryId === storyId) {
+      const next = await tx.storyHighlightItem.findFirst({
+        where: { highlightId: id },
+        orderBy: { addedAt: "asc" },
+        select: { storyId: true },
+      });
+      await tx.storyHighlight.update({ where: { id }, data: { coverStoryId: next?.storyId ?? null } });
+    }
+  });
+  } catch (err) {
+    return prismaErrorResponse(err, "DELETE /api/highlights/[id]/items");
+  }
   return NextResponse.json({ ok: true });
 }

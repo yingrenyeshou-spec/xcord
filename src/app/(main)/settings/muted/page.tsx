@@ -3,6 +3,7 @@ import { useRef, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
 import Avatar from "@/components/Avatar";
+import { useSession } from "next-auth/react";
 
 // 2026-11-29 連続スイープ 0741 #7（1541 巡で対応）: 失敗時に throw する strictFetcher にする。
 // 従来は {error} が data 扱いになり、読込失敗時に無言の空白になった。
@@ -18,7 +19,15 @@ const fetcher = async (url: string) => {
 export default function MutedPage() {
   // 2026-12-09 連続スイープ 0741 #5: 429 時に無限リトライしないよう
   // shouldRetryOnError: false を付ける (lists/page.tsx と同じ方式)。
-  const { data, error, mutate, isLoading } = useSWR("/api/me/blocks", fetcher, { shouldRetryOnError: false });
+  // 2026-12-13 連続スイープ 2341 #1: SWR キーに閲覧者 ID を含める。
+  const { data: session, status: sessionStatus } = useSession();
+  const viewerId = (session?.user as any)?.id as string | undefined;
+  const { data, error, mutate, isLoading: swrLoading } = useSWR(
+    viewerId ? ["/api/me/blocks", viewerId] : null,
+    fetcher,
+    { shouldRetryOnError: false, dedupingInterval: 0 }
+  );
+  const isLoading = sessionStatus === "loading" || swrLoading;
   // B2 (2026-11-18 23:41): ミュート API はトグル式のため、解除の連打で
   // 解除→再ミュートと反転する。送信中のユーザー名を保持しガードする。
   // 2026-12-13 連続スイープ 1541 K4: blocked と同じ行単位 Set にする
@@ -96,7 +105,8 @@ export default function MutedPage() {
         muteCursorRef.current = null;
         setExtraHasMore(null);
         setLoadingMore(false);
-        mutate();
+        // 2026-12-13 連続スイープ 2341 #13: 再取得完了まで busy を保持する。
+        await mutate().catch(() => {});
       }
       else setUnmuteError({ username, message: data.error || "ミュートの変更に失敗しました" });
       // 2026-12-10 日次 #17: catch 時も alert ではなくインライン表示にする。

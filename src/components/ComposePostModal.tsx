@@ -51,8 +51,30 @@ export default function ComposePostModal() {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") void requestClose();
+      // フォーカストラップ: Tab でモーダル外 (背景) へ抜けないようにする。
+      if (e.key === "Tab" && panelRef.current) {
+        const focusables = Array.from(
+          panelRef.current.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
+          )
+        ).filter((el) => el.offsetParent !== null);
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement as HTMLElement | null;
+        if (e.shiftKey && (active === first || !panelRef.current.contains(active))) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && (active === last || !panelRef.current.contains(active))) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
     };
     window.addEventListener("keydown", onKey);
+    // 背景スクロールを止める (モーダル表示中に裏のタイムラインが動かない)。
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     // 開いた直後にテキストエリアへフォーカスする。PERF-1207-A: PostComposer
     // が遅延読み込みのため、初回はチャンク取得が 50ms を超えることがある。
     // テキストエリアが現れるまで短く再試行する (最大 1 秒、フォーカス成功で停止)。
@@ -66,6 +88,7 @@ export default function ComposePostModal() {
     const stop = window.setTimeout(() => window.clearInterval(iv), 1000);
     return () => {
       window.removeEventListener("keydown", onKey);
+      document.body.style.overflow = prevOverflow;
       window.clearTimeout(t);
       window.clearInterval(iv);
       window.clearTimeout(stop);
@@ -76,12 +99,18 @@ export default function ComposePostModal() {
 
   return (
     <div
-      className="modal-overlay fixed inset-0 flex items-end md:items-start justify-center z-[70] p-0 md:p-4 md:pt-[8vh]"
+      // 画像・投票・スレッド追加分でパネルが画面より高くなっても投稿ボタンへ
+      // 届くよう、オーバーレイ自体をスクロール可能にする (従来は上限も
+      // スクロールもなく上下が切れて操作できなかった)。パネル側に
+      // overflow を付けると GIF/下書き等のポップオーバーが切れるため付けない。
+      className="modal-overlay fixed inset-0 flex items-start justify-center z-[70] p-0 md:p-4 md:pt-[8vh] overflow-y-auto overscroll-contain"
       onClick={() => void requestClose()}
     >
       <div
         ref={panelRef}
-        className="modal-panel card w-full md:max-w-lg rounded-t-2xl md:rounded-2xl pb-safe animate-slide-up md:animate-fade-in"
+        // mt-auto: 内容が画面より低いときはモバイルで下寄せ (ボトムシート)、
+        // 高いときは auto マージンが 0 になり上端からスクロールできる。
+        className="modal-panel card w-full md:max-w-lg rounded-t-2xl md:rounded-2xl pb-safe animate-slide-up md:animate-fade-in mt-auto md:mt-0 md:mb-4 shrink-0"
         onClick={(e) => e.stopPropagation()}
       >
         {/* ドラッグハンドル (モバイルのみ) */}

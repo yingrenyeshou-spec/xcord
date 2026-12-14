@@ -35,7 +35,10 @@ export default function QuickSwitcher() {
   const meId = session?.user?.id ?? null;
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const [highlight, setHighlight] = useState(0);
+  // 2026-12-13 連続スイープ 2341 #38: highlight は index ではなく
+  // 項目 id で保持する。ユーザー候補が後から到着して一覧の並びが
+  // 変わっても、選択中の項目が別項目へずれない (null は先頭)。
+  const [highlightId, setHighlightId] = useState<string | null>(null);
   const [userResults, setUserResults] = useState<SwitcherItem[]>([]);
   // 2026-12-10 連続スイープ 2341 #6: ユーザー検索の失敗表示。
   // 従来は !res.ok で結果を空にするだけで、429 時も「見つかりませんでした」
@@ -65,8 +68,15 @@ export default function QuickSwitcher() {
   // 2026-12-07 連続スイープ 1541 #11: 500/401 時に開いている間ずっと
   // 無限リトライしないよう shouldRetryOnError: false を付ける
   // (2341 #9 の blitz C2 修正と同じ方式)。
-  const { data: servers } = useSWR(open ? "/api/servers" : null, fetcher, { shouldRetryOnError: false });
-  const { data: conversations } = useSWR(open ? "/api/dm" : null, fetcher, { shouldRetryOnError: false });
+  const { data: serversData, error: serversError } = useSWR(open ? "/api/servers" : null, fetcher, { shouldRetryOnError: false });
+  const { data: conversationsData, error: conversationsError } = useSWR(open ? "/api/dm" : null, fetcher, { shouldRetryOnError: false });
+  // 2026-12-13 連続スイープ 2341 #37: サーバー／DM 一覧の取得失敗を
+  // 無言で「見つかりませんでした」にしない。失敗時は SWR キャッシュの
+  // 旧行も出さず (undefined 扱い)、エラー行を表示する。履歴の
+  // 突き合わせも undefined 判定で自然に止まる。
+  const servers = serversError ? undefined : serversData;
+  const conversations = conversationsError ? undefined : conversationsData;
+  const listLoadError = !!(serversError || conversationsError);
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -212,7 +222,9 @@ export default function QuickSwitcher() {
           if ("user" in r) {
             const newHref = `/profile/${r.user.username}`;
             const newSub = `@${r.user.username}`;
-            if (newHref !== h.href || r.user.displayName !== h.label || newSub !== h.sub) {
+            // 2026-12-13 連続スイープ 2341 #56: アバターだけ変わった
+            // 場合も changed にする (従来は履歴アバターが古いまま残った)。
+            if (newHref !== h.href || r.user.displayName !== h.label || newSub !== h.sub || (r.user.avatarUrl && r.user.avatarUrl !== h.avatarUrl)) {
               changed = true;
               return [{ ...h, href: newHref, label: r.user.displayName || h.label, sub: newSub, avatarUrl: r.user.avatarUrl ?? h.avatarUrl }];
             }
@@ -246,7 +258,7 @@ export default function QuickSwitcher() {
   useEffect(() => {
     if (open) {
       setQuery("");
-      setHighlight(0);
+      setHighlightId(null);
       requestAnimationFrame(() => inputRef.current?.focus());
     }
   }, [open]);
@@ -450,7 +462,10 @@ export default function QuickSwitcher() {
   ].filter((s) => s.items.length > 0);
 
   const flatItems = sections.flatMap((s) => s.items);
-  const safeHighlight = Math.min(highlight, Math.max(flatItems.length - 1, 0));
+  // 2026-12-13 連続スイープ 2341 #38: id から現在の index を引く。
+  // 項目が消えた場合は先頭にフォールバックする。
+  const highlightIndex = highlightId ? flatItems.findIndex((i) => i.id === highlightId) : -1;
+  const safeHighlight = highlightIndex >= 0 ? highlightIndex : 0;
 
   // D3: ハイライト行が一覧の外に出ないようスクロールで追従する。
   useEffect(() => {
@@ -484,24 +499,28 @@ export default function QuickSwitcher() {
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     const max = Math.max(flatItems.length - 1, 0);
+    const moveHighlight = (index: number) => {
+      const clamped = Math.min(Math.max(index, 0), max);
+      setHighlightId(flatItems[clamped]?.id ?? null);
+    };
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      setHighlight((h) => Math.min(h + 1, max));
+      moveHighlight(safeHighlight + 1);
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
-      setHighlight((h) => Math.max(h - 1, 0));
+      moveHighlight(safeHighlight - 1);
     } else if (e.key === "Home") {
       e.preventDefault();
-      setHighlight(0);
+      moveHighlight(0);
     } else if (e.key === "End") {
       e.preventDefault();
-      setHighlight(max);
+      moveHighlight(max);
     } else if (e.key === "PageDown") {
       e.preventDefault();
-      setHighlight((h) => Math.min(h + 10, max));
+      moveHighlight(safeHighlight + 10);
     } else if (e.key === "PageUp") {
       e.preventDefault();
-      setHighlight((h) => Math.max(h - 10, 0));
+      moveHighlight(safeHighlight - 10);
     } else if (e.key === "Enter") {
       // 2026-12-13 連続スイープ 0741 #40: IME 変換確定の Enter で
       // 移動しない (変換中は無視する)。
@@ -525,7 +544,7 @@ export default function QuickSwitcher() {
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
-              setHighlight(0);
+              setHighlightId(null);
               // 2026-12-13 連続スイープ 1541 #72: 入力した瞬間に旧候補を消す。
               setUserResults([]);
               setUserSearchError(null);
@@ -540,7 +559,14 @@ export default function QuickSwitcher() {
           {userSearchError && searchTerm && (
             <div className="px-4 py-3 text-center text-sm text-red-400">{userSearchError}</div>
           )}
-          {flatItems.length === 0 && !userSearchError && <div className="px-4 py-6 text-center text-sm text-muted">見つかりませんでした</div>}
+          {/* 2026-12-13 連続スイープ 2341 #37: サーバー／DM 一覧の
+              取得失敗は無言にせず一行出す。 */}
+          {listLoadError && (
+            <div className="px-4 py-3 text-center text-sm text-red-400">
+              サーバー／DMの一覧を読み込めませんでした。少し待ってから開き直してください
+            </div>
+          )}
+          {flatItems.length === 0 && !userSearchError && !listLoadError && <div className="px-4 py-6 text-center text-sm text-muted">見つかりませんでした</div>}
           {sections.map((section) => (
             <div key={section.title}>
               <div className="px-4 pt-2 pb-1 text-[11px] font-bold text-muted uppercase tracking-wide">{section.title}</div>
@@ -555,7 +581,7 @@ export default function QuickSwitcher() {
                       if (el) itemRefs.current.set(item.id, el);
                       else itemRefs.current.delete(item.id);
                     }}
-                    onMouseEnter={() => setHighlight(index)}
+                    onMouseEnter={() => setHighlightId(item.id)}
                     onClick={() => go(item)}
                     className={`w-full flex items-center gap-3 px-4 py-2 text-left text-sm transition-colors ${
                       index === safeHighlight ? "bg-tertiary" : "hover:bg-tertiary/60"

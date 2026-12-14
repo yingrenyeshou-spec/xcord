@@ -84,6 +84,10 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const { id } = await params;
+  // 2026-12-13 連続スイープ 2341 #57: 試行制限は 1MB ボディのパース前に置く。
+  if (isRateLimited(`highlight-patch:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
   // 2026-12-13 連続スイープ 1541 K1: 生 req.json() を parseJsonBody
   // (1MB 上限・413) に寄せる。
   let rawBody: unknown;
@@ -95,30 +99,34 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
   }
   const parsed = highlightPatchSchema.safeParse(rawBody);
   if (!parsed.success) return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
-  // 2026-12-07 連続スイープ 2341 #7: PATCH に 30回/分のレート制限を付ける。
-  if (isRateLimited(`highlight-patch:${session.user.id}`, 30, 60_000)) {
-    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
-  }
-  const highlight = await prisma.storyHighlight.findUnique({ where: { id }, select: { ownerId: true } });
-  if (!highlight || highlight.ownerId !== session.user.id) {
-    return NextResponse.json({ error: "ハイライトが見つかりません" }, { status: 404 });
-  }
-  if (parsed.data.coverStoryId) {
-    const item = await prisma.storyHighlightItem.findUnique({
-      where: { highlightId_storyId: { highlightId: id, storyId: parsed.data.coverStoryId } },
-      select: { id: true },
-    });
-    if (!item) return NextResponse.json({ error: "カバーに指定できるのはハイライト内のストーリーだけです" }, { status: 400 });
-  }
   try {
-    const updated = await prisma.storyHighlight.update({
-      where: { id },
-      data: {
-        ...(parsed.data.title !== undefined ? { title: parsed.data.title } : {}),
-        ...(parsed.data.coverStoryId !== undefined ? { coverStoryId: parsed.data.coverStoryId } : {}),
-      },
+    // 2026-12-13 連続スイープ 2341 #59: カバー指定チェックと更新を
+    // アイテム追加・削除と同じハイライト単位ロックの Tx 内で行う。
+    // 従来はチェック後にアイテム削除が割り込むと、存在しない
+    // coverStoryId が宙吊りで残った。
+    const result = await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"highlight-items:" + id}))`;
+      const highlight = await tx.storyHighlight.findUnique({ where: { id }, select: { ownerId: true } });
+      if (!highlight || highlight.ownerId !== session.user.id) return { status: 404 as const };
+      if (parsed.data.coverStoryId) {
+        const item = await tx.storyHighlightItem.findUnique({
+          where: { highlightId_storyId: { highlightId: id, storyId: parsed.data.coverStoryId } },
+          select: { id: true },
+        });
+        if (!item) return { status: 400 as const };
+      }
+      const updated = await tx.storyHighlight.update({
+        where: { id },
+        data: {
+          ...(parsed.data.title !== undefined ? { title: parsed.data.title } : {}),
+          ...(parsed.data.coverStoryId !== undefined ? { coverStoryId: parsed.data.coverStoryId } : {}),
+        },
+      });
+      return { status: 200 as const, updated };
     });
-    return NextResponse.json(updated);
+    if (result.status === 404) return NextResponse.json({ error: "ハイライトが見つかりません" }, { status: 404 });
+    if (result.status === 400) return NextResponse.json({ error: "カバーに指定できるのはハイライト内のストーリーだけです" }, { status: 400 });
+    return NextResponse.json(result.updated);
   } catch (err) {
     return prismaErrorResponse(err, "PATCH /api/highlights/[id]");
   }
@@ -136,6 +144,8 @@ export async function DELETE(_req: Request, { params }: { params: Promise<{ id: 
   if (!highlight || highlight.ownerId !== session.user.id) {
     return NextResponse.json({ error: "ハイライトが見つかりません" }, { status: 404 });
   }
-  await prisma.storyHighlight.delete({ where: { id } });
+  // 2026-12-13 連続スイープ 2341 #45: 二重実行・並行削除で P2025 の
+  // 500 にしない (deleteMany で冪等化。所有者確認は上で済ませてある)。
+  await prisma.storyHighlight.deleteMany({ where: { id, ownerId: session.user.id } });
   return NextResponse.json({ ok: true });
 }

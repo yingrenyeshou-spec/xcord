@@ -1,4 +1,5 @@
 "use client";
+import { memo } from "react";
 import Link from "next/link";
 import useSWR from "swr";
 import { tokenizeContent, parseInviteCode, parsePostId, isSpecialMention, analyzeEmojiOnlyContent, looksLikeHtmlSnippet } from "@/lib/mentions";
@@ -12,7 +13,7 @@ import UserBadge from "./UserBadge";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
-export default function MentionText({
+function MentionText({
   content,
   allowSpecialMentions = false,
   edited = false,
@@ -156,3 +157,7 @@ export default function MentionText({
     </div>
   );
 }
+
+// 2026-12-14 連続スイープ 0941 #9: props は文字列・真偽値のみのため
+// memo 化で一覧の再描画ごとの tokenize / HTML判定の再計算を避ける。
+export default memo(MentionText);

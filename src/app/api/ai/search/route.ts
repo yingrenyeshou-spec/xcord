@@ -5,7 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { callOpenRouter } from "@/lib/ai";
 import { isRateLimited } from "@/lib/rateLimit";
 import { checkAiUserCap, AiCapExceededError } from "@/lib/aiProviderRouter";
-import { checkAiAnonCap, recordAiAnonUsage, AI_ANON_DAILY_LIMIT, AI_ANON_MONTHLY_LIMIT } from "@/lib/aiAnonCap";
+import { checkAiAnonCap, reserveAiAnonUsage, AI_ANON_DAILY_LIMIT, AI_ANON_MONTHLY_LIMIT } from "@/lib/aiAnonCap";
 import { logger } from "@/lib/logger";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { getExcludedAuthorIds } from "@/lib/postAccess";
@@ -18,7 +18,12 @@ import { getClientIp } from "@/lib/clientIp";
 const MAX_CONTEXT_POSTS = 10;
 // 候補の 1 バッチあたり取得件数 (可視性フィルタで弾かれる分を補充するため多めに取る)。
 const CANDIDATE_BATCH_SIZE = 60;
-const CANDIDATE_MAX_BATCHES = 4;
+// 2026-12-13 連続スイープ 2341 #36: 走査は候補が枯渇するまで続ける
+// (従来は 60×4=240 件で打ち切り、最新 240 件が全て非表示対象だと
+// 可視投稿があっても 0 件になった)。feedHide は DB 条件へ移したため
+// JS 後段で弾かれるのは主にミュートワード分だけ。暴走防止の上限は
+// 十分大きく取る (60×100=6000 件)。
+const CANDIDATE_MAX_BATCHES = 100;
 
 function extractKeywords(query: string): string[] {
   return Array.from(
@@ -218,6 +223,22 @@ export async function POST(req: Request) {
             ]),
           },
           ...(excludedIds.size > 0 ? [{ authorId: { notIn: Array.from(excludedIds) } }] : []),
+          // 2026-12-13 連続スイープ 2341 #36: feedHide (興味なし) の
+          // 作者・投稿を DB 条件へ移す。従来は JS 後段だけだったため、
+          // 最新バッチが非表示対象で埋まると可視投稿へ届かなかった。
+          ...(hiddenAuthorIds.size > 0 ? [{ authorId: { notIn: Array.from(hiddenAuthorIds) } }] : []),
+          ...(hiddenPostIds.size > 0 ? [{ id: { notIn: Array.from(hiddenPostIds) } }] : []),
+          // ミュートワードが本文にある投稿も DB で除く (引用文・投票文
+          // だけに当たる分は従来どおり JS 後段の isMutedPost で判定)。
+          ...(mutedWords.length > 0
+            ? [
+                {
+                  NOT: mutedWords
+                    .slice(0, 100)
+                    .map((w) => ({ content: { contains: w, mode: "insensitive" as const } })),
+                },
+              ]
+            : []),
           ...(searchCursor
             ? [
                 {
@@ -348,11 +369,28 @@ export async function POST(req: Request) {
     },
   ];
 
+  // 2026-12-13 連続スイープ 2341 #33: 未ログイン分は LLM 呼び出し前に
+  // 予約として数える (成功後の記録だけでは並列送信で上限を突破できた)。
+  // 失敗時は予約を戻す。可視投稿 0 件ではここへ来ないため数えない。
+  // ログイン分は callOpenRouter 側 (reserveAiUserCap) で予約する。
+  let releaseAnonReservation: (() => void) | undefined;
+  if (!meId) {
+    const reservation = reserveAiAnonUsage(getClientIp(req.headers));
+    if (!reservation.allowed) {
+      return NextResponse.json(
+        {
+          error:
+            reservation.reason === "monthly"
+              ? `未ログインの AI 検索は 1 か月 ${AI_ANON_MONTHLY_LIMIT} 回までです。ログインすると上限が上がります`
+              : `未ログインの AI 検索は 1 日 ${AI_ANON_DAILY_LIMIT} 回までです。ログインすると上限が上がります`,
+        },
+        { status: 429 }
+      );
+    }
+    releaseAnonReservation = reservation.release;
+  }
   try {
     const answer = await callOpenRouter(prompt, 500, undefined, "chat", meId ?? null);
-    // 2026-11-28 日次 #7: 未ログイン時の成功分だけ IP カウンタに記録する
-    // （可視投稿 0 件・エラー時は LLM を呼ばないため数えない）。
-    if (!meId) recordAiAnonUsage(getClientIp(req.headers));
     return NextResponse.json({
       answer,
       posts: visible.map((p) => ({
@@ -365,6 +403,8 @@ export async function POST(req: Request) {
       })),
     });
   } catch (err) {
+    // 2026-12-13 連続スイープ 2341 #33: 失敗分は予約を戻して数えない。
+    releaseAnonReservation?.();
     if (err instanceof AiCapExceededError) {
       return NextResponse.json({ error: err.message }, { status: 429 });
     }

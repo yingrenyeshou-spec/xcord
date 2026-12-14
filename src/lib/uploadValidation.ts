@@ -91,6 +91,166 @@ async function matchesMagicBytes(file: File | Blob, mimeType: string): Promise<b
   }
 }
 
+
+// 2026-12-14 連続スイープ 0941 #3: 画像寸法・フレーム数上限 (ピクセル爆弾対策)。
+// 従来はマジックバイト＋拡張子のみで、25MB 以内の高圧縮な巨大寸法画像
+// (例: 65535x65535 JPEG、多フレーム GIF) がそのまま ImageKit へ保存され、
+// 閲覧者全員のブラウザに巨大デコードを強いた。ヘッダだけから寸法と
+// フレーム数を読み、1フレーム 40MP・1000フレーム・合計 200MP を超える
+// ものは拒否する (通常の写真 40MP 級・アニメ GIF は通る範囲)。
+export const MAX_IMAGE_PIXELS = 40_000_000;
+export const MAX_IMAGE_FRAMES = 1000;
+export const MAX_IMAGE_TOTAL_PIXELS = 200_000_000;
+
+export type ImageDimensions = { width: number; height: number; frames: number };
+
+function u16le(b: Uint8Array, o: number): number { return b[o] | (b[o + 1] << 8); }
+function u24le(b: Uint8Array, o: number): number { return b[o] | (b[o + 1] << 8) | (b[o + 2] << 16); }
+function u32le(b: Uint8Array, o: number): number {
+  return (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) >>> 0;
+}
+function u16be(b: Uint8Array, o: number): number { return (b[o] << 8) | b[o + 1]; }
+function u32be(b: Uint8Array, o: number): number {
+  return ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0;
+}
+function asciiAt(b: Uint8Array, o: number, len: number): string {
+  return String.fromCharCode(...b.subarray(o, o + len));
+}
+
+/** GIF のサブブロック列を読み飛ばし、終端の次位置を返す (読めなければ -1)。 */
+function skipGifSubBlocks(b: Uint8Array, pos: number): number {
+  for (;;) {
+    if (pos >= b.length) return -1;
+    const len = b[pos];
+    pos += 1;
+    if (len === 0) return pos;
+    pos += len;
+    if (pos > b.length) return -1;
+  }
+}
+
+/**
+ * 画像ヘッダから寸法・フレーム数を読む (デコードはしない)。
+ * 形式が壊れていて読めない場合は null (呼び出し側で拒否する)。
+ */
+export function parseImageDimensions(bytes: Uint8Array, mimeType: string): ImageDimensions | null {
+  const b = bytes;
+  switch (mimeType) {
+    case "image/png": {
+      // IHDR が先頭チャンク: 幅・高さは BE32 (offset 16 / 20)。
+      if (b.length < 24 || asciiAt(b, 12, 4) !== "IHDR") return null;
+      const width = u32be(b, 16);
+      const height = u32be(b, 20);
+      // APNG の acTL (IDAT より前) があればフレーム数を読む。
+      let frames = 1;
+      let pos = 8;
+      for (let i = 0; i < 64 && pos + 8 <= b.length; i += 1) {
+        const len = u32be(b, pos);
+        const type = asciiAt(b, pos + 4, 4);
+        if (type === "acTL" && pos + 12 <= b.length) frames = u32be(b, pos + 8);
+        if (type === "IDAT" || type === "IEND") break;
+        if (len > b.length) break;
+        pos += 12 + len;
+      }
+      return { width, height, frames: Math.max(1, frames) };
+    }
+    case "image/gif": {
+      if (b.length < 13) return null;
+      const width = u16le(b, 6);
+      const height = u16le(b, 8);
+      const packed = b[10];
+      let pos = 13;
+      if (packed & 0x80) pos += 3 * (1 << ((packed & 0x07) + 1));
+      let frames = 0;
+      while (pos < b.length) {
+        const marker = b[pos];
+        if (marker === 0x3b) break; // trailer
+        if (marker === 0x21) {
+          // 拡張ブロック: ラベル 1 バイト + サブブロック列。
+          pos = skipGifSubBlocks(b, pos + 2);
+          if (pos === -1) break;
+          continue;
+        }
+        if (marker === 0x2c) {
+          // 画像記述子: 9 バイト + 任意のローカルカラーテーブル +
+          // LZW 最小コードサイズ 1 バイト + サブブロック列。
+          if (pos + 10 > b.length) break;
+          frames += 1;
+          if (frames > MAX_IMAGE_FRAMES) break;
+          const imgPacked = b[pos + 9];
+          pos += 10;
+          if (imgPacked & 0x80) pos += 3 * (1 << ((imgPacked & 0x07) + 1));
+          pos += 1;
+          pos = skipGifSubBlocks(b, pos);
+          if (pos === -1) break;
+          continue;
+        }
+        break; // 不明ブロック: ここまでのフレーム数で判定する
+      }
+      return { width, height, frames: Math.max(1, frames) };
+    }
+    case "image/jpeg": {
+      // マーカー列を辿り SOF (C0-CF のうち C4/C8/CC 以外) の寸法を読む。
+      let pos = 2;
+      for (let i = 0; i < 10000 && pos + 4 <= b.length; i += 1) {
+        if (b[pos] !== 0xff) return null;
+        let marker = b[pos + 1];
+        while (marker === 0xff && pos + 2 < b.length) { pos += 1; marker = b[pos + 1]; }
+        if (marker === 0xd9 || marker === 0xda) return null; // EOI / SOS まで SOF 無し
+        if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) { pos += 2; continue; }
+        const len = u16be(b, pos + 2);
+        if (len < 2) return null;
+        if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+          if (pos + 9 > b.length) return null;
+          return { width: u16be(b, pos + 7), height: u16be(b, pos + 5), frames: 1 };
+        }
+        pos += 2 + len;
+      }
+      return null;
+    }
+    case "image/webp": {
+      if (b.length < 21) return null;
+      const chunk = asciiAt(b, 12, 4);
+      if (chunk === "VP8X") {
+        if (b.length < 30) return null;
+        const width = u24le(b, 24) + 1;
+        const height = u24le(b, 27) + 1;
+        let frames = 1;
+        if (b[20] & 0x02) {
+          // アニメーション: ANMF チャンク数を数える。
+          frames = 0;
+          let pos = 12;
+          while (pos + 8 <= b.length) {
+            const type = asciiAt(b, pos, 4);
+            const len = u32le(b, pos + 4);
+            if (type === "ANMF") {
+              frames += 1;
+              if (frames > MAX_IMAGE_FRAMES) break;
+            }
+            if (len > b.length) break;
+            pos += 8 + len + (len % 2);
+          }
+          frames = Math.max(1, frames);
+        }
+        return { width, height, frames };
+      }
+      if (chunk === "VP8 ") {
+        // フレームタグ 3 バイト + マジック 9d 01 2a + 14bit 寸法 x2。
+        if (b.length < 30 || b[23] !== 0x9d || b[24] !== 0x01 || b[25] !== 0x2a) return null;
+        return { width: u16le(b, 26) & 0x3fff, height: u16le(b, 28) & 0x3fff, frames: 1 };
+      }
+      if (chunk === "VP8L") {
+        if (b.length < 25 || b[20] !== 0x2f) return null;
+        const bits = u32le(b, 21);
+        return { width: (bits & 0x3fff) + 1, height: ((bits >>> 14) & 0x3fff) + 1, frames: 1 };
+      }
+      return null;
+    }
+    default:
+      return null;
+  }
+}
+
 export async function validateUploadFile(file: File | Blob, originalName: string, mimeType: string, folder: string) {
   const ext = originalName.includes(".") ? originalName.split(".").pop()?.toLowerCase() || "" : "";
   const allowed = new Set([...IMAGE_TYPES, ...VIDEO_TYPES, ...AUDIO_TYPES, ...DOCUMENT_TYPES]);
@@ -104,6 +264,34 @@ export async function validateUploadFile(file: File | Blob, originalName: string
   }
   if (!(await matchesMagicBytes(file, mimeType))) {
     return { ok: false as const, error: "ファイルの中身と形式が一致しません" };
+  }
+  // #3: 画像は寸法・フレーム数上限も確認する (ピクセル爆弾対策)。
+  // ルート側で画像 25MB 上限を通った後なので、全体読みでも上限内。
+  // 念のため巨大 Blob は読まずに拒否する。
+  if (IMAGE_TYPES.has(mimeType)) {
+    if (file.size > 64 * 1024 * 1024) {
+      return { ok: false as const, error: "ファイルが大きすぎます" };
+    }
+    let dims: ImageDimensions | null = null;
+    try {
+      dims = parseImageDimensions(new Uint8Array(await file.arrayBuffer()), mimeType);
+    } catch {
+      dims = null;
+    }
+    if (!dims || dims.width <= 0 || dims.height <= 0) {
+      return { ok: false as const, error: "画像の寸法を確認できませんでした" };
+    }
+    const pixels = dims.width * dims.height;
+    if (
+      pixels > MAX_IMAGE_PIXELS ||
+      dims.frames > MAX_IMAGE_FRAMES ||
+      pixels * dims.frames > MAX_IMAGE_TOTAL_PIXELS
+    ) {
+      return {
+        ok: false as const,
+        error: "画像の寸法が大きすぎます(4000万ピクセル・1000フレームまで)",
+      };
+    }
   }
   return { ok: true as const, ext };
 }

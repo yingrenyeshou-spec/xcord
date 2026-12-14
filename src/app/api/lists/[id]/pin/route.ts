@@ -74,6 +74,42 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   // 除去してから数える (死んだ id が固定枠を消費しないように)。
   const result = await prisma.$transaction(async (tx) => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"user-pins:" + meId}))`;
+    // 2026-12-13 連続スイープ 2341 #30: 可視判定をロック後 Tx 内で
+    // 再判定する。従来は Tx 外の判定だけだったため、判定後に
+    // 非公開化／削除＋ピン掃除が走ると、掃除対象に入らなかった
+    // 死んだピンが復活した。リスト行に FOR SHARE を掛けることで、
+    // 再判定後に非公開化／削除の UPDATE・DELETE が割り込むことも
+    // 防ぐ (その場合は掃除側がコミット済みのピンを外す)。
+    if (pinned) {
+      await tx.$queryRaw`SELECT id FROM "UserList" WHERE id = ${id} FOR SHARE`;
+      const fresh = await tx.userList.findUnique({
+        where: { id },
+        select: { ownerId: true, isPublic: true, owner: { select: { isPrivate: true } } },
+      });
+      if (!fresh) return { error: "リストが見つかりません" as const, status: 404 as const };
+      if (fresh.ownerId !== meId && !fresh.isPublic) {
+        return { error: "リストが見つかりません" as const, status: 404 as const };
+      }
+      if (fresh.ownerId !== meId) {
+        const blocked = await tx.block.findFirst({
+          where: {
+            OR: [
+              { blockerId: fresh.ownerId, blockedId: meId },
+              { blockerId: meId, blockedId: fresh.ownerId },
+            ],
+          },
+          select: { id: true },
+        });
+        if (blocked) return { error: "リストが見つかりません" as const, status: 404 as const };
+        if (fresh.owner?.isPrivate && !isAdmin) {
+          const following = await tx.follow.findUnique({
+            where: { followerId_followingId: { followerId: meId, followingId: fresh.ownerId } },
+            select: { followerId: true },
+          });
+          if (!following) return { error: "リストが見つかりません" as const, status: 404 as const };
+        }
+      }
+    }
     const me = await tx.user.findUnique({ where: { id: meId }, select: { pinnedListIds: true } });
     const current: string[] = me?.pinnedListIds || [];
     let cleaned = current;
@@ -112,6 +148,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     await tx.user.update({ where: { id: meId }, data: { pinnedListIds: next } });
     return { ok: true as const };
   });
-  if ("error" in result) return NextResponse.json({ error: result.error }, { status: 400 });
+  if ("error" in result) {
+    return NextResponse.json({ error: result.error }, { status: "status" in result ? result.status : 400 });
+  }
   return NextResponse.json({ pinned, listId: id });
 }

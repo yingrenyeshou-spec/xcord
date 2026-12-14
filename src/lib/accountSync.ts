@@ -19,7 +19,8 @@ export type GameKey =
   | "2048"
   | "snake"
   | "tabletennis"
-  | "settings";
+  | "settings"
+  | "fighter";
 
 export const ACCOUNT_SYNC_DEBOUNCE_MS = 1000;
 export const ACCOUNT_SYNC_MIGRATED_FLAG = "accountSyncMigrated";
@@ -47,6 +48,9 @@ const GAME_LOCAL_KEYS: Record<GameKey, { save: string; merge?: Record<string, st
   snake: { save: "xcord.snake.best" },
   tabletennis: { save: "xcord.tabletennis.stats.v1" },
   settings: { save: "fighterControlSettings.v1", merge: { padMapping: "fighterPadMapping.v1" } },
+  // O-NEW133: 定型文の割当・共有範囲 (tauntMessages)。サーバー側の
+  // 共有範囲ゲートも GameProgress game="fighter" を引く。
+  fighter: { save: "xcord:fighter:taunt-messages.v1" },
 };
 
 // リプレイ (xcord.replays.v1 / xcord.replays.online.v1) は容量が大きいため
@@ -442,6 +446,21 @@ export async function migrateLocalToServer(userKey?: string): Promise<MigrateRes
     draftIncluded: draft !== null && draft !== "",
     reason: skippedByServer ? "server-skipped" : undefined,
   };
+}
+
+/**
+ * 保留中の下書き PUT を取り消す。本文のみ PUT は自動下書き行全体を
+ * 置き換える (画像・投票・追加分が消える) ため、添付等が付いて
+ * リッチ自動保存が正になった時点で、デバウンス中の本文のみ PUT が
+ * 後から届いてリッチ下書きを潰さないよう呼び出し側が止める。
+ * キャッシュはそのまま残す (次回 load のフォールバック用)。
+ */
+export function cancelPendingDraftSave(userId: string | null | undefined): void {
+  if (!userId) return;
+  if (pendingDraft !== null && pendingDraft.userId !== userId) return;
+  if (draftTimer) clearTimeout(draftTimer);
+  draftTimer = null;
+  pendingDraft = null;
 }
 
 /** 保留中のデバウンス保存を即時送る (テスト用・ページ離脱時の flush 用)。 */

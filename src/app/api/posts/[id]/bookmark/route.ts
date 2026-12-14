@@ -120,6 +120,14 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   try {
     await prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"bookmark-create:" + userId}))`;
+      // 可視性チェック後に削除・限定化された投稿を保存しないよう
+      // 投稿行をロックして判定時の状態と一致するか確認する。
+      const lockedPost = await tx.$queryRaw<{ deletedAt: Date | null; visibility: string; authorId: string }[]>`
+        SELECT "deletedAt", visibility, "authorId" FROM "Post" WHERE id = ${postId} FOR UPDATE
+      `;
+      if (lockedPost.length === 0 || lockedPost[0].deletedAt || lockedPost[0].visibility !== post.visibility || lockedPost[0].authorId !== post.authorId) {
+        throw new Error("POST_GONE");
+      }
       const already = await tx.bookmark.findUnique({
         where: { userId_postId: { userId, postId } },
         select: { id: true },
@@ -136,6 +144,9 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
       });
     });
   } catch (err: any) {
+    if (err?.message === "POST_GONE") {
+      return NextResponse.json({ error: "この投稿は表示できません" }, { status: 403 });
+    }
     if (err?.message === "BOOKMARK_LIMIT") {
       return NextResponse.json({ error: "ブックマークは 10,000 件までです" }, { status: 400 });
     }

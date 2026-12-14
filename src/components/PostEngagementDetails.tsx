@@ -5,6 +5,7 @@ import { Heart, Quote, Repeat2, X } from "lucide-react";
 import Avatar from "@/components/Avatar";
 import UserBadge from "@/components/UserBadge";
 import { normalizeHandle } from "@/lib/displayName";
+import { formatCount } from "@/lib/utils";
 import Link from "next/link";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
@@ -54,7 +55,7 @@ export default function PostEngagementDetails({ postId, initialTab = "likes", co
         title={`${labelFor(initialTab)}したユーザーを見る`}
         aria-label={`${count}件の${labelFor(initialTab)}。ユーザー一覧を開く`}
       >
-        {count}
+        {formatCount(count)}
       </span>
       {open && (
         <div className="fixed inset-0 z-[80] bg-black/60 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4" onClick={() => setOpen(false)}>

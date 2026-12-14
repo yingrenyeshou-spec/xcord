@@ -7,6 +7,7 @@ import Link from "next/link";
 import { useRef, useState } from "react";
 import { Star, X, Search, ArrowLeft } from "lucide-react";
 import Avatar from "@/components/Avatar";
+import { useSession } from "next-auth/react";
 
 // 2026-11-22 1541 #12: 失敗時に throw する。従来は {error} が [] 扱いになり、
   // 一覧取得失敗時に「まだ誰も追加されていません」と誤表示された。
@@ -17,10 +18,23 @@ const fetcher = async (url: string) => {
 };
 
 export default function CloseFriendsSettingsPage() {
-  const { data, error, mutate, isLoading } = useSWR("/api/close-friends", fetcher, { shouldRetryOnError: false });
+  // 2026-12-13 連続スイープ 2341 #1: SWR キーに閲覧者 ID を含め、
+  // 切替直後に旧アカウントの一覧を表示・操作させない。
+  const { data: session, status: sessionStatus } = useSession();
+  const viewerId = (session?.user as any)?.id as string | undefined;
+  const { data, error, mutate, isLoading: swrLoading } = useSWR(
+    viewerId ? ["/api/close-friends", viewerId] : null,
+    fetcher,
+    { shouldRetryOnError: false, dedupingInterval: 0 }
+  );
+  const isLoading = sessionStatus === "loading" || swrLoading;
   // 2026-11-30 連続スイープ 2341 #27: 検索結果から自分を除外するための
   // 現在のユーザー名（API 側は依頼者を除外しない）。
-  const { data: me, error: meError, isLoading: meLoading } = useSWR("/api/me", fetcher, { shouldRetryOnError: false });
+  const { data: me, error: meError, isLoading: meLoading } = useSWR(
+    viewerId ? ["/api/me", viewerId] : null,
+    fetcher,
+    { shouldRetryOnError: false, dedupingInterval: 0 }
+  );
   const [q, setQ] = useState("");
   const [results, setResults] = useState<any[]>([]);
   const [searching, setSearching] = useState(false);

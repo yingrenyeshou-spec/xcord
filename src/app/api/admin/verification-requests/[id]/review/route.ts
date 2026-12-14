@@ -46,24 +46,38 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   // この行を基準に 7 日制限がかかる。
   // 2026-11-26 日次 #12: isVerified の付与も同じトランザクションに入れる
   // (user.update だけ失敗するとバッジなしの承認済み状態になるため)。
-  const ops: any[] = [
-    prisma.verificationRequest.update({
-      where: { id: params.id },
-      data: {
-        status: action === "approve" ? "approved" : "rejected",
-        adminNote: note || null,
-        reviewedBy: session.user.id,
-        reviewedAt: new Date(),
-      },
-    }),
-    prisma.verificationRequest.deleteMany({
-      where: { userId: request.userId, status: "pending", id: { not: params.id } },
-    }),
-  ];
-  if (action === "approve") {
-    ops.push(prisma.user.update({ where: { id: request.userId }, data: { isVerified: true } }));
+  // 2026-12-13 連続スイープ 2341 #10: 申請側と同じユーザー単位
+  // ロックを取り、ロック内で pending を再確認してから確定する
+  // (申請側の isVerified・却下後7日の再確認と競合させない)。
+  let updated: any;
+  try {
+    updated = await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"verification-request:" + request.userId}))`;
+      const fresh = await tx.verificationRequest.findUnique({ where: { id: params.id } });
+      if (!fresh || fresh.status !== "pending") throw new Error("VERIFICATION_ALREADY_REVIEWED");
+      const row = await tx.verificationRequest.update({
+        where: { id: params.id },
+        data: {
+          status: action === "approve" ? "approved" : "rejected",
+          adminNote: note || null,
+          reviewedBy: session.user.id,
+          reviewedAt: new Date(),
+        },
+      });
+      await tx.verificationRequest.deleteMany({
+        where: { userId: request.userId, status: "pending", id: { not: params.id } },
+      });
+      if (action === "approve") {
+        await tx.user.update({ where: { id: request.userId }, data: { isVerified: true } });
+      }
+      return row;
+    });
+  } catch (e: any) {
+    if (e?.message === "VERIFICATION_ALREADY_REVIEWED") {
+      return NextResponse.json({ error: "すでに審査済みです" }, { status: 400 });
+    }
+    throw e;
   }
-  const [updated] = await prisma.$transaction(ops);
   // 2026-12-10 日次 #1: サイト管理者の操作を監査ログに残す (serverId は NULL)。
   const applicant = await prisma.user.findUnique({ where: { id: request.userId }, select: { username: true } }).catch(() => null);
   await logAudit({

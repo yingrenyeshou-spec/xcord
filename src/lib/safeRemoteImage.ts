@@ -176,12 +176,35 @@ function isAllowedHost(hostname: string): boolean {
 // 公開する。DNS リバインディング対策として、実際に接続する IP はこの
 // 解決結果にピン留めし (lookup コールバック)、リダイレクト先でも毎回
 // 解決し直す (fetchPinnedText 参照)。
-export async function resolvePublicAddressForHost(hostname: string): Promise<ResolvedAddress> {
+export async function resolvePublicAddressForHost(
+  hostname: string,
+  deadlineAt?: number,
+): Promise<ResolvedAddress> {
   if (net.isIP(hostname)) {
     if (isForbiddenAddress(hostname)) throw new Error("内部ネットワークのアドレスは利用できません");
     return { address: hostname, family: net.isIP(hostname) as 4 | 6 };
   }
-  const records = await dns.lookup(hostname, { all: true, verbatim: true });
+  // 2026-12-14 連続スイープ 0941 #11: DNS 解決にも全体デッドラインの
+  // 残り時間を適用する (従来は解決が返らないと無期限に待った)。
+  let records: Array<{ address: string; family: number }>;
+  if (deadlineAt !== undefined) {
+    const remainingMs = deadlineAt - Date.now();
+    if (remainingMs <= 0) throw new Error("取得がタイムアウトしました");
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      records = await Promise.race([
+        dns.lookup(hostname, { all: true, verbatim: true }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("取得がタイムアウトしました")), remainingMs);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  } else {
+    records = await dns.lookup(hostname, { all: true, verbatim: true });
+  }
   const addresses = records.map((r) => ({ address: r.address, family: r.family as 4 | 6 }));
   if (!addresses.length || addresses.some((r) => isForbiddenAddress(r.address))) {
     throw new Error("宛先アドレスが安全ではありません");
@@ -189,9 +212,9 @@ export async function resolvePublicAddressForHost(hostname: string): Promise<Res
   return addresses[0];
 }
 
-async function resolvePublicAddress(hostname: string): Promise<ResolvedAddress> {
+async function resolvePublicAddress(hostname: string, deadlineAt?: number): Promise<ResolvedAddress> {
   if (!isAllowedHost(hostname)) throw new Error("編集元画像のホストは許可されていません");
-  return resolvePublicAddressForHost(hostname);
+  return resolvePublicAddressForHost(hostname, deadlineAt);
 }
 
 function requestImage(
@@ -236,23 +259,23 @@ function requestImage(
         const contentType = (response.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
         const location = typeof response.headers.location === "string" ? response.headers.location : null;
         if ([301, 302, 303, 307, 308].includes(response.statusCode || 0)) {
-          response.resume();
+          response.destroy(); // #11: resume() の無期限ドレインをやめ即切断
           resolve({ status: response.statusCode || 0, contentType, location, body: Buffer.alloc(0) });
           return;
         }
         if (response.statusCode !== 200) {
-          response.resume();
+          response.destroy(); // #11: resume() の無期限ドレインをやめ即切断
           resolve({ status: response.statusCode || 0, contentType, location, body: Buffer.alloc(0) });
           return;
         }
         if (!ALLOWED_IMAGE_TYPES.has(contentType)) {
-          response.resume();
+          response.destroy(); // #11: resume() の無期限ドレインをやめ即切断
           reject(new Error("編集元URLが対応画像ではありません"));
           return;
         }
         const length = Number(response.headers["content-length"] || 0);
         if (Number.isFinite(length) && length > MAX_IMAGE_BYTES) {
-          response.resume();
+          response.destroy(); // #11: resume() の無期限ドレインをやめ即切断
           reject(new Error("編集元画像が大きすぎます"));
           return;
         }
@@ -289,7 +312,7 @@ export async function fetchTrustedImage(rawUrl: string): Promise<{ mimeType: str
   for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects += 1) {
     if (current.protocol !== "https:") throw new Error("編集元画像のURLはHTTPSのみ利用できます");
     if (current.port && current.port !== "443") throw new Error("443番ポート以外のURLは利用できません");
-    const resolved = await resolvePublicAddress(current.hostname);
+    const resolved = await resolvePublicAddress(current.hostname, deadlineAt);
     const response = await requestImage(current, resolved, deadlineAt);
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       if (!response.location) throw new Error("編集元画像のリダイレクト先がありません");
@@ -355,18 +378,18 @@ function requestPinned(
         const contentType = (response.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
         const location = typeof response.headers.location === "string" ? response.headers.location : null;
         if ([301, 302, 303, 307, 308].includes(response.statusCode || 0)) {
-          response.resume();
+          response.destroy(); // #11: resume() の無期限ドレインをやめ即切断
           resolve({ status: response.statusCode || 0, contentType, location, body: Buffer.alloc(0) });
           return;
         }
         if (response.statusCode !== 200) {
-          response.resume();
+          response.destroy(); // #11: resume() の無期限ドレインをやめ即切断
           resolve({ status: response.statusCode || 0, contentType, location, body: Buffer.alloc(0) });
           return;
         }
         const length = Number(response.headers["content-length"] || 0);
         if (Number.isFinite(length) && length > maxBytes) {
-          response.resume();
+          response.destroy(); // #11: resume() の無期限ドレインをやめ即切断
           reject(new Error("取得対象が大きすぎます"));
           return;
         }
@@ -397,7 +420,10 @@ function requestPinned(
 // ストリーム中もバイト数を数えて上限超過で打ち切る。
 export async function readCappedBody(res: Response, maxBytes: number): Promise<Buffer> {
   const len = Number(res.headers.get("content-length") || 0);
-  if (Number.isFinite(len) && len > maxBytes) throw new Error(`応答が大きすぎます (${len} bytes)`);
+  if (Number.isFinite(len) && len > maxBytes) {
+    await res.body?.cancel().catch(() => {}); // #11: 読まない本文は即 cancel
+    throw new Error(`応答が大きすぎます (${len} bytes)`);
+  }
   if (!res.body) {
     const buf = Buffer.from(await res.arrayBuffer());
     if (buf.length > maxBytes) throw new Error(`応答が大きすぎます (${buf.length} bytes)`);
@@ -519,7 +545,7 @@ async function fetchPinnedRaw(
     if (current.port && current.port !== (current.protocol === "https:" ? "443" : "80")) {
       throw new Error("既定ポート以外のURLは利用できません");
     }
-    const resolved = await resolvePublicAddressForHost(current.hostname);
+    const resolved = await resolvePublicAddressForHost(current.hostname, deadlineAt);
     const response = await requestPinned(current, resolved, maxBytes, deadlineAt);
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       if (!response.location) throw new Error("リダイレクト先がありません");

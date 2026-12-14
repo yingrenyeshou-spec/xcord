@@ -3,7 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { canViewPost, getCloseFriendOwnerIds, getFollowingIds, normalizeVisibility, isValidVisibility, POST_VISIBILITIES, type PostVisibility } from "@/lib/visibility";
-import { getExcludedAuthorIds } from "@/lib/postAccess";
+import { canInteractWithPost, getExcludedAuthorIds } from "@/lib/postAccess";
 import { applyReactionSummaries } from "@/lib/reactionSummary";
 import { postEditSchema } from "@/lib/validation";
 import { hasActiveTimeout } from "@/lib/timeout";
@@ -138,7 +138,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     where: { id: params.id },
     include: {
       author: { select: authorSelect },
-      parent: { select: { id: true, author: { select: authorSelect } } },
+      parent: { select: { id: true, authorId: true, visibility: true, deletedAt: true, author: { select: authorSelect } } },
       _count: { select: { reposts: true, replies: true, quotedBy: true } },
       // P0-9: reactions は全件取らず、後で applyReactionSummaries で集計する
       reposts: meId ? { where: { userId: meId }, select: { id: true } } : false,
@@ -460,6 +460,17 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     liked: (p.reactions || []).some((r: any) => r.emoji === "❤️" && (r.reacted ?? r.userId === meId)),
     reposted: (p.reposts && p.reposts.length > 0) || false,
     bookmarked: bookmarkedIds.has(p.id),
+    // 親投稿が削除済み・不可視 (鍵アカ/限定/ブロック・ミュート) の
+    // ときは parent.author を出さない (replyToUsername を隠す #29 と
+    // 同じ。従来は詳細の parent 経由で親作者がそのまま漏れていた)。
+    ...("parent" in p
+      ? {
+          parent:
+            p.parent && !p.parent.deletedAt && canView(p.parent)
+              ? { id: p.parent.id, author: p.parent.author }
+              : null,
+        }
+      : {}),
     // 2026-11-21: ゴミ箱の引用先は表示しない (引用元の本文が漏れるため)。
     // 2026-11-23 1141 #13: 引用先の投票も PollShape に整形する。
     // 2026-11-23 日次 #17: 見られない引用先は quoteHidden を立てる。
@@ -957,12 +968,29 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
 
   // クライアントは編集後に一覧を再取得する前提。ここでは更新後の投稿をそのまま返す
   // (quotePost / bookmarked は含まない。再取得側の shape で補う)。
+  // 引用先が後から削除・限定化・鍵アカ化・ブロックされた場合、編集
+  // 応答と配信で引用本文を返さない (詳細・フィードの shape と同じ)。
+  // 配信側 guardTimelinePost は非公開引用を落とすが、応答側は素通り
+  // だった。編集者が管理者なら削除済み以外は見られる。
+  const editorIsAdmin = session.user.isAdmin ? !!(await requireAdminSession()) : false;
+  const rawQuote = (updated as any).quotePost;
+  const quoteVisibleToEditor =
+    !!rawQuote &&
+    !rawQuote.deletedAt &&
+    (await canInteractWithPost({
+      meId: session.user.id,
+      isAdmin: editorIsAdmin,
+      authorId: rawQuote.authorId,
+      visibility: rawQuote.visibility,
+      authorPrivate: rawQuote.author?.isPrivate,
+    }));
   const responsePost = {
     ...updated,
     // 2026-11-23 1141 #2/#13: 引用先の投票も PollShape に整形する。
-    quotePost: (updated as any).quotePost
-      ? { ...(updated as any).quotePost, poll: (updated as any).quotePost.poll ? shapePoll((updated as any).quotePost.poll, session.user.id) : null }
+    quotePost: quoteVisibleToEditor
+      ? { ...rawQuote, poll: rawQuote.poll ? shapePoll(rawQuote.poll, session.user.id) : null }
       : null,
+    quoteHidden: !!(updated as any).quotePostId && !quoteVisibleToEditor,
     poll: updated.poll ? shapePoll(updated.poll, session.user.id) : null,
   };
   // 2026-12-07 blitz 1941 #1: responsePost に reactions が無く、限定→公開へ
@@ -1051,10 +1079,9 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
           await pushPostToUsers(widenBroadcast, [...targets.map((t) => t.followerId), post.authorId, session.user.id], { allowPrivateAuthor: true });
         } else if (visibility === "close") {
           // 2026-12-12 連続スイープ 1941 #21: 作者の親しい友達基準 (上と同じ)。
-          const targets = await prisma.closeFriend
-            .findMany({ where: { ownerId: post.authorId }, select: { targetId: true } })
-            .catch(() => [] as { targetId: string }[]);
-          await pushPostToUsers(widenBroadcast, [...targets.map((t) => t.targetId), post.authorId, session.user.id], { allowPrivateAuthor: true });
+          // 鍵アカ作者は親しい友達∩フォロワーのみ (postAudienceUserIds)。
+          const targets = await postAudienceUserIds(post.authorId, "close").catch(() => [post.authorId]);
+          await pushPostToUsers(widenBroadcast, [...targets, session.user.id], { allowPrivateAuthor: true });
         }
       }
     }

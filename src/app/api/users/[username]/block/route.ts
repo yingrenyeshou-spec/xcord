@@ -25,6 +25,11 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
     if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
     throw e;
   }
+  // 2026-12-13 連続スイープ 2341 #5: 非文字列 action を null
+  // (トグル) 扱いせず 400 にする (follow/mute と同じ方式)。
+  if (body?.action !== undefined && typeof body.action !== "string") {
+    return NextResponse.json({ error: "action が不正です" }, { status: 400 });
+  }
   const action = typeof body?.action === "string" ? body.action : null;
   if (action !== null && action !== "block" && action !== "unblock") {
     return NextResponse.json({ error: "action が不正です" }, { status: 400 });

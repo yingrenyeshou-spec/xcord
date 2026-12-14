@@ -13,6 +13,12 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const { id } = await params;
+  // 2026-12-13 連続スイープ 2341 #57: 試行制限は 1MB ボディのパース前に
+  // 置く。従来は制限超過でも毎回パースしていた (空送信で枠を消費する
+  // 点は、不正ボディ連打でパースを踏ませない方を優先する)。
+  if (isRateLimited(`list-member-add:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "追加が多すぎます。少し待ってください" }, { status: 429 });
+  }
   // 2026-12-12 日次 #13: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413)。
   // DM ルートと同じ方式。不正 JSON・空ボディは parseJsonBody が null を返すため、
   // 従来と同じ「リクエストの形式が不正です」400 にする。
@@ -36,13 +42,6 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   if (!username) return NextResponse.json({ error: "ユーザー名が必要です" }, { status: 400 });
   if (username.length > 20) {
     return NextResponse.json({ error: "ユーザー名が長すぎます" }, { status: 400 });
-  }
-  // 2026-11-29 連続スイープ 2341 S5: 空／欠落フィールドのチェックを
-  // レート制限より前に移す。従来は空送信でも 10回/分の枠を消費していた。
-  // 認証チェックの順序は変えない。
-  // 2026-11-20 07:41 #17: メンバー追加は 10回/分までに制限する。
-  if (isRateLimited(`list-member-add:${session.user.id}`, 10, 60_000)) {
-    return NextResponse.json({ error: "追加が多すぎます。少し待ってください" }, { status: 429 });
   }
   const list = await prisma.userList.findUnique({
     where: { id },
@@ -124,6 +123,8 @@ export async function DELETE(req: Request, { params }: { params: Promise<{ id: s
   const { searchParams } = new URL(req.url);
   const userId = (searchParams.get("userId") || "").trim();
   if (!userId) return NextResponse.json({ error: "userId が必要です" }, { status: 400 });
+  // 2026-12-13 連続スイープ 2341 #58: cuid 長 (25文字) 超過は 400。
+  if (userId.length > 25) return NextResponse.json({ error: "userId が不正です" }, { status: 400 });
   // 2026-11-29 連続スイープ 2341 S5: userId 検証をレート制限より前に移す。
   // 従来は欠落した削除でも 10回/分の枠を消費していた。認証チェックの
   // 順序は変えない。

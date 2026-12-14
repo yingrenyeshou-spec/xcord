@@ -39,6 +39,18 @@ export default function StoryComposerModal({ onClose, onCreated }: { onClose: ()
   const [videoWarning, setVideoWarning] = useState<string | null>(null);
   const [videoMeta, setVideoMeta] = useState<AttachmentMeta | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  // 動画チェック (非同期) 中に別のファイルを選んだ場合、遅れて終わった
+  // 前のチェック結果で選択が上書きされないよう世代で守る。
+  const fileCheckSeqRef = useRef(0);
+
+  // Escape で閉じる (送信中は閉じない)。
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !busy) onClose();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [busy, onClose]);
 
   useEffect(() => {
     return () => {
@@ -47,6 +59,7 @@ export default function StoryComposerModal({ onClose, onCreated }: { onClose: ()
   }, [previewUrl]);
 
   const handleFile = async (f: File | null) => {
+    const seq = ++fileCheckSeqRef.current;
     if (!f) return;
     if (!f.type.startsWith("image/") && !f.type.startsWith("video/")) {
       setError("画像または動画ファイルを選択してください");
@@ -63,6 +76,7 @@ export default function StoryComposerModal({ onClose, onCreated }: { onClose: ()
     if (f.type.startsWith("video/")) {
       // 長さは loadedmetadata で事前チェックする (ストーリー動画は 60 秒まで)。
       const check = await checkVideoFile(f, { maxSeconds: STORY_VIDEO_MAX_SECONDS, maxBytes: STORY_VIDEO_MAX_BYTES });
+      if (seq !== fileCheckSeqRef.current) return;
       if (!check.ok) {
         setError(check.error || "動画を確認できませんでした");
         return;
@@ -158,7 +172,7 @@ export default function StoryComposerModal({ onClose, onCreated }: { onClose: ()
   return createPortal(
     <div className="fixed inset-0 bg-black/80 z-[100] flex items-center justify-center p-4" onClick={() => { if (!busy) onClose(); }}>
       <div
-        className="w-full max-w-sm rounded-2xl border border-app bg-secondary shadow-2xl overflow-hidden"
+        className="w-full max-w-sm max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-2xl border border-app bg-secondary shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between px-4 py-3 border-b border-app">
@@ -193,7 +207,7 @@ export default function StoryComposerModal({ onClose, onCreated }: { onClose: ()
                     <img src={previewUrl} className="w-full h-full object-contain" alt="" />
                   )}
                   <button
-                    onClick={() => { setFile(null); setPreviewUrl((previous) => { if (previous) URL.revokeObjectURL(previous); return null; }); }}
+                    onClick={() => { fileCheckSeqRef.current += 1; setFile(null); setVideoMeta(null); setVideoWarning(null); setPreviewUrl((previous) => { if (previous) URL.revokeObjectURL(previous); return null; }); }}
                     className="absolute top-2 right-2 bg-black/60 text-white rounded-full p-1"
                   >
                     <X size={14} />

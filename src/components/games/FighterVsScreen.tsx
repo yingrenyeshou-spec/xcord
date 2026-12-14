@@ -1,8 +1,10 @@
 // VS画面 (Team B・2026-11-27)。オンライン (FighterOnline.tsx) と
 // ローカル (FighterGame.tsx・Team A) で同じ見た目・構成にするための共有部品。
 // 本家スマブラSPのVS画面にならい、左右にキャラ、中央に VS を出す。
-// 読み込み待ちはスピナーだけにする (V-2911-NEW207: 本家のVS画面に進捗の数字は出ない)。
-// 説明文・ヒント文・「〜しています」系の文言は出さない (AIっぽいUIにしないため)。
+// 読み込みが長引いたら画面下部に Tips を出す (O-NEW104)。進捗の数字は出さない
+// (V-2911-NEW207)。
+// 本家の Tips (O-NEW104) は例外として出す。xcord 独自の説明文・ヒント文・
+// 「〜しています」系の文言は出さない (AIっぽいUIにしないため)。
 // ポートレートは /fighter-renders/<char>.png.b64 から読む (FighterOnline の
 // loadFighterRender と同じ URL 形式。ドンキーコングだけ dk.png.b64)。
 "use client";
@@ -13,6 +15,23 @@ import { CHAR_SERIES, getCharacter, type CharacterId } from "@/lib/fighterCharac
  *  ローダーの契約 (Team 1 が fighterFrameLoader.ts に追加する
  *  FighterFrameLoadProgress.missing / getFighterFrameLoadState の戻り値の
  *  missing) に基づく。ローダー側が未対応の間は 0 として扱う。 */
+/** O-NEW104: VS画面の読み込み長引き時に出す Tips の表示しきい値 (仮・3秒)。
+ *  本家のしきい値が判明したら差し替えること。 */
+const FIGHTER_VS_TIP_AFTER_MS = 3000;
+/** O-NEW104: Tips のローテーション間隔 (仮・5秒)。 */
+const FIGHTER_VS_TIP_ROTATE_MS = 5000;
+/** VS画面の読み込み長引き時に出す Tips (O-NEW104)。仮文言。本家の Tips 一覧は
+ *  未確認のため、出典が得られたらこの定数だけ差し替えること。文言は xcord の
+ *  仕様と突き合わせ済み (空中回避は空中で1回まで: fighterEngine airDodgeUsed)。 */
+const FIGHTER_VS_TIPS: string[] = [
+  "シールドで相手の攻撃を防ごう。つかみには弱いぞ",
+  "スマッシュ攻撃は、はじき入力＋攻撃ボタンで出せる",
+  "%が高くなるほど、ふっとびやすくなる",
+  "崖をつかむと無敵時間がある。タイミングよく復帰しよう",
+  "下必殺技はキャラごとに地上と空中で違うこともある",
+  "空中回避は空中で1回だけ。使いどころを見極めよう",
+];
+
 export type FighterVsLoadProgress = {
   myLoaded: number;
   myTotal: number;
@@ -129,6 +148,8 @@ function VsPortrait({ charId, colorIndex }: { charId: CharacterId | null; colorI
 function VsPlayerPanel({ player, ready }: { player: FighterVsPlayer; ready: boolean | null }) {
   const color = fighterVsSlotColor(player.slot);
   const charName = player.charId != null ? getCharacter(player.charId).name : "???";
+  // V-2911-NEW234: ローカル VS画面と同じ英字全大文字を主表示にする。
+  const charNameEn = player.charId != null ? getCharacter(player.charId).nameEn.toUpperCase() : "???";
   return (
     <div
       className="overflow-hidden rounded-2xl border bg-slate-900/80"
@@ -151,10 +172,11 @@ function VsPlayerPanel({ player, ready }: { player: FighterVsPlayer; ready: bool
       <div className="border-t border-white/10 px-3 py-2 text-center">
         <div className="flex items-center justify-center gap-1.5">
           <SeriesBadge series={player.charId != null ? CHAR_SERIES[player.charId] : ""} size={24} />
-          <div className="fg-font truncate text-lg font-black leading-tight text-white sm:text-2xl">
-            {charName}
+          <div className="fg-font truncate text-lg font-black italic leading-none text-white drop-shadow-[0_2px_0_rgba(0,0,0,0.8)] sm:text-2xl">
+            {charNameEn}
           </div>
         </div>
+        <div className="mt-1 truncate text-sm font-bold text-white/75">{charName}</div>
         {player.name ? (
           <div className="truncate text-sm font-bold text-white/85">{player.name}</div>
         ) : null}
@@ -183,6 +205,20 @@ export function FighterVsScreen({
   onLeave: () => void;
 }) {
   const two = players.length === 2;
+  // O-NEW104: 表示が長引いたら下部に Tips を出す (進捗の数字は出さない)。
+  const [showTip, setShowTip] = useState(false);
+  const [tipIndex, setTipIndex] = useState(0);
+  useEffect(() => {
+    const timer = setTimeout(() => setShowTip(true), FIGHTER_VS_TIP_AFTER_MS);
+    const rotate = setInterval(
+      () => setTipIndex((i) => (i + 1) % FIGHTER_VS_TIPS.length),
+      FIGHTER_VS_TIP_ROTATE_MS,
+    );
+    return () => {
+      clearTimeout(timer);
+      clearInterval(rotate);
+    };
+  }, []);
   return (
     <div className="relative overflow-hidden rounded-2xl border border-white/10 bg-gradient-to-b from-slate-950 via-slate-900 to-black px-3 py-6 sm:px-8 sm:py-8">
       {stageName ? (
@@ -211,13 +247,18 @@ export function FighterVsScreen({
         </div>
       )}
       {/* V-2911-NEW207: 本家のVS画面には読み込み進捗の数字が出ないため、合計の
-          数字・欠け数・プログレスバー・自分／相手の内訳の表示を消し、読み込み待ちは
-          スピナーだけにする。読み込み状態の判定自体 (呼び出し側の progress /
-          myReady / oppReady による待機) は残し、表示だけを消す。
-          本家のVS画面が読み込み中に何を表示するかは未確認のため、スピナーだけにする判断。 */}
+          数字・欠け数・プログレスバー・自分／相手の内訳の表示を消す。読み込み状態の
+          判定自体 (呼び出し側の progress / myReady / oppReady による待機) は残す。
+          R-NEW343 で解消: 読み込みが長引くと下部に Tips が出る。進捗の数字は
+          出さない (V-2911-NEW207) まま、Tips だけ追加 (O-NEW104)。 */}
       <div className="mt-6 flex justify-center">
         <span className="fg-spin inline-block h-8 w-8 rounded-full border-4 border-white/40 border-t-white" aria-label="読み込み中" />
       </div>
+      {showTip ? (
+        <div className="mt-3 text-center text-sm font-bold text-white/70">
+          {FIGHTER_VS_TIPS[tipIndex]}
+        </div>
+      ) : null}
       <div className="mt-5 text-center">
         <button
           type="button"

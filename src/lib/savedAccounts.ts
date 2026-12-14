@@ -237,13 +237,42 @@ export async function cacheCurrentSessionToken(account: { username: string; disp
   const existing = readSavedAccounts().find((a) => a.username === trimmed);
   const hadToken = Boolean(existing?.switchToken);
   try {
-    const [tokenRes, meRes] = await Promise.all([
-      fetch("/api/account-switch/token", { method: "POST", cache: "no-store", headers: { "x-xcord-device-id": ensureDeviceId() } }),
-      fetch("/api/me", { cache: "no-store" }),
-    ]);
-    const tokenData = tokenRes.ok ? await tokenRes.json() : null;
+    // me を先に確認し、別アカウントのセッションなら発行自体を
+    // しない (発行は同一端末の既存トークンを置き換えてしまうため)。
+    const meRes = await fetch("/api/me", { cache: "no-store" });
     const me = meRes.ok ? await meRes.json() : null;
-    const issued = typeof tokenData?.switchToken === "string" && Boolean(tokenData.switchToken);
+    const meUsernameEarly = typeof me?.username === "string" ? normalizeUsername(me.username) : "";
+    const tokenRes =
+      !meUsernameEarly || meUsernameEarly === trimmed
+        ? await fetch("/api/account-switch/token", { method: "POST", cache: "no-store", headers: { "x-xcord-device-id": ensureDeviceId() } })
+        : null;
+    const tokenData = tokenRes?.ok ? await tokenRes.json() : null;
+    // 2026-12-13 連続スイープ 2341 #3: 発行応答・me の username が
+    // 保存先と一致するときだけトークン／プロフィール項目を取り込む。
+    // 従来は別アカウントのセッションで発行されたトークンを指定名で
+    // 保存し得た (タップすると別人へ切り替わる)。me 取得失敗時は
+    // プロフィール項目を null で上書きせず既存値を残す。
+    const tokenUsername =
+      typeof tokenData?.username === "string" ? normalizeUsername(tokenData.username) : "";
+    const meUsername = typeof me?.username === "string" ? normalizeUsername(me.username) : "";
+    const tokenMatches = !tokenUsername || tokenUsername === trimmed;
+    const meMatches = !meUsername || meUsername === trimmed;
+    const issued =
+      tokenMatches && meMatches && typeof tokenData?.switchToken === "string" && Boolean(tokenData.switchToken);
+    const meFields =
+      me && meMatches
+        ? {
+            displayName: me.displayName ?? account.displayName,
+            avatarUrl: me.avatarUrl ?? account.avatarUrl,
+            bio: me.bio ?? null,
+            bannerUrl: me.bannerUrl ?? null,
+            xHandle: me.xHandle ?? null,
+            instagramHandle: me.instagramHandle ?? null,
+            theme: me.theme ?? null,
+            accentColor: me.accentColor ?? null,
+            uiMode: me.uiMode ?? null,
+          }
+        : {};
     // トークン発行に失敗しても、保存済みの有効なトークンを消してはいけない。
     // 空文字で上書きすると (?? は空文字を上書きとみなすため) ワンタップ切り替えが
     // 永久に壊れる。新しいトークンが取れたときだけ差し替え、取れなかったら
@@ -252,15 +281,7 @@ export async function cacheCurrentSessionToken(account: { username: string; disp
     // 保持し、次回以降 ensureSwitchToken() が再発行を試みられるようにする。
     saveAccount({
       ...account,
-      displayName: me?.displayName ?? account.displayName,
-      avatarUrl: me?.avatarUrl ?? account.avatarUrl,
-      bio: me?.bio ?? null,
-      bannerUrl: me?.bannerUrl ?? null,
-      xHandle: me?.xHandle ?? null,
-      instagramHandle: me?.instagramHandle ?? null,
-      theme: me?.theme ?? null,
-      accentColor: me?.accentColor ?? null,
-      uiMode: me?.uiMode ?? null,
+      ...meFields,
       ...(issued
         ? { switchToken: tokenData.switchToken, switchTokenStatus: "valid" as const }
         : { switchTokenStatus: hadToken ? ("valid" as const) : ("missing" as const) }),
@@ -387,6 +408,20 @@ export async function activateSavedAccount(username: string): Promise<ActivateRe
     // 切替自体は成功扱い (設定画面の stale 表示から再登録できる)。
     await transferPushToCurrentUser().catch(() => false);
     const nextToken = typeof data.switchToken === "string" && data.switchToken ? data.switchToken : account.switchToken;
+    // 2026-12-13 連続スイープ 2341 #3: 応答 username が保存行と
+    // 食い違う場合は、ローテーション済みトークンを正しい名前の行へ
+    // 保存し直す (旧行のプロフィール項目は引き継がない)。切替自体は
+    // サーバー側で完了しているため成功として返す。
+    const activatedUsername =
+      typeof data.username === "string" ? normalizeUsername(data.username) : "";
+    if (activatedUsername && activatedUsername !== account.username) {
+      const saved = saveAccount({
+        username: activatedUsername,
+        switchToken: nextToken,
+        switchTokenStatus: "valid",
+      });
+      return { ok: true, tokenSaved: saved };
+    }
     // ローテーション済みトークンの保存は activate の成功と分離して扱う。
     // 保存に失敗しても切り替え自体は成功として扱い、最大 3 回リトライする。
     const tokenSaved = await saveRotatedSwitchToken(account, nextToken);

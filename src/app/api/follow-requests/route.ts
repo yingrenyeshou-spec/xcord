@@ -22,6 +22,10 @@ export async function GET(req: Request) {
   if (cursorParam && Number.isNaN(Date.parse(cursorParam))) {
     return NextResponse.json({ error: "カーソルが不正です" }, { status: 400 });
   }
+  // 2026-12-13 連続スイープ 2341 #14: cursorId 単独指定は 400。
+  if (!cursorParam && cursorIdParam) {
+    return NextResponse.json({ error: "カーソルが不正です" }, { status: 400 });
+  }
 
   // 2026-12-09 連続スイープ 1541 #5: ブロック関係のある申請は DB 側の
   // where で除外する。従来は take: 100 の後でフィルタしていたため、
@@ -29,20 +33,22 @@ export async function GET(req: Request) {
   // 101 件目以降の申請に到達できなかった。自分のブロック関係者 id を
   // 先に集め、requesterId の notIn で絞る。
   const meId = session.user.id;
-  const blocks = await prisma.block
-    .findMany({
-      where: { OR: [{ blockerId: meId }, { blockedId: meId }] },
-      select: { blockerId: true, blockedId: true },
-    })
-    .catch(() => [] as { blockerId: string; blockedId: string }[]);
+  // 2026-12-13 連続スイープ 2341 #14: 除外集合の取得失敗を
+  // 空集合で握りつぶさない (fail-open でブロック／ミュート相手の
+  // 申請が一覧に出た)。失敗はエラー応答にする。
+  const blocks = await prisma.block.findMany({
+    where: { OR: [{ blockerId: meId }, { blockedId: meId }] },
+    select: { blockerId: true, blockedId: true },
+  });
   const blockedIds = Array.from(
     new Set(blocks.map((b) => (b.blockerId === meId ? b.blockedId : b.blockerId)))
   );
   // 2026-12-12 連続スイープ 2341 #20: ミュートした相手の申請も一覧に
   // 出さない (ブロックのみ除外されていた)。
-  const mutes = await prisma.mute
-    .findMany({ where: { muterId: meId }, select: { mutedId: true } })
-    .catch(() => [] as { mutedId: string }[]);
+  const mutes = await prisma.mute.findMany({
+    where: { muterId: meId },
+    select: { mutedId: true },
+  });
   const excludedIds = Array.from(new Set([...blockedIds, ...mutes.map((m) => m.mutedId)]));
   const where: any = {
     targetId: meId,

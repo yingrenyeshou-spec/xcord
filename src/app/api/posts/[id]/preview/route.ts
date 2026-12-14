@@ -2,7 +2,10 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { canInteractWithPost } from "@/lib/postAccess";
+import { canInteractWithPost, getExcludedAuthorIds } from "@/lib/postAccess";
+import { buildVisibilityWhere, getCloseFriendOwnerIds, getFollowingIds } from "@/lib/visibility";
+import { isRateLimited } from "@/lib/rateLimit";
+import { getClientIp } from "@/lib/clientIp";
 import { requireAdminSession } from "@/lib/requireAdmin";
 
 // DM・サーバーのチャンネルに貼られた投稿リンクを埋め込みカードとして表示するための軽量エンドポイント。
@@ -17,10 +20,13 @@ const authorSelect = {
   isAdmin: true,
 } as const;
 
-export async function GET(_: Request, context: { params: Promise<{ id: string }> }) {
+export async function GET(req: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
   const session = await getServerSession(authOptions);
   const meId = session?.user?.id;
+  if (isRateLimited(`post-preview:${meId ?? `ip:${getClientIp(req.headers)}`}`, 60, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
   // 2026-11-23 19:41 #5: JWT の isAdmin クレームは降格後も最大 30 日残る
   // ため、他ルートと同じく DB で再確認する (従来は生のクレームを信用し、
   // 降格済み元管理者に限定投稿の全文・aiAnswer が見られていた)。
@@ -61,9 +67,39 @@ export async function GET(_: Request, context: { params: Promise<{ id: string }>
   });
   if (!allowed) return NextResponse.json({ error: "この投稿は表示できません" }, { status: 403 });
 
+  // _count.replies は削除済み・不可視 (鍵アカ/限定/ブロック・ミュート)
+  // の返信まで数えるため、詳細・フィードと同じ可視件数に置き換える。
+  // 埋め込みカードの件数から見えない返信の存在・数が漏れていた。
+  const [followingIds, closeFriendOwnerIds, excludedAuthorIds] = await Promise.all([
+    getFollowingIds(meId),
+    getCloseFriendOwnerIds(meId),
+    getExcludedAuthorIds(meId),
+  ]);
+  const visibleReplies = await prisma.post.count({
+    where: {
+      parentId: post.id,
+      ...(isAdmin
+        ? {}
+        : {
+            AND: [
+              {
+                OR: [
+                  { author: { isPrivate: false } },
+                  ...(meId ? [{ authorId: meId }] : []),
+                  ...(followingIds.size > 0 ? [{ authorId: { in: [...followingIds] } }] : []),
+                ],
+              },
+              buildVisibilityWhere({ meId, isAdmin, followingIds, closeFriendOwnerIds }),
+              ...(excludedAuthorIds.size > 0
+                ? [{ authorId: { notIn: [...excludedAuthorIds].filter((id) => id !== meId) } }]
+                : []),
+            ],
+          }),
+    },
+  });
   const { _count, ...rest } = post;
   return NextResponse.json({
     ...rest,
-    counts: { replies: _count.replies, reposts: _count.reposts, likes: _count.reactions },
+    counts: { replies: visibleReplies, reposts: _count.reposts, likes: _count.reactions },
   });
 }

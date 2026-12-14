@@ -4,7 +4,6 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
-import { decrementMentionBadgesForActor } from "@/lib/mentionBadgeCleanup";
 import { notifyNotificationsRemoved } from "@/lib/realtimeNotify";
 
 export async function POST(req: Request, context: { params: Promise<{ username: string }> }) {
@@ -42,127 +41,144 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
     return NextResponse.json({ error: "ミュートの回数が多すぎます。少し待ってください" }, { status: 429 });
   }
 
-  const existing = await prisma.mute.findUnique({
-    where: { muterId_mutedId: { muterId: session.user.id, mutedId: target.id } },
-  });
-  if (action === "unmute") {
-    if (existing) {
-      try {
-        await prisma.mute.delete({ where: { id: existing.id } });
-      } catch (e: any) {
-        if (e?.code !== "P2025") throw e;
+  // 2026-12-13 連続スイープ 2341 #16: ミュート／解除と通知掃除を
+  // ペア単位ロック内の単一 Tx で行う。従来は掃除が逐次・非原子的で、
+  // 解除と競合すると解除後の通知まで消え、掃除失敗時の再送
+  // (desired-state) では既ミュートとして即返却され掃除が再実行
+  // されなかった。Tx 化により掃除失敗時はミュート自体も
+  // ロールバックされ、再送で掃除ごと再実行される。既ミュートへの
+  // desired-state 再送では冪等な通知削除だけを再実行する
+  // (返信グループ減算は冪等でないため、新規ミュート時の
+  // Tx 内で一度だけ行う)。
+  const result = await prisma.$transaction(
+    async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"mute-pair:" + session.user.id + ":" + target.id}))`;
+      const existing = await tx.mute.findUnique({
+        where: { muterId_mutedId: { muterId: session.user.id, mutedId: target.id } },
+      });
+      if (action === "unmute" || (existing && action === null)) {
+        if (existing) {
+          await tx.mute.deleteMany({ where: { id: existing.id } });
+        }
+        return { muted: false, cleaned: false };
       }
-    }
-    return NextResponse.json({ muted: false });
-  }
-  if (existing && action === "mute") {
-    // desired-state: 既にミュート中なら解除に反転せず現状を返す。
-    return NextResponse.json({ muted: true });
-  }
-  if (existing) {
-    // 並走した解除リクエストが先に消していた場合は現状 (解除済み) を返す。
-    try {
-      await prisma.mute.delete({ where: { id: existing.id } });
-    } catch (e: any) {
-      if (e?.code !== "P2025") throw e;
-    }
-    return NextResponse.json({ muted: false });
-  }
-  try {
-    await prisma.mute.create({ data: { muterId: session.user.id, mutedId: target.id } });
-  } catch (e: any) {
-    // 並走したミュートリクエストが先に作っていた場合は現状 (ミュート中) を返す。
-    if (e?.code === "P2002") return NextResponse.json({ muted: true });
-    throw e;
-  }
-  // 2026-12-11 連続スイープ 1541 #2: ミュートしても既存の通知行・返信
-  // グループが残るのを防ぐ。ブロック時 (block/route.ts) と同じ掃除を
-  // 自分宛ての相手 actor 行だけに行う (0741 N1 のミュート版双子)。
-  // 新規通知は isNotifyExcluded で止まるが、既存分は対象外だった。
-  // 掃除に失敗してもミュート自体は成功させる。
-  try {
-    await prisma.notification.deleteMany({
-      where: {
-        type: "follow_request",
-        recipientId: session.user.id,
-        actorId: target.id,
-      },
-    });
-    await prisma.notification.deleteMany({
-      where: { type: "announcement", recipientId: session.user.id, actorId: target.id, read: false },
-    });
-    await prisma.notification.deleteMany({
-      where: { type: "post", recipientId: session.user.id, actorId: target.id, read: false },
-    });
-    // 2026-12-12 連続スイープ 2341 #26: mention 行を消す前に、未読
-    // チャンネルメンション分だけ MentionReadState (赤バッジ) を減算する。
-    await decrementMentionBadgesForActor(session.user.id, target.id);
-    await prisma.notification.deleteMany({
-      where: {
-        recipientId: session.user.id,
-        actorId: target.id,
-        type: { in: ["like", "reaction", "repost", "mention", "follow", "game_hosted", "group_invite", "group_admin_promoted", "group_admin_demoted", "group_owner_transferred", "group_call_started", "group_call_ended", "friend_accepted"] },
-      },
-    });
-    const myReplyGroups = await prisma.postReplyNotifState.findMany({
-      where: { userId: session.user.id },
-      select: { postId: true, count: true, lastActorId: true },
-    });
-    if (myReplyGroups.length > 0) {
-      const groupPostIds = myReplyGroups.map((g) => g.postId);
-      const mutedReplyCounts = await prisma.post
-        .groupBy({
-          by: ["parentId"],
-          where: { parentId: { in: groupPostIds }, authorId: target.id, deletedAt: null },
-          _count: { _all: true },
-        })
-        .catch(() => [] as { parentId: string | null; _count: { _all: number } }[]);
-      const mutedByPost = new Map<string, number>();
-      for (const r of mutedReplyCounts) {
-        if (r.parentId) mutedByPost.set(r.parentId, r._count._all);
+      let newlyCreated = false;
+      if (!existing) {
+        await tx.mute.create({ data: { muterId: session.user.id, mutedId: target.id } });
+        newlyCreated = true;
       }
-      const groupsToFix = myReplyGroups.filter((g) => (mutedByPost.get(g.postId) ?? 0) > 0);
-      if (groupsToFix.length > 0) {
-        const [blockedByMe, blockedMe, mutedByMe] = await Promise.all([
-          prisma.block.findMany({ where: { blockerId: session.user.id }, select: { blockedId: true } }),
-          prisma.block.findMany({ where: { blockedId: session.user.id }, select: { blockerId: true } }),
-          prisma.mute.findMany({ where: { muterId: session.user.id }, select: { mutedId: true } }),
-        ]);
-        const excludedAuthorIds = new Set([
-          ...blockedByMe.map((b) => b.blockedId),
-          ...blockedMe.map((b) => b.blockerId),
-          ...mutedByMe.map((m) => m.mutedId),
-        ]);
-        for (const g of groupsToFix) {
-          const dec = Math.min(mutedByPost.get(g.postId) ?? 0, g.count);
-          const newCount = g.count - dec;
-          if (newCount <= 0) {
-            await prisma.postReplyNotifState.deleteMany({ where: { userId: session.user.id, postId: g.postId } });
-            continue;
-          }
-          let lastActorPatch: { lastActorId?: string | null; lastActorName?: string | null } = {};
-          if (g.lastActorId === target.id) {
-            const latest = await prisma.post.findFirst({
-              where: { parentId: g.postId, deletedAt: null, authorId: { notIn: Array.from(excludedAuthorIds) } },
-              orderBy: { createdAt: "desc" },
-              select: { authorId: true, author: { select: { displayName: true } } },
-            });
-            lastActorPatch = latest
-              ? { lastActorId: latest.authorId, lastActorName: latest.author.displayName }
-              : { lastActorId: null, lastActorName: null };
-          }
-          await prisma.postReplyNotifState.updateMany({
-            where: { userId: session.user.id, postId: g.postId },
-            data: { count: newCount, ...lastActorPatch },
+      // 掃除前にミュート行の存続を再確認する (ロック内なので
+      // 解除は割り込めないが、意図を明示する)。
+      const stillMuted = await tx.mute.findUnique({
+        where: { muterId_mutedId: { muterId: session.user.id, mutedId: target.id } },
+        select: { id: true },
+      });
+      if (!stillMuted) return { muted: false, cleaned: false };
+      // 2026-12-11 連続スイープ 1541 #2: ミュートしても既存の通知行・
+      // 返信グループが残るのを防ぐ (ブロック時と同じ掃除を自分宛ての
+      // 相手 actor 行だけに行う)。
+      await tx.notification.deleteMany({
+        where: { type: "follow_request", recipientId: session.user.id, actorId: target.id },
+      });
+      await tx.notification.deleteMany({
+        where: { type: "announcement", recipientId: session.user.id, actorId: target.id, read: false },
+      });
+      await tx.notification.deleteMany({
+        where: { type: "post", recipientId: session.user.id, actorId: target.id, read: false },
+      });
+      // 2026-12-12 連続スイープ 2341 #26: mention 行を消す前に、未読
+      // チャンネルメンション分だけ MentionReadState を減算する
+      // (decrementMentionBadgesForActor の Tx 内版)。
+      const mentionGroups = await tx.notification.groupBy({
+        by: ["entityId"],
+        where: {
+          recipientId: session.user.id,
+          actorId: target.id,
+          type: "mention",
+          read: false,
+          serverId: { not: null },
+          entityId: { not: null },
+        },
+        _count: { _all: true },
+      });
+      for (const g of mentionGroups) {
+        if (!g.entityId || g._count._all <= 0) continue;
+        await tx.mentionReadState.updateMany({
+          where: { userId: session.user.id, channelId: g.entityId },
+          data: { count: { decrement: g._count._all } },
+        });
+        await tx.mentionReadState.updateMany({
+          where: { userId: session.user.id, channelId: g.entityId, count: { lte: 0 } },
+          data: { count: 0, read: true },
+        });
+      }
+      await tx.notification.deleteMany({
+        where: {
+          recipientId: session.user.id,
+          actorId: target.id,
+          type: { in: ["like", "reaction", "repost", "mention", "follow", "game_hosted", "group_invite", "group_admin_promoted", "group_admin_demoted", "group_owner_transferred", "group_call_started", "group_call_ended", "friend_accepted"] },
+        },
+      });
+      if (newlyCreated) {
+        const myReplyGroups = await tx.postReplyNotifState.findMany({
+          where: { userId: session.user.id },
+          select: { postId: true, count: true, lastActorId: true },
+        });
+        if (myReplyGroups.length > 0) {
+          const groupPostIds = myReplyGroups.map((g) => g.postId);
+          const mutedReplyCounts = await tx.post.groupBy({
+            by: ["parentId"],
+            where: { parentId: { in: groupPostIds }, authorId: target.id, deletedAt: null },
+            _count: { _all: true },
           });
+          const mutedByPost = new Map<string, number>();
+          for (const r of mutedReplyCounts) {
+            if (r.parentId) mutedByPost.set(r.parentId, r._count._all);
+          }
+          const groupsToFix = myReplyGroups.filter((g) => (mutedByPost.get(g.postId) ?? 0) > 0);
+          if (groupsToFix.length > 0) {
+            const [blockedByMe, blockedMe, mutedByMe] = await Promise.all([
+              tx.block.findMany({ where: { blockerId: session.user.id }, select: { blockedId: true } }),
+              tx.block.findMany({ where: { blockedId: session.user.id }, select: { blockerId: true } }),
+              tx.mute.findMany({ where: { muterId: session.user.id }, select: { mutedId: true } }),
+            ]);
+            const excludedAuthorIds = new Set([
+              ...blockedByMe.map((b) => b.blockedId),
+              ...blockedMe.map((b) => b.blockerId),
+              ...mutedByMe.map((m) => m.mutedId),
+            ]);
+            for (const g of groupsToFix) {
+              const dec = Math.min(mutedByPost.get(g.postId) ?? 0, g.count);
+              const newCount = g.count - dec;
+              if (newCount <= 0) {
+                await tx.postReplyNotifState.deleteMany({ where: { userId: session.user.id, postId: g.postId } });
+                continue;
+              }
+              let lastActorPatch: { lastActorId?: string | null; lastActorName?: string | null } = {};
+              if (g.lastActorId === target.id) {
+                const latest = await tx.post.findFirst({
+                  where: { parentId: g.postId, deletedAt: null, authorId: { notIn: Array.from(excludedAuthorIds) } },
+                  orderBy: { createdAt: "desc" },
+                  select: { authorId: true, author: { select: { displayName: true } } },
+                });
+                lastActorPatch = latest
+                  ? { lastActorId: latest.authorId, lastActorName: latest.author.displayName }
+                  : { lastActorId: null, lastActorName: null };
+              }
+              await tx.postReplyNotifState.updateMany({
+                where: { userId: session.user.id, postId: g.postId },
+                data: { count: newCount, ...lastActorPatch },
+              });
+            }
+          }
         }
       }
-    }
-  } catch (e) {
-    console.error("[mute] notification cleanup failed", e);
-  }
+      return { muted: true, cleaned: true };
+    },
+    { maxWait: 10_000, timeout: 60_000 },
+  );
   // 2026-12-13 連続スイープ 0741 #23: 掃除で消えた分のバッジを
-  // 即更新する (キャッシュ無効化＋他端末へ unread:changed)。
-  notifyNotificationsRemoved([session.user.id]);
-  return NextResponse.json({ muted: true });
+  // 即更新する (Tx コミット後)。
+  if (result.cleaned) notifyNotificationsRemoved([session.user.id]);
+  return NextResponse.json({ muted: result.muted });
 }

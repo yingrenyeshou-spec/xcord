@@ -23,7 +23,10 @@ export async function GET(req: Request) {
   // LIKE スキャンを無制限に連打できた。
   // 2026-11-28 0741 #11: 先頭の @ は除去して検索する (@alice でも
   // alice と同じ結果になる。lists/[id]/members と同じ方式)。
-  const q = (searchParams.get("q") || "").trim().replace(/^@/, "").slice(0, 100);
+  const q = (searchParams.get("q") || "").trim().replace(/^@/, "");
+  // 2026-12-13 連続スイープ 2341 #53: 100字超過は無言で切り捨てず 400
+  // (切り捨てると別クエリの結果が返る)。
+  if (q.length > 100) return NextResponse.json({ error: "検索クエリは100字までです" }, { status: 400 });
   if (!q) return NextResponse.json([]);
   // 2026-12-12 日次 検索 #10: limit＋offset の後方互換ページング。
   // JS 側の再ソート（compareByTextMatch＋フォロー／DM 回数ブースト）と
@@ -75,6 +78,18 @@ export async function GET(req: Request) {
   // 2026-11-23 設定班 2341 #12: 完全一致 (前方一致) を先に別クエリで取る。
   // 従来は orderBy なしの take: 50 だけだったため、一致ユーザーが
   // 先頭 50 件に入らないと完全一致でも検索結果に一切出なかった。
+  // 2026-12-13 連続スイープ 2341 #32: username 完全一致は別クエリ
+  // take:1 で必ず拾う。表示名「Alice…」の a01〜a120 のような
+  // 前方一致が前方20＋部分100＋救済50を占有すると、username asc で
+  // 後ろに来る @alice 本人がどのプールにも入らなかった。
+  const exactUsernameUsers = await prisma.user.findMany({
+    where: {
+      username: { equals: normalizedQuery, mode: "insensitive" as const },
+      ...(excludedIds.size > 0 ? { id: { notIn: Array.from(excludedIds) } } : {}),
+    },
+    select: USER_SELECT,
+    take: 1,
+  });
   const exactWhere = {
     OR: [
       { username: { startsWith: normalizedQuery } },
@@ -92,7 +107,7 @@ export async function GET(req: Request) {
     orderBy: [{ username: "asc" }],
     take: 20,
   });
-  const exactIds = new Set(exactUsers.map((u) => u.id));
+  const exactIds = new Set([...exactUsernameUsers, ...exactUsers].map((u) => u.id));
   const users = await prisma.user.findMany({
     where: {
       OR: [
@@ -161,7 +176,14 @@ export async function GET(req: Request) {
     });
   }
   // 前方一致を先頭に置いたうえで、従来通り compareByTextMatch で並べ替える。
-  const allUsers = [...exactUsers, ...users, ...followedMatches, ...displayNameMatches];
+  const exactUsernameIds = new Set(exactUsernameUsers.map((u) => u.id));
+  const allUsers = [
+    ...exactUsernameUsers,
+    ...exactUsers.filter((u) => !exactUsernameIds.has(u.id)),
+    ...users,
+    ...followedMatches,
+    ...displayNameMatches,
+  ];
 
   // 除外は上の where で済んでいるため、ここではそのまま使う。
   const visibleUsers = allUsers;
@@ -229,6 +251,8 @@ function compareByTextMatch(
 function textMatchRank(user: { username: string; displayName: string }, normalizedQuery: string) {
   const username = user.username.toLowerCase();
   const displayName = user.displayName.toLowerCase();
+  // 2026-12-13 連続スイープ 2341 #32: username 完全一致を最上位にする。
+  if (username === normalizedQuery) return -1;
   if (username.startsWith(normalizedQuery)) return 0;
   if (displayName.startsWith(normalizedQuery)) return 1;
   if (username.includes(normalizedQuery)) return 2;

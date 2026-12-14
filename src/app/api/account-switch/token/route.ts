@@ -5,6 +5,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { isSameOriginRequest } from "@/lib/sameOrigin";
+import { lockAccountCredential } from "@/lib/accountCredentialLock";
 
 // 1741 #3: トークン発行は状態変更 (未使用トークンの全削除 + 新規発行) を伴う
 // ため GET では行わない。SameSite=Lax のセッション Cookie はトップレベル
@@ -57,13 +58,39 @@ export async function POST(req: Request) {
   // 2026-12-13 連続スイープ 1541 #49: 削除→作成をユーザー+端末単位
   // ロック内の単一 Tx で行う。従来は非原子的で、並走発行で有効な
   // 切替トークンが 2 本並行しえた。
-  await prisma.$transaction(async (tx) => {
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"switch-token:" + userId + ":" + deviceId}))`;
-    await tx.accountSwitchToken.deleteMany({ where: { userId, deviceId } });
-    await tx.accountSwitchToken.create({ data: { userId, tokenHash, deviceId, expiresAt: new Date(Date.now() + 14 * 86400000) } });
-    await tx.accountSwitchToken.deleteMany({ where: { userId, expiresAt: { lt: new Date() } } });
-  });
-  return NextResponse.json({ switchToken: raw, username: (session.user as any).name || null });
+  // 2026-12-13 連続スイープ 2341 #2: パスワード変更・端末ログアウトと
+  // 同じ認証情報ロックを取り、ロック内で LoginSession の存続を
+  // 再確認してから発行する。従来は失効コミット後に発行が走ると
+  // 有効トークンが残り、パスワードなしで復帰できた。sid の無い
+  // 旧 JWT は失効を確認できないため発行しない (再ログインで sid 付き
+  // セッションになる)。username は改名で陳腐化する JWT の name では
+  // なく DB の現在値を返す (#3 のクライアント側一致確認用)。
+  const sid = (session.user as any).sid as string | undefined;
+  let issuedUsername: string | null = null;
+  try {
+    issuedUsername = await prisma.$transaction(async (tx) => {
+      await lockAccountCredential(tx, userId);
+      if (!sid) throw new Error("SWITCH_TOKEN_NO_SESSION");
+      const loginSession = await tx.loginSession.findUnique({
+        where: { id: sid },
+        select: { userId: true },
+      });
+      if (!loginSession || loginSession.userId !== userId) throw new Error("SWITCH_TOKEN_NO_SESSION");
+      const user = await tx.user.findUnique({ where: { id: userId }, select: { username: true } });
+      if (!user) throw new Error("SWITCH_TOKEN_NO_SESSION");
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"switch-token:" + userId + ":" + deviceId}))`;
+      await tx.accountSwitchToken.deleteMany({ where: { userId, deviceId } });
+      await tx.accountSwitchToken.create({ data: { userId, tokenHash, deviceId, expiresAt: new Date(Date.now() + 14 * 86400000) } });
+      await tx.accountSwitchToken.deleteMany({ where: { userId, expiresAt: { lt: new Date() } } });
+      return user.username;
+    });
+  } catch (e: any) {
+    if (e?.message === "SWITCH_TOKEN_NO_SESSION") {
+      return NextResponse.json({ error: "未認証" }, { status: 401 });
+    }
+    throw e;
+  }
+  return NextResponse.json({ switchToken: raw, username: issuedUsername });
 }
 
 export async function GET() {

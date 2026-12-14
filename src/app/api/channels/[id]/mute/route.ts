@@ -46,13 +46,21 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   if (data.notifyLevel === "none") data.muted = true;
   if (data.notifyLevel && data.notifyLevel !== "none" && data.muted === undefined) data.muted = false;
   if (Object.keys(data).length === 0) return NextResponse.json({ error: "指定が不正です" }, { status: 400 });
+  // 2026-12-13 連続スイープ 2341 #19: 初回行の lastReadAt をエポックに
+  // すると、行が出来たことで read-states の参加日時フォールバックが
+  // 効かなくなり、ミュート解除後に参加前の全履歴が未読になった。
+  // 初回行は行が無い場合と同じ起点 (サーバー既読位置、無ければ
+  // 参加日時) で作る。現在時刻にしないのは 2026-12-08 日次 #7 の
+  // とおり (ミュート中の新着を解除後に既読扱いにしない)。
+  const serverState = await prisma.serverReadState.findUnique({
+    where: { userId_serverId: { userId: me, serverId: channel.serverId } },
+    select: { lastReadAt: true },
+  });
+  const initialLastReadAt = serverState?.lastReadAt ?? member.joinedAt;
   const updated = await prisma.channelReadState.upsert({
     where: { userId_channelId: { userId: me, channelId: params.id } },
     update: data,
-    // 2026-12-08 日次 #7: 初回ミュートで lastReadAt を現在時刻にすると、
-    // ミュート中の新着が解除後に既読扱いになる。行が無い＝未読のため、未読位置は
-    // エポックにし、ミュート操作では lastReadAt を一切更新しない。
-    create: { userId: me, channelId: params.id, lastReadAt: new Date(0), muted: data.muted ?? false, notifyLevel: data.notifyLevel ?? null },
+    create: { userId: me, channelId: params.id, lastReadAt: initialLastReadAt, muted: data.muted ?? false, notifyLevel: data.notifyLevel ?? null },
     select: { muted: true, notifyLevel: true },
   });
   return NextResponse.json({ channelId: params.id, ...updated });

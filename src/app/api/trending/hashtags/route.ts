@@ -48,7 +48,20 @@ type TrendingAuthorStats = {
   // 2026-12-13 連続スイープ 1541 #68: 投稿単位の「興味なし」を集計から
   // 引けるよう、寄与した投稿 (引用タグは引用元・引用先の両 id) と
   // バケットを保持する。キャッシュは共有のため除外は返却時に当てる。
-  posts: { hideIds: string[]; bucket: number; createdAt: Date }[];
+  // 2026-12-13 連続スイープ 2341 #34: 引用タグは引用先作者名義で
+  // 集計するため、引用者 (寄与した側) の ID も保持する。引用者を
+  // ブロック／ミュート／「興味なし」している閲覧者にはその寄与を引く。
+  // 2026-12-13 連続スイープ 2341 #40: ミュートワード判定用に本文
+  // (引用タグは引用元＋引用先) の小文字化テキストも保持する。
+  // 従来はタグ名の部分一致だけだったため、本文にミュートワードが
+  // ある投稿のタグが残っていた。
+  posts: {
+    hideIds: string[];
+    bucket: number;
+    createdAt: Date;
+    contributorIds: string[];
+    text: string;
+  }[];
 };
 type TrendingInternal = { tag: string; byAuthor: Map<string, TrendingAuthorStats> };
 
@@ -97,15 +110,35 @@ async function computeTrending(now: number): Promise<TrendingInternal[]> {
     const ownTags = new Set(extractHashtags(p.content || ""));
     // 2026-12-13 連続スイープ 1541 #69: 1投稿につきタグは1回だけ数える。
     // 従来は本文と引用先の両方にあるタグが二重計上されていた (本文側を優先)。
-    const tagOwners: { tag: string; authorId: string; hideIds: string[] }[] = [
-      ...Array.from(ownTags).map((tag) => ({ tag, authorId: p.authorId, hideIds: [p.id] })),
-      ...(qp && !qp.deletedAt && qp.visibility === "public" && !qp.author?.isPrivate
+    const quoteVisible = qp && !qp.deletedAt && qp.visibility === "public" && !qp.author?.isPrivate;
+    // ミュートワード判定用テキスト (見える引用先の本文も含める。
+    // フィードのミュート判定と同じ範囲)。
+    const muteText = `${p.content || ""} ${quoteVisible ? qp.content || "" : ""}`.toLowerCase();
+    const tagOwners: {
+      tag: string;
+      authorId: string;
+      hideIds: string[];
+      contributorIds: string[];
+    }[] = [
+      ...Array.from(ownTags).map((tag) => ({
+        tag,
+        authorId: p.authorId,
+        hideIds: [p.id],
+        contributorIds: [p.authorId],
+      })),
+      ...(quoteVisible
         ? Array.from(new Set(extractHashtags(qp.content || "")))
             .filter((tag) => !ownTags.has(tag))
-            .map((tag) => ({ tag, authorId: qp.authorId as string, hideIds: [p.id, qp.id] }))
+            .map((tag) => ({
+              tag,
+              authorId: qp.authorId as string,
+              hideIds: [p.id, qp.id],
+              // 引用者も寄与者として保持する (#34)。
+              contributorIds: [qp.authorId as string, p.authorId],
+            }))
         : []),
     ];
-    for (const { tag, authorId, hideIds } of tagOwners) {
+    for (const { tag, authorId, hideIds, contributorIds } of tagOwners) {
       let authors = counts.get(tag);
       if (!authors) {
         authors = new Map();
@@ -117,7 +150,7 @@ async function computeTrending(now: number): Promise<TrendingInternal[]> {
         authors.set(authorId, entry);
       }
       entry.hourly[bucket] += 1;
-      entry.posts.push({ hideIds, bucket, createdAt: p.createdAt });
+      entry.posts.push({ hideIds, bucket, createdAt: p.createdAt, contributorIds, text: muteText });
       if (p.createdAt > entry.lastUsedAt) entry.lastUsedAt = p.createdAt;
     }
   }
@@ -148,8 +181,20 @@ function toPublicEntries(internal: TrendingInternal[], excluded?: Set<string>, m
       // 投稿の寄与を引いて数え直す (全て消えた作者は数えない)。
       let hourly = v.hourly;
       let authorLastUsedAt = v.lastUsedAt;
-      if (hiddenPostIds && hiddenPostIds.size > 0) {
-        const kept = v.posts.filter((post) => !post.hideIds.some((id) => hiddenPostIds.has(id)));
+      const hasPostFilters =
+        (hiddenPostIds && hiddenPostIds.size > 0) ||
+        (excluded && excluded.size > 0) ||
+        (mutedWords && mutedWords.length > 0);
+      if (hasPostFilters) {
+        const kept = v.posts.filter(
+          (post) =>
+            // 投稿単位の「興味なし」 (1541 #68)。
+            !(hiddenPostIds && post.hideIds.some((id) => hiddenPostIds.has(id))) &&
+            // 引用者を含む寄与者の誰かが除外対象なら引く (#34)。
+            !(excluded && post.contributorIds.some((id) => excluded.has(id))) &&
+            // 本文にミュートワードがある投稿の寄与を引く (#40)。
+            !(mutedWords && mutedWords.some((w) => w && post.text.includes(w)))
+        );
         if (kept.length === 0) continue;
         hourly = BUCKETS.map(() => 0);
         authorLastUsedAt = kept[0].createdAt;

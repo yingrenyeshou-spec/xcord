@@ -244,6 +244,9 @@ export const noteCreateSchema = z.object({
             if (parsed.protocol !== "https:") return false;
             if (parsed.username || parsed.password) return false;
             const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
+            // 2026-12-14 連続スイープ 0941 #19: ポートは 443 のみ
+            // (media.giphy.com:8443 が通っていた。投稿画像側と同型)。
+            if (parsed.port && parsed.port !== "443") return false;
             return host === "giphy.com" || host.endsWith(".giphy.com");
           } catch {
             return false;

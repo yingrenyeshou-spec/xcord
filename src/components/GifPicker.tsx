@@ -127,7 +127,11 @@ export default function GifPicker({
   // クリックで閉じてしまうため。
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") {
+        // ピッカーだけ閉じる (投稿モーダルまで閉じない)。
+        e.stopPropagation();
+        onClose();
+      }
     };
     const onClick = (e: MouseEvent) => {
       const t = e.target as Node;

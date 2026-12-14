@@ -1,4 +1,5 @@
 import { prisma } from "./prisma";
+import { lockBlockPair, isBlockedPair } from "./blockPairLock";
 
 // 2 ユーザーの ID を正規化して <idA,idB> に揃える(フレンド関係を1行に正規化するため)
 export function pairIds(a: string, b: string): [string, string] {
@@ -60,107 +61,93 @@ export async function areFriends(a: string, b: string): Promise<boolean> {
 export async function ensureMutualFollowFriendship(userId: string, otherId: string) {
   if (userId === otherId) return null;
   const [a, b] = pairIds(userId, otherId);
-  const existing = await prisma.friendship.findUnique({
-    where: { userAId_userBId: { userAId: a, userBId: b } },
-  });
-  const [fwd, rev] = await Promise.all([
-    prisma.follow.findUnique({ where: { followerId_followingId: { followerId: userId, followingId: otherId } } }),
-    prisma.follow.findUnique({ where: { followerId_followingId: { followerId: otherId, followingId: userId } } }),
-  ]);
-  if (!fwd || !rev) return existing || null;
-  // 2026-12-13 連続スイープ 1541 #37: 相互フォローが同時に成立すると
-  // 両方向の呼び出しが既存なしと判定して create が P2002 になり、
-  // フォロー自体は成立したのに 500 になっていた。upsert にして
-  // 並走時は既存行をそのまま返す (冪等)。
-  const friendship =
-    existing ||
-    (await prisma.friendship.upsert({
+  // 2026-12-13 連続スイープ 2341 #4: block-pair ロック内の単一 Tx で
+  // ブロック関係・相互フォローを再確認してから Friendship を作る。
+  // 従来はロック外で、ブロック掃除の後に走ると Friendship・
+  // フォロー申請の accepted 化が復活した。
+  return prisma.$transaction(async (tx) => {
+    await lockBlockPair(tx, userId, otherId);
+    if (await isBlockedPair(tx, userId, otherId)) return null;
+    const existing = await tx.friendship.findUnique({
       where: { userAId_userBId: { userAId: a, userBId: b } },
-      create: { userAId: a, userBId: b, source: "auto-mutual-follow" },
-      update: {},
-    }));
-  // 相互フォローなら Friendship の有無に関係なく、残っているフォロー申請
-  // (FollowRequest) を「承認済み」に同期する。フォロー申請は requesterId /
-  // targetId を使う。フレンド申請 (FriendRequest, senderId / receiverId) は
-  // 受信者の手動承認が必須の別機能のため、ここで承認済みにしてはいけない
-  // (旧コードは誤って FriendRequest を承認済みにしていた)。
-  // 2026-12-12 連続スイープ 2341 #1: 同ペアの解決済み行が残っていると
-  // pending→accepted の更新が @@unique([requesterId,targetId,status])
-  // 違反 (P2002) になるため、pending 以外を先に消す。
-  await prisma.followRequest.deleteMany({
-    where: {
-      OR: [
-        { requesterId: userId, targetId: otherId },
-        { requesterId: otherId, targetId: userId },
-      ],
-      status: { not: "pending" },
-    },
+    });
+    const [fwd, rev] = await Promise.all([
+      tx.follow.findUnique({ where: { followerId_followingId: { followerId: userId, followingId: otherId } } }),
+      tx.follow.findUnique({ where: { followerId_followingId: { followerId: otherId, followingId: userId } } }),
+    ]);
+    if (!fwd || !rev) return existing || null;
+    // 2026-12-13 連続スイープ 1541 #37: 相互フォローが同時に成立すると
+    // 両方向の呼び出しが既存なしと判定して create が P2002 になり、
+    // フォロー自体は成立したのに 500 になっていた。upsert にして
+    // 並走時は既存行をそのまま返す (冪等)。
+    const friendship =
+      existing ||
+      (await tx.friendship.upsert({
+        where: { userAId_userBId: { userAId: a, userBId: b } },
+        create: { userAId: a, userBId: b, source: "auto-mutual-follow" },
+        update: {},
+      }));
+    // 相互フォローなら Friendship の有無に関係なく、残っているフォロー申請
+    // (FollowRequest) を「承認済み」に同期する。フォロー申請は requesterId /
+    // targetId を使う。フレンド申請 (FriendRequest, senderId / receiverId) は
+    // 受信者の手動承認が必須の別機能のため、ここで承認済みにしてはいけない
+    // (旧コードは誤って FriendRequest を承認済みにしていた)。
+    // 2026-12-12 連続スイープ 2341 #1: 同ペアの解決済み行が残っていると
+    // pending→accepted の更新が @@unique([requesterId,targetId,status])
+    // 違反 (P2002) になるため、pending 以外を先に消す。
+    await tx.followRequest.deleteMany({
+      where: {
+        OR: [
+          { requesterId: userId, targetId: otherId },
+          { requesterId: otherId, targetId: userId },
+        ],
+        status: { not: "pending" },
+      },
+    });
+    await tx.followRequest.updateMany({
+      where: {
+        OR: [
+          { requesterId: userId, targetId: otherId },
+          { requesterId: otherId, targetId: userId },
+        ],
+        status: "pending",
+      },
+      data: { status: "accepted", resolvedAt: new Date() },
+    });
+    return friendship;
   });
-  await prisma.followRequest.updateMany({
-    where: {
-      OR: [
-        { requesterId: userId, targetId: otherId },
-        { requesterId: otherId, targetId: userId },
-      ],
-      status: "pending",
-    },
-    data: { status: "accepted", resolvedAt: new Date() },
-  });
-  return friendship;
 }
 
 // 既存データのうち「相互フォローなのにまだ Friendship が無い相手」をまとめて自動フレンド化する。
 // アプリ起動時/画面表示時に呼んでおくことで、過去に成立していた相互フォローも自動で同期される。
 export async function syncMutualFollowFriendships(userId: string) {
-  const follows = await prisma.follow.findMany({
-    where: { followerId: userId },
-    select: { followingId: true },
-  });
-  if (follows.length === 0) return 0;
-
-  const mutualTargets = await prisma.follow.findMany({
+  // 2026-12-13 連続スイープ 2341 #12: 相互フォロー全件・
+  // Friendship 全件を読み込まず、DB 側の exists 条件で
+  // 「同期が必要な相手」だけを取る。対象は相互フォローかつ
+  // ブロック関係が無く、(Friendship が無い OR pending フォロー
+  // 申請が残っている) 相手。
+  const targets = await prisma.follow.findMany({
     where: {
-      followerId: { in: follows.map((f) => f.followingId) },
-      followingId: userId,
-    },
-    select: { followerId: true },
-  });
-  if (mutualTargets.length === 0) return 0;
-  const mutualIds = mutualTargets.map((t) => t.followerId);
-
-  // 2026-12-13 連続スイープ 0741 #11: 差分だけ処理する。従来は GET の
-  // たびに相互フォロー全件へ ensureMutualFollowFriendship を逐次実行し
-  // (1件あたり Friendship 照会＋Follow 2照会＋FollowRequest 削除/更新)、
-  // フレンドが多いほど一覧取得が重くなっていた。既に Friendship が
-  // ある相手は、pending フォロー申請の同期が残っている場合だけ対象に
-  // する。それ以外は読み取り2クエリで終わる。
-  const [existingFriendships, pendingFollowRequests] = await Promise.all([
-    prisma.friendship.findMany({
-      where: { OR: [{ userAId: userId }, { userBId: userId }] },
-      select: { userAId: true, userBId: true },
-    }),
-    prisma.followRequest.findMany({
-      where: {
-        status: "pending",
+      followerId: userId,
+      following: {
+        followers: { some: { followerId: userId } },
+        blocking: { none: { blockedId: userId } },
+        blockedBy: { none: { blockerId: userId } },
         OR: [
-          { requesterId: userId, targetId: { in: mutualIds } },
-          { requesterId: { in: mutualIds }, targetId: userId },
+          {
+            friendshipsAsA: { none: { userBId: userId } },
+            friendshipsAsB: { none: { userAId: userId } },
+          },
+          { sentFollowRequests: { some: { targetId: userId, status: "pending" } } },
+          { receivedFollowRequests: { some: { requesterId: userId, status: "pending" } } },
         ],
       },
-      select: { requesterId: true, targetId: true },
-    }),
-  ]);
-  const existingIds = new Set(
-    existingFriendships.map((f) => (f.userAId === userId ? f.userBId : f.userAId))
-  );
-  const pendingIds = new Set(
-    pendingFollowRequests.map((r) => (r.requesterId === userId ? r.targetId : r.requesterId))
-  );
-  const targets = mutualIds.filter((id) => !existingIds.has(id) || pendingIds.has(id));
-
+    },
+    select: { followingId: true },
+  });
   let created = 0;
-  for (const targetId of targets) {
-    const friendship = await ensureMutualFollowFriendship(userId, targetId);
+  for (const target of targets) {
+    const friendship = await ensureMutualFollowFriendship(userId, target.followingId);
     if (friendship) created += 1;
   }
   return created;

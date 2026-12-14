@@ -5,6 +5,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { generateAvailableInviteCode } from "@/lib/server-invites";
 import { checkRateLimited } from "@/lib/rateLimitRedis";
+import { isRateLimited } from "@/lib/rateLimit";
 import { canViewChannel, canSendInChannel, hasServerPermission } from "@/lib/permissions";
 import { pushServerEvent, pushUserEvent } from "@/lib/realtimeNotify";
 import { nextServerPosition } from "@/lib/serverPosition";
@@ -16,6 +17,11 @@ import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 export async function GET() {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-14 連続スイープ 0941 #14: 全参加サーバー×全チャンネルを
+  // 返す重い一覧に RL が無かった (30回/分。レールは /servers/rail)。
+  if (isRateLimited(`servers-list:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "取得が多すぎます" }, { status: 429 });
+  }
   const memberships = await prisma.serverMember.findMany({
     where: { userId: session.user.id },
     // P2-4: ユーザーの並び替え順 (position 昇順、未設定は joinedAt 昇順)。

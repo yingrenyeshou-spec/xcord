@@ -10,6 +10,7 @@ import { canViewChannel, canSendInChannel } from "@/lib/permissions";
 import { maybeGenerateAiChannelReply } from "@/lib/aiChannelReply";
 import { pushChannelMessage, pushNotification, pushUnreadChanged } from "@/lib/realtimeNotify";
 import { getChannelAudience, canUseSpecialMention } from "@/lib/channelAudience";
+import { orderMentionCandidateIds } from "@/lib/channelMentions";
 import { hasServerPermission } from "@/lib/permissions";
 import { dmCreateSchema } from "@/lib/validation";
 import { checkVerificationLevel, findBlockedWord } from "@/lib/serverSafety";
@@ -25,10 +26,69 @@ const forwardedFromInclude = {
       content: true,
       channelId: true,
       user: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
-      channel: { select: { id: true, name: true } },
+      // 2026-12-13 連続スイープ 2341 #29: 転送元チャンネルを閲覧者が
+      // 見られるか判定するため、判定用フィールドも取る (返却前に
+      // sanitizeForwardedFrom が id/name だけに削る)。
+      channel: {
+        select: {
+          id: true,
+          name: true,
+          serverId: true,
+          isPrivate: true,
+          allowedRoles: { select: { roleId: true } },
+          allowedMembers: { select: { serverMemberId: true } },
+          server: { select: { ownerId: true } },
+        },
+      },
     },
   },
 } as const;
+
+// 2026-12-13 連続スイープ 2341 #29: 転送元プレビューは現在の原本を
+// そのまま返すため、閲覧できないチャンネル (非公開・別サーバーで
+// 未参加等) から転送されたメッセージは、原本の編集後の本文・転送元
+// チャンネル名・作者まで漏れていた。閲覧者が転送元チャンネルを
+// canViewChannel できない場合は forwardedFrom を null 化する
+// (転送先の本文自体は複写済みのため従来どおり表示される)。
+// 現在のチャンネルからの転送は ensureMember 済みのため判定を省く。
+async function sanitizeForwardedFrom(messages: any[], viewerId: string, currentChannelId: string) {
+  const sourceChannels = new Map<string, any>();
+  for (const m of messages) {
+    const src = m?.forwardedFrom;
+    if (src?.channel && src.channelId !== currentChannelId) {
+      sourceChannels.set(src.channel.id, src.channel);
+    }
+  }
+  const viewableChannelIds = new Set<string>();
+  if (sourceChannels.size > 0) {
+    const serverIds = Array.from(new Set(Array.from(sourceChannels.values()).map((c) => c.serverId)));
+    const memberships = await prisma.serverMember.findMany({
+      where: { userId: viewerId, serverId: { in: serverIds } },
+      include: { roles: { include: { role: true } } },
+    });
+    const memberByServerId = new Map(memberships.map((mb) => [mb.serverId, mb]));
+    for (const channel of sourceChannels.values()) {
+      const member = memberByServerId.get(channel.serverId);
+      if (!member) continue;
+      const canView = canViewChannel(channel, {
+        isOwner: channel.server?.ownerId === viewerId,
+        roles: member.roles.map((r: any) => r.role),
+        serverMemberId: member.id,
+      });
+      if (canView) viewableChannelIds.add(channel.id);
+    }
+  }
+  for (const m of messages) {
+    const src = m?.forwardedFrom;
+    if (!src) continue;
+    if (src.channelId !== currentChannelId && !viewableChannelIds.has(src.channel?.id)) {
+      m.forwardedFrom = null;
+    } else if (src.channel) {
+      // 判定用フィールド (許可リスト等) をクライアントへ返さない。
+      src.channel = { id: src.channel.id, name: src.channel.name };
+    }
+  }
+}
 
 const replyInclude = {
   replyTo: {
@@ -83,9 +143,13 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   if (!access.ok) return NextResponse.json({ error: "このチャンネルへのアクセス権がありません" }, { status: 403 });
 
   const { searchParams } = new URL(req.url);
-  // 2026-12-08 連続スイープ 0741 #7: 投稿検索と同じく 200 字で切り詰める
-  // （巨大な LIKE パターンを DB に投げない）。
-  const q = searchParams.get("q")?.trim().slice(0, 200);
+  // 2026-12-13 連続スイープ 2341 #53: 200 字超過は無言で切り捨てず 400
+  // （他の検索経路と統一。巨大な LIKE パターンを DB に投げない）。
+  const qRaw = searchParams.get("q")?.trim();
+  if (qRaw && qRaw.length > 200) {
+    return NextResponse.json({ error: "検索クエリが長すぎます（200字以内）" }, { status: 400 });
+  }
+  const q = qRaw;
   // P0-7: カーソルページング。`before` は ISO 時刻で、その時刻より前の
   // メッセージを新しい順に 50 件取る。検索（q）時は従来通り新しい順 50 件。
   // 画面は時系列（古い→新しい）で表示するため、サーバー側で反転して返す。
@@ -139,15 +203,45 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     // has: 演算子と同じ扱いにし、本文のない添付だけのメッセージに届くようにする。
     // 2026-12-12 日次 検索 #5: 「ボイス」「音声」語も has:voice と同じ扱いにする
     // （DM・グループと同型。ボイスは #voice 付き URL で保存される）。
-    if (searchTerms.length > 0 && !hasKind) {
+    // 2026-12-13 連続スイープ 2341 #50: 添付語が複数種ある場合は
+    // 無言で最後の種に上書きせず 400 にする (has: 演算子と食い違う
+    // 場合も同じ)。引用符で囲んだ "画像" 等はリテラル検索の意図
+    // なので変換対象から外す (parseQuery の quotedText で判別)。
+    {
+      const quotedCounts = new Map<string, number>();
+      for (const qt of parsed.quotedText ?? []) {
+        quotedCounts.set(qt, (quotedCounts.get(qt) ?? 0) + 1);
+      }
+      const wordKind = (t: string): string | null => {
+        if (/^(画像|写真|添付|イメージ|images?|photos?|pics?)$/i.test(t)) return "image";
+        if (/^(動画|ビデオ|videos?)$/i.test(t)) return "video";
+        if (/^(ファイル|files?)$/i.test(t)) return "file";
+        if (/^(ボイス|音声|voice|audio)$/i.test(t)) return "voice";
+        return null;
+      };
       const textParts: string[] = [];
+      const kinds = new Set<string>();
       for (const t of searchTerms) {
-        if (/^(画像|写真|添付|イメージ|images?|photos?|pics?)$/i.test(t)) { hasKind = "image"; continue; }
-        if (/^(動画|ビデオ|videos?)$/i.test(t)) { hasKind = "video"; continue; }
-        if (/^(ファイル|files?)$/i.test(t)) { hasKind = "file"; continue; }
-        if (/^(ボイス|音声|voice|audio)$/i.test(t)) { hasKind = "voice"; continue; }
+        const quotedLeft = quotedCounts.get(t) ?? 0;
+        if (quotedLeft > 0) {
+          quotedCounts.set(t, quotedLeft - 1);
+          textParts.push(t);
+          continue;
+        }
+        const kind = wordKind(t);
+        if (kind) {
+          kinds.add(kind);
+          continue;
+        }
         textParts.push(t);
       }
+      if (kinds.size > 1 || (hasKind && kinds.size === 1 && !kinds.has(hasKind))) {
+        return NextResponse.json(
+          { error: "添付の種類は1つまで指定できます（画像・動画・ファイル・ボイスのいずれか）" },
+          { status: 400 }
+        );
+      }
+      if (!hasKind && kinds.size === 1) hasKind = Array.from(kinds)[0];
       searchTerms = textParts;
     }
     // DM・グループ・サーバー検索と同型: from: のユーザーが存在しない
@@ -221,6 +315,8 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
       if (m.replyTo?.user?.id && excludedIdSet.has(m.replyTo.user.id)) m.replyTo = null;
       if (m.forwardedFrom?.user?.id && excludedIdSet.has(m.forwardedFrom.user.id)) m.forwardedFrom = null;
     }
+    // 2026-12-13 連続スイープ 2341 #29: 閲覧不可チャンネルの転送元を隠す。
+    await sanitizeForwardedFrom(filtered as any[], session.user.id, params.id);
     // 2026-12-13 連続スイープ 0741 #31: 窓200件が満杯なら一致が50件未満
     // (0件含む) でも hasMore=true とし、次窓のカーソル (窓末尾) を返す
     // (グループ／DM／サーバー横断検索と同じ)。従来は一致50件未満だと
@@ -282,7 +378,10 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
         ...forwardedFromInclude,
       },
     });
-    return NextResponse.json([...older.reverse(), ...newer]);
+    const aroundMessages = [...older.reverse(), ...newer];
+    // 2026-12-13 連続スイープ 2341 #29: around でも転送元を判定する。
+    await sanitizeForwardedFrom(aroundMessages as any[], session.user.id, params.id);
+    return NextResponse.json(aroundMessages);
   }
 
   const messages = await prisma.channelMessage.findMany({
@@ -303,6 +402,8 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
       ...forwardedFromInclude,
     },
   });
+  // 2026-12-13 連続スイープ 2341 #29: 通常履歴でも転送元を判定する。
+  await sanitizeForwardedFrom(messages as any[], session.user.id, params.id);
   return NextResponse.json(messages.reverse());
 }
 
@@ -445,13 +546,20 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const audienceIds = (audience?.memberUserIds ?? []).filter((id) => id !== session.user.id);
   const audienceSet = new Set(audienceIds);
 
-  const candidateIds = new Set<string>();
+  // 2026-12-13 連続スイープ 2341 #20: 候補順は返信先優先＋本文出現順で
+  // 決定的にする (channelMentions.orderMentionCandidateIds と共有)。
+  // 従来は orderBy なし照会の順で 20 人上限が切られていた。
+  const userIdByUsername = new Map<string, string>();
   if (mentionedRaw.length > 0) {
-    const users = await prisma.user.findMany({ where: { username: { in: mentionedRaw } }, select: { id: true } });
-    for (const u of users) candidateIds.add(u.id);
+    const users = await prisma.user.findMany({
+      where: { username: { in: mentionedRaw } },
+      select: { id: true, username: true },
+    });
+    for (const u of users) userIdByUsername.set(u.username.toLowerCase(), u.id);
   }
   // B-50: @ロール名のメンション（mentionable なロールのみ）。@everyone は
   // 下の usesEveryone 経路で扱うためここでは除外する。
+  const roleMembersByName = new Map<string, { id: string; username: string }[]>();
   {
     const tokens = Array.from(content.matchAll(/@([\p{L}\p{N}_]{1,30})/gu)).map((m) => m[1].toLowerCase());
     const uniqueTokens = Array.from(new Set(tokens)).filter((t) => t !== "everyone" && t !== "here");
@@ -460,20 +568,32 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
         where: { serverId: access.serverId, mentionable: true, isEveryone: false },
         select: { id: true, name: true },
       });
-      const matchedRoleIds = mentionableRoles
-        .filter((r) => uniqueTokens.includes(r.name.toLowerCase()))
-        .map((r) => r.id);
-      if (matchedRoleIds.length > 0) {
+      const matchedRoles = mentionableRoles.filter((r) => uniqueTokens.includes(r.name.toLowerCase()));
+      if (matchedRoles.length > 0) {
         const roleMembers = await prisma.serverMemberRole.findMany({
-          where: { roleId: { in: matchedRoleIds } },
-          include: { member: { select: { userId: true } } },
+          where: { roleId: { in: matchedRoles.map((r) => r.id) } },
+          include: { member: { select: { userId: true, user: { select: { username: true } } } } },
         });
-        for (const rm of roleMembers) candidateIds.add(rm.member.userId);
+        const nameByRoleId = new Map(matchedRoles.map((r) => [r.id, r.name.toLowerCase()]));
+        for (const rm of roleMembers) {
+          const name = nameByRoleId.get(rm.roleId);
+          if (!name) continue;
+          const list = roleMembersByName.get(name) ?? [];
+          list.push({ id: rm.member.userId, username: rm.member.user.username });
+          roleMembersByName.set(name, list);
+        }
       }
     }
   }
-  // 返信された相手にも通知する(Discordと同じ)
-  if (msg.replyTo?.user?.id) candidateIds.add(msg.replyTo.user.id);
+  // 返信された相手にも通知する(Discordと同じ)。上限では落とさないよう先頭に置く。
+  const candidateIds = new Set<string>(
+    orderMentionCandidateIds({
+      content,
+      userIdByUsername,
+      roleMembersByName,
+      replyToUserId: msg.replyTo?.user?.id ?? null,
+    })
+  );
   // @everyone / @here は権限のある人のみ。@here はオンライン中のメンバーだけが対象
   // 2026-12-12 日次 #2 (通知班): 権限チェック済みの全体送信は後段の
   // 20 人上限を外す (isSpecialMention)。ロール・個別メンションは 20 人のまま。

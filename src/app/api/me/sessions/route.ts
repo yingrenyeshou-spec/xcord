@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
+import { lockAccountCredential } from "@/lib/accountCredentialLock";
 
 // 2026-11-29 連続スイープ 1541 #4: 端末一覧にカーソルページングを付ける。
 // 従来は take: 50 固定でカーソルがなく、50 件を超えるユーザーは最古の
@@ -26,6 +27,11 @@ export async function GET(request: Request) {
   const cursorIdParam = url.searchParams.get("cursorId") || "";
   // 2026-11-29 連続スイープ 1541 #29 と同じ方針：cursor 付きで解析不能なら 400。
   if (cursorParam && Number.isNaN(Date.parse(cursorParam))) {
+    return NextResponse.json({ error: "カーソルが不正です" }, { status: 400 });
+  }
+  // 2026-12-13 連続スイープ 2341 #14: cursorId 単独指定を無言で
+  // 無視しない (先頭ページが返り、続きと誤認する)。
+  if (!cursorParam && cursorIdParam) {
     return NextResponse.json({ error: "カーソルが不正です" }, { status: 400 });
   }
   const cursorDate = cursorParam ? new Date(cursorParam) : null;
@@ -100,30 +106,31 @@ export async function DELETE() {
       { status: 400 }
     );
   }
-  // 2026-12-10 連続スイープ 1541 #3: 削除対象の deviceId を先に読む
-  // (deleteMany は行を返さない)。ログアウトした全端末の切替トークンも
-  // 一緒に削除する (auth/logout と同形)。現セッションは残すため、
-  // 現端末の deviceId は対象外にする。deviceId が無い行は端末を
-  // 特定できないためトークンは残す (切替トークンの発行・有効期間は変えない)。
-  const doomed = await prisma.loginSession.findMany({
-    where: currentSid ? { userId: session.user.id, id: { not: currentSid } } : { userId: session.user.id },
-    select: { deviceId: true },
+  // 2026-12-13 連続スイープ 2341 #11: セッション削除と切替
+  // トークン失効を認証情報ロック内の単一 Tx で行う。従来は
+  // トークン失効の失敗を握りつぶして ok:true を返し、ログアウト
+  // した端末からパスワードなしで復帰できた。削除は RETURNING で
+  // 実際に消えた行の deviceId を受け取る (読み取り後に作られた
+  // セッションを消しても、その端末のトークンを漏らさない)。
+  // 現端末の deviceId のトークンは残す。deviceId が無い行は端末を
+  // 特定できないためトークンは残す。
+  const { loggedOut, tokensRevoked } = await prisma.$transaction(async (tx) => {
+    await lockAccountCredential(tx, session.user.id);
+    const cur = await tx.loginSession.findUnique({ where: { id: currentSid }, select: { deviceId: true } });
+    const currentDeviceId = cur?.deviceId ?? null;
+    const deleted = await tx.$queryRaw<Array<{ deviceId: string | null }>>`
+      DELETE FROM "LoginSession"
+      WHERE "userId" = ${session.user.id} AND id <> ${currentSid}
+      RETURNING "deviceId"`;
+    const deviceIds = [...new Set(deleted.map((d) => d.deviceId).filter((d): d is string => !!d && d !== currentDeviceId))];
+    let revoked = 0;
+    if (deviceIds.length > 0) {
+      const r = await tx.accountSwitchToken.deleteMany({
+        where: { userId: session.user.id, deviceId: { in: deviceIds } },
+      });
+      revoked = r.count;
+    }
+    return { loggedOut: deleted.length, tokensRevoked: revoked };
   });
-  let currentDeviceId: string | null = null;
-  if (currentSid) {
-    const cur = await prisma.loginSession.findUnique({ where: { id: currentSid }, select: { deviceId: true } }).catch(() => null);
-    currentDeviceId = cur?.deviceId ?? null;
-  }
-  const deviceIds = [...new Set(doomed.map((d) => d.deviceId).filter((d): d is string => !!d && d !== currentDeviceId))];
-  const res = await prisma.loginSession.deleteMany({
-    where: currentSid ? { userId: session.user.id, id: { not: currentSid } } : { userId: session.user.id },
-  });
-  let tokensRevoked = 0;
-  if (deviceIds.length > 0) {
-    const r = await prisma.accountSwitchToken
-      .deleteMany({ where: { userId: session.user.id, deviceId: { in: deviceIds } } })
-      .catch(() => ({ count: 0 }));
-    tokensRevoked = r.count;
-  }
-  return NextResponse.json({ ok: true, loggedOut: res.count, tokensRevoked });
+  return NextResponse.json({ ok: true, loggedOut, tokensRevoked });
 }

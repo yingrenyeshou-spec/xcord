@@ -94,6 +94,10 @@ export const POSE_HEIGHT_FACTOR: Record<string, number> = {
   fsmash: 0.95, usmash: 1.0, dsmash: 0.8,
   neutralB: 1.0, sideB: 0.95, upB: 1.0, downB: 0.9,
   grab: 0.95, fthrow: 1.0, bthrow: 1.0, uthrow: 1.0, dthrow: 1.0, pummel: 0.95,
+  // V-2911-NEW255: カズヤ斜め強・しゃがみ回し蹴り (初期値・実機較正前提)。
+  btilt: 0.95, dbtilt: 0.8, ubtilt: 1.0, crouchDftilt: 0.65, crouchSpinKick: 0.65,
+  // NEW264-A/263: 埋まり (半身+土盛り)・パリィ・眠り (横たわり)。
+  buried: 0.6, parry: 1.0, sleep: 0.65,
 };
 
 /** ポーズの高さ係数。未登録のポーズは 1.0 (立ちと同じ)。

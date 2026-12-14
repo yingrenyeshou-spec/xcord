@@ -14,6 +14,7 @@ import bcrypt from "bcryptjs";
 import { isRateLimited } from "@/lib/rateLimit";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { isSameOriginRequest } from "@/lib/sameOrigin";
+import { lockAccountCredential } from "@/lib/accountCredentialLock";
 
 const CODE_TTL_MS = 7 * 24 * 60 * 60_000;
 
@@ -66,13 +67,32 @@ export async function POST(req: NextRequest) {
   const code = crypto.randomBytes(24).toString("base64url");
   const tokenHash = crypto.createHash("sha256").update(code).digest("hex");
   const expiresAt = new Date(Date.now() + CODE_TTL_MS);
-  await prisma.$transaction(async (tx) => {
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"recovery-token:" + user.id}))`;
-    await tx.accountRecoveryToken.deleteMany({ where: { userId: user.id, usedAt: null } });
-    await tx.accountRecoveryToken.create({
-      data: { userId: user.id, username: user.username, tokenHash, expiresAt },
+  // 2026-12-13 連続スイープ 2341 #2: パスワード変更と同じ認証情報
+  // ロックを取り、ロック内で「再認証した時点の passwordHash」と
+  // 現在値の一致を再確認する。従来は照合後にパスワード変更が
+  // コミットしても発行が走り、失効をすり抜けたコードが残った。
+  try {
+    await prisma.$transaction(async (tx) => {
+      await lockAccountCredential(tx, user.id);
+      const fresh = await tx.user.findUnique({
+        where: { id: user.id },
+        select: { username: true, passwordHash: true },
+      });
+      if (!fresh || fresh.passwordHash !== user.passwordHash) {
+        throw new Error("RECOVERY_TOKEN_PASSWORD_CHANGED");
+      }
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"recovery-token:" + user.id}))`;
+      await tx.accountRecoveryToken.deleteMany({ where: { userId: user.id, usedAt: null } });
+      await tx.accountRecoveryToken.create({
+        data: { userId: user.id, username: fresh.username, tokenHash, expiresAt },
+      });
     });
-  });
+  } catch (e: any) {
+    if (e?.message === "RECOVERY_TOKEN_PASSWORD_CHANGED") {
+      return NextResponse.json({ error: "パスワードが変更されました。再度お試しください" }, { status: 409 });
+    }
+    throw e;
+  }
 
   return NextResponse.json({ recoveryCode: code, expiresAt: expiresAt.toISOString() });
 }

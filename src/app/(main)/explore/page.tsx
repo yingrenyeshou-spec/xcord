@@ -29,6 +29,11 @@ export default function ExplorePage() {
   const { status: sessionStatus } = useSession();
   const isLoggedIn = sessionStatus === "authenticated";
   const [q, setQ] = useState("");
+  // 2026-12-13 連続スイープ 2341 #31: 検索中かどうかの判定は trim
+  // 基準に統一する。従来は表示側が q.trim()、最新投稿・おすすめ・
+  // トレンドの SWR キーが !q だったため、空白1文字で表示は
+  // 「最新」なのに取得が走らずスケルトンが永久表示された。
+  const hasQuery = q.trim().length > 0;
   // 2026-11-20 07:41 #13: 検索入力は 300ms デバウンスする (1 キー入力で
   // 2 エンドポイントを叩いて 30回/分制限に自ら到達するのを防ぐ)。
   const [debouncedQ, setDebouncedQ] = useState("");
@@ -84,13 +89,23 @@ export default function ExplorePage() {
   const [usersExhausted, setUsersExhausted] = useState(false);
   const [moreUsersError, setMoreUsersError] = useState(false);
   const loadMoreUsersSeqRef = useRef(0);
+  // 2026-12-13 連続スイープ 2341 #42: サーバー返却の nextCursor
+  // (次の offset) を保持して使う。従来は表示件数を offset にして
+  // いたため、重複除去で表示が増えないと offset が進まず同じ
+  // ページを繰り返し要求した。
+  const usersCursorRef = useRef<string | null>(null);
   // 1541 #13: 1ページ目は { users, hasMore } 形式。旧形式 (配列) が
   // 返ってきた場合も読めるよう両対応する (配列時は 20 件で続きありと
   // みなす従来判定)。
   const firstUsers: any[] = Array.isArray(users) ? users : (users?.users ?? []);
   const usersHasMore = Array.isArray(users) ? users.length >= 20 : !!users?.hasMore;
   // SWR の users（1ページ目）＋追加分を合わせた表示用リスト。
-  const userList: any[] = [...firstUsers, ...extraUsers];
+  // 2026-12-13 連続スイープ 2341 #42: 描画時に id で dedup する
+  // (1ページ目の再取得で追加分と重なっても二重表示しない)。
+  const userList: any[] = [
+    ...firstUsers,
+    ...extraUsers.filter((u: any) => !firstUsers.some((f: any) => f.id === u.id)),
+  ];
   // 2026-12-09 連続スイープ 1541 #10: 読み切りフラグ。loadMore で hasMore
   // が false になった後、ページ1の再取得（mutate・フォーカス再検証）で
   // hasMore が true に戻らないよう、検索・最新投稿で別々に保持する。
@@ -107,6 +122,7 @@ export default function ExplorePage() {
     setUsersExhausted(false);
     setMoreUsersError(false);
     loadMoreUsersSeqRef.current++;
+    usersCursorRef.current = null;
     // 2026-12-13 連続スイープ 1541 #65: 検索語切替時に loadMore の
     // loading も戻す。世代を進めるだけだと finally が旧世代として
     // loading を戻さず、「もっと見る」が永久に固まっていた。
@@ -128,6 +144,14 @@ export default function ExplorePage() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchPosts, extraSearchPosts.length]);
+  useEffect(() => {
+    // 2026-12-13 連続スイープ 2341 #42: 追加ページが無い間は
+    // 1ページ目応答の nextCursor を保持する (投稿検索と同じ方式)。
+    if (users && extraUsers.length === 0 && !Array.isArray(users)) {
+      usersCursorRef.current = users.nextCursor ?? null;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [users, extraUsers.length]);
 
   const loadMoreSearch = async () => {
     if (!debouncedQ.trim() || loadingMoreSearch || !hasMoreSearch) return;
@@ -172,13 +196,20 @@ export default function ExplorePage() {
   const loadMoreUsers = async () => {
     if (!debouncedQ.trim() || loadingMoreUsers || usersExhausted) return;
     const shown = [...firstUsers, ...extraUsers];
-    if (shown.length < 20) return;
+    // 2026-12-13 連続スイープ 2341 #42: offset は表示件数ではなく
+    // サーバー返却の nextCursor を使う (重複除去で表示が増えなくても
+    // 前進する)。カーソルが無い旧形式応答だけ表示件数にフォールバック。
+    const offset = usersCursorRef.current ?? String(shown.length);
+    if (!usersCursorRef.current && shown.length < 20) return;
     const seq = ++loadMoreUsersSeqRef.current;
     setLoadingMoreUsers(true);
     setMoreUsersError(false);
     try {
-      const data = await fetcher(`/api/users/search?q=${encodeURIComponent(debouncedQ)}&offset=${shown.length}`);
+      const data = await fetcher(`/api/users/search?q=${encodeURIComponent(debouncedQ)}&offset=${encodeURIComponent(offset)}`);
       if (seq !== loadMoreUsersSeqRef.current) return;
+      if (data && !Array.isArray(data)) {
+        usersCursorRef.current = data.hasMore ? data.nextCursor ?? null : null;
+      }
       const list = Array.isArray(data) ? data : (data?.users ?? []);
       setExtraUsers((prev) => {
         const existing = new Set([...shown, ...prev].map((u: any) => u.id));
@@ -196,7 +227,7 @@ export default function ExplorePage() {
   // 2026-11-21 B8 #9: 429 等のエラー時は SWR の error を拾って再試行を出す
   // （従来は error を読まず、失敗時にスケルトンのまま止まっていた。
   // 429 時の自動リトライで制限を悪化させないよう shouldRetryOnError は切る）。
-  const { data: posts, error: postsError, mutate } = useSWR(!q ? "/api/posts?scope=all" : null, fetcher, { shouldRetryOnError: false });
+  const { data: posts, error: postsError, mutate } = useSWR(!hasQuery ? "/api/posts?scope=all" : null, fetcher, { shouldRetryOnError: false });
   // 2026-11-20 11:41 #22: 「最新の投稿」も 50 件ずつ「もっと見る」で追加する
   // (検索結果と同じ複合カーソル cursor=createdAt & cursorId=id)。
   const [extraPosts, setExtraPosts] = useState<any[]>([]);
@@ -256,9 +287,9 @@ export default function ExplorePage() {
   // 2026-12-11 連続スイープ 0741 #9: 429 等のエラー時は無言でセクションを
   // 消さず、ユーザー欄・投稿欄と同形でエラー文言＋再試行を出す。従来は
   // error を読んでおらず、制限中に「おすすめ／トレンドが無い」と誤解された。
-  const { data: suggested, error: suggestedError, mutate: mutateSuggested } = useSWR(!q ? "/api/users/suggested?limit=5" : null, fetcher, { shouldRetryOnError: false });
-  const { data: trendingData, error: trendingError, mutate: mutateTrending } = useSWR(!q ? "/api/trending/hashtags?limit=8" : null, fetcher, { shouldRetryOnError: false });
-  const { data: savedData, mutate: mutateSaved } = useSWR(isLoggedIn ? "/api/me/saved-searches" : null, fetcher, { shouldRetryOnError: false });
+  const { data: suggested, error: suggestedError, mutate: mutateSuggested } = useSWR(!hasQuery ? "/api/users/suggested?limit=5" : null, fetcher, { shouldRetryOnError: false });
+  const { data: trendingData, error: trendingError, mutate: mutateTrending } = useSWR(!hasQuery ? "/api/trending/hashtags?limit=8" : null, fetcher, { shouldRetryOnError: false });
+  const { data: savedData, error: savedError, mutate: mutateSaved } = useSWR(isLoggedIn ? "/api/me/saved-searches" : null, fetcher, { shouldRetryOnError: false });
   const savedSearches: any[] = savedData?.saved || [];
   // 2026-12-07 連続スイープ 2341 #23: 保存済み判定は内部の空白も潰して
   // 比較する（"a  b" と "a b"・全角スペース違いを同一視する。サーバー側と
@@ -348,7 +379,15 @@ export default function ExplorePage() {
         alert("確認できませんでした。少し待ってください");
         return;
       }
-      const res = await fetch(`/api/users/${username}/follow`, { method: "POST" });
+      // 2026-12-13 連続スイープ 2341 #5: 表示状態から desired-state の
+      // action を送る (申請中の行は取消 = unfollow、それ以外は follow)。
+      // 従来は body なしのトグルだったため、事前確認と送信の間に
+      // 別経路で状態が変わると意図と逆に反転した。
+      const res = await fetch(`/api/users/${username}/follow`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: wasRequested ? "unfollow" : "follow" }),
+      });
       if (res.ok) {
         const data = await res.json().catch(() => ({}));
         await mutateSuggested();
@@ -439,7 +478,7 @@ export default function ExplorePage() {
       </header>
 
       <div className="p-4 space-y-4">
-      {aiMode && q && (
+      {aiMode && hasQuery && (
         <div className="card modal-panel space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div className="font-bold flex items-center gap-1.5"><Sparkles size={16} className="text-accent" /> AI検索</div>
@@ -552,6 +591,13 @@ export default function ExplorePage() {
         </div>
       )}
 
+      {!q.trim() && savedError && (
+        <div className="card modal-panel">
+          <div className="text-sm text-red-400 p-2">
+            保存した検索の読み込みに失敗しました <button onClick={() => mutateSaved()} className="underline">再試行</button>
+          </div>
+        </div>
+      )}
       {!q.trim() && savedSearches.length > 0 && (
         <div className="card modal-panel">
           <div className="font-bold mb-2 flex items-center gap-1.5">

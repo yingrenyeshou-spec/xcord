@@ -6,6 +6,7 @@ import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { isSameOriginRequest } from "@/lib/sameOrigin";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
+import { lockAccountCredential } from "@/lib/accountCredentialLock";
 
 const COOKIE_NAME = `${process.env.NODE_ENV === "production" ? "__Secure-" : ""}next-auth.session-token`;
 const MAX_AGE = 60 * 60 * 24 * 30;
@@ -56,14 +57,6 @@ export async function POST(req: NextRequest) {
   }
   const deviceId = requestedDeviceId || record.deviceId || null;
   const userAgent = req.headers.get("user-agent") || null;
-  let sid: string = randomUUID();
-  if (deviceId) {
-    const row = await prisma.loginSession.upsert({ where: { userId_deviceId: { userId: record.userId, deviceId } }, update: { lastSeenAt: new Date(), userAgent }, create: { id: sid, userId: record.userId, deviceId, userAgent } });
-    sid = row.id;
-  } else {
-    await prisma.loginSession.create({ data: { id: sid, userId: record.userId, userAgent } });
-  }
-  const token = await encode({ token: { id: record.user.id, name: record.user.username, email: null, picture: record.user.avatarUrl, isAdmin: record.user.isAdmin, isVerified: record.user.isVerified, sid }, secret: process.env.NEXTAUTH_SECRET as string, maxAge: MAX_AGE });
   // 使用済みトークンはローテーションして再利用を防止する。
   // なお「旧トークンの即無効化を遅らせる猶予期間」案 (クライアントからの
   // 保存確認まで旧トークンも有効にする) は今回は見送り。理由: 確認用の
@@ -75,18 +68,48 @@ export async function POST(req: NextRequest) {
   // クライアント班の改修対象。
   const nextRaw = randomUUID().replaceAll("-", "") + randomUUID().replaceAll("-", "");
   const nextHash = createHash("sha256").update(nextRaw).digest("hex");
-  // 2026-11-29 日次 #8: 旧ハッシュを条件にした更新にする。2タブが同じトークンで
-  // 同時に activate すると、従来は両方成功して後勝ちのハッシュだけが残り、
-  // 先に成功したタブの新トークンが失われていた。競合した側は 409 で返す
-  // (先に成功したタブが新しいトークンを持っているため、そちらで切り替え直せる)。
-  const rotated = await prisma.accountSwitchToken.updateMany({
-    where: { id: record.id, tokenHash: hash },
-    data: { tokenHash: nextHash, deviceId, lastUsedAt: new Date(), expiresAt: new Date(Date.now() + 14 * 86400000) },
-  });
-  if (rotated.count === 0) {
-    return NextResponse.json({ error: "他のタブで切り替えが完了しました。もう一度お試しください" }, { status: 409 });
+  // 2026-12-13 連続スイープ 2341 #17: rotation CAS・LoginSession
+  // 作成を認証情報ロック内の単一 Tx で行い、CAS 確定後にだけ
+  // セッションを作る。従来は CAS 前にセッションを作っていたため、
+  // 同時 activate の負け側・パスワード変更との競合で孤児セッション
+  // が残った。ロック内ではトークン行を読み直す (パスワード変更で
+  // 削除済みなら 401)。2026-11-29 日次 #8 の CAS 自体は維持する。
+  let activated: { sid: string; user: typeof record.user };
+  try {
+    activated = await prisma.$transaction(async (tx) => {
+      await lockAccountCredential(tx, record.userId);
+      const fresh = await tx.accountSwitchToken.findUnique({
+        where: { tokenHash: hash },
+        include: { user: true },
+      });
+      if (!fresh || fresh.id !== record.id || fresh.expiresAt <= new Date()) {
+        throw new Error("ACTIVATE_TOKEN_GONE");
+      }
+      const rotated = await tx.accountSwitchToken.updateMany({
+        where: { id: fresh.id, tokenHash: hash },
+        data: { tokenHash: nextHash, deviceId, lastUsedAt: new Date(), expiresAt: new Date(Date.now() + 14 * 86400000) },
+      });
+      if (rotated.count === 0) throw new Error("ACTIVATE_ROTATION_CONFLICT");
+      let sid: string = randomUUID();
+      if (deviceId) {
+        const row = await tx.loginSession.upsert({ where: { userId_deviceId: { userId: fresh.userId, deviceId } }, update: { lastSeenAt: new Date(), userAgent }, create: { id: sid, userId: fresh.userId, deviceId, userAgent } });
+        sid = row.id;
+      } else {
+        await tx.loginSession.create({ data: { id: sid, userId: fresh.userId, userAgent } });
+      }
+      return { sid, user: fresh.user };
+    });
+  } catch (e: any) {
+    if (e?.message === "ACTIVATE_TOKEN_GONE") {
+      return NextResponse.json({ error: "このアカウントのログインは期限切れです。パスワードを入力してください" }, { status: 401 });
+    }
+    if (e?.message === "ACTIVATE_ROTATION_CONFLICT") {
+      return NextResponse.json({ error: "他のタブで切り替えが完了しました。もう一度お試しください" }, { status: 409 });
+    }
+    throw e;
   }
-  const res = NextResponse.json({ ok: true, username: record.user.username, switchToken: nextRaw });
+  const token = await encode({ token: { id: activated.user.id, name: activated.user.username, email: null, picture: activated.user.avatarUrl, isAdmin: activated.user.isAdmin, isVerified: activated.user.isVerified, sid: activated.sid }, secret: process.env.NEXTAUTH_SECRET as string, maxAge: MAX_AGE });
+  const res = NextResponse.json({ ok: true, username: activated.user.username, switchToken: nextRaw });
   res.cookies.set(COOKIE_NAME, token, { httpOnly: true, sameSite: "lax", path: "/", secure: process.env.NODE_ENV === "production", maxAge: MAX_AGE });
   return res;
 }

@@ -108,6 +108,11 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-13 連続スイープ 2341 #57: 試行制限は 1MB ボディのパース前に
+  // 置く。従来は制限超過でも毎回パースしていた。
+  if (isRateLimited(`highlight-create:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
   // 2026-12-13 連続スイープ 1541 K1: 生 req.json() を parseJsonBody
   // (1MB 上限・413) に寄せる。
   let rawBody: unknown;
@@ -119,10 +124,6 @@ export async function POST(req: Request) {
   }
   const parsed = highlightCreateSchema.safeParse(rawBody);
   if (!parsed.success) return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
-  // 2026-12-07 連続スイープ 2341 #7: POST に 30回/分のレート制限を付ける。
-  if (isRateLimited(`highlight-create:${session.user.id}`, 30, 60_000)) {
-    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
-  }
   // 2026-12-07 連続スイープ 2341 #7: 件数確認→作成のレースで 50個上限を
   // 超えられないよう、ユーザー単位のアドバイザリロックで直列化してから
   // 件数を数え直す（muted-words / saved-searches と同じ方式）。

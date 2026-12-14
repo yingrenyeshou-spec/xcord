@@ -106,6 +106,9 @@ export default function NotificationsPage() {
   // 進んだカーソルの先にあるため二度と取得できなかった。
   const headKeyRef = useRef<string | null>(null);
   const loadEpochRef = useRef(0);
+  // 2026-12-13 連続スイープ 2341 #28: loadMore の開始世代。古い
+  // 読み込みの finally が新しい読み込みの loadingMore を消さないため。
+  const loadMoreSeqRef = useRef(0);
   // 2026-12-10 連続スイープ 1541 #8: loadMore の世代ガード用に最新の swrKey
   // を ref で保持する (タブ／種類切替時に飛行中の fetch の結果を捨てるため)。
   const swrKeyRef = useRef(swrKey);
@@ -225,6 +228,7 @@ export default function NotificationsPage() {
     const epochAtStart = loadEpochRef.current;
     const { cursor, cursorId, replyCursor, replyCursorId } = nextCursorRef.current;
     if (!cursor && !replyCursor) return;
+    const seqAtStart = ++loadMoreSeqRef.current;
     setLoadingMore(true);
     try {
       const typeQ = typeParam ? `&type=${encodeURIComponent(typeParam)}` : "";
@@ -281,7 +285,10 @@ export default function NotificationsPage() {
     } catch {
       // 失敗時は hasMore を残し、再試行できるようにする。
     } finally {
-      setLoadingMore(false);
+      // 2026-12-13 連続スイープ 2341 #28: 自分が最新の読み込みの
+      // ときだけフラグを消す (タブ切替・リセット後に始まった新しい
+      // 読み込みのフラグを古い finally が消し、二重取得になっていた)。
+      if (loadMoreSeqRef.current === seqAtStart) setLoadingMore(false);
     }
   };
 
@@ -334,12 +341,20 @@ export default function NotificationsPage() {
       return next;
     });
     try {
-      await fetch(`/api/notifications/${encodeURIComponent(id)}`, { method: "PATCH", keepalive: true });
+      const res = await fetch(`/api/notifications/${encodeURIComponent(id)}`, { method: "PATCH", keepalive: true });
+      if (!res.ok) throw new Error("mark one read failed");
       refreshUnreadSoon();
       // 行き先の無い行 (div 描画) は遷移しないため一覧を取り直す。
       if (!linkFor(n)) await mutate();
     } catch {
-      // 既読化の失敗は遷移を止めない (次回の一覧取得で直る)。
+      // 2026-12-13 連続スイープ 2341 #28: 既読化に失敗したら楽観的に
+      // 外した未読キーを戻す (従来は「未読のみ」から消えたままだった)。
+      // 遷移自体は止めない。
+      setUnreadKeys((prev) => {
+        const next = new Set(prev ?? []);
+        next.add(rowKey(n));
+        return next;
+      });
     }
   };
 

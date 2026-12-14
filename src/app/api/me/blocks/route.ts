@@ -30,6 +30,10 @@ export async function GET(req: Request) {
   if (muteCursorParam && Number.isNaN(Date.parse(muteCursorParam))) {
     return NextResponse.json({ error: "カーソルが不正です" }, { status: 400 });
   }
+  // 2026-12-13 連続スイープ 2341 #14: cursorId 単独指定は 400。
+  if ((!cursorParam && cursorIdParam) || (!muteCursorParam && muteCursorIdParam)) {
+    return NextResponse.json({ error: "カーソルが不正です" }, { status: 400 });
+  }
   const cursorDate = cursorParam ? new Date(cursorParam) : null;
   const muteCursorDate = muteCursorParam ? new Date(muteCursorParam) : null;
   const cursorWhere = cursorDate

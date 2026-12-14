@@ -28,6 +28,11 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
     if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
     throw e;
   }
+  // 2026-12-13 連続スイープ 2341 #5: 非文字列 action を null
+  // (トグル) 扱いせず 400 にする (follow/mute と同じ方式)。
+  if (body?.action !== undefined && typeof body.action !== "string") {
+    return NextResponse.json({ error: "action が不正です" }, { status: 400 });
+  }
   const action = typeof body?.action === "string" ? body.action : null;
   if (action !== null && action !== "subscribe" && action !== "unsubscribe") {
     return NextResponse.json({ error: "action が不正です" }, { status: 400 });
@@ -95,6 +100,26 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
       // block-pair ロック内でブロック関係を再確認してから作る。
       await lockBlockPair(tx, session.user.id, target.id);
       if (await isBlockedPair(tx, session.user.id, target.id)) throw new Error("NOTIFY_POSTS_BLOCKED");
+      // 2026-12-13 連続スイープ 2341 #9: 鍵状態・フォロー関係も
+      // ロック内で再確認する。従来は Tx 外の確認だけで、鍵化／
+      // フォロー解除と競合すると未フォロワーの購読が成立した。
+      const freshTarget = await tx.user.findUnique({
+        where: { id: target.id },
+        select: { isPrivate: true },
+      });
+      if (!freshTarget) throw new Error("NOTIFY_POSTS_BLOCKED");
+      if (freshTarget.isPrivate) {
+        const freshFollow = await tx.follow.findUnique({
+          where: { followerId_followingId: { followerId: session.user.id, followingId: target.id } },
+          select: { followerId: true },
+        });
+        if (!freshFollow) throw new Error("NOTIFY_POSTS_PRIVATE");
+      }
+      const freshExisting = await tx.postNotifySubscription.findUnique({
+        where: { subscriberId_targetId: { subscriberId: session.user.id, targetId: target.id } },
+        select: { id: true },
+      });
+      if (freshExisting) return;
       const count = await tx.postNotifySubscription.count({ where: { subscriberId: session.user.id } });
       if (count >= 100) throw new Error("NOTIFY_POSTS_LIMIT");
       await tx.postNotifySubscription.create({
@@ -104,6 +129,9 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
   } catch (e: any) {
     if (e?.message === "NOTIFY_POSTS_BLOCKED") {
       return NextResponse.json({ error: "ブロック関係のため購読できません" }, { status: 403 });
+    }
+    if (e?.message === "NOTIFY_POSTS_PRIVATE") {
+      return NextResponse.json({ error: "鍵アカウントの投稿通知はフォロワーのみ購読できます" }, { status: 403 });
     }
     if (e?.message === "NOTIFY_POSTS_LIMIT") {
       return NextResponse.json({ error: "投稿通知の購読は 100 件までです" }, { status: 400 });

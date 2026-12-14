@@ -19,6 +19,13 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const me = session.user.id;
+  // 2026-12-14 連続スイープ 0941 #13: 試行用 RL を冒頭で消費する。
+  // 従来は複数 DB 照会の後の 3 秒クールダウンだけで、失敗試行が枠を
+  // 消費せず無制限に照会できた (通常再生はサーバー全体 3 秒に 1 回の
+  // ため、30回/分は正規利用を妨げない)。
+  if (isRateLimited(`soundboard-attempt:${me}`, 30, 60_000)) {
+    return NextResponse.json({ error: "少し待ってからもう一度押してください" }, { status: 429 });
+  }
 
   const server = await prisma.server.findUnique({ where: { id: params.id } });
   if (!server) return NextResponse.json({ error: "見つかりません" }, { status: 404 });

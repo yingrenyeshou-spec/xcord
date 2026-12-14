@@ -223,7 +223,13 @@ function FollowUserRow({ item, viewerId, onMutated }: { item: any; viewerId?: st
     if (previousRequested) setRequested(false);
     else setFollowing(!previous);
     try {
-      const res = await fetch(`/api/users/${encodeURIComponent(item.username)}/follow`, { method: "POST" });
+      // 2026-12-13 連続スイープ 2341 #5: 表示状態から desired-state
+      // を送る (申請中のタップは申請取消 = unfollow)。
+      const res = await fetch(`/api/users/${encodeURIComponent(item.username)}/follow`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: previous || previousRequested ? "unfollow" : "follow" }),
+      });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "変更できませんでした");
       setFollowing(Boolean(data.following));

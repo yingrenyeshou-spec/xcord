@@ -36,7 +36,9 @@ export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
   const parseCursor = (dateParam: string, idParam: string) => {
     const raw = searchParams.get(dateParam);
-    if (!raw) return { where: {}, invalid: false };
+    // 2026-12-13 連続スイープ 2341 #14: cursorId 単独指定は 400
+    // (無言で無視すると先頭ページが返り続きと誤認する)。
+    if (!raw) return { where: {}, invalid: !!searchParams.get(idParam) };
     if (Number.isNaN(Date.parse(raw))) return { where: {}, invalid: true };
     const date = new Date(raw);
     const id = searchParams.get(idParam) || "";
@@ -60,64 +62,56 @@ export async function GET(req: Request) {
   // 同期は初回ページだけ (追加ページのたびに相互フォロー全体を見直さない)。
   if (isFirstPage) await syncMutualFollowFriendships(me);
 
-  // 2026-12-13 連続スイープ 1541 #51: 送信中申請にも受信側と同じ
-  // ブロック/ミュート/成立済み除外を付ける (従来は送信側だけ残った)。
-  // 除外集合の取得も、保留中申請の相手 ID に絞って全件取得をやめる
-  // (従来はブロック・ミュート・フレンド全件を毎回読んでいた)。
-  const [pendingIncoming, pendingOutgoing] = await Promise.all([
-    prisma.friendRequest.findMany({
-      where: { receiverId: me, status: "pending" },
-      select: { senderId: true },
-    }),
-    prisma.friendRequest.findMany({
-      where: { senderId: me, status: "pending" },
-      select: { receiverId: true },
-    }),
-  ]);
-  const counterpartIds = [
-    ...new Set([
-      ...pendingIncoming.map((r) => r.senderId),
-      ...pendingOutgoing.map((r) => r.receiverId),
-    ]),
-  ];
-  let blockedIds: string[] = [];
-  let mutedIds: string[] = [];
-  let friendIds = new Set<string>();
-  if (counterpartIds.length > 0) {
-    const [blocks, mutes, friendshipPairs] = await Promise.all([
-      prisma.block.findMany({
-        where: {
-          OR: [
-            { blockerId: me, blockedId: { in: counterpartIds } },
-            { blockedId: me, blockerId: { in: counterpartIds } },
-          ],
-        },
-        select: { blockerId: true, blockedId: true },
-      }),
-      prisma.mute.findMany({
-        where: { muterId: me, mutedId: { in: counterpartIds } },
-        select: { mutedId: true },
-      }),
-      prisma.friendship.findMany({
-        where: {
-          OR: [
-            { userAId: me, userBId: { in: counterpartIds } },
-            { userBId: me, userAId: { in: counterpartIds } },
-          ],
-        },
-        select: { userAId: true, userBId: true },
-      }),
-    ]);
-    blockedIds = blocks.map((b) => (b.blockerId === me ? b.blockedId : b.blockerId));
-    mutedIds = mutes.map((m) => m.mutedId);
-    friendIds = new Set(friendshipPairs.map((f) => (f.userAId === me ? f.userBId : f.userAId)));
-  }
-  const excludedIds = [...blockedIds, ...mutedIds, ...friendIds];
+  // 2026-12-13 連続スイープ 2341 #12: pending 全件を取得して
+  // 除外集合を作らず、ブロック／ミュート／成立済みの除外を
+  // DB 側の relation 条件で行う (ページ対象分だけが返る)。
+  const counterpartExclusion = {
+    NOT: {
+      OR: [
+        { blocking: { some: { blockedId: me } } },
+        { blockedBy: { some: { blockerId: me } } },
+        { mutedBy: { some: { muterId: me } } },
+        { friendshipsAsA: { some: { userBId: me } } },
+        { friendshipsAsB: { some: { userAId: me } } },
+      ],
+    },
+  };
 
   const PAGE_SIZE = 200;
   const friendshipRows = await prisma.friendship.findMany({
     // カーソル側も OR を持つため AND で合成する (スプレッドだと上書きされる)。
-    where: { AND: [{ OR: [{ userAId: me }, { userBId: me }] }, friendsCursor.where] },
+    // 2026-12-13 連続スイープ 2341 #4: ブロック中の相手の行は
+    // 一覧に出さない (競合で残った Friendship 行の表示防止)。
+    where: {
+      AND: [
+        { OR: [{ userAId: me }, { userBId: me }] },
+        friendsCursor.where,
+        {
+          NOT: {
+            OR: [
+              {
+                userAId: me,
+                userB: {
+                  OR: [
+                    { blocking: { some: { blockedId: me } } },
+                    { blockedBy: { some: { blockerId: me } } },
+                  ],
+                },
+              },
+              {
+                userBId: me,
+                userA: {
+                  OR: [
+                    { blocking: { some: { blockedId: me } } },
+                    { blockedBy: { some: { blockerId: me } } },
+                  ],
+                },
+              },
+            ],
+          },
+        },
+      ],
+    },
     include: { userA: { select: userSelect }, userB: { select: userSelect } },
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     take: PAGE_SIZE + 1,
@@ -131,7 +125,7 @@ export async function GET(req: Request) {
       where: {
         receiverId: me,
         status: "pending",
-        senderId: { notIn: excludedIds },
+        sender: counterpartExclusion,
         ...incomingCursor.where,
       },
       include: { sender: { select: userSelect } },
@@ -142,7 +136,7 @@ export async function GET(req: Request) {
       where: {
         senderId: me,
         status: "pending",
-        receiverId: { notIn: excludedIds },
+        receiver: counterpartExclusion,
         ...outgoingCursor.where,
       },
       include: { receiver: { select: userSelect } },

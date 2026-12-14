@@ -77,13 +77,21 @@ export default function ListTimelinePage() {
   // が false になった後、ページ1の再取得（mutate・フォーカス再検証）で
   // hasMore が true に戻らないよう、別 state で保持する。
   const exhaustedRef = useRef(false);
+  // 2026-12-13 連続スイープ 2341 #43: タイムラインをリセットする
+  // ときは飛行中の loadMore も無効化する (世代++＋loading 解除)。
+  // 従来はメンバー増減・「興味なし」解除で追加ページだけ消していた
+  // ため、飛行中の旧応答がリセット後に混入した。
+  const invalidateLoadMore = () => {
+    loadMoreSeqRef.current++;
+    setLoadingMore(false);
+    setMoreError(null);
+  };
   useEffect(() => {
     setExtraPosts([]);
     setHasMore(true);
     resetTimelineNext();
-    setMoreError(null);
     exhaustedRef.current = false;
-    loadMoreSeqRef.current++;
+    invalidateLoadMore();
     // 2026-12-06 連続スイープ 0741 #8: リスト切替時に前リストの状態を
     // 引き継がない。従来はメンバー上限・追加ボックス・編集フォームが残り、
     // B を開いた直後に A の上限 500 人分を読んだり、A の名前で B に追加したり、
@@ -157,9 +165,11 @@ export default function ListTimelinePage() {
       // 従来は try/finally のみで、追加読込の失敗が無言だった (探索・
       // タグページは moreSearchError／morePostsError／moreError で表示する)。
     } catch {
-      setMoreError("追加の読み込みに失敗しました");
+      // 2026-12-13 連続スイープ 2341 #43: 世代が変わっていたら
+      // 新しい読み込みの状態を触らない。
+      if (seq === loadMoreSeqRef.current) setMoreError("追加の読み込みに失敗しました");
     } finally {
-      setLoadingMore(false);
+      if (seq === loadMoreSeqRef.current) setLoadingMore(false);
     }
   };
   // ホーム固定 (C-11)。固定中かどうかは /api/me/lists/pinned で見る。
@@ -320,6 +330,7 @@ export default function ListTimelinePage() {
       // 2026-12-07 連続スイープ 2341 #29: 追加ページをクリアする。
       // 従来は1ページ目だけ再取得し、既に読んだ追加ページに新メンバーの
       // 古い投稿が出ないまま残っていた。
+      invalidateLoadMore();
       setExtraPosts([]);
       setHasMore(true);
       // 2026-12-09 連続スイープ 1541 #10: 追加ページをクリアしたら
@@ -347,6 +358,7 @@ export default function ListTimelinePage() {
         // 2026-12-07 連続スイープ 2341 #29: 追加ページをクリアする。
         // 従来は1ページ目だけ再取得し、既に読んだ追加ページに外した
         // メンバーの投稿が残り続けていた。
+        invalidateLoadMore();
         setExtraPosts([]);
         setHasMore(true);
         // 2026-12-09 連続スイープ 1541 #10: 追加ページをクリアしたら
@@ -387,6 +399,7 @@ export default function ListTimelinePage() {
         return;
       }
       await mutatePosts();
+      invalidateLoadMore();
       setExtraPosts([]);
       setHasMore(true);
       exhaustedRef.current = false;

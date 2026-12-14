@@ -165,10 +165,27 @@ export async function GET(req: Request, context: { params: Promise<{ username: s
   const repostCount = canViewPosts
     ? await prisma.repost.count({ where: { userId: user.id, post: { is: { AND: repostPostAnd } } } })
     : 0;
+  // 2026-12-13 連続スイープ 2341 #6: 自作投稿数も投稿タブと同じ
+  // 可視性条件で数える。従来は _count.posts (visibility 条件なし)
+  // で、followers/close/self の見られない投稿まで件数に漏れた。
+  // 閲覧できない相手 (鍵アカ非フォロワー・ブロックされた閲覧者)
+  // はリポスト数と同じく 0 にする。feedHide した投稿も除く。
+  const authoredCount = canViewPosts
+    ? await prisma.post.count({
+        where: {
+          authorId: user.id,
+          deletedAt: null,
+          ...(isLiveAdmin
+            ? {}
+            : buildVisibilityWhere({ meId, isAdmin: isLiveAdmin, followingIds, closeFriendOwnerIds })),
+          ...(hiddenPostIds.length > 0 ? { id: { notIn: hiddenPostIds } } : {}),
+        },
+      })
+    : 0;
 
   return NextResponse.json({
     ...visibleUser,
-    _count: { ...visibleUser._count, posts: visibleUser._count.posts + repostCount },
+    _count: { ...visibleUser._count, posts: authoredCount + repostCount },
     birthday: visibleBirthday,
     isFollowing,
     followRequested,

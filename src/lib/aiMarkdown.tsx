@@ -10,6 +10,7 @@
 import type { ReactNode } from "react";
 import React from "react";
 import { isAllowedPostImageUrl } from "./imagekitUrl";
+import { MAX_BARE_URL_LENGTH, MAX_BARE_URL_RAW_LENGTH, trimUrlTrailingPunct } from "./mentions";
 
 // ---------- インライン ----------
 
@@ -48,19 +49,33 @@ let articleHeadingState: { used: Map<string, number>; seq: number } = {
   seq: 0,
 };
 
+// 脚注ラベルの長さ上限 (2026-12-14 連続スイープ 0941 #19)。
+// ラベル無制限だと「[^」の繰り返し +「]」で参照側の slice・regex 走査が
+// 二次式になった。定義・参照とも上限を slice 前に掛ける。
+const MAX_FOOTNOTE_LABEL = 64;
+
 // 脚注定義 `[^n]: テキスト` を行から抜き出す。フェンス内は対象外。
 // 重複定義は最初のものを採用し、定義行自体は本文から除く。
+// 2026-12-14 連続スイープ 0941 #19: regex をやめ線形走査にし、
+// ラベル長上限を slice 前に掛ける (旧 regex と同じ解釈。定義テキストに
+// 行終端文字 U+2028 等を含む行は旧 regex 同様に定義として扱わない)。
 function extractFootnoteDefs(lines: string[]): { lines: string[]; defs: Map<string, string> } {
   const defs = new Map<string, string>();
   const kept: string[] = [];
   let inFence = false;
   for (const line of lines) {
     if (/^```/.test(line)) inFence = !inFence;
-    if (!inFence) {
-      const m = /^\[\^([^\]]+)\]:\s*(.*)$/.exec(line);
-      if (m) {
-        if (!defs.has(m[1])) defs.set(m[1], m[2]);
-        continue;
+    if (!inFence && line.startsWith("[^")) {
+      const close = line.indexOf("]", 2);
+      if (close > 2 && close - 2 <= MAX_FOOTNOTE_LABEL && line[close + 1] === ":") {
+        let restStart = close + 2;
+        while (restStart < line.length && /\s/.test(line[restStart])) restStart++;
+        const rest = line.slice(restStart);
+        if (!/[\n\r\u2028\u2029]/.test(rest)) {
+          const label = line.slice(2, close);
+          if (!defs.has(label)) defs.set(label, rest);
+          continue;
+        }
       }
     }
     kept.push(line);
@@ -149,7 +164,7 @@ export function extractMarkdownHeadings(
   return out;
 }
 
-const MAX_LINK_LENGTH = 2048;
+const MAX_LINK_LENGTH = MAX_BARE_URL_LENGTH;
 
 function isSafeLink(href: string): boolean {
   const h = href.trim();
@@ -191,10 +206,33 @@ function findSingleStarEnd(text: string, from: number): number {
   return -1;
 }
 
+// 素URLの本体 (空白・引用符・閉じ括弧で終わる)。sticky で使うため
+// lastIndex を設定してから exec する (再帰呼び出しでも毎回設定する)。
+const BARE_URL_RE = /https?:\/\/[^\s<>"')\]]+/y;
+
 function parseInline(text: string): InlineNode[] {
   const nodes: InlineNode[] = [];
   let i = 0;
   let buf = "";
+  // 2026-12-14 連続スイープ 0941 #19: 次の「]」位置のキャッシュ。
+  // 「[^」の繰り返しでは各位置から末尾の「]」まで indexOf が走り
+  // 二次式になる。i は単調に進むため、前回の探索区間内に「]」が
+  // 無いことが分かっていれば結果を再利用できる (全体で線形)。
+  let closeBracketFrom = -1;
+  let closeBracketPos = -2;
+  const findCloseBracket = (from: number): number => {
+    if (
+      closeBracketFrom !== -1 &&
+      from >= closeBracketFrom &&
+      (closeBracketPos === -1 || from <= closeBracketPos)
+    ) {
+      return closeBracketPos;
+    }
+    const pos = text.indexOf("]", from);
+    closeBracketFrom = from;
+    closeBracketPos = pos;
+    return pos;
+  };
   const flush = () => {
     if (buf) {
       nodes.push({ kind: "text", text: buf });
@@ -243,7 +281,7 @@ function parseInline(text: string): InlineNode[] {
     // 落とす。相対パス画像もリンク扱いに落ちるが、Wiki・AI回答の正規の
     // 画像は ImageKit 絶対 URL のため影響なし。
     if (text.startsWith("![", i)) {
-      const closeBracket = text.indexOf("]", i + 2);
+      const closeBracket = findCloseBracket(i + 2);
       if (closeBracket >= i + 2 && text[closeBracket + 1] === "(") {
         const closeParen = text.indexOf(")", closeBracket + 2);
         if (closeParen > closeBracket + 2) {
@@ -266,8 +304,9 @@ function parseInline(text: string): InlineNode[] {
     // 脚注参照 [^n] (2026-12-11 wiki改善第1波)。
     // 定義があるものだけ上付きリンクにし、定義のない参照は素テキストのまま残す。
     if (text.startsWith("[^", i)) {
-      const closeBracket = text.indexOf("]", i + 2);
-      if (closeBracket > i + 2) {
+      const closeBracket = findCloseBracket(i + 2);
+      // ラベル長上限を slice 前に掛ける (0941 #19)。
+      if (closeBracket > i + 2 && closeBracket - (i + 2) <= MAX_FOOTNOTE_LABEL) {
         const label = text.slice(i + 2, closeBracket);
         if (!/[\s\]]/.test(label) && articleFootnoteDefs.has(label)) {
           flush();
@@ -279,7 +318,7 @@ function parseInline(text: string): InlineNode[] {
     }
     // リンク [text](url)
     if (text[i] === "[") {
-      const closeBracket = text.indexOf("]", i + 1);
+      const closeBracket = findCloseBracket(i + 1);
       if (closeBracket > i + 1 && text[closeBracket + 1] === "(") {
         const closeParen = text.indexOf(")", closeBracket + 2);
         if (closeParen > closeBracket + 2) {
@@ -320,11 +359,15 @@ function parseInline(text: string): InlineNode[] {
     // 2026-12-11 連続スイープ 1741 #5: userinfo 付き URL もここで弾く
     // (Markdown リンクと同じ isSafeLink 判定。弾かれたものは平文になる)。
     if (text.startsWith("http://", i) || text.startsWith("https://", i)) {
-      const m = /^https?:\/\/[^\s<>"')\]]+/.exec(text.slice(i));
-      if (m) {
-        let url = m[0].replace(/[.,;:!?」』）]+$/, "");
-        if (!url.includes("(")) url = url.replace(/\)+$/, "");
-        if (url.length > 10 && isSafeLink(url)) {
+      // 2026-12-14 連続スイープ 0941 #2: text.slice(i) のコピーをやめ
+      // sticky regex でその場で読み、長さ上限を剥離前に掛けてから
+      // 末尾句読点を線形走査で剥がす (旧 /[...]+$/ は二次式だった)。
+      BARE_URL_RE.lastIndex = i;
+      const m = BARE_URL_RE.exec(text);
+      if (m && m[0].length <= MAX_BARE_URL_RAW_LENGTH) {
+        let url = trimUrlTrailingPunct(m[0], ".,;:!?」』）");
+        if (!url.includes("(")) url = trimUrlTrailingPunct(url, ")");
+        if (url.length > 10 && url.length <= MAX_LINK_LENGTH && isSafeLink(url)) {
           flush();
           nodes.push({ kind: "link", text: url, href: url });
           i += url.length;
@@ -480,9 +523,12 @@ export function stripAiMarkdown(text: string): string {
     .replace(/(^|[\s(「『（])_([^_\n]+)_(?=$|[\s)。.！？!?,。、」』）])/g, "$1$2")
     .replace(/`([^`]*)`/g, "$1")
     .replace(/^#{1,6}\s+/gm, "")
-    .replace(/^\s*>\s?/gm, "")
-    .replace(/^\s*([-*+]|\d+[.)])\s+/gm, "")
-    .replace(/^\s*(-{3,}|\*{3,}|_{3,})\s*$/gm, "")
+    // 2026-12-14 連続スイープ 0941 #19: 行頭の \s* は改行を跨いで
+    // 走査するため、空白行の繰り返しで二次式になった。[ \t]* にして
+    // 行内に閉じ込める (通常のインデントは空白・タブのみ)。
+    .replace(/^[ \t]*>\s?/gm, "")
+    .replace(/^[ \t]*([-*+]|\d+[.)])\s+/gm, "")
+    .replace(/^[ \t]*(-{3,}|\*{3,}|_{3,})[ \t]*$/gm, "")
     .replace(/[ \t]+/g, " ")
     .replace(/\n{2,}/g, "\n")
     .trim();
@@ -497,15 +543,34 @@ function isBlockStart(line: string, nextLine?: string): boolean {
   if (/^\s*>/.test(line)) return true;
   if (/^(\s*)([-*+]|\d+[.)])\s+\S/.test(line)) return true;
   // 表の開始行(次行が区切り行のとき)
-  if (
-    /^\s*\|/.test(line) &&
-    nextLine !== undefined &&
-    /^\s*\|?[\s:|-]*\|[\s:|-]*$/.test(nextLine) &&
-    nextLine.includes("-")
-  ) {
+  if (/^\s*\|/.test(line) && nextLine !== undefined && isTableSeparatorLine(nextLine)) {
     return true;
   }
   return false;
+}
+
+// 表の区切りセル判定 (2026-12-14 連続スイープ 0941 #1)。
+// 旧 isBlockStart の /^\s*\|?[\s:|-]*\|[\s:|-]*$/ は空白の取り合いで
+// 二次式になり、細工した区切り行を保存した Wiki 記事で閲覧者全員の
+// タブが数秒〜十数秒凍結した。| split + セルごとの線形検査に替え、
+// parseTable のセル検査と共通化する。区切りとして不正な行 (空セル等)
+// は parseTable でも弾かれるため、段落をそこで切らなくなるだけである。
+function isTableSeparatorCell(cell: string): boolean {
+  let i = 0;
+  if (cell[i] === ":") i++;
+  let dashes = 0;
+  while (cell[i] === "-") {
+    i++;
+    dashes++;
+  }
+  if (cell[i] === ":") i++;
+  return dashes >= 1 && i === cell.length;
+}
+
+function isTableSeparatorLine(line: string): boolean {
+  if (!line.includes("|")) return false;
+  const cells = splitTableRow(line);
+  return cells !== null && cells.every(isTableSeparatorCell);
 }
 
 function splitTableRow(line: string): string[] | null {
@@ -525,7 +590,7 @@ function parseTable(lines: string[], start: number, key: string): ParsedTable | 
   const header = splitTableRow(lines[start]);
   const sep = splitTableRow(lines[start + 1]);
   if (!header || !sep || header.length !== sep.length) return null;
-  if (!sep.every((c) => /^:?-{1,}:?$/.test(c))) return null;
+  if (!sep.every(isTableSeparatorCell)) return null;
   const aligns = sep.map((c) => {
     if (c.startsWith(":") && c.endsWith(":")) return "center";
     if (c.endsWith(":")) return "right";

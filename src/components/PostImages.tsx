@@ -44,7 +44,7 @@ function TimelineVideo({
         controls
         playsInline
         preload="metadata"
-        poster={meta?.posterUrl || undefined}
+        poster={meta?.posterUrl && isAllowedPostImageUrl(meta.posterUrl) ? meta.posterUrl : undefined}
         onLoadedMetadata={(e) => {
           const d = e.currentTarget.duration;
           if (Number.isFinite(d)) setDuration(d);

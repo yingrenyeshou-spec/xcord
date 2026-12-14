@@ -26,6 +26,10 @@ const MAX_REQUEST_BYTES = MAX_OTHER_BYTES + 512 * 1024;
 // そのままなので、1人が枠を独占できない。8 × 40MB = 最大 320MB の
 // メモリ使用が上限の目安で、無料プランのメモリにも収まる範囲。
 // これ以上大きくするとメモリ逼迫・ImageKit 側の制限に近づくため 8 に留める。
+// 2026-12-14 連続スイープ 0941 #10: 本文受信＋ImageKit 転送の全体
+// デッドライン。従来は枠確保後に formData() を無期限に待ち、本文を
+// 少しずつ流す少数アカウントで全ユーザーのアップロードが 429 になった。
+const UPLOAD_DEADLINE_MS = 180_000;
 const MAX_CONCURRENT_UPLOADS = 8;
 const MAX_CONCURRENT_PER_USER = 1;
 const activeUploadsByUser = new Map<string, number>();
@@ -44,6 +48,31 @@ function releaseUploadSlot(userId: string): void {
   const userActive = activeUploadsByUser.get(userId) || 0;
   if (userActive <= 1) activeUploadsByUser.delete(userId);
   else activeUploadsByUser.set(userId, userActive - 1);
+}
+
+class UploadTimeoutError extends Error {
+  constructor() {
+    super("アップロードがタイムアウトしました");
+    this.name = "UploadTimeoutError";
+  }
+}
+
+/** 残り時間で打ち切る。打ち切り後も元の処理は裏で続く場合があるが、
+ * 枠 (finally の release) は即解放される。 */
+function withDeadline<T>(promise: Promise<T>, deadlineAt: number): Promise<T> {
+  const remainingMs = deadlineAt - Date.now();
+  if (remainingMs <= 0) {
+    promise.catch(() => {});
+    return Promise.reject(new UploadTimeoutError());
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new UploadTimeoutError()), remainingMs);
+    timer.unref?.();
+  });
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
 }
 
 class RequestBodyTooLargeError extends Error {
@@ -132,12 +161,16 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "現在アップロードが混み合っています。少し待ってからお試しください" }, { status: 429 });
   }
 
+  const deadlineAt = Date.now() + UPLOAD_DEADLINE_MS;
   try {
     let formData: FormData;
     try {
       const limitedRequest = withRequestBodyLimit(req, MAX_REQUEST_BYTES);
-      formData = await limitedRequest.formData();
+      formData = await withDeadline(limitedRequest.formData(), deadlineAt);
     } catch (err) {
+      if (err instanceof UploadTimeoutError) {
+        return NextResponse.json({ error: "アップロードがタイムアウトしました" }, { status: 408 });
+      }
       if (err instanceof RequestBodyTooLargeError) {
         return NextResponse.json({ error: "アップロード容量が大きすぎます" }, { status: 413 });
       }
@@ -173,16 +206,16 @@ export async function POST(req: Request) {
     if (!validation.ok) return NextResponse.json({ error: validation.error }, { status: 400 });
 
     try {
-      const arrayBuffer = await file.arrayBuffer();
+      const arrayBuffer = await withDeadline(file.arrayBuffer(), deadlineAt);
       const buffer = Buffer.from(arrayBuffer);
       const ext = resolveExtension(originalName, mimeType);
 
-      const result = await getImageKit().upload({
+      const result = await withDeadline(getImageKit().upload({
         file: buffer,
         fileName: `${session.user.id}-${Date.now()}.${ext}`,
         folder: `/${folder}`,
         useUniqueFileName: true,
-      });
+      }), deadlineAt);
 
       // P2-2: 動画は ImageKit の変換でポスター URL を派生させる (URL の組み立てだけ。
       // 変換がプラン/設定で無効な場合はポスター無しと同じ扱いになるため、
@@ -194,6 +227,9 @@ export async function POST(req: Request) {
       // 追加されれば (要マイグレーション) こちらを保存して直接削除できる。
       return NextResponse.json({ url: result.url, posterUrl, fileId: result.fileId });
     } catch (err) {
+      if (err instanceof UploadTimeoutError) {
+        return NextResponse.json({ error: "アップロードがタイムアウトしました" }, { status: 408 });
+      }
       logger.error("ImageKit upload error", { message: err instanceof Error ? err.message : String(err) });
       return NextResponse.json({ error: "アップロードに失敗しました" }, { status: 400 });
     }

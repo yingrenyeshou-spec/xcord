@@ -33,8 +33,18 @@ export default function ReplyPolicyPicker({
     const onClick = (e: MouseEvent) => {
       if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
     };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setOpen(false);
+      }
+    };
     document.addEventListener("mousedown", onClick);
-    return () => document.removeEventListener("mousedown", onClick);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onClick);
+      document.removeEventListener("keydown", onKey);
+    };
   }, [open]);
 
   return (
@@ -53,7 +63,7 @@ export default function ReplyPolicyPicker({
         <ChevronDown size={12} className="opacity-60" />
       </button>
       {open && (
-        <div className="absolute left-0 top-full mt-2 w-64 rounded-2xl border border-app bg-secondary shadow-2xl overflow-hidden z-50">
+        <div className="absolute left-0 top-full mt-2 w-64 max-w-[85vw] rounded-2xl border border-app bg-secondary shadow-2xl overflow-hidden z-50">
           <div className="px-3 py-2 text-[11px] font-bold text-muted uppercase tracking-wider border-b border-app">
             返信できる人を選択
           </div>

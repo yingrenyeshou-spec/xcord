@@ -6,6 +6,8 @@ import { callGemini } from "@/lib/ai";
 import { AiCapExceededError } from "@/lib/aiProviderRouter";
 import { isRateLimited } from "@/lib/rateLimit";
 import { canInteractWithPost } from "@/lib/postAccess";
+import { getClientIp } from "@/lib/clientIp";
+import { reserveAiAnonUsage, AI_ANON_DAILY_LIMIT, AI_ANON_MONTHLY_LIMIT } from "@/lib/aiAnonCap";
 import { requireAdminSession } from "@/lib/requireAdmin";
 
 // 翻訳先言語の許可リスト (2026-12-13 連続スイープ)。
@@ -86,7 +88,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const meId = session?.user?.id;
   // 2026-12-13 連続スイープ: レート制限は DB 照会より前に消費する
   // (キャッシュヒットでも消費させる。従来はキャッシュで素通りしていた)。
-  if (isRateLimited(`ai-translate:${meId || "anon"}`, 20, 60_000)) {
+  if (isRateLimited(`ai-translate:${meId || `ip:${getClientIp(req.headers)}`}`, 20, 60_000)) {
     return NextResponse.json({ error: "リクエストが多すぎます。しばらくしてからお試しください" }, { status: 429 });
   }
   // 2026-12-12 連続スイープ 1941 #4: JWT の isAdmin クレームは降格後も
@@ -126,8 +128,31 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
 原文:
 ${post.content}`;
 
+  // 2026-12-14 連続スイープ 0941 #5: 未認証分は IP 単位の日次・月次
+  // 上限 (aiAnonCap) を通す (ai-summary と同じ)。キャッシュヒットでは
+  // 数えず、Gemini 呼び出し直前に予約し、呼び出し失敗時のみ戻す
+  // (結果の形式不正は Gemini を消費済みのため戻さない)。
+  let releaseAnonReservation: (() => void) | undefined;
+  if (!meId) {
+    const reservation = reserveAiAnonUsage(getClientIp(req.headers));
+    if (!reservation.allowed) {
+      return NextResponse.json(
+        {
+          error:
+            reservation.reason === "monthly"
+              ? `未ログインの AI 翻訳は 1 か月 ${AI_ANON_MONTHLY_LIMIT} 回までです。ログインすると上限が上がります`
+              : `未ログインの AI 翻訳は 1 日 ${AI_ANON_DAILY_LIMIT} 回までです。ログインすると上限が上がります`,
+        },
+        { status: 429 }
+      );
+    }
+    releaseAnonReservation = reservation.release;
+  }
   try {
-    const raw = await callGemini(prompt, 500, "translate", meId ?? null);
+    const raw = await callGemini(prompt, 500, "translate", meId ?? null).catch((err) => {
+      releaseAnonReservation?.();
+      throw err;
+    });
     const jsonMatch = raw.match(/\{[\s\S]*\}/);
     if (!jsonMatch) throw new Error("翻訳結果の形式が不正です");
     const parsed = JSON.parse(jsonMatch[0]);

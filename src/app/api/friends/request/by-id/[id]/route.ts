@@ -6,7 +6,77 @@ import { pairIds } from "@/lib/friends";
 import { shouldNotify, getNotifyExcludedRecipientIds } from "@/lib/notifyPrefs";
 import { pushNotification } from "@/lib/realtimeNotify";
 import { isRateLimited } from "@/lib/rateLimit";
+import { lockBlockPair, isBlockedPair } from "@/lib/blockPairLock";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
+
+// POST /api/friends/request/by-id/[id] → 自分→相手 (id は相手 userId) への
+// フレンド申請を作成 (O-NEW132: 過去の対戦相手一覧から。username 版
+// request/[username] と同じ検証・レート制限・通知。挨拶文は受けない)。
+// PATCH の id は申請 id、POST の id は相手 userId と意味が違う点に注意。
+export async function POST(_req: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  const me = session.user.id;
+  if (isRateLimited(`friend-request-attempt:${me}`, 30, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
+  const target = await prisma.user.findUnique({ where: { id: params.id }, select: { id: true } });
+  if (!target) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+  if (target.id === me) return NextResponse.json({ error: "自分自身には申請できません" }, { status: 400 });
+  const blocked = await prisma.block.findFirst({
+    where: { OR: [{ blockerId: me, blockedId: target.id }, { blockerId: target.id, blockedId: me }] },
+    select: { id: true },
+  });
+  if (blocked) return NextResponse.json({ error: "ブロック関係のため申請できません" }, { status: 403 });
+  const [a, b] = pairIds(me, target.id);
+  const existing = await prisma.friendship.findUnique({ where: { userAId_userBId: { userAId: a, userBId: b } } });
+  if (existing) return NextResponse.json({ ok: true, state: "friend" });
+  const existingReq = await prisma.friendRequest.findFirst({
+    where: { senderId: me, receiverId: target.id, status: "pending" },
+  });
+  if (existingReq) return NextResponse.json({ ok: true, state: "request-sent", requestId: existingReq.id });
+  const reverseReq = await prisma.friendRequest.findFirst({
+    where: { senderId: target.id, receiverId: me, status: "pending" },
+  });
+  if (reverseReq) return NextResponse.json({ ok: true, state: "request-received", requestId: reverseReq.id });
+  const recentRejected = await prisma.friendRequest.findFirst({
+    where: { senderId: me, receiverId: target.id, status: "rejected", resolvedAt: { gt: new Date(Date.now() - 24 * 60 * 60_000) } },
+    orderBy: { resolvedAt: "desc" },
+  });
+  if (recentRejected) {
+    return NextResponse.json({ error: "拒否されたばかりの相手には24時間経たないと再度申請できません" }, { status: 429 });
+  }
+  if (isRateLimited(`friend-request:${me}`, 10, 60 * 60_000)) {
+    return NextResponse.json({ error: "申請の回数が多すぎます。しばらくしてからお試しください" }, { status: 429 });
+  }
+  let created;
+  try {
+    created = await prisma.$transaction(async (tx) => {
+      await lockBlockPair(tx, me, target.id);
+      if (await isBlockedPair(tx, me, target.id)) throw new Error("FRIEND_REQUEST_BLOCKED");
+      await tx.friendRequest.deleteMany({
+        where: { senderId: me, receiverId: target.id, status: { not: "pending" } },
+      });
+      return tx.friendRequest.create({
+        data: { senderId: me, receiverId: target.id, status: "pending", message: null },
+      });
+    });
+  } catch (e: any) {
+    if (e?.message === "FRIEND_REQUEST_BLOCKED") {
+      return NextResponse.json({ error: "ブロック関係のため申請できません" }, { status: 403 });
+    }
+    if (e?.code !== "P2002") throw e;
+    const raced = await prisma.friendRequest.findFirst({
+      where: { senderId: me, receiverId: target.id, status: "pending" },
+      select: { id: true },
+    });
+    if (raced) return NextResponse.json({ ok: true, state: "request-sent", requestId: raced.id });
+    throw e;
+  }
+  await pushNotification({ recipientId: target.id, type: "friend_request", actorId: me });
+  return NextResponse.json({ ok: true, state: "request-sent", requestId: created.id });
+}
 
 // PATCH /api/friends/request/by-id/[id] → 申請に対する承認/却下
 // body.action = "accept" | "reject" | "cancel"

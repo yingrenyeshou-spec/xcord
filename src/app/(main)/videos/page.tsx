@@ -803,7 +803,7 @@ function VideoItem({
         loop
         muted
         preload={active ? "auto" : "metadata"}
-        poster={meta?.posterUrl || undefined}
+        poster={meta?.posterUrl && isAllowedPostImageUrl(meta.posterUrl) ? meta.posterUrl : undefined}
         onClick={handleVideoClick}
         onDoubleClick={handleVideoDoubleClick}
         onTimeUpdate={() => {

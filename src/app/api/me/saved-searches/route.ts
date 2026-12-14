@@ -58,18 +58,24 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "保存回数が多すぎます。少し待ってください" }, { status: 429 });
   }
 
-  const existing = await prisma.savedSearch.findFirst({
-    where: { userId: session.user.id, query: { equals: query, mode: "insensitive" } },
-    select: { id: true, query: true, createdAt: true },
-  });
-  if (existing) return NextResponse.json({ saved: existing, alreadySaved: true });
-
   // 2026-11-20 07:41 #14: 件数チェック→作成のレースを防ぐため、ユーザー単位の
   // アドバイザリロックで直列化してから件数を数え直す (channels/route.ts と同じ方式)。
   let saved;
+  let alreadySaved = false;
   try {
     saved = await prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"saved-search:" + session.user.id}))`;
+      // 2026-12-13 連続スイープ 2341 #15: 既存確認もロック内で
+      // 行う。従来はロック外で、上限付近の並行保存では既存行が
+      // あるのに片方が上限エラーになった。
+      const existing = await tx.savedSearch.findFirst({
+        where: { userId: session.user.id, query: { equals: query, mode: "insensitive" } },
+        select: { id: true, query: true, createdAt: true },
+      });
+      if (existing) {
+        alreadySaved = true;
+        return existing;
+      }
       const count = await tx.savedSearch.count({ where: { userId: session.user.id } });
       if (count >= 25) throw new Error("SAVED_SEARCH_LIMIT");
       return tx.savedSearch.create({
@@ -91,5 +97,5 @@ export async function POST(req: Request) {
     }
     throw err;
   }
-  return NextResponse.json({ saved });
+  return NextResponse.json(alreadySaved ? { saved, alreadySaved: true } : { saved });
 }

@@ -50,12 +50,21 @@ export default function ProfilePage() {
   const params = useParams();
   const router = useRouter();
   const username = params?.username as string;
-  const { data: session } = useSession();
+  const { data: session, status: sessionStatus } = useSession();
   const meId = (session?.user as any)?.id;
+  // 2026-12-13 連続スイープ 2341 #1: 閲覧者依存データの SWR キーに
+  // 閲覧者 ID を含める。切替直後に旧アカウント基準のキャッシュ
+  // (フォロー状態・streak・センシティブ設定等) を表示しない。
+  // セッション解決中はキーを止め、未ログインは "anon" で分ける。
+  const viewerKey = sessionStatus === "loading" ? null : meId ?? "anon";
   const meName = session?.user?.name || "";
   // 2026-12-08 連続スイープ 0741 #2: 429 時に無限リトライしないよう
   // shouldRetryOnError: false を付ける（探索・リスト画面と同じ方式）。
-  const { data: user, error: userError, mutate } = useSWR(`/api/users/${username}`, fetcher, { shouldRetryOnError: false });
+  const { data: user, error: userError, mutate } = useSWR(
+    viewerKey ? [`/api/users/${username}`, viewerKey] : null,
+    fetcher,
+    { shouldRetryOnError: false, dedupingInterval: 0 }
+  );
   const [tab, setTab] = useState<"posts" | "replies" | "likes" | "media">("posts");
   const [following, setFollowing] = useState<boolean | null>(null);
   // B5: 鍵アカウントへのフォロー申請中かどうか
@@ -94,22 +103,34 @@ export default function ProfilePage() {
   const canViewPosts = !!user?.canViewPosts;
   const pinnedIds: string[] = canViewPosts ? user?.pinnedPostIds || [] : [];
   const { data: posts, error: postsError, mutate: mutatePosts } = useSWR(
-    user && canViewPosts && tab !== "media" ? `/api/posts?scope=${tab === "likes" ? "likes" : tab === "replies" ? "replies" : "user"}&userId=${user.id}` : null,
+    user && canViewPosts && tab !== "media" && viewerKey
+      ? [`/api/posts?scope=${tab === "likes" ? "likes" : tab === "replies" ? "replies" : "user"}&userId=${user.id}`, viewerKey]
+      : null,
     fetcher,
     { shouldRetryOnError: false }
   );
   // P1-13: メディアタブ用 (画像付きの投稿だけ。グリッド表示)。
   const { data: mediaPosts, error: mediaError, mutate: mutateMedia } = useSWR(
-    user && canViewPosts && tab === "media" ? `/api/posts?scope=media&userId=${user.id}` : null,
+    user && canViewPosts && tab === "media" && viewerKey ? [`/api/posts?scope=media&userId=${user.id}`, viewerKey] : null,
     fetcher,
     { shouldRetryOnError: false }
   );
   // 2026-12-13 連続スイープ 1541 #30: メディアタブでもセンシティブ
   // 設定（ぼかし/非表示）を適用するため、自分の設定を読む。
-  const { data: meSensitiveData } = useSWR(tab === "media" ? "/api/me" : null, fetcher, { shouldRetryOnError: false });
-  const sensitiveVisibility = ["show", "blur", "hide"].includes(meSensitiveData?.sensitiveVisibility) ? meSensitiveData.sensitiveVisibility : "blur";
+  const { data: meSensitiveData } = useSWR(
+    tab === "media" && meId ? ["/api/me", meId] : null,
+    fetcher,
+    { shouldRetryOnError: false, dedupingInterval: 0 }
+  );
+  // 旧アカウントの me キャッシュが混ざっても使わない (id 一致時のみ)。
+  const sensitiveVisibility =
+    meSensitiveData?.id === meId && ["show", "blur", "hide"].includes(meSensitiveData?.sensitiveVisibility)
+      ? meSensitiveData.sensitiveVisibility
+      : "blur";
   const { data: pinnedPosts, mutate: mutatePinned } = useSWR(
-    tab === "posts" && canViewPosts && pinnedIds.length > 0 ? `/api/posts?scope=ids&ids=${pinnedIds.join(",")}` : null,
+    tab === "posts" && canViewPosts && pinnedIds.length > 0 && viewerKey
+      ? [`/api/posts?scope=ids&ids=${pinnedIds.join(",")}`, viewerKey]
+      : null,
     fetcher,
     { shouldRetryOnError: false }
   );
@@ -118,9 +139,9 @@ export default function ProfilePage() {
   // streak が1日になった。投稿タブのときだけ取り、失敗時は StreakBadge
   // が従来の posts 計算にフォールバックする。
   const { data: streakData } = useSWR(
-    user && canViewPosts && tab === "posts" ? `/api/users/${username}/streak` : null,
+    user && canViewPosts && tab === "posts" && viewerKey ? [`/api/users/${username}/streak`, viewerKey] : null,
     fetcher,
-    { shouldRetryOnError: false }
+    { shouldRetryOnError: false, dedupingInterval: 0 }
   );
   // プロフィールタブのページング: 各タブは最新 50 件だけを SWR で取り、
   // 「もっと見る」で複合カーソル (createdAt, id) の次ページを追加する
@@ -298,7 +319,7 @@ export default function ProfilePage() {
     }
   };
   const { data: friendStatus, mutate: mutateFriend } = useSWR(
-    user && meId !== user.id ? `/api/friends/status/${username}` : null, fetcher,
+    user && meId && meId !== user.id ? [`/api/friends/status/${username}`, meId] : null, fetcher,
     { shouldRetryOnError: false }
   );
   // 2026-12-13 連続スイープ 1541 #22: 別タブでアカウント切替され
@@ -543,7 +564,13 @@ export default function ProfilePage() {
     const targetUsername = username;
     setFollowBusy(true);
     try {
-      const res = await fetch(`/api/users/${targetUsername}/follow`, { method: "POST" });
+      // 2026-12-13 連続スイープ 2341 #5: 表示状態から desired-state
+      // を送る (古い画面のトグル再送で反転しない)。
+      const res = await fetch(`/api/users/${targetUsername}/follow`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: isFollowing || isFollowRequested ? "unfollow" : "follow" }),
+      });
       // 2026-11-23 19:41 #12: 非 JSON の 500 でも alert を出さず未処理の
       // reject になっていた (togglePin と同じ .catch 付きにする)。
       const data = await res.json().catch(() => ({}));
@@ -689,7 +716,12 @@ export default function ProfilePage() {
     const targetUsername = username;
     setMuteBusy(true);
     try {
-      const res = await fetch(`/api/users/${targetUsername}/mute`, { method: "POST" });
+      // 2026-12-13 連続スイープ 2341 #5: desired-state で送る。
+      const res = await fetch(`/api/users/${targetUsername}/mute`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: user?.isMuted ? "unmute" : "mute" }),
+      });
       const data = await res.json().catch(() => ({}));
       if (profileUsernameRef.current !== targetUsername) return;
       if (res.ok) {

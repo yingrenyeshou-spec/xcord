@@ -85,9 +85,13 @@ export async function enablePushNotifications(): Promise<{ ok: boolean; error?: 
         userVisibleOnly: true,
         applicationServerKey: urlBase64ToUint8Array(publicKey),
       });
-    } catch {
+    } catch (e) {
+      // 2026-12-13 連続スイープ 2341 #22: 解除・再試行は鍵不一致の
+      // InvalidStateError のときだけ。従来はあらゆる例外 (ネットワーク
+      // 断・AbortError 等) で既存の正常な購読まで解除していた。
+      if ((e as { name?: unknown } | null)?.name !== "InvalidStateError") throw e;
       const existing = await reg.pushManager.getSubscription().catch(() => null);
-      if (!existing) throw new Error("subscribe failed");
+      if (!existing) throw e;
       await existing.unsubscribe().catch(() => {});
       sub = await reg.pushManager.subscribe({
         userVisibleOnly: true,

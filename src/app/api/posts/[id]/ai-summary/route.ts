@@ -6,7 +6,10 @@ import { callGemini } from "@/lib/ai";
 import { AiCapExceededError } from "@/lib/aiProviderRouter";
 import { isRateLimited } from "@/lib/rateLimit";
 import { canInteractWithPost } from "@/lib/postAccess";
+import { getClientIp } from "@/lib/clientIp";
+import { reserveAiAnonUsage, AI_ANON_DAILY_LIMIT, AI_ANON_MONTHLY_LIMIT } from "@/lib/aiAnonCap";
 import { requireAdminSession } from "@/lib/requireAdmin";
+import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 
 // ツイート詳細の「AI要約」ボタン。本文・返信数・添付有無をまとめてGeminiに投げて要約する。
 // 同じ投稿への2回目以降のリクエストはDBキャッシュ(PostAiSummary)を返すだけにして、
@@ -17,7 +20,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const meId = session?.user?.id;
   // 2026-12-13 連続スイープ: レート制限は DB 照会より前に消費する。
   // 従来はキャッシュヒットで素通りし、制限が実質効いていなかった。
-  if (isRateLimited(`ai-summary:${meId || "anon"}`, 10, 60_000)) {
+  if (isRateLimited(`ai-summary:${meId || `ip:${getClientIp(req.headers)}`}`, 10, 60_000)) {
     return NextResponse.json({ error: "リクエストが多すぎます。しばらくしてからお試しください" }, { status: 429 });
   }
   // 2026-12-12 連続スイープ 1941 #4: JWT の isAdmin クレームは降格後も
@@ -51,8 +54,17 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   });
   if (!allowed) return NextResponse.json({ error: "この投稿は閲覧できません" }, { status: 403 });
 
-  const body = await req.json().catch(() => ({}));
-  const force = !!body?.force;
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
+  // force 再生成は共有キャッシュの上書きになるため投稿者本人・管理者
+  // のみ。それ以外は通常のキャッシュ取得として扱う (閲覧者全員が
+  // 連打で Gemini を呼び直しキャッシュを差し替えられる状態を防ぐ)。
+  const force = !!body?.force && (meId === post.authorId || isAdmin);
 
   if (!force) {
     const cached = await prisma.postAiSummary.findUnique({ where: { postId: post.id } });
@@ -69,8 +81,31 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
 返信数: ${post._count.replies}
 リポスト数: ${post._count.reposts}`;
 
+  // 2026-12-14 連続スイープ 0941 #5: 未認証分は IP 単位の日次・月次
+  // 上限 (aiAnonCap) を通す。従来は callGemini の userId チェック対象外で
+  // force 連打により全体で約 14,400 回/日まで呼べた。キャッシュヒット
+  // では数えず、実際に Gemini を呼ぶ直前に予約し失敗時は戻す。
+  let releaseAnonReservation: (() => void) | undefined;
+  if (!meId) {
+    const reservation = reserveAiAnonUsage(getClientIp(req.headers));
+    if (!reservation.allowed) {
+      return NextResponse.json(
+        {
+          error:
+            reservation.reason === "monthly"
+              ? `未ログインの AI 要約は 1 か月 ${AI_ANON_MONTHLY_LIMIT} 回までです。ログインすると上限が上がります`
+              : `未ログインの AI 要約は 1 日 ${AI_ANON_DAILY_LIMIT} 回までです。ログインすると上限が上がります`,
+        },
+        { status: 429 }
+      );
+    }
+    releaseAnonReservation = reservation.release;
+  }
   try {
-    const summary = await callGemini(prompt, 300, "ai-summary", meId ?? null);
+    const summary = await callGemini(prompt, 300, "ai-summary", meId ?? null).catch((err) => {
+      releaseAnonReservation?.();
+      throw err;
+    });
     await prisma.postAiSummary.upsert({
       where: { postId: post.id },
       create: { postId: post.id, summary },

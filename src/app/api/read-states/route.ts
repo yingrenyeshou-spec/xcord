@@ -7,6 +7,7 @@ import { pushUnreadChanged } from "@/lib/realtimeNotify";
 import { countChannelUnread } from "@/lib/unreadCounts";
 import { isRateLimited } from "@/lib/rateLimit";
 import { invalidateNotificationCountCache } from "@/lib/notificationCountCache";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 // GET /api/read-states → 現在のサーバー/チャンネル/メンション/返信通知の未読集約を返す
 // SidebarNav / ServerRail / チャンネルリストで使う「新着あり」「赤丸数字」のソース
@@ -96,8 +97,14 @@ export async function GET() {
     me,
     viewable.map((ch) => {
       const m = memberByServer.get(ch.serverId)!;
+      // 2026-12-13 連続スイープ 2341 #19: 旧ミュート初回行の
+      // lastReadAt=エポックは「未記録」と同じ扱いにし、参加日時
+      // フォールバックへ戻す (既存行の救済)。
+      const channelSince = channelLastRead.get(ch.id);
       const since =
-        channelLastRead.get(ch.id) ?? serverLastRead.get(ch.serverId) ?? new Date(m.joinedAt as Date).getTime();
+        channelSince && channelSince > 0
+          ? channelSince
+          : serverLastRead.get(ch.serverId) ?? new Date(m.joinedAt as Date).getTime();
       return { channelId: ch.id, since: new Date(since) };
     })
   );
@@ -160,7 +167,15 @@ export async function POST(req: Request) {
   if (isRateLimited(`read-states:${me}`, 30, 60_000)) {
     return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
   }
-  const rawBody = await req.json().catch(() => ({}));
+  // 2026-12-13 連続スイープ 2341 #27: 生 req.json() は上限なしで
+  // 巨大ボディを全量バッファしていた。parseJsonBody (1MB・413) に寄せる。
+  let rawBody: unknown;
+  try {
+    rawBody = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   const body: any =
     rawBody && typeof rawBody === "object" && !Array.isArray(rawBody) ? rawBody : {};
   // 2026-12-13: serverId/channelId は文字列型を必須にする。従来は照会だけ
@@ -175,7 +190,11 @@ export async function POST(req: Request) {
   const serverId: string | null = typeof body.serverId === "string" && body.serverId ? body.serverId : null;
   const channelId: string | null = typeof body.channelId === "string" && body.channelId ? body.channelId : null;
   const now = new Date();
-  const requestedAt = typeof body.lastReadAt === "string" && !Number.isNaN(Date.parse(body.lastReadAt)) ? new Date(body.lastReadAt) : null;
+  // 2026-12-13 連続スイープ 2341 #27: 未来の lastReadAt を通すと、
+  // その時刻まで新着が未読にならなくなっていた。現在時刻へクランプし、
+  // 通常の既読化 (メンション既読化込み) として扱う。
+  const requestedRaw = typeof body.lastReadAt === "string" && !Number.isNaN(Date.parse(body.lastReadAt)) ? new Date(body.lastReadAt) : null;
+  const requestedAt = requestedRaw && requestedRaw.getTime() < now.getTime() ? requestedRaw : null;
   const channelReadAt = requestedAt ?? now;
 
   const ops: any[] = [];

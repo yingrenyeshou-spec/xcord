@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { isRateLimited } from "@/lib/rateLimit";
+import { fetchWithDeadline } from "@/lib/safeRemoteImage";
 
 // GET /api/gifs?q=検索語&limit=25&offset=0&type=gif|sticker
 // Giphy の GIF/ステッカー検索をサーバー側で代行するプロキシ。
@@ -36,8 +37,13 @@ export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
   const q = (searchParams.get("q") || "").trim().slice(0, 100);
   const type = searchParams.get("type") === "sticker" ? "sticker" : "gif";
-  const limit = Math.max(1, Math.min(50, Number(searchParams.get("limit")) || 25));
-  const offset = Math.max(0, Number(searchParams.get("offset")) || 0);
+  // 2026-12-14 連続スイープ 0941 #15: 小数・Infinity のままでは
+  // キャッシュキーが毎回変わり上流へ素通りした。整数化＋offset 上限
+  // (Giphy の offset 上限 4999) で正規化してからキー化する。
+  const rawLimit = Number(searchParams.get("limit"));
+  const rawOffset = Number(searchParams.get("offset"));
+  const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(50, Math.floor(rawLimit))) : 25;
+  const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.min(4999, Math.floor(rawOffset))) : 0;
   const kind = type === "sticker" ? "stickers" : "gifs";
 
   const cacheKey = `${type}:${q}:${limit}:${offset}`;
@@ -58,11 +64,14 @@ export async function GET(req: Request) {
   if (!isTrending) params.set("q", q);
   let res: Response;
   try {
-    res = await fetch(`${endpoint}?${params}`, { signal: AbortSignal.timeout(6000) });
+    // #19: 固定ホスト fetch でも本文サイズ上限付きで読む (従来は
+    // 時間制限のみで res.json() の展開に上限が無かった)。
+    res = await fetchWithDeadline(`${endpoint}?${params}`, {}, 6000, 2_000_000);
   } catch {
     return NextResponse.json({ error: "GIFを取得できませんでした" }, { status: 502 });
   }
   if (!res.ok) {
+    await res.body?.cancel().catch(() => {});
     return NextResponse.json({ error: "GIFを取得できませんでした" }, { status: 502 });
   }
   let body: any = null;

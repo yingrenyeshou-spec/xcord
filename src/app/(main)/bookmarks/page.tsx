@@ -168,6 +168,16 @@ export default function BookmarksPage() {
     }
     try {
       if (res?.ok) {
+        const data = await res.json().catch(() => ({}));
+        // 2026-12-13 連続スイープ 2341 #44: 別タブで解除済みだと
+        // API は 200 で { bookmarked: false } を返す。従来は成功扱いで
+        // 移動先フォルダ表示のまま残っていたため、一覧から外す。
+        if (data?.bookmarked === false) {
+          setExtraPosts((prev) => prev.filter((p: any) => p.id !== postId));
+          await mutate();
+          await mutateFolders();
+          return;
+        }
         // 2026-12-13 連続スイープ 1541 #71: 追加ページ分 (extraPosts) にも
         // 移動を反映する。従来は1ページ目だけ再取得するため、追加分の
         // セレクト表示が古いまま・絞り込み中フォルダから外れても残っていた。

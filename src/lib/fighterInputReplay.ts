@@ -15,7 +15,7 @@ export type InputReplayData = {
   matchId: string;
   stageId: string;
   stageForm?: string;
-  players: { name: string; charId: CharacterId; team?: number; isCpu?: boolean; cpuLevel?: number }[];
+  players: { name: string; charId: CharacterId; team?: number; isCpu?: boolean; cpuLevel?: number; ctl?: { tapJump?: boolean; stickSensitivity?: number; abSmash?: boolean } }[];
   stocks: number;
   timeLimit: number;
   staminaHp: number;
@@ -27,6 +27,9 @@ export type InputReplayData = {
   hazardsOn: boolean;
   tapJump: boolean;
   stickSensitivity: number;
+  /** O-NEW109: 部屋全体の A+Bスマッシュ (旧リプレイは無し = オフ。
+   * プレイヤー別は players[].ctl。旧形式は state 側の値で再生する)。 */
+  abSmash?: boolean;
   matchSeed: number;
   colors?: number[];
   total: number;
@@ -66,7 +69,18 @@ export function isValidInputReplayData(data: unknown): data is InputReplayData {
  * するため、名前・キャラ・ストック・制限時間が合えば同じシードになる)。
  * ステージ形式は v1 には無いので "random" (= 変形なし) とする。 */
 export function normalizeInputReplayData(data: InputReplayData, meta?: { stageId?: string; chars?: { slot: number; charId: CharacterId; name: string }[] }): InputReplayData {
-  const players = data.players.length > 0 ? data.players : (meta?.chars ?? []).map((c) => ({ name: c.name, charId: c.charId }));
+  const rawPlayers = data.players.length > 0 ? data.players : (meta?.chars ?? []).map((c) => ({ name: c.name, charId: c.charId }));
+  // O-NEW109: プレイヤー別操作設定を許可値へ寄せる (不正値は落として
+  // state 側フォールバックにする)。
+  const players = rawPlayers.map((p) => {
+    const ctl = (p as { ctl?: { tapJump?: unknown; stickSensitivity?: unknown; abSmash?: unknown } }).ctl;
+    if (!ctl || typeof ctl !== "object") return p;
+    const clean: { tapJump?: boolean; stickSensitivity?: number; abSmash?: boolean } = {};
+    if (typeof ctl.tapJump === "boolean") clean.tapJump = ctl.tapJump;
+    if (ctl.stickSensitivity === 0.5 || ctl.stickSensitivity === 1 || ctl.stickSensitivity === 1.5) clean.stickSensitivity = ctl.stickSensitivity;
+    if (typeof ctl.abSmash === "boolean") clean.abSmash = ctl.abSmash;
+    return { ...p, ctl: clean };
+  });
   return {
     version: data.version ?? "online-input-v1",
     matchId: data.matchId ?? "",
@@ -84,6 +98,7 @@ export function normalizeInputReplayData(data: InputReplayData, meta?: { stageId
     hazardsOn: data.hazardsOn !== false,
     tapJump: data.tapJump !== false,
     stickSensitivity: data.stickSensitivity === 0.5 || data.stickSensitivity === 1.5 ? data.stickSensitivity : 1,
+    abSmash: data.abSmash === true,
     matchSeed: typeof data.matchSeed === "number" ? data.matchSeed : 0,
     colors: data.colors,
     total: typeof data.total === "number" ? data.total : data.frames.length,
@@ -161,13 +176,14 @@ export function buildInputReplayState(data: InputReplayData): MatchState {
     hazardsOn: data.hazardsOn,
     tapJump: data.tapJump,
     stickSensitivity: data.stickSensitivity,
+    abSmash: data.abSmash === true,
     ...(data.matchSeed ? { matchSeed: data.matchSeed } : {}),
   };
   let state: MatchState;
   if (data.players.length >= 3) {
     state = createMatch({
       ...base,
-      players: data.players.map((p) => ({ name: p.name, charId: p.charId, isCpu: p.isCpu, cpuLevel: p.cpuLevel, team: p.team ?? -1 })),
+      players: data.players.map((p) => ({ name: p.name, charId: p.charId, isCpu: p.isCpu, cpuLevel: p.cpuLevel, team: p.team ?? -1, ...(p.ctl ?? {}) })),
     });
   } else {
     const p1 = data.players[0];
@@ -178,6 +194,8 @@ export function buildInputReplayState(data: InputReplayData): MatchState {
       p2Name: p2?.name ?? "プレイヤー2",
       p1Char: p1?.charId ?? "mario",
       p2Char: p2?.charId ?? "link",
+      p1Ctl: p1?.ctl,
+      p2Ctl: p2?.ctl,
     });
   }
   applyReplayStageForm(state, data.stageId, data.stageForm);

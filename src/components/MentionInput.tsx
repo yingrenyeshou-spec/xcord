@@ -336,6 +336,8 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
     const text = event.currentTarget.value;
     const next = clampMaxLength(text);
     if (next !== text) onChange(next);
+    // 変換確定後の本文で候補を更新する (変換中の候補クエリが残らないため)。
+    updateSuggestions(next, Math.min(event.currentTarget.selectionStart ?? next.length, next.length));
   };
 
   const handleCursorChange = (event: React.SyntheticEvent<HTMLTextAreaElement | HTMLInputElement>) => {
@@ -662,6 +664,12 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
   const mentionRoleOffset = mentionOpen ? mergedMentions.length : 0;
   const emojiUnicodeCount = emojiOpen ? unicodeEmojiResults.length : 0;
 
+  // 候補数が減ってハイライトが範囲外になったら先頭へ戻す
+  // (Enter で存在しない候補を確定しようとして無反応になるため)。
+  useEffect(() => {
+    if (open && activeCount > 0 && highlight >= activeCount) setHighlight(0);
+  }, [open, activeCount, highlight]);
+
   // 候補一覧を入力欄の上/下どちらに開くか判定する。
   // ツイート投稿欄のように画面上部にあり上の余白が足りない場合は下に開く。
   useEffect(() => {
@@ -724,6 +732,8 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
       }
       if (event.key === "Escape") {
         event.preventDefault();
+        // 候補だけ閉じる。伝播させると投稿モーダルまで閉じてしまう。
+        event.stopPropagation();
         closeDropdown();
         return;
       }
@@ -778,7 +788,10 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
     onPaste: handlePaste,
     onDrop: handleDrop,
     onDragOver: handleDragOver,
-    onBlur,
+    onBlur: (event: React.FocusEvent<HTMLTextAreaElement | HTMLInputElement>) => {
+      closeDropdown();
+      onBlur?.(event);
+    },
     onFocus,
     role: "combobox",
     "aria-autocomplete": "list" as const,
@@ -815,7 +828,7 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
         <div
           id={listboxId}
           role="listbox"
-          className={`suggest-list absolute ${dropdownPositionClass} left-0 w-80 max-w-[92vw] dropdown-menu z-50`}
+          className={`suggest-list absolute ${dropdownPositionClass} left-0 w-80 max-w-[calc(100vw-5.5rem)] dropdown-menu z-50`}
         >
           {/* 特殊メンション(@everyone / @here)を上に固定表示。
               ここにある項目はサーバ上に実ユーザーが居るわけではないので、
@@ -939,7 +952,7 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
         <div
           id={listboxId}
           role="listbox"
-          className={`suggest-list absolute ${dropdownPositionClass} left-0 w-64 max-w-[90vw] dropdown-menu z-50`}
+          className={`suggest-list absolute ${dropdownPositionClass} left-0 w-64 max-w-[calc(100vw-5.5rem)] dropdown-menu z-50`}
         >
           {/* D1: Unicode 絵文字（:キーワード で検索。選ぶと文字そのものを挿入）。 */}
           {unicodeEmojiResults.map((emoji, index) => (
@@ -1004,7 +1017,7 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
         <div
           id={listboxId}
           role="listbox"
-          className={`suggest-list absolute ${dropdownPositionClass} left-0 w-80 max-w-[92vw] dropdown-menu z-50`}
+          className={`suggest-list absolute ${dropdownPositionClass} left-0 w-80 max-w-[calc(100vw-5.5rem)] dropdown-menu z-50`}
         >
           {channelResults.map((channel, index) => (
             <button
@@ -1042,7 +1055,7 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
         <div
           id={listboxId}
           role="listbox"
-          className={`suggest-list absolute ${dropdownPositionClass} left-0 w-80 max-w-[92vw] dropdown-menu z-50`}
+          className={`suggest-list absolute ${dropdownPositionClass} left-0 w-80 max-w-[calc(100vw-5.5rem)] dropdown-menu z-50`}
         >
           {hashtagResults.map((item, index) => (
             <button
@@ -1080,7 +1093,7 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
         <div
           id={listboxId}
           role="listbox"
-          className={`suggest-list absolute ${dropdownPositionClass} left-0 w-80 max-w-[92vw] dropdown-menu z-50`}
+          className={`suggest-list absolute ${dropdownPositionClass} left-0 w-80 max-w-[calc(100vw-5.5rem)] dropdown-menu z-50`}
         >
           {commandResults.map((cmd, index) => (
             <button

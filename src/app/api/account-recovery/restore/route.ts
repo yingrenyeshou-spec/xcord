@@ -9,6 +9,8 @@ import { isRateLimited } from "@/lib/rateLimit";
 import { isValidProfileImageUrl } from "@/lib/imagekitUrl";
 import { bioSchema, forbiddenControlChars, parseSocialHandle, passwordSchema } from "@/lib/validation";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
+import { isReservedUsername } from "@/lib/reserved-paths";
+import { isUsernameReservedForOther } from "@/lib/usernameReservation";
 
 const bodySchema = z.object({
   // 2026-12-12 連続スイープ 2341 #21: 設定時と同じ 8〜128字
@@ -115,6 +117,15 @@ export async function POST(req: NextRequest) {
   if (existingByUsername) {
     return NextResponse.json({ error: "同じユーザー名のアカウントが既に存在します" }, { status: 409 });
   }
+  // 2026-12-13 連続スイープ 2341 #8: 予約語・他ユーザーの旧名予約中
+  // の名前では復旧できない (改名・登録と同じチェック)。本人の
+  // 予約 (改名後に削除した場合) は通す。
+  if (isReservedUsername(restoredUsername)) {
+    return NextResponse.json({ error: "そのユーザー名は使用できません" }, { status: 409 });
+  }
+  if (await isUsernameReservedForOther(restoredUsername, token.id)) {
+    return NextResponse.json({ error: "そのユーザー名はしばらく使用できません" }, { status: 409 });
+  }
 
   const passwordHash = await bcrypt.hash(parsed.data.password, 12);
   const allowRoleRestore = process.env.ACCOUNT_RECOVERY_ALLOW_ROLE_RESTORE === "true";
@@ -125,6 +136,18 @@ export async function POST(req: NextRequest) {
   const rawImage = parsed.data.avatarUrl || (typeof token.picture === "string" ? token.picture : null);
   const restoredImage = rawImage && isValidProfileImageUrl(rawImage) ? rawImage : null;
 
+  // 2026-12-13 連続スイープ 2341 #8: 復旧コードを CAS で先に
+  // claim する。従来は作成後に usedAt 更新の失敗を握りつぶして
+  // いたため、使い捨て保証が無く並行 restore も両方通った。
+  // 作成に失敗したら claim を戻し、コードを再利用可能にする。
+  const claimedAt = new Date();
+  const claimed = await prisma.accountRecoveryToken.updateMany({
+    where: { id: recoveryToken.id, usedAt: null, expiresAt: { gt: claimedAt } },
+    data: { usedAt: claimedAt },
+  });
+  if (claimed.count === 0) {
+    return NextResponse.json({ error: "復旧コードが無効か、有効期限が切れています" }, { status: 401 });
+  }
   try {
     const user = await prisma.user.create({
       data: {
@@ -144,14 +167,13 @@ export async function POST(req: NextRequest) {
       select: { id: true, username: true, displayName: true, avatarUrl: true },
     });
 
-    // 復旧コードは 1 回限り。ユーザー作成に成功したら使用済みにする。
-    await prisma.accountRecoveryToken
-      .update({ where: { id: recoveryToken.id }, data: { usedAt: new Date() } })
-      .catch(() => null);
-
     console.warn(`[account-recovery] restored account id=${user.id} username=${user.username}`);
     return NextResponse.json({ ok: true, user });
   } catch (error: any) {
+    // 作成失敗時は claim を戻す (自分の claim 分だけ)。
+    await prisma.accountRecoveryToken
+      .updateMany({ where: { id: recoveryToken.id, usedAt: claimedAt }, data: { usedAt: null } })
+      .catch(() => null);
     console.error("[account-recovery] restore failed", error);
     return NextResponse.json({ error: "アカウントの復旧に失敗しました。DBの状態を確認してください" }, { status: 500 });
   }

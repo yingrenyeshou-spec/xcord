@@ -178,12 +178,28 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   // 全員の PollDisplay が「自分が投票した」と誤認して結果表示＋選択済み
   // マークになってしまうため。受け取り側は自分の myVotes を温存して
   // マージする (PostCard / PollDisplay 参照)。
-  if (shaped && post.visibility === "public") {
+  if (shaped && post.visibility === "public" && !post.author?.isPrivate) {
     try {
       const io = (global as any)._io;
       if (io) io.to("timeline").emit("poll:updated", { postId: post.id, poll: { ...shaped, myVotes: [] } });
     } catch {
       /* ソケットが無い環境 (next dev 単体起動時など) では何もしない */
+    }
+  } else if (shaped && post.visibility === "public" && post.author?.isPrivate) {
+    // 鍵アカ作者の public 投稿は非フォロワーに見られないため、投票の
+    // 質問・選択肢・途中経過を timeline 全体へ流さない。フォロワー＋
+    // 作者本人＋投票者へ targeted 配信する (投稿作成の鍵アカ分岐と同じ)。
+    try {
+      const followers = await prisma.follow
+        .findMany({ where: { followingId: post.authorId }, select: { followerId: true } })
+        .catch(() => [] as { followerId: string }[]);
+      pushPollUpdatedToUsers(post.id, { ...shaped, myVotes: [] }, [
+        ...followers.map((f) => f.followerId),
+        post.authorId,
+        session.user.id,
+      ]);
+    } catch {
+      /* 配信失敗は投票自体を失敗させない */
     }
   } else if (shaped && post.visibility !== "public") {
     // 2026-12-11 連続スイープ 0341 #7: 限定投稿の投票合計も閲覧可の層へ

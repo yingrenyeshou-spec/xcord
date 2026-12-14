@@ -28,9 +28,11 @@ async function countUnreadNotifications(me: string): Promise<number> {
     // 2026-11-21 B2 (0741 #1): comment 行は作られなくなったが、
     // 既存のデッド行が 200 件枠を食わないよう取得から除外する。
     where: { recipientId: me, type: { not: "comment" }, read: false },
-    orderBy: { createdAt: "desc" },
+    // 2026-12-13 連続スイープ 2341 #26: 窓の境界を (createdAt, id) で
+    // 決定的にし、窓外集計の起点に使う。
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     take: 200,
-    select: { id: true, type: true, entityId: true, actorId: true, read: true, serverId: true },
+    select: { id: true, type: true, entityId: true, actorId: true, read: true, serverId: true, createdAt: true },
   });
   const unread = recent.filter((n) => !n.read);
   // 2026-11-22 2341 #10: サーバー削除後に残ったチャンネルメンションを
@@ -235,15 +237,39 @@ async function countUnreadNotifications(me: string): Promise<number> {
   }
   // 2026-12-07 連続スイープ 1541 #6: 窓 (最新 200 件) が満杯のとき、
   // それより古い未読行は数えられずバッジが 200 で頭打ちになっていた
-  // (一覧は「もっと見る」で 200 件超も読める)。窓外の未読行数を
-  // count() で補い、バッジと一覧の件数を一致させる。窓外の行は
-  // 陳腐化チェックを通していないため、幽霊行が混ざれば数件の
-  // 過大評価になりうるが、200 での頭打ちより一覧に近い。
+  // (一覧は「もっと見る」で 200 件超も読める)。窓外分を補い、バッジと
+  // 一覧の件数を一致させる。
+  // 2026-12-13 連続スイープ 2341 #26: 窓外分を生行数で加算すると
+  // いいね/リアクションのグループ化が崩れ、同じ投稿への未読いいね
+  // 300 件でバッジが約 101 になっていた。窓外も (type, entityId) の
+  // グループ単位で集計し、窓内で数えたグループは二重に数えない。
+  // 窓外の行は陳腐化チェックを通していないため、幽霊行が混ざれば
+  // 数件の過大評価になりうるが、グループ単位では水増ししない。
   if (recent.length >= 200) {
-    const rawTotal = await prisma.notification.count({
-      where: { recipientId: me, type: { not: "comment" }, read: false },
+    const boundary = recent[recent.length - 1];
+    const beyondGroups = await prisma.notification.groupBy({
+      by: ["type", "entityId"],
+      where: {
+        recipientId: me,
+        type: { not: "comment" },
+        read: false,
+        OR: [
+          { createdAt: { lt: boundary.createdAt } },
+          { createdAt: boundary.createdAt, id: { lt: boundary.id } },
+        ],
+      },
+      _count: { _all: true },
     });
-    if (rawTotal > 200) count += rawTotal - 200;
+    for (const g of beyondGroups) {
+      if (g.type === "like" || g.type === "reaction") {
+        const key = `${g.type}:${g.entityId}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        count += 1;
+      } else {
+        count += g._count._all;
+      }
+    }
   }
   // 2026-11-23 設定班 2341 #7: (旧) 返信グループは一覧に先頭 50 件しか出ない
   // のにバッジは全件数えていたため、51 件目以降は見られないのに数だけ増える
@@ -629,6 +655,33 @@ export async function GET(req: Request) {
       if (!ch || !m) return false;
       return canViewChannel(ch, { isOwner: m.server.ownerId === me, roles: m.roles.map((r: any) => r.role), serverMemberId: m.id });
     };
+
+    // 2026-12-13 連続スイープ 2341 #23: Webhook メッセージ由来の
+    // メンション行は、一覧でも作成者本人ではなく Webhook の表示名・
+    // アバターで出す (バナー側の actorOverride と揃える。通知行自体は
+    // actorId=作成者のままなので messageId から引く)。
+    {
+      const webhookMsgIds = Array.from(
+        new Set(notifs.map((n) => n.messageId).filter((id): id is string => !!id))
+      );
+      if (webhookMsgIds.length > 0) {
+        const webhookMsgs = await prisma.channelMessage.findMany({
+          where: { id: { in: webhookMsgIds }, webhookName: { not: null } },
+          select: { id: true, webhookName: true, webhookAvatarUrl: true },
+        });
+        const webhookByMsgId = new Map(webhookMsgs.map((m) => [m.id, m]));
+        for (const n of notifs) {
+          const wm = n.messageId ? webhookByMsgId.get(n.messageId) : undefined;
+          if (wm && n.actor) {
+            n.actor = {
+              ...n.actor,
+              displayName: wm.webhookName as string,
+              avatarUrl: wm.webhookAvatarUrl ?? n.actor.avatarUrl,
+            };
+          }
+        }
+      }
+    }
 
     const staleIds: string[] = [];
     const liveNotifs = notifs.filter((n) => {
