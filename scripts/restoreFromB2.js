@@ -404,6 +404,18 @@ async function getPrimaryKey(table) {
 function isUniqueViolationError(error) {
   return error?.meta?.code === "23505" || String(error?.message || "").includes("23505") || String(error?.message || "").includes("duplicate key value violates unique constraint");
 }
+// 行データ自体が現行スキーマに合わないエラー (NOT NULL 追加列・enum 値廃止・
+// 型/長さ超過など)。2026-12-14 本番で SupportTicket の次の表の行エラーにより
+// 復旧全体が中断したため、該当行だけスキップして継続する (件数はログに出す)。
+// FK (23503) はここに含めない: 親表の復旧後に再試行する deferred 経路へ回す。
+const ROW_DATA_ERROR_CODES = new Set(["23502", "23514", "22P02", "22001", "22003", "22007", "22008", "42804"]);
+function isRowDataError(error) {
+  if (error?.meta?.code && ROW_DATA_ERROR_CODES.has(String(error.meta.code))) return true;
+  const msg = String(error?.message || "");
+  return /violates not-null constraint|violates check constraint|invalid input value for enum|value too long for type|numeric field overflow|invalid input syntax/.test(msg);
+}
+// 戻り値: "applied" | "duplicate" (ユニーク重複でスキップ) |
+//         "skipped" (行データ不正でスキップ) | false (主キー無し等で対象外)
 async function restoreRow(table, row, pk) {
   if (!pk.length || !row || typeof row !== "object") return false;
   const tableSql = quoteIdent(table);
@@ -412,9 +424,10 @@ async function restoreRow(table, row, pk) {
   const sql = `INSERT INTO ${tableSql} SELECT * FROM jsonb_populate_record(NULL::${tableSql}, $1::jsonb) ON CONFLICT (${conflictTarget}) DO ${excluded ? `UPDATE SET ${excluded}` : "NOTHING"}`;
   try {
     await prisma.$executeRawUnsafe(sql, JSON.stringify(row));
-    return true;
+    return "applied";
   } catch (error) {
-    if (isUniqueViolationError(error)) return false;
+    if (isUniqueViolationError(error)) return "duplicate";
+    if (isRowDataError(error)) return "skipped";
     throw error;
   }
 }
@@ -506,6 +519,7 @@ async function runRestore(budget) {
   // DB スナップショット経路では常に null になる (テールはスナップショットの
   // 境目から始めるので正しい)。
   let globalEventBoundary = null;
+  let snapshotFailedTables = [];
   let dbSnapshotManifest = null;
   const dbSnapKey = findDbSnapshot(keys);
   if (dbSnapKey) {
@@ -594,7 +608,7 @@ async function runRestore(budget) {
 
   if (!latest.size) {
     console.log("[restore] no eligible snapshots before cutoff; skipping snapshot phase (events will fill the gap)");
-  } else if (storedSnap && storedSnap.fp === fingerprint) {
+  } else if (storedSnap && storedSnap.fp === fingerprint && !(storedSnap.failed || []).length) {
     console.log(`[restore] snapshots already applied (fingerprint match, ${latest.size} tables); skipping snapshot phase`);
   } else if (dbSnapshotManifest) {
     // DB スナップショットで復旧済みのため、表別スナップショットは不要。
@@ -602,11 +616,17 @@ async function runRestore(budget) {
     // 表別スナップショットを適用済みと誤認するのを防ぐ)。
     console.log(`[restore] db snapshot already restored; skipping logical snapshot phase (${latest.size} tables not applied)`);
   } else {
-    await restoreSnapshots(latest, budget);
+    // 前回失敗した表だけ再試行する (指紋一致時)。全表再DLで Class B 予算を
+    // 食い潰さないため。
+    const retryOnly = storedSnap && storedSnap.fp === fingerprint && (storedSnap.failed || []).length
+      ? storedSnap.failed
+      : null;
+    if (retryOnly) console.log(`[restore] retrying ${retryOnly.length} previously failed snapshot table(s): ${retryOnly.join(", ")}`);
+    snapshotFailedTables = await restoreSnapshots(latest, budget, retryOnly);
     try {
       await prisma.$executeRawUnsafe(
         `INSERT INTO ${quoteIdent(PROGRESS_TABLE)} ("id", "lastEventKey") VALUES ('${SNAPSHOT_ROW_ID}', $1) ON CONFLICT ("id") DO UPDATE SET "lastEventKey" = EXCLUDED."lastEventKey", "updatedAt" = CURRENT_TIMESTAMP`,
-        JSON.stringify({ fp: fingerprint, at: maxSnapshotAt ? maxSnapshotAt.toISOString() : null })
+        JSON.stringify({ fp: fingerprint, at: maxSnapshotAt ? maxSnapshotAt.toISOString() : null, failed: snapshotFailedTables })
       );
     } catch (err) {
       console.error(`[restore] snapshot fingerprint write failed (continuing): ${err instanceof Error ? err.message : String(err)}`);
@@ -649,6 +669,7 @@ async function runRestore(budget) {
   const seen = new Set();
   let filesDone = 0;
   let skippedDuplicateEvents = 0;
+  let skippedRowEvents = 0;
   for (const key of pendingKeys) {
     const pack = await downloadJsonlGz(key, budget, false);
     for (const event of pack.rows.sort((a, b) => String(a.changedAt).localeCompare(String(b.changedAt)))) {
@@ -663,7 +684,11 @@ async function runRestore(budget) {
       const pk = pkCache.get(table) || await getPrimaryKey(table);
       pkCache.set(table, pk);
       if (event.operation === "DELETE") await deleteRow(table, event.oldData, pk);
-      else if (!(await restoreRow(table, event.rowData, pk))) skippedDuplicateEvents++;
+      else {
+        const applied = await restoreRow(table, event.rowData, pk);
+        if (applied === "duplicate" || applied === false) skippedDuplicateEvents++;
+        else if (applied === "skipped") skippedRowEvents++;
+      }
     }
     // このファイルは完了。境目をこのキーまで進める (次回はここから再開)。
     try {
@@ -681,16 +706,26 @@ async function runRestore(budget) {
       throw new BudgetStop(`daily download-bytes budget reached (${budget.bytes} bytes); stopping, will resume next run`);
     }
   }
+  if (snapshotFailedTables.length) {
+    // 失敗表が残る間は完了マーカーを付けない。イベント境目は保存済みなので、
+    // 次回は失敗表の再試行＋残りイベントから再開する。
+    throw new Error(`snapshot restore incomplete; failed table(s): ${snapshotFailedTables.join(", ")} (events replayed up to frontier; will retry failed tables next run)`);
+  }
   await prisma.$executeRawUnsafe(`INSERT INTO ${quoteIdent(MARKER_TABLE)} ("id") VALUES ('b2-logical-restore-v1') ON CONFLICT ("id") DO NOTHING`);
-  console.log(`[restore] completed: ${latest.size} tables, ${seen.size} events scanned${skippedDuplicateEvents ? `, ${skippedDuplicateEvents} duplicate event row(s) skipped` : ""}`);
+  console.log(`[restore] completed: ${latest.size} tables, ${seen.size} events scanned${skippedDuplicateEvents ? `, ${skippedDuplicateEvents} duplicate event row(s) skipped` : ""}${skippedRowEvents ? `, ${skippedRowEvents} invalid event row(s) skipped` : ""}`);
 }
 
 // スナップショットを1テーブルずつ DL→投入する(全テーブル分の行をメモリに
 // 溜めない)。外部キーで弾かれた表は次パスで再DLして再試行する。
-async function restoreSnapshots(latest, budget) {
+async function restoreSnapshots(latest, budget, onlyTables = null) {
   let serverRowsForLinks = [];
-  let pendingTables = [...latest.keys()];
-  for (let pass = 1; pendingTables.length && pass <= pendingTables.length + 2; pass++) {
+  let pendingTables = onlyTables ? onlyTables.filter(t => latest.has(t)) : [...latest.keys()];
+  const initialCount = pendingTables.length;
+  const failedTables = [];
+  // パス上限は初期表数で固定する (従来は縮小する pendingTables.length で
+  // 毎回評価していたため、deferred が残ったままループを抜けて成功扱いに
+  // なる可能性があった)。
+  for (let pass = 1; pendingTables.length && pass <= initialCount + 2; pass++) {
     const deferred = [];
     let restoredTables = 0;
     for (const table of pendingTables) {
@@ -699,24 +734,42 @@ async function restoreSnapshots(latest, budget) {
         const pk = await getPrimaryKey(table);
         if (table === "Server") serverRowsForLinks = pack.rows.map(row => ({ ...row }));
         let skippedDuplicates = 0;
+        let skippedRows = 0;
         for (const row of pack.rows) {
           const applied = await restoreRow(table, table === "Server" ? { ...row, welcomeChannelId: null, aiChannelId: null } : row, pk);
-          if (!applied) skippedDuplicates++;
+          if (applied === "duplicate" || applied === false) skippedDuplicates++;
+          else if (applied === "skipped") skippedRows++;
         }
-        console.log(`[restore] snapshot restored: ${table} (${pack.rows.length} rows${skippedDuplicates ? `, ${skippedDuplicates} duplicate(s) skipped` : ""})`);
+        console.log(`[restore] snapshot restored: ${table} (${pack.rows.length} rows${skippedDuplicates ? `, ${skippedDuplicates} duplicate(s) skipped` : ""}${skippedRows ? `, ${skippedRows} invalid row(s) skipped` : ""})`);
         restoredTables++;
       } catch (error) {
-        if (isForeignKeyError(error)) deferred.push(table);
-        else throw error;
+        if (error instanceof BudgetStop) throw error;
+        if (isForeignKeyError(error)) { deferred.push(table); continue; }
+        // 表単位の失敗 (DL・パース・想定外エラー) で全体を止めない。
+        // 記録して次の表へ進み、次回実行で失敗表だけ再試行する。
+        console.error(`[restore] snapshot table failed (continuing with other tables): ${table}: ${error instanceof Error ? error.message : String(error)}`);
+        failedTables.push(table);
       }
     }
-    if (!deferred.length) break;
+    if (!deferred.length) { pendingTables = []; break; }
     if (!restoredTables && deferred.length === pendingTables.length) {
-      throw new Error(`Unable to resolve foreign-key dependencies for: ${deferred.join(", ")}`);
+      console.error(`[restore] unable to resolve foreign-key dependencies for: ${deferred.join(", ")} (continuing; will retry next run)`);
+      failedTables.push(...deferred);
+      pendingTables = [];
+      break;
     }
     pendingTables = deferred;
   }
-  await restoreServerChannelLinks(serverRowsForLinks);
+  if (pendingTables.length) {
+    console.error(`[restore] snapshot tables still deferred after all passes: ${pendingTables.join(", ")} (continuing; will retry next run)`);
+    failedTables.push(...pendingTables);
+  }
+  try {
+    await restoreServerChannelLinks(serverRowsForLinks);
+  } catch (error) {
+    console.error(`[restore] server channel links failed (continuing): ${error instanceof Error ? error.message : String(error)}`);
+  }
+  return [...new Set(failedTables)];
 }
 
 // 復元失敗時の終了コード (2026-11-20 修正)。
