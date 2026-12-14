@@ -818,6 +818,10 @@ export default function ProfilePage() {
       {/* 2026-11-27 AI-UI第2波 2-5 (5-7): 未設定バナーは本家Xと同じ無地グレー。
           画像がある場合は従来どおり表示し、グラデーションは画像の下の予備として残す。 */}
       <div className={`profile-banner ${user.bannerUrl && isAllowedPostImageUrl(user.bannerUrl) ? "bg-gradient-to-r from-violet-700 via-blue-600 to-indigo-600" : "bg-tertiary"}`} style={{ backgroundImage: user.bannerUrl && isAllowedPostImageUrl(user.bannerUrl) ? cssBackgroundUrl(optimizedImageUrl(user.bannerUrl, 1200)) : undefined, backgroundSize: "cover", backgroundPosition: "center" }} />
+      {/* 2026-12-14 プロフィール横空白修正: デスクトップは左=プロフィール情報、
+          右=タブ+投稿一覧の2カラム。モバイルは従来どおり縦積み600px。 */}
+      <div className="profile-body">
+      <div className="profile-side">
       <div className="profile-inner">
         <div className="profile-header-row flex items-end justify-between -mt-12 gap-x-4 gap-y-2 flex-wrap md:-mt-[68px]">
           <div className="flex items-end gap-4">
@@ -972,6 +976,8 @@ export default function ProfilePage() {
           投稿可視性 (canViewPosts: 鍵アカ非フォロワー・ブロックされた
           閲覧者は false) と同じゲートで出す。 */}
       {isMe ? <ListsSection /> : canViewPosts && <PublicListsSection username={user.username} />}
+      </div>
+      <div className="profile-maincol">
       {/* 2026-11-27 Team A: タブまでの間隔を mt-5 (20px) → mt-3 (12px) に詰めた。
           タブの下線は従来の全幅 border-b-2 ではなく、ホームの TabBtn と同じ
           X式の中央ピル (h-[3px] w-16 accent-bg) にした。アクティブは太字。
@@ -1200,6 +1206,8 @@ export default function ProfilePage() {
             )}
           </div>
         )}
+      </div>
+      </div>
       </div>
     </div>
   );

@@ -23,11 +23,15 @@ export async function POST(req: Request) {
   if (since < 0 || since > 30 * 60_000) {
     return NextResponse.json({ sent: 0, reason: "outside-window" });
   }
-  try {
-    await prisma.bdrPromptLog.create({ data: { dayKey } });
-  } catch (e: any) {
-    if (e?.code === "P2002") return NextResponse.json({ sent: 0, reason: "already-sent" });
-    throw e;
+  // 既存なら静かにスキップする。create + P2002捕捉だと Prisma が
+  // prisma:error を毎分ログに出すため、ON CONFLICT DO NOTHING 相当の
+  // createMany(skipDuplicates) で件数判定する。
+  const claimed = await prisma.bdrPromptLog.createMany({
+    data: [{ dayKey }],
+    skipDuplicates: true,
+  });
+  if (claimed.count === 0) {
+    return NextResponse.json({ sent: 0, reason: "already-sent" });
   }
   const subs = await prisma.pushSubscription.findMany({
     select: { userId: true },

@@ -98,7 +98,7 @@ export default function ServerHome() {
   // fetcher はエラーボディもそのまま返すため、ここで検出してエラー表示にする。
   if ((server as any).error) {
     return (
-      <div className="discord-surface flex-1 overflow-y-auto p-6 max-w-3xl mx-auto w-full">
+      <div className="discord-surface flex-1 overflow-y-auto p-6 max-w-6xl mx-auto w-full">
         <div className="card">
           <h1 className="text-lg font-bold">サーバーを開けませんでした</h1>
           <p className="text-sm text-muted mt-2">{(server as any).error || "このサーバーは見つからないか、アクセスできません。"}</p>
@@ -113,7 +113,7 @@ export default function ServerHome() {
   );
 
   return (
-    <div className="discord-surface flex-1 overflow-y-auto p-6 max-w-3xl mx-auto w-full">
+    <div className="discord-surface flex-1 overflow-y-auto p-6 max-w-6xl mx-auto w-full">
       {/* チャンネル画面の枠（チャンネル0件でも概要ページにはしない） */}
       <div className="card mb-4">
         <div className="flex items-start gap-4">

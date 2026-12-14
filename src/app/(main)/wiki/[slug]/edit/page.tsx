@@ -239,7 +239,7 @@ export default function WikiEditPage() {
         <h1 className="font-bold text-lg">記事を編集</h1>
       </div>
 
-      <div className="p-4 sm:p-6 w-full max-w-2xl mx-auto">
+      <div className="p-4 sm:p-6 w-full max-w-5xl mx-auto">
         {!me ? (
           <div className="rounded-2xl border border-app bg-secondary p-4">
             <p className="font-bold">ログインが必要です</p>

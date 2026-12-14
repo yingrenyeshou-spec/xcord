@@ -119,7 +119,7 @@ export default function MutedPage() {
   };
 
   return (
-    <div className="flex-1 overflow-y-auto p-6 max-w-2xl mx-auto w-full space-y-6">
+    <div className="flex-1 overflow-y-auto p-6 max-w-5xl mx-auto w-full space-y-6">
       <div>
         <Link href="/settings" className="text-sm accent hover:underline">← 設定に戻る</Link>
       </div>

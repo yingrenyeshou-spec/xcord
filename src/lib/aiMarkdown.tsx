@@ -1051,9 +1051,13 @@ export function renderAiMarkdown(content: string, depth = 0): ReactNode {
       // (2026-12-11 wiki改善第1波: 目次用)。
       const id = nextHeadingId(stripAiMarkdown(heading.text), articleHeadingState);
       const children = renderInlineNodes(parseInline(heading.text), nextKey());
+      // 見出しは clear しない: infobox (float-right) の横に本文・見出しが回り込むのが
+      // MediaWiki の普通の形。clear-both だと短い導入文の後の見出しが枠の下まで落ち、
+      // 枠の横が大きな空白になる (2026-12-14 ユーザー指摘)。overflow-hidden で
+      // 見出しボックス自体を枠の横幅に収め、下線が枠の下に潜らないようにする。
       if (level === 1) {
         blocks.push(
-          <h1 key={nextKey()} id={id} className="text-xl font-bold mt-3 mb-1.5 leading-6 clear-both">
+          <h1 key={nextKey()} id={id} className="text-xl font-bold mt-3 mb-1.5 leading-6 overflow-hidden">
             {children}
           </h1>
         );
@@ -1062,7 +1066,7 @@ export function renderAiMarkdown(content: string, depth = 0): ReactNode {
           <h2
             key={nextKey()}
             id={id}
-            className="text-lg font-bold mt-4 mb-1.5 leading-6 border-b border-app pb-1 clear-both"
+            className="text-lg font-bold mt-4 mb-1.5 leading-6 border-b border-app pb-1 overflow-hidden"
           >
             {children}
           </h2>

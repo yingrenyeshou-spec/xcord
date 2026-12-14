@@ -106,7 +106,7 @@ export default function WikiEditorsPage() {
   const visibleEditors = showAll ? editors : editors.slice(0, 10);
 
   return (
-    <div className="flex-1 min-h-0 w-full overflow-y-auto"><div className="mx-auto max-w-2xl px-4 py-4 space-y-4">
+    <div className="flex-1 min-h-0 w-full overflow-y-auto"><div className="mx-auto max-w-5xl px-4 py-4 space-y-4">
       <div>
         <Link href="/wiki" className="inline-flex items-center gap-1 text-sm text-muted hover:text-primary">
           <ArrowLeft size={15} />

@@ -79,7 +79,7 @@ export default function TournamentNewPage() {
         <h1 className="font-bold text-lg">トーナメントを作成</h1>
       </div>
 
-      <div className="p-4 sm:p-6 w-full max-w-2xl mx-auto">
+      <div className="p-4 sm:p-6 w-full max-w-4xl mx-auto">
         {me && !canCreate ? (
           <div className="rounded-2xl border border-app bg-secondary p-4">
             <p className="font-bold">作成できません</p>

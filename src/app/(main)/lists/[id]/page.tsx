@@ -484,7 +484,7 @@ export default function ListTimelinePage() {
   if (listError) {
     const status = (listError as any)?.status;
     return (
-      <div className="flex-1 overflow-y-auto p-6 max-w-2xl mx-auto w-full">
+      <div className="flex-1 overflow-y-auto p-6 max-w-5xl mx-auto w-full">
         <Link href="/home" className="text-muted hover:text-primary inline-flex items-center gap-1 text-sm"><ArrowLeft size={16} /> ホームに戻る</Link>
         <div className="mt-6 text-muted">{status === 404 ? "リストが見つかりません。削除されたか、非公開にされた可能性があります。" : "リストの読み込みに失敗しました"}</div>
         <button onClick={() => mutateList()} className="mt-2 text-sm text-[var(--accent)] hover:underline">再試行する</button>
@@ -494,7 +494,7 @@ export default function ListTimelinePage() {
 
   return (
     <div className="flex-1 overflow-y-auto min-w-0">
-      <div className="max-w-2xl mx-auto w-full">
+      <div className="max-w-5xl mx-auto w-full">
         <header className="sticky top-0 bg-primary/90 backdrop-blur-xl border-b border-app z-10 px-4 py-3 flex items-center gap-3">
           <Link href="/home" className="text-muted hover:text-primary"><ArrowLeft size={20} /></Link>
           <ListPlus size={20} className="text-muted shrink-0" />

@@ -6724,3 +6724,44 @@ main > *{ animation:xcPageIn .32s var(--motion-spring) both; }
   main > *{ animation:none; }
   .xc-lift:hover,:where(button):not(:disabled):active{ transform:none; }
 }
+
+/* =========================================================
+   2026-12-14 プロフィール横空白修正
+   従来は本文・タブ・投稿が全部600px中央固定で、デスクトップでは
+   左右が大きな空白になっていた。モバイルは従来どおり縦積み、
+   デスクトップは左=プロフィール情報(340px) / 右=タブ+投稿の2カラムで
+   画面幅を使う。バナーは全幅のまま少し高くする。
+   ========================================================= */
+.profile-body {
+  width: min(600px, calc(100% - 32px));
+  margin: 0 auto;
+}
+.profile-body .profile-inner,
+.profile-body .profile-tabs,
+.profile-body .profile-posts {
+  width: auto !important;
+  margin-left: 0;
+  margin-right: 0;
+}
+@media (min-width: 1100px) {
+  .profile-shell .profile-banner { height: 240px; }
+  .profile-shell > header {
+    max-width: none;
+    width: min(1180px, calc(100% - 48px));
+    margin-left: auto;
+    margin-right: auto;
+  }
+  .profile-body {
+    width: min(1180px, calc(100% - 48px));
+    display: grid;
+    grid-template-columns: 340px minmax(0, 1fr);
+    column-gap: 40px;
+    align-items: start;
+  }
+  .profile-side { min-width: 0; }
+  .profile-maincol { min-width: 0; }
+  /* 右カラムのタブはヘッダー直下に張り付く (従来の sticky を維持) */
+  .profile-maincol .profile-tabs { margin-top: 0; }
+  /* メディアは右カラム幅に合わせて4列 */
+  .profile-maincol .grid.grid-cols-3 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
