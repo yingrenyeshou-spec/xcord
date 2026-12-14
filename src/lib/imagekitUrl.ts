@@ -103,16 +103,32 @@ export function isAllowedPostImageUrl(url: string): boolean {
 // Render に IMAGEKIT_URL_ENDPOINT と同じ値を設定しビルド時に埋め込む) を
 // 優先し、サーバー側では従来の IMAGEKIT_URL_ENDPOINT も使う。どちらも
 // 未設定なら自アカウントを特定できないため許可しない (fail-closed)。
-// 注意: NEXT_PUBLIC_ 未設定のままデプロイするとクライアント側で正規の
-// ImageKit 画像 (アバター・投稿画像等) も表示されなくなるため、デプロイ前に
-// Render へ設定すること (Giphy は影響なし)。
+// 2026-12-14: NEXT_PUBLIC_ 未設定でも画像が消えないよう、next.config.js が
+// ビルド時に IMAGEKIT_URL_ENDPOINT を NEXT_PUBLIC_ へ橋渡しし、万一それも
+// 無い場合はブラウザ描画時のみホスト一致へ緩める (下記)。Render へ
+// NEXT_PUBLIC_ を別途設定する必要はない。
 function isOwnImageKitUrl(u: URL): boolean {
   // NEXT_PUBLIC_ はリテラル参照でないと Next.js がビルド時に埋め込まない。
   const endpoint =
     typeof process !== "undefined"
       ? process.env.NEXT_PUBLIC_IMAGEKIT_URL_ENDPOINT || process.env.IMAGEKIT_URL_ENDPOINT
       : undefined;
-  if (!endpoint) return false;
+  if (!endpoint) {
+    // 2026-12-14 画像全滅修正: NEXT_PUBLIC_ 未設定のままデプロイされ、
+    // ブラウザ側で正規の ImageKit 画像 (アバター・投稿・サーバーアイコン・
+    // 絵文字・Wiki画像) が全部弾かれて表示されなくなった。
+    // 保存 URL は書き込み時にサーバー側 (env あり) で自アカウント判定を
+    // 通っているため、ブラウザ描画時に endpoint が分からない場合は
+    // ImageKit ホスト一致 (https・443 のみ、tr 検査は呼び出し側で済み)
+    // まで緩めて表示を壊さない。サーバー側は従来どおり fail-closed で、
+    // 書き込み判定は緩めない。通常は next.config.js がビルド時に
+    // IMAGEKIT_URL_ENDPOINT を NEXT_PUBLIC_ へ橋渡しするため、ここには
+    // 来ず自アカウントの厳格判定が効く。これは保険のフォールバック。
+    if (typeof window === "undefined") return false;
+    const h = u.hostname.toLowerCase().replace(/\.$/, "");
+    if (u.port && u.port !== "443") return false;
+    return h === IMAGEKIT_HOST || h.endsWith(IMAGEKIT_HOST_SUFFIX);
+  }
   try {
     const base = new URL(String(endpoint).replace(/\/$/, ""));
     if (base.protocol !== "https:") return false;

@@ -25,6 +25,19 @@ function configuredImageHosts() {
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
+  // 2026-12-14 画像全滅修正: クライアント側の自アカウント ImageKit 判定
+  // (src/lib/imagekitUrl.ts) は NEXT_PUBLIC_IMAGEKIT_URL_ENDPOINT を読むが、
+  // Render には IMAGEKIT_URL_ENDPOINT しか無く、未設定のままデプロイされて
+  // アバター・投稿画像・アイコン等が全部表示されなくなった。endpoint は
+  // 画像 URL 自体に含まれる公開情報なので、ビルド時に既存の
+  // IMAGEKIT_URL_ENDPOINT を NEXT_PUBLIC_ へ橋渡しして埋め込む。
+  // これで Render の環境変数を追加・変更しなくても厳格判定が効く。
+  env: {
+    NEXT_PUBLIC_IMAGEKIT_URL_ENDPOINT:
+      process.env.NEXT_PUBLIC_IMAGEKIT_URL_ENDPOINT ||
+      process.env.IMAGEKIT_URL_ENDPOINT ||
+      "",
+  },
   // X-Powered-By: Next.js を出さない (使用フレームワークを教えて既知の脆弱性を狙われやすくなるため)。
   poweredByHeader: false,
   experimental: {
