@@ -270,6 +270,11 @@ function PostCard({
   // ref は Enter 送信など再描画前の経路のガード用)。
   const [quoteUploading, setQuoteUploading] = useState(false);
   const quoteUploadingRef = useRef(false);
+  // 2026-12-14 連続スイープ 1941 #9: 送信完了時に「送信中に変わった入力」
+  // を消さないよう、最新の引用入力を ref でも持つ (async クロージャの
+  // state は送信開始時点のままのため)。
+  const quoteStateRef = useRef({ text: "", visibility: "public" as Visibility, images: [] as string[], meta: [] as AttachmentMeta[] });
+  quoteStateRef.current = { text: quoteText, visibility: quoteVisibility, images: quoteImages, meta: quoteMeta };
   const handleQuoteUploadingChange = (uploading: boolean) => {
     quoteUploadingRef.current = uploading;
     setQuoteUploading(uploading);
@@ -417,6 +422,24 @@ function PostCard({
   const [editError, setEditError] = useState<string | null>(null);
   // 2026-11-29 連続スイープ 1941 #18: 他タブ・他端末での同時編集と競合したときに立てる。
   const [editConflict, setEditConflict] = useState(false);
+  // 2026-12-14 連続スイープ 1941 #9: 引用と同じく最新の編集入力を ref で
+  // 持つ (保存完了時に送信中の変更を閉じて消さないため)。
+  const editStateRef = useRef({
+    content: "",
+    images: [] as string[],
+    meta: [] as AttachmentMeta[],
+    visibility: "public",
+    replyPolicy: "everyone",
+    isSensitive: false,
+  });
+  editStateRef.current = {
+    content: editContent,
+    images: editImages,
+    meta: editMeta,
+    visibility: editVisibility,
+    replyPolicy: editReplyPolicy,
+    isSensitive: editIsSensitive,
+  };
 
   const startEdit = () => {
     setEditContent(displayContent || "");
@@ -441,6 +464,16 @@ function PostCard({
     editSavingRef.current = true;
     setEditSaving(true);
     setEditError(null);
+    // 2026-12-14 連続スイープ 1941 #9: 送信スナップショット。成功時に
+    // 入力がこれと違っていたら (送信中の変更) 編集画面を閉じずに残す。
+    const sentEdit = {
+      content: editContent,
+      images: [...editImages],
+      meta: editMeta.map((m) => ({ ...m })),
+      visibility: editVisibility,
+      replyPolicy: editReplyPolicy,
+      isSensitive: editIsSensitive,
+    };
     try {
       const res = await fetch(`/api/posts/${post.id}`, {
         method: "PATCH",
@@ -470,18 +503,37 @@ function PostCard({
         return;
       }
       setEditOverride({
-        content: data.content ?? editContent,
-        images: data.images ?? editImages,
-        visibility: data.visibility ?? editVisibility,
-        replyPolicy: data.replyPolicy ?? editReplyPolicy,
-        isSensitive: data.isSensitive !== undefined ? data.isSensitive : editIsSensitive,
+        content: data.content ?? sentEdit.content,
+        images: data.images ?? sentEdit.images,
+        visibility: data.visibility ?? sentEdit.visibility,
+        replyPolicy: data.replyPolicy ?? sentEdit.replyPolicy,
+        isSensitive: data.isSensitive !== undefined ? data.isSensitive : sentEdit.isSensitive,
         // 2026-12-13 連続スイープ 1941 #10: 公開範囲だけの編集では
         // サーバーが editedAt を進めず null のまま返す。現在時刻で捏造すると
         // 次回編集の expectedEditedAt が実在しない版を指して常時409になる。
         editedAt: data.editedAt ?? null,
-        attachmentMeta: data.attachmentMeta ?? editMeta.filter((m) => editImages.includes(m.url)),
+        attachmentMeta: data.attachmentMeta ?? sentEdit.meta.filter((m) => sentEdit.images.includes(m.url)),
       });
-      setEditing(false);
+      // 2026-12-14 連続スイープ 1941 #9: 送信中に入力が変わっていたら
+      // その分は未保存なので編集画面を開いたまま残す (従来は無条件に
+      // 閉じて送信中の入力が消えた)。変わっていなければ従来通り閉じる。
+      const curEdit = editStateRef.current;
+      const editChangedDuringSave =
+        curEdit.content !== sentEdit.content ||
+        curEdit.visibility !== sentEdit.visibility ||
+        curEdit.replyPolicy !== sentEdit.replyPolicy ||
+        curEdit.isSensitive !== sentEdit.isSensitive ||
+        JSON.stringify(curEdit.images) !== JSON.stringify(sentEdit.images) ||
+        JSON.stringify(curEdit.meta) !== JSON.stringify(sentEdit.meta);
+      if (editChangedDuringSave) {
+        setEditError("保存しました。送信中に変更した内容はまだ保存されていません。");
+      } else {
+        setEditing(false);
+      }
+    } catch {
+      // 2026-12-14 連続スイープ 1941 #9: 通信失敗 (fetch throw) が無言
+      // だった。入力は残したままエラーを出す。
+      setEditError("通信に失敗しました。入力内容は残っているので、もう一度保存してください。");
     } finally {
       editSavingRef.current = false;
       setEditSaving(false);
@@ -752,26 +804,51 @@ function PostCard({
     }
     quoteLoadingRef.current = true;
     setQuoteLoading(true);
+    // 2026-12-14 連続スイープ 1941 #9: 送信スナップショット。成功時に
+    // 入力がこれと違っていたら (送信中の変更) その分は消さずに残す。
+    const sentQuote = {
+      text: quoteText,
+      visibility: quoteVisibility,
+      images: [...quoteImages],
+      meta: quoteMeta.map((m) => ({ ...m })),
+    };
     try {
       const res = await fetch("/api/posts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: expandedQuoteText, quotePostId: post.id, visibility: quoteVisibility, images: quoteImages, attachmentMeta: quoteMeta.filter((m) => quoteImages.includes(m.url)) }),
+        body: JSON.stringify({ content: expandedQuoteText, quotePostId: post.id, visibility: sentQuote.visibility, images: sentQuote.images, attachmentMeta: sentQuote.meta.filter((m) => sentQuote.images.includes(m.url)) }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         alert(data.error || "引用リツイートに失敗しました");
         return;
       }
-      setQuoteOpen(false);
-      setQuoteText("");
-      setQuoteVisibility("public");
-      setQuoteImages([]);
-      setQuoteMeta([]);
+      const curQuote = quoteStateRef.current;
+      const quoteChangedDuringSend =
+        curQuote.text !== sentQuote.text ||
+        curQuote.visibility !== sentQuote.visibility ||
+        JSON.stringify(curQuote.images) !== JSON.stringify(sentQuote.images) ||
+        JSON.stringify(curQuote.meta) !== JSON.stringify(sentQuote.meta);
+      if (!quoteChangedDuringSend) {
+        setQuoteOpen(false);
+        setQuoteText("");
+        setQuoteVisibility("public");
+        setQuoteImages([]);
+        setQuoteMeta([]);
+      } else {
+        // 送信済みの画像だけ外し、送信中に足した入力はモーダルに残す。
+        setQuoteImages(curQuote.images.filter((u) => !sentQuote.images.includes(u)));
+        setQuoteMeta(curQuote.meta.filter((m) => !sentQuote.images.includes(m.url)));
+        alert("引用を投稿しました。送信中に変更した内容は入力欄に残しています。");
+      }
       // 投稿の配信と通知は /api/posts 側で保存完了後に実施する。
       // 2026-11-23 0341 #10: 親へ通知し、自分のタイムラインへ即時反映する
       // (従来は通知が無く、手動更新まで引用が見えなかった)。
       onPosted?.({ ...data, liked: false, reposted: false, bookmarked: false });
+    } catch {
+      // 2026-12-14 連続スイープ 1941 #9: 通信失敗 (fetch throw) が無言
+      // だった。入力は残したまま知らせる。
+      alert("通信に失敗しました。入力内容は残っているので、もう一度投稿してください。");
     } finally {
       quoteLoadingRef.current = false;
       setQuoteLoading(false);
@@ -1343,7 +1420,9 @@ function PostCard({
               {post.replyToUsername && <div className="text-xs text-muted mb-0.5">@{post.replyToUsername} への返信</div>}
               {post.author.isPrivate && <div className="text-[11px] text-muted mb-1 inline-flex items-center gap-1"><Lock size={11} /> 鍵アカウント</div>}
               {editing ? (
-                <div data-no-thread-link onClick={(e) => e.stopPropagation()}>
+                // 2026-12-14 連続スイープ 1941 #9: 保存中は入力欄を無効化
+                // する (fieldset disabled で配下の textarea 等が止まる)。
+                <fieldset disabled={editSaving} className="border-0 p-0 m-0 min-w-0" data-no-thread-link onClick={(e) => e.stopPropagation()}>
                   {/* 2026-12-13 日次 #29: 編集も作成時と同じ MentionInput に
                       する (メンション補完あり。500字超過の切り捨ては
                       MentionInput がトーストで知らせる。従来は素の textarea
@@ -1359,7 +1438,7 @@ function PostCard({
                     onSubmit={saveEdit}
                   />
                   <div className="mt-1 text-right text-xs text-muted">{editContent.length} / 500</div>
-                </div>
+                </fieldset>
               ) : isAiAnswerPost ? (
                 linkToThread ? (
                   <button
@@ -1505,7 +1584,9 @@ function PostCard({
             {displayImages.length > 0 && <PostImages images={displayImages} meta={displayMeta} />}
             {/* P1-9: 編集中は画像の追加/削除と公開範囲の変更、保存/キャンセルをここに出す */}
             {editing && (
-              <div className="mt-3 rounded-2xl border border-app p-3 bg-tertiary/20 space-y-3" data-no-thread-link onClick={(e) => e.stopPropagation()}>
+              // 2026-12-14 連続スイープ 1941 #9: 保存中は画像・公開範囲・
+              // alt 等の編集コントロールも無効化する。
+              <fieldset disabled={editSaving} className="mt-3 rounded-2xl border border-app p-3 bg-tertiary/20 space-y-3 min-w-0" data-no-thread-link onClick={(e) => e.stopPropagation()}>
                 <div>
                   <div className="text-xs text-muted mb-1">画像 (最大4枚)</div>
                   <ImageUploadButton
@@ -1593,7 +1674,7 @@ function PostCard({
                   <button className="btn-ghost" onClick={() => setEditing(false)} disabled={editSaving || editUploading}>キャンセル</button>
                   <button className="btn" onClick={saveEdit} disabled={editSaving || editUploading || editContent.length > 500}>{editSaving ? "保存中…" : editUploading ? "アップロード中…" : "保存"}</button>
                 </div>
-              </div>
+              </fieldset>
             )}
             {displayReplyPolicy && displayReplyPolicy !== "everyone" && (
               <div className="mt-2 text-xs text-muted inline-flex items-center gap-1">
@@ -1766,6 +1847,10 @@ function PostCard({
         <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50" data-no-thread-link onClick={() => { if (!quoteUploading) setQuoteOpen(false); }}>
           <div className="card w-full max-w-xl modal-panel" onClick={(e) => e.stopPropagation()}>
             <div className="font-bold text-lg mb-3">引用</div>
+            {/* 2026-12-14 連続スイープ 1941 #9: 送信中は入力欄・ピッカー・
+                公開範囲を無効化する (成功時の無条件クリアで送信中の入力が
+                消えていた)。 */}
+            <fieldset disabled={quoteLoading} className="border-0 p-0 m-0 min-w-0">
             <MentionInput
               multiline
               rows={4}
@@ -1812,6 +1897,7 @@ function PostCard({
                 <button className="btn" onClick={submitQuote} disabled={quoteLoading || quoteUploading || quoteText.length > 500 || (!quoteText.trim() && quoteImages.length === 0)}>{quoteLoading ? "送信中..." : quoteUploading ? "アップロード中…" : "投稿"}</button>
               </div>
             </div>
+            </fieldset>
           </div>
         </div>
       )}

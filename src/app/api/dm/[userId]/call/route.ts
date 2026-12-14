@@ -8,6 +8,38 @@ import { isRateLimited } from "@/lib/rateLimit";
 import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 import { cancelledHiddenPartnerIds, declinedHiddenPartnerIds, dmHiddenBeforeAt } from "@/lib/dmRequests";
 
+// 2026-12-14 連続スイープ 2141 #12: フォールバック通話 (DBログ無し) の
+// 在籍は server.js の callRooms / pendingDmCallInvites (global 公開) で
+// 見る。POST の二重発信ガードは DMCallLog しか見ず、フォールバック
+// 通話中でも第三者への着信バナーを作れた。
+// 戻り値: "other" = 別相手と通話中/呼び出し中、"same-answered" = 同じ相手と
+// 応答済み通話中、null = 問題なし (同じ相手への呼び出し中は再送として通す)。
+function dmCallBusyState(userId: string, peerId: string): "other" | "same-answered" | null {
+  const callRooms = (globalThis as any)._callRooms as
+    | Map<string, Map<string, string>>
+    | undefined;
+  if (callRooms) {
+    for (const room of callRooms.values()) {
+      const userIds = new Set(room.values());
+      if (!userIds.has(userId)) continue;
+      if ([...userIds].some((id) => id !== userId && id !== peerId)) return "other";
+      if (userIds.has(peerId) && userIds.size >= 2) return "same-answered";
+    }
+  }
+  const pending = (globalThis as any)._pendingDmCallInvites as
+    | Map<string, { from: string; to: string; createdAt: number }>
+    | undefined;
+  if (pending) {
+    for (const invite of pending.values()) {
+      if (Date.now() - invite.createdAt > 90 * 1000) continue;
+      const involvesMe = invite.from === userId || invite.to === userId;
+      const otherParty = invite.from === userId ? invite.to : invite.from;
+      if (involvesMe && otherParty !== peerId) return "other";
+    }
+  }
+  return null;
+}
+
 // 通話ボタンが押された時の最終ゲート(プロフィール UI が Friend でない時のブロックをすり抜けても API 側で止める)
 export async function POST(req: Request, context: { params: Promise<{ userId: string }> }) {
   const params = await context.params;
@@ -41,6 +73,11 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
     select: { id: true },
   });
   if (block) return NextResponse.json({ error: "ブロック関係のため通話できません" }, { status: 403 });
+  // 2141 #12: フォールバック通話中 (別相手との通話・呼び出し、または
+  // 同じ相手との応答済み通話) は新規発信を作らない。
+  if (dmCallBusyState(session.user.id, target.id)) {
+    return NextResponse.json({ error: "通話中です。現在の通話を終了してから発信してください" }, { status: 409 });
+  }
   // 2026-11-29 連続スイープ 0741 #1 [Med-Low]: 受信者が発信者をミュートして
   // いる、または DM通知を「なし」にしているときは着信を鳴らさない。
   // DM メッセージの pushDmMessage と同じ判定（ミュート＋DMNotifySetting
@@ -241,7 +278,10 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
     },
     select: { id: true },
   });
-  if (!callerInVoice && !blockBeforePush) {
+  // 2141 #12: プッシュ直前にもフォールバック通話の在籍を再確認する
+  // (作成待ちの間に別通話へ入っていたら着信プッシュだけ抑止する)。
+  const callerInOtherDmCall = dmCallBusyState(session.user.id, target.id) !== null;
+  if (!callerInVoice && !callerInOtherDmCall && !blockBeforePush) {
     const callerForPush = await prisma.user.findUnique({ where: { id: session.user.id }, select: { displayName: true } });
     pushDmCallUpdate({ fromId: session.user.id, toId: target.id, callId: log.id, phase: "start", status: "ringing", video, fromName: callerForPush?.displayName ?? null });
   }

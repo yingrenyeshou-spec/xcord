@@ -10,22 +10,40 @@ import {
   BookOpen,
   Clock,
   Eye,
+  Flame,
   History,
   List,
   Pencil,
+  Plus,
   Search,
   Shuffle,
   Tag,
+  Trophy,
 } from "lucide-react";
 import { extractMarkdownHeadings, renderAiMarkdown } from "@/lib/aiMarkdown";
 import { useMe } from "@/hooks/useSharedData";
 import {
   extractWikiCategories,
   fetchRandomWikiSlug,
+  formatWikiDate,
   formatWikiDateTime,
   wikiFetcher,
+  type WikiCategory,
   type WikiPageDetail,
+  type WikiRecentRevision,
 } from "../wikiTypes";
+
+type WikiTopArticle = {
+  slug: string;
+  title: string;
+  viewCount: number;
+};
+
+type WikiTopEditor = {
+  user: { id: string; displayName: string; avatarUrl?: string | null };
+  edits: number;
+  score: number;
+};
 
 function WikiArticlePageInner() {
   const router = useRouter();
@@ -40,6 +58,23 @@ function WikiArticlePageInner() {
     wikiFetcher,
   );
   const { data: me } = useMe();
+  // 目次の下を埋めるサイドバー用。どれも既存APIで、失敗しても記事表示は止めない。
+  const { data: recentData } = useSWR("/api/wiki/recent?limit=8", wikiFetcher);
+  const recent: WikiRecentRevision[] = (
+    Array.isArray(recentData?.revisions) ? recentData.revisions : []
+  ).slice(0, 8);
+  const { data: topData } = useSWR("/api/wiki/top?limit=5", wikiFetcher);
+  const topArticles: WikiTopArticle[] = (
+    Array.isArray(topData?.articles) ? topData.articles : []
+  ).filter((a: WikiTopArticle) => a.slug !== slug);
+  const { data: categoriesData } = useSWR("/api/wiki/categories", wikiFetcher);
+  const allCategories: WikiCategory[] = (
+    Array.isArray(categoriesData?.categories) ? categoriesData.categories : []
+  ).slice(0, 12);
+  const { data: editorsData } = useSWR("/api/wiki/editors?limit=5", wikiFetcher);
+  const topEditors: WikiTopEditor[] = Array.isArray(editorsData?.editors)
+    ? editorsData.editors
+    : [];
   const justPublished = searchParams.get("published") === "1";
   const headings = data ? extractMarkdownHeadings(data.content) : [];
   const hasToc = headings.length > 1;
@@ -91,6 +126,168 @@ function WikiArticlePageInner() {
       </ol>
     );
   };
+
+  const sideSectionClass = "rounded-xl border border-app bg-secondary px-4 py-3";
+  const sideTitleClass = "flex items-center gap-1.5 text-sm font-bold";
+  const editorName = (editor: WikiRecentRevision["editor"]) =>
+    typeof editor === "string" ? editor : editor?.displayName ?? "";
+
+  // 目次の下の空白を埋めるブロック群。デスクトップは左サイドバー、
+  // モバイルは記事の下に同じものを出す（目次だけはモバイル側で別表示）。
+  const renderSideBlocks = (includeToc: boolean) => (
+    <>
+      {includeToc && hasToc && (
+        <section className={sideSectionClass}>
+          <p className="text-sm font-bold">目次</p>
+          {renderTocList()}
+        </section>
+      )}
+      {recent.length > 0 && (
+        <section className={sideSectionClass}>
+          <h2 className={sideTitleClass}>
+            <Clock size={15} />
+            最近の更新
+          </h2>
+          <ul className="mt-2 space-y-2">
+            {recent.map((r) => (
+              <li key={r.id}>
+                <Link
+                  href={`/wiki/${encodeURIComponent(r.slug)}`}
+                  className="block rounded-lg px-1 py-0.5 hover:bg-tertiary"
+                >
+                  <span className="block truncate text-sm font-semibold">{r.title}</span>
+                  <span className="mt-0.5 flex flex-wrap items-baseline gap-x-2 text-xs text-muted">
+                    <span
+                      className={`font-bold ${
+                        r.charsAdded > 0
+                          ? "text-ok"
+                          : r.charsAdded < 0
+                            ? "text-error"
+                            : "text-muted"
+                      }`}
+                    >
+                      {r.charsAdded > 0
+                        ? `+${r.charsAdded.toLocaleString("ja-JP")}`
+                        : r.charsAdded.toLocaleString("ja-JP")}
+                      文字
+                    </span>
+                    <span className="truncate">{editorName(r.editor)}</span>
+                    <span className="shrink-0">{formatWikiDate(r.createdAt)}</span>
+                  </span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {topArticles.length > 0 && (
+        <section className={sideSectionClass}>
+          <h2 className={sideTitleClass}>
+            <Flame size={15} />
+            人気記事
+          </h2>
+          <ol className="mt-2 space-y-2">
+            {topArticles.map((a, i) => (
+              <li key={a.slug}>
+                <Link
+                  href={`/wiki/${encodeURIComponent(a.slug)}`}
+                  className="flex items-baseline gap-2 rounded-lg px-1 py-0.5 hover:bg-tertiary"
+                >
+                  <span className="w-4 shrink-0 text-sm font-bold text-muted">{i + 1}</span>
+                  <span className="min-w-0 flex-1 truncate text-sm font-semibold">{a.title}</span>
+                  <span className="inline-flex shrink-0 items-center gap-0.5 text-xs text-muted">
+                    <Eye size={12} />
+                    {a.viewCount.toLocaleString("ja-JP")}
+                  </span>
+                </Link>
+              </li>
+            ))}
+          </ol>
+        </section>
+      )}
+      {allCategories.length > 0 && (
+        <section className={sideSectionClass}>
+          <h2 className={sideTitleClass}>
+            <Tag size={15} />
+            カテゴリ
+          </h2>
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {allCategories.map((c) => (
+              <Link
+                key={c.name}
+                href={`/wiki?category=${encodeURIComponent(c.name)}`}
+                className="inline-flex items-center gap-1 rounded-full border border-app px-2.5 py-1 text-xs font-bold hover:bg-tertiary"
+              >
+                {c.name}
+                <span className="text-muted">{c.count}</span>
+              </Link>
+            ))}
+          </div>
+        </section>
+      )}
+      {topEditors.length > 0 && (
+        <section className={sideSectionClass}>
+          <h2 className={sideTitleClass}>
+            <Trophy size={15} />
+            編集者ランキング
+          </h2>
+          <ol className="mt-2 space-y-2">
+            {topEditors.map((e, i) => (
+              <li key={e.user.id} className="flex items-center gap-2 px-1">
+                <span className="w-4 shrink-0 text-sm font-bold text-muted">{i + 1}</span>
+                {e.user.avatarUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={e.user.avatarUrl}
+                    alt=""
+                    className="h-6 w-6 shrink-0 rounded-full object-cover"
+                  />
+                ) : (
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-tertiary text-xs font-bold">
+                    {e.user.displayName.slice(0, 1)}
+                  </span>
+                )}
+                <span className="min-w-0 flex-1 truncate text-sm font-semibold">
+                  {e.user.displayName}
+                </span>
+                <span className="shrink-0 text-xs text-muted">{e.edits}回</span>
+              </li>
+            ))}
+          </ol>
+          <Link href="/wiki/editors" className="mt-2 inline-block px-1 text-xs font-bold text-accent hover:underline">
+            ランキングを見る
+          </Link>
+        </section>
+      )}
+      <section className={sideSectionClass}>
+        <div className="flex flex-col gap-1.5">
+          <button
+            type="button"
+            onClick={goRandom}
+            disabled={randomLoading}
+            className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-sm font-bold hover:bg-tertiary disabled:opacity-50"
+          >
+            <Shuffle size={15} />
+            {randomLoading ? "抽選中…" : "ランダム記事"}
+          </button>
+          <Link
+            href="/wiki/new"
+            className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-sm font-bold hover:bg-tertiary"
+          >
+            <Plus size={15} />
+            新規作成
+          </Link>
+          <Link
+            href="/wiki"
+            className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-sm font-bold hover:bg-tertiary"
+          >
+            <List size={15} />
+            Wiki一覧
+          </Link>
+        </div>
+      </section>
+    </>
+  );
 
   const renderCategories = () =>
     categories.length > 0 ? (
@@ -268,16 +465,11 @@ function WikiArticlePageInner() {
             <p className="mt-2 text-sm text-error">ランダム記事を取得できませんでした</p>
           )}
 
-          {/* 左: 目次サイドバー（lg以上・sticky） / 右: 本文（flex-1、infoboxは本文内float-right） */}
+          {/* 左: 目次+最近の更新等サイドバー（lg以上・sticky） / 右: 本文（flex-1、infoboxは本文内float-right） */}
           <div className="mt-4 lg:flex lg:items-start lg:gap-8">
-            {hasToc && (
-              <aside className="hidden w-60 shrink-0 lg:sticky lg:top-4 lg:block lg:max-h-[calc(100dvh-10rem)] lg:overflow-y-auto">
-                <div className="rounded-xl border border-app bg-secondary px-4 py-3">
-                  <p className="text-sm font-bold">目次</p>
-                  {renderTocList()}
-                </div>
-              </aside>
-            )}
+            <aside className="hidden w-60 shrink-0 lg:sticky lg:top-4 lg:block lg:max-h-[calc(100dvh-2rem)] lg:overflow-y-auto">
+              <div className="flex flex-col gap-4 pb-1">{renderSideBlocks(true)}</div>
+            </aside>
             <div className="min-w-0 flex-1">
               {hasToc && (
                 <details className="mb-4 rounded-xl border border-app bg-secondary px-4 py-3 lg:hidden">
@@ -292,6 +484,10 @@ function WikiArticlePageInner() {
           </div>
 
           {renderCategories()}
+          {/* モバイルはサイドバー分を記事の下に。目次は本文上の折りたたみと重複させない */}
+          <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:hidden">
+            {renderSideBlocks(false)}
+          </div>
           {renderBottomNav()}
         </>
       )}

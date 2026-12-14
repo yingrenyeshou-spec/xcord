@@ -214,7 +214,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   // 2026-11-20 11:41 #10: いいね／解除の両方で最新の件数を配信する。
   if (post) {
     const counts = await getPostCounts(postId);
-    pushPostCounts(postId, counts.likes, counts.reposts, undefined, counts.superLikes);
+    void pushPostCounts(postId, counts.likes, counts.reposts, undefined, counts.superLikes, { actorId: userId });
   }
   return NextResponse.json({ emoji, reacted, userId });
 }

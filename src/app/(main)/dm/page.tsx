@@ -86,6 +86,42 @@ export default function DMListPage() {
     return [...requests, ...extraRequests.filter((r: any) => !seen.has(r.fromUser.id))];
   }, [requests, extraRequests]);
   const requestsHasMore = extraRequestsHasMore ?? (requestsData?.hasMore ?? false);
+  // 2026-12-14 連続スイープ 2141 #17: DM一覧は200件で打ち切られ
+  // 201人目以降へ辿れなかった。「さらに表示」で ?offset= 付きの
+  // 次ページを取り末尾へ足す (申請ページングと同じ方式)。
+  // offset はピン留めを除く読み込み済み件数 (API の窓は非ピン列で
+  // 切られ、ピン留めは毎ページ含まれるため partner.id で除去)。
+  const [extraDms, setExtraDms] = useState<any[]>([]);
+  const [extraDmsHasMore, setExtraDmsHasMore] = useState<boolean | null>(null);
+  const [loadingMoreDms, setLoadingMoreDms] = useState(false);
+  const dmsGenerationRef = useRef(0);
+  const allDms = useMemo(() => {
+    const first = Array.isArray(data) ? data : [];
+    const seen = new Set(first.map((c: any) => c.partner.id));
+    return [...first, ...extraDms.filter((c: any) => !seen.has(c.partner.id))];
+  }, [data, extraDms]);
+  const dmHasMore = extraDmsHasMore ?? (allDms.filter((c: any) => !c.isPinned).length >= 200);
+  const loadMoreDms = async () => {
+    if (loadingMoreDms || !dmHasMore) return;
+    const offset = allDms.filter((c: any) => !c.isPinned).length;
+    const generation = dmsGenerationRef.current;
+    setLoadingMoreDms(true);
+    try {
+      const r = await fetch(`/api/dm?limit=200&offset=${offset}`);
+      const d = await r.json().catch(() => null);
+      if (generation !== dmsGenerationRef.current) return;
+      if (!r.ok || !Array.isArray(d)) {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "DM一覧の読み込みに失敗しました", kind: "discord" } }));
+        return;
+      }
+      setExtraDms((prev) => [...prev, ...d]);
+      setExtraDmsHasMore(d.filter((c: any) => !c.isPinned).length >= 200);
+    } catch {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "DM一覧の読み込みに失敗しました", kind: "discord" } }));
+    } finally {
+      setLoadingMoreDms(false);
+    }
+  };
   const loadMoreRequests = async () => {
     const last = allRequests[allRequests.length - 1];
     if (!last || loadingMoreRequests || !requestsHasMore) return;
@@ -163,6 +199,11 @@ export default function DMListPage() {
         requestsGenerationRef.current += 1;
         setExtraRequests([]);
         setExtraRequestsHasMore(null);
+        // #17: 追加ページ分も同じく破棄する (ブロック・削除された
+        // 相手が古いページに残り続けないように)。
+        dmsGenerationRef.current += 1;
+        setExtraDms([]);
+        setExtraDmsHasMore(null);
         // 2026-12-07 連続スイープ 2341 #1: dm_request を受けたとき申請
         // 一覧も即時更新する（60秒ポーリング待ちにしない）。
         mutateRequests();
@@ -260,7 +301,7 @@ export default function DMListPage() {
 
   // API エラー時 ({error}) は配列ではないため、そのまま .map すると
   // クラッシュする。セッション切れ後の再取得で全画面エラーにならないようガードする。
-  const partnerIds = useMemo(() => (Array.isArray(data) ? data : []).map((c: any) => c.partner.id), [data]);
+  const partnerIds = useMemo(() => allDms.map((c: any) => c.partner.id), [allDms]);
   const presence = usePresenceStatus(partnerIds);
   // 2026-11-23 RT-P1-1: DM一覧にもアクティビティを表示する。
   // 表示形式はチャンネル画面メンバー一覧と同じ (先頭1件を activityText で)。
@@ -268,7 +309,7 @@ export default function DMListPage() {
 
   // DMとグループDMを1つのリストに統合し、ピン留め済み→更新日時の新しい順で並べる
   const items = useMemo(() => {
-    const dmItems = (Array.isArray(data) ? data : []).map((c: any) => ({
+    const dmItems = allDms.map((c: any) => ({
       kind: "dm" as const,
       key: `dm-${c.partner.id}`,
       id: c.partner.id,
@@ -288,7 +329,7 @@ export default function DMListPage() {
       if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
       return new Date(b.time).getTime() - new Date(a.time).getTime();
     });
-  }, [data, groups]);
+  }, [allDms, groups]);
 
   // 2026-11-23 2141 #6: 検索欄のキーワードで既存の会話も絞り込む。
   // 従来はユーザー検索の結果だけを表示し、過去の会話は探せなかった。
@@ -311,7 +352,11 @@ export default function DMListPage() {
       // (「グループは名前・メンバー名で絞る」) と実装が食い違っていた。
       const groupName = (g.name || "").toLowerCase();
       const memberNames = (g.members || []).map((m: any) => m.user?.displayName || "").join(" ").toLowerCase();
-      return groupName.includes(needle) || memberNames.includes(needle);
+      // 2026-12-14 連続スイープ 2141 #5: グループ一覧プレビューも
+      // DM と同じく検索対象にするが、スクショ防止等で隠れた
+      // hidePreview の定型文は検索対象にしない。
+      const previewContent = g.messages?.[0]?.hidePreview ? "" : g.messages?.[0]?.content || "";
+      return groupName.includes(needle) || memberNames.includes(needle) || previewContent.toLowerCase().includes(needle);
     });
   }, [items, q]);
 
@@ -689,6 +734,14 @@ export default function DMListPage() {
             </div>
           ) : (
             <div className="discord-dm-empty-row">{q.trim() ? `「${q.trim()}」に一致する会話が見つかりませんでした` : "会話履歴はまだありません"}</div>
+          )}
+          {/* #17: 200件超のDMへ「さらに表示」で辿る。 */}
+          {dmHasMore && (
+            <div className="px-2 pt-1">
+              <button type="button" className="btn-ghost border border-app text-xs w-full py-1.5 rounded-lg" onClick={() => void loadMoreDms()} disabled={loadingMoreDms}>
+                {loadingMoreDms ? "読み込み中…" : "さらに表示"}
+              </button>
+            </div>
           )}
         </section>
       </aside>

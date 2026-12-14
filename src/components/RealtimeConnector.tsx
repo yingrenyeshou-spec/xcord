@@ -251,6 +251,10 @@ export default function RealtimeConnector({
         // 通報による削除・パスワードリセットもバナー／効果音対象に
         // する (文言関数は既にあったが bannerTypes に無く死にコード)。
         "report_resolved", "verification_reviewed", "report_removed", "password_reset",
+        // 2026-12-14 連続スイープ 2341 #10: BeReal 投稿もバナー対象。
+        // 従来は bannerTypes に無く、通知行・Push は出てもバナー・
+        // 効果音だけ出なかった。
+        "bdr_post",
       ];
       // UI効果音（C提案）：見ている画面の通知・取り込み中は鳴らさない。
       // バナー対象の通知だけ鳴らす（バナーのON/OFFとは独立した設定）。
@@ -343,6 +347,12 @@ export default function RealtimeConnector({
       window.dispatchEvent(new CustomEvent("app:dm-message-changed", { detail }));
     };
 
+    // 2026-12-14 連続スイープ 2141 #24: dm:new は両者の user: 部屋へも
+    // 届くようになった (送信者の他端末・DM一覧)。会話画面側の
+    // ハンドラはそのままに、ここでは一覧・バッジの再取得だけ行う
+    // (refreshUnreadSoon はデバウンス済み)。
+    const onDmNew = () => refreshUnreadSoon();
+
     // 2026-11-26 1341 #4: DM の既読を会話画面へ即時反映する。
     // dm:call-log と同じく window イベントへ転送し、DM画面が自分の送信分の
     // read:true を楽観更新する（30 秒ポーリングを待たない）。
@@ -407,6 +417,7 @@ export default function RealtimeConnector({
     s.on("notification:new", handler);
     s.on("dm:call-log", onCallLog);
     s.on("dm:read", onDmRead);
+    s.on("dm:new", onDmNew);
     s.on("dm:edited", onDmMessageChanged);
     s.on("dm:deleted", onDmMessageChanged);
     s.on("unread:changed", onUnreadChanged);
@@ -476,6 +487,7 @@ export default function RealtimeConnector({
       s.off("notification:new", handler);
       s.off("dm:call-log", onCallLog);
       s.off("dm:read", onDmRead);
+      s.off("dm:new", onDmNew);
       s.off("dm:edited", onDmMessageChanged);
       s.off("dm:deleted", onDmMessageChanged);
       s.off("unread:changed", onUnreadChanged);
@@ -608,6 +620,10 @@ function toastMeta(n: any): { avatarUrl?: string | null; href: string } {
     case "report_removed":
     case "password_reset":
       return { avatarUrl: n.actor?.avatarUrl, href: "/notifications" };
+    // 2026-12-14 連続スイープ 2341 #10: BeReal 投稿の行き先は
+    // 通知一覧・Web Push と同じ /log?tab=bdr。
+    case "bdr_post":
+      return { avatarUrl: n.actor?.avatarUrl, href: "/log?tab=bdr" };
     // 伝言ゲームの開催通知: チャンネルを開いてゲームパネルを直接開く
     // (?game= 付き。チャンネルページ側で読んで自動オープンする)。
     case "game_hosted":
@@ -699,6 +715,9 @@ function bannerTitleText(n: any): { title: string; text: string } {
       return { title: who || "Xcord", text: n.preview || "あなたの投稿が通報への対応で削除されました" };
     case "password_reset":
       return { title: who || "Xcord", text: n.preview || "パスワードがリセットされました" };
+    // 2026-12-14 連続スイープ 2341 #10: BeReal 投稿のバナー文言。
+    case "bdr_post":
+      return { title: who || "だれか", text: "今日のBeRealを投稿しました — 見るにはタップ" };
     default:
       return { title: who || "Xcord", text: notifText(n) };
   }
@@ -816,6 +835,11 @@ function notifText(n: any) {
       return n.preview || "あなたの投稿が通報への対応で削除されました";
     case "password_reset":
       return n.preview || "パスワードがリセットされました";
+    // 2026-12-14 連続スイープ 2341 #10: BeReal 投稿の OS 通知文言。
+    case "bdr_post": {
+      const who = n.actor?.displayName || n.actor?.username || "だれか";
+      return `${who}さんが今日のBeRealを投稿しました`;
+    }
     default:
       return "新しい通知";
   }

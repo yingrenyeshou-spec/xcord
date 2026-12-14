@@ -282,6 +282,15 @@ export default function GameVideoCall() {
 
   const callFriend = async (partner: any) => {
     if (!meId || callingUserId) return;
+    // 2026-12-14 連続スイープ 2141 次点: DM通話中に別フレンドへ
+    // 発信すると startOutgoingCall は既存 callId を返して正常終了
+    // するため callingUserId が永久に残り「呼び出し中…」のまま
+    // 全ボタンが死んだ (dmCallActive effect は既に true で再発火
+    // しない)。発信前に弾く。
+    if (voice.dmCallActive) {
+      setError("DM通話中です。現在の通話を終了してから発信してください");
+      return;
+    }
     const partnerId = partner?.id;
     const partnerName = partner?.displayName || partner?.username || "フレンド";
     if (!partnerId) return;
@@ -541,7 +550,7 @@ export default function GameVideoCall() {
                         <button
                           key={partner.id ?? d.id}
                           type="button"
-                          disabled={callingUserId === partner.id}
+                          disabled={callingUserId === partner.id || voice.dmCallActive}
                           onClick={() => void callFriend(partner)}
                           className="w-full flex items-center gap-2 px-3 py-2 rounded-xl hover:bg-secondary text-left disabled:opacity-50"
                         >

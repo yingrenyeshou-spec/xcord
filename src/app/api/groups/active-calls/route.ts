@@ -25,6 +25,17 @@ export async function GET() {
       (m) => m.conversationId
     )
   );
+  // 2026-12-14 連続スイープ 2141 #1: ブロック相手だけの通話は
+  // 通話中バッジにも出さない (人数からブロック相手の在籍を漏らさない)。
+  // DBエラー時は fail-closed で空を返す。
+  const blockRows = await prisma.block.findMany({
+    where: { OR: [{ blockerId: session.user.id }, { blockedId: session.user.id }] },
+    select: { blockerId: true, blockedId: true },
+  }).catch(() => null);
+  if (!blockRows) return NextResponse.json({ activeCalls: [] });
+  const blockedIds = new Set(
+    blockRows.map((r) => (r.blockerId === session.user.id ? r.blockedId : r.blockerId)),
+  );
   const activeCalls: { groupId: string; participantCount: number }[] = [];
   for (const [channelId, room] of voiceRooms.entries()) {
     if (!channelId.startsWith("group:")) continue;
@@ -33,7 +44,7 @@ export async function GET() {
     const participantCount = new Set(
       Array.from(room.values())
         .map((p: any) => p?.userId)
-        .filter(Boolean)
+        .filter((id: any) => id && (id === session.user.id || !blockedIds.has(id)))
     ).size;
     if (participantCount === 0) continue;
     activeCalls.push({ groupId, participantCount });

@@ -27,10 +27,22 @@ export async function GET(_req: Request, context: { params: Promise<{ id: string
     select: { notifyLevel: true, disappearSeconds: true, screenshotProtection: true },
   });
   if (!member) return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
+  // 2026-12-14 連続スイープ 2141 #5: スクショ防止は「誰か1人でもON」で
+  // 全員の画面に効かせる (DM版 1341 #6 のどちらかONと同じ)。従来は
+  // 自分の行だけ返し、有効化した本人の画面にしか効かなかった。
+  // screenshotProtection は有効値 (any)、自分の設定値は
+  // ownScreenshotProtection で別に返す (トグル表示用)。
+  const anyScreenshot = await prisma.groupMember.findFirst({
+    where: { conversationId: params.id, screenshotProtection: true },
+    select: { userId: true },
+  });
+  const anyScreenshotProtection = !!anyScreenshot;
   return NextResponse.json({
     level: member.notifyLevel,
     disappearSeconds: member.disappearSeconds,
-    screenshotProtection: member.screenshotProtection,
+    screenshotProtection: anyScreenshotProtection,
+    ownScreenshotProtection: member.screenshotProtection,
+    anyScreenshotProtection,
   });
 }
 
@@ -90,9 +102,19 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   // 即時反映する (group:updated → mutateGroup())。設定自体は
   // メンバーごとの行だが、画面側の再取得で表示を揃えるための合図になる。
   pushGroupUpdated(params.id);
+  // #5: POST 応答も GET と同じく有効値 (誰か1人でもON) と自分の
+  // 設定値を分けて返す (自分のトグルを切っても他メンバーがONなら
+  // 画面の保護は残る)。
+  const anyScreenshot = await prisma.groupMember.findFirst({
+    where: { conversationId: params.id, screenshotProtection: true },
+    select: { userId: true },
+  });
+  const anyScreenshotProtection = !!anyScreenshot;
   return NextResponse.json({
     level: member.notifyLevel,
     disappearSeconds: data.disappearSeconds ?? member.disappearSeconds,
-    screenshotProtection: data.screenshotProtection ?? member.screenshotProtection,
+    screenshotProtection: anyScreenshotProtection,
+    ownScreenshotProtection: data.screenshotProtection ?? member.screenshotProtection,
+    anyScreenshotProtection,
   });
 }

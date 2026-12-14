@@ -303,16 +303,132 @@ export async function pushPostToUsers(post: any, userIds: string[], opts?: { all
  * 引用元へ最新の件数を配信し、詳細ページの「件の引用」をライブ更新する)。
  * superLikes も渡されたときだけ含める (2026-12-04 1141 #15: リアクション
  * 変更時にスーパーいいね件数を配信し、カードの表示をライブ更新する)。
- * 配信先は timeline ルーム (pushPost と同じ)。
+ * 配信先は下記 #17 のとおり投稿の可視範囲で決める。
  */
-export function pushPostCounts(postId: string, likes: number, reposts: number, quotes?: number, superLikes?: number) {
+// 2026-12-14 連続スイープ 1941 #17: 件数配信の送り先を投稿の可視範囲で
+// 決める共通処理。public かつ非鍵アカ作者のときだけ timeline ルーム全体へ
+// 送り、限定投稿 (followers/close/self)・鍵アカ作者の public 投稿・
+// ゴミ箱入り投稿は閲覧可の層 (postAudienceUserIds / フォロワー＋作者)
+// ＋行為者本人の user:<id> ルームへ targeted 配信する。従来は限定投稿の
+// いいね/リポスト件数が timeline 全員へ届き、読めない人にも件数の増減が
+// 漏れていた (投票集計の targeted 切替と非対称だった)。
+// 投稿行の取得に失敗したら fail-closed で行為者本人だけに送る。
+async function emitPostCounts(postId: string, payload: Record<string, unknown>, actorId?: string | null): Promise<void> {
+  const io = (global as any)._io;
+  if (!io) return;
+  const rows = await prisma
+    .$queryRaw<{ visibility: string; authorId: string; deletedAt: Date | null; authorPrivate: boolean }[]>`
+      SELECT p.visibility, p."authorId", p."deletedAt", u."isPrivate" AS "authorPrivate"
+      FROM "Post" p JOIN "User" u ON u.id = p."authorId"
+      WHERE p.id = ${postId}
+    `
+    .catch(() => null);
+  if (rows === null) {
+    if (actorId) io.to(`user:${actorId}`).emit("post:counts", payload);
+    return;
+  }
+  if (rows.length === 0) return;
+  const { visibility, authorId, deletedAt, authorPrivate } = rows[0];
+  const isPublic = !["followers", "close", "self"].includes(visibility);
+  if (!deletedAt && isPublic && !authorPrivate) {
+    io.to("timeline").emit("post:counts", payload);
+    return;
+  }
+  let targets: string[];
+  if (isPublic) {
+    const followers = await prisma.follow
+      .findMany({ where: { followingId: authorId }, select: { followerId: true } })
+      .catch(() => [] as { followerId: string }[]);
+    targets = [...followers.map((f) => f.followerId), authorId];
+  } else {
+    targets = await postAudienceUserIds(authorId, visibility);
+  }
+  if (actorId) targets.push(actorId);
+  for (const id of new Set(targets)) {
+    io.to(`user:${id}`).emit("post:counts", payload);
+  }
+}
+
+export async function pushPostCounts(
+  postId: string,
+  likes: number,
+  reposts: number,
+  quotes?: number,
+  superLikes?: number,
+  opts?: { actorId?: string | null }
+): Promise<void> {
   try {
-    const io = (global as any)._io;
-    if (!io) return;
-    io.to("timeline").emit("post:counts", { postId, likes, reposts, ...(typeof quotes === "number" ? { quotes } : {}), ...(typeof superLikes === "number" ? { superLikes } : {}) });
+    await emitPostCounts(
+      postId,
+      { postId, likes, reposts, ...(typeof quotes === "number" ? { quotes } : {}), ...(typeof superLikes === "number" ? { superLikes } : {}) },
+      opts?.actorId
+    );
   } catch (err) {
     console.error("[pushPostCounts] failed", err);
   }
+}
+
+// 2026-12-14 連続スイープ 1941 #8: post:reply ペイロードの組み立てを
+// timeline 配信 (pushPostReply) と targeted 配信 (pushPostReplyToUsers) で
+// 共有する。allowPrivateAuthor のときは鍵アカ作者でも落とさない
+// (呼び出し側が送り先を閲覧可の層に検証済みの場合のみ)。
+async function buildPostReplyPayload(
+  post: any,
+  opts?: { allowPrivateAuthor?: boolean }
+): Promise<{ post: any; rootPostId: string; ancestorIds: string[] } | null> {
+  if (!post || !post.parentId) return null;
+  const safe = await guardTimelinePost(post, opts);
+  if (!safe) return null;
+  // 2026-11-21 B8 #5: ネストした返信（返信への返信）も詳細ページへ
+  // ライブで届けるため、ルート投稿（スレッドの最上位）の ID を載せる。
+  // 2026-12-10 連続スイープ 1141 #12: 親チェーンを最大 50 段まで辿る
+  // (従来は 12 段で、13 段以上の深い返信が真のルートに届かなかった)。
+  // 訪問済み集合で parentId の循環による無限ループも防ぐ。
+  // 途中で親が見つからなければ直近の親をルートとする。
+  let rootPostId: string = safe.parentId;
+  let cursorParentId: string | null | undefined = safe.parentId;
+  const visitedParentIds = new Set<string>();
+  for (let guard = 0; guard < 50 && cursorParentId; guard += 1) {
+    if (visitedParentIds.has(cursorParentId)) break;
+    visitedParentIds.add(cursorParentId);
+    let parent = await prisma.post.findUnique({ where: { id: cursorParentId }, select: { id: true, parentId: true } }).catch(() => null);
+    if (!parent) {
+      // 2026-12-10 連続スイープ 0341 #3: 途中の祖先が削除済みだと
+      // findUnique は Prisma 拡張 (src/lib/prisma.ts) により null を返すため、
+      // ウォークが生き残っている最深の祖先で止まり、rootPostId が誤判定になる。
+      // 削除済み行として再取得してウォークを続ける (deletedAt を明示すると
+      // 拡張の除外が外れる。internal/scheduled-posts/route.ts と同じ抜け道)。
+      // 削除済み祖先の parentId が取れなければ直近の生存祖先をルートとする
+      // (従来通り)。削除済み祖先を経由して辿れた場合、rootPostId は真の
+      // スレッドルートになる。
+      parent = await prisma.post.findFirst({ where: { id: cursorParentId, deletedAt: { not: null } }, select: { id: true, parentId: true } }).catch(() => null);
+    }
+    if (!parent) break;
+    rootPostId = parent.id;
+    cursorParentId = parent.parentId;
+  }
+  // 2026-12-10 連続スイープ 1941 #4: 祖先チェーンも載せる。rootPostId は
+  // スレッドの真のルートだけを見るため、表示中の投稿が返信 (X) のとき
+  // X の子孫への新規返信が詳細ページで破棄されていた。visitedParentIds は
+  // 上の 50 段ウォークが実際に辿った祖先 (直接の親→…→ルート) そのもの
+  // なので、チェーンはウォークと整合する (50 段を超える祖先は従来通り
+  // 届かない。削除済み祖先は再取得で辿れており、行が見つからなかった
+  // 祖先 ID も論理的な祖先としてチェーンに入るが、削除済み投稿の詳細
+  // ページは開けないため受信側で誤って採用されることはない)。
+  // 2026-12-11 連続スイープ 0341 #11: ネスト返信の「@X への返信」ラベル用に、
+  // 直接の親の作者名をペイロードへ載せる。クライアントは threadAuthorByIdRef
+  // に無い親 (101件目以降への返信など) だとラベルを付けられず、REST 再取得分
+  // と食い違うため。親が見つからなければ付けない (従来通り)。
+  let replyPost = safe;
+  try {
+    const directParent = await prisma.post
+      .findUnique({ where: { id: safe.parentId }, select: { author: { select: { username: true } } } })
+      .catch(() => null);
+    if (directParent?.author?.username) replyPost = { ...safe, replyToUsername: directParent.author.username };
+  } catch {
+    /* 付けられなければ従来通り */
+  }
+  return { post: replyPost, rootPostId, ancestorIds: Array.from(visitedParentIds) };
 }
 
 export async function pushPostReply(post: any): Promise<void> {
@@ -320,70 +436,56 @@ export async function pushPostReply(post: any): Promise<void> {
   try {
     const io = (global as any)._io;
     if (!io) return;
-    const safe = await guardTimelinePost(post);
-    if (!safe) return;
-    // 2026-11-21 B8 #5: ネストした返信（返信への返信）も詳細ページへ
-    // ライブで届けるため、ルート投稿（スレッドの最上位）の ID を載せる。
-    // 2026-12-10 連続スイープ 1141 #12: 親チェーンを最大 50 段まで辿る
-    // (従来は 12 段で、13 段以上の深い返信が真のルートに届かなかった)。
-    // 訪問済み集合で parentId の循環による無限ループも防ぐ。
-    // 途中で親が見つからなければ直近の親をルートとする。
-    let rootPostId: string = safe.parentId;
-    let cursorParentId: string | null | undefined = safe.parentId;
-    const visitedParentIds = new Set<string>();
-    for (let guard = 0; guard < 50 && cursorParentId; guard += 1) {
-      if (visitedParentIds.has(cursorParentId)) break;
-      visitedParentIds.add(cursorParentId);
-      let parent = await prisma.post.findUnique({ where: { id: cursorParentId }, select: { id: true, parentId: true } }).catch(() => null);
-      if (!parent) {
-        // 2026-12-10 連続スイープ 0341 #3: 途中の祖先が削除済みだと
-        // findUnique は Prisma 拡張 (src/lib/prisma.ts) により null を返すため、
-        // ウォークが生き残っている最深の祖先で止まり、rootPostId が誤判定になる。
-        // 削除済み行として再取得してウォークを続ける (deletedAt を明示すると
-        // 拡張の除外が外れる。internal/scheduled-posts/route.ts と同じ抜け道)。
-        // 削除済み祖先の parentId が取れなければ直近の生存祖先をルートとする
-        // (従来通り)。削除済み祖先を経由して辿れた場合、rootPostId は真の
-        // スレッドルートになる。
-        parent = await prisma.post.findFirst({ where: { id: cursorParentId, deletedAt: { not: null } }, select: { id: true, parentId: true } }).catch(() => null);
-      }
-      if (!parent) break;
-      rootPostId = parent.id;
-      cursorParentId = parent.parentId;
-    }
-    // 2026-12-10 連続スイープ 1941 #4: 祖先チェーンも載せる。rootPostId は
-    // スレッドの真のルートだけを見るため、表示中の投稿が返信 (X) のとき
-    // X の子孫への新規返信が詳細ページで破棄されていた。visitedParentIds は
-    // 上の 50 段ウォークが実際に辿った祖先 (直接の親→…→ルート) そのもの
-    // なので、チェーンはウォークと整合する (50 段を超える祖先は従来通り
-    // 届かない。削除済み祖先は再取得で辿れており、行が見つからなかった
-    // 祖先 ID も論理的な祖先としてチェーンに入るが、削除済み投稿の詳細
-    // ページは開けないため受信側で誤って採用されることはない)。
-    // 2026-12-11 連続スイープ 0341 #11: ネスト返信の「@X への返信」ラベル用に、
-    // 直接の親の作者名をペイロードへ載せる。クライアントは threadAuthorByIdRef
-    // に無い親 (101件目以降への返信など) だとラベルを付けられず、REST 再取得分
-    // と食い違うため。親が見つからなければ付けない (従来通り)。
-    let replyPost = safe;
-    try {
-      const directParent = await prisma.post
-        .findUnique({ where: { id: safe.parentId }, select: { author: { select: { username: true } } } })
-        .catch(() => null);
-      if (directParent?.author?.username) replyPost = { ...safe, replyToUsername: directParent.author.username };
-    } catch {
-      /* 付けられなければ従来通り */
-    }
-    io.to("timeline").emit("post:reply", { post: replyPost, rootPostId, ancestorIds: Array.from(visitedParentIds) });
+    const payload = await buildPostReplyPayload(post);
+    if (!payload) return;
+    io.to("timeline").emit("post:reply", payload);
   } catch (err) {
     console.error("[pushPostReply] failed", err);
   }
 }
 
-// 2026-12-08 0341 #6: 限定返信の件数だけを親へ配信する (本文を含まない)。
-// pushPostReply は public 以外を返さないため、post:counts { replies } で送る。
-export function pushPostReplyCount(parentId: string, replies: number): void {
+// 2026-12-14 連続スイープ 1941 #8: 限定返信・鍵アカ返信の targeted 配信。
+// pushPostReply は public かつ非鍵アカの返信しか timeline へ送れないため、
+// 限定返信 (followers/close/self) と鍵アカ作者の public 返信は詳細ページへ
+// ライブで届かなかった。呼び出し側が閲覧可の層 (フォロワー／親しい友達／
+// 作者本人) を DB で検証して userIds に渡すこと。ペイロードは
+// pushPostReply と同形 ({ post, rootPostId, ancestorIds })。
+export async function pushPostReplyToUsers(post: any, userIds: string[]): Promise<void> {
+  if (!post || !post.parentId || !userIds || userIds.length === 0) return;
   try {
     const io = (global as any)._io;
     if (!io) return;
-    io.to("timeline").emit("post:counts", { postId: parentId, replies });
+    const payload = await buildPostReplyPayload(post, { allowPrivateAuthor: true });
+    if (!payload) return;
+    for (const id of new Set(userIds)) {
+      io.to(`user:${id}`).emit("post:reply", payload);
+    }
+  } catch (err) {
+    console.error("[pushPostReplyToUsers] failed", err);
+  }
+}
+
+// 2026-12-08 0341 #6: 限定返信の件数だけを親へ配信する (本文を含まない)。
+// pushPostReply は public 以外を返さないため、post:counts { replies } で送る。
+export async function pushPostReplyCount(
+  parentId: string,
+  replies: number,
+  opts?: { actorId?: string | null; targetUserIds?: string[] }
+): Promise<void> {
+  try {
+    const io = (global as any)._io;
+    if (!io) return;
+    // 2026-12-14 連続スイープ 1941 #8: 呼び出し側が送り先を検証済みなら
+    // その層だけへ送る (限定返信の復元など)。未指定時は #17 と同じく
+    // 親投稿の可視範囲で決める (限定・鍵アカの親の返信件数を timeline
+    // 全員へ流さない)。
+    if (opts?.targetUserIds) {
+      for (const id of new Set(opts.targetUserIds)) {
+        io.to(`user:${id}`).emit("post:counts", { postId: parentId, replies });
+      }
+      return;
+    }
+    await emitPostCounts(parentId, { postId: parentId, replies }, opts?.actorId);
   } catch (err) {
     console.error("[pushPostReplyCount] failed", err);
   }
@@ -616,7 +718,11 @@ export async function pushDmMessage(message: any) {
   }
   if (!needsRequest) {
     const room = [message.senderId, message.receiverId].sort().join(":");
-    if (io) io.to(`dm:${room}`).emit("dm:new", view);
+    // 2026-12-14 連続スイープ 2141 #24: 成立済み会話でも dm: 部屋
+    // だけでなく両者の user: 部屋へも送る (編集・削除・既読・
+    // リアクションと同じ)。従来は送信者の他端末・DM一覧に届かず、
+    // 最大60秒古いプレビューだった。1回の io.to([...]) で重複排除。
+    if (io) io.to([`dm:${room}`, `user:${message.senderId}`, `user:${message.receiverId}`]).emit("dm:new", view);
     if (!muted) {
       // 2026-12-13 連続スイープ 1541 #1: 消える/スクショ防止メッセージは
       // バナー・OS通知でも本文を出さない (Web Push の hidePushBody と同じ判定)。
@@ -1249,12 +1355,42 @@ export async function pushGroupMemberRemoved(conversationId: string, userId: str
         }
         // broadcastGroupCallState (server.js) と同じ配信。残りの参加者一覧を
         // グループ部屋へ送り、通話中バナーからも消す。
-        const participants = Array.from(room.values()).map((p) => ({
-          userId: p.userId,
-          displayName: p.displayName,
-          avatarUrl: p.avatarUrl,
-        }));
-        io.to(`group:${conversationId}`).emit("group:call-state", { groupId: conversationId, participants });
+        // 2026-12-14 連続スイープ 2141 #1: 受信者ごとにブロック相手を
+        // 除外する server.js 側の配信を使う。無い環境 (next dev 単体) では
+        // ここでも同じ除外をしてから送る (DBエラー時は空の fail-closed)。
+        const broadcastGroupCallState = (global as any)._broadcastGroupCallState;
+        if (typeof broadcastGroupCallState === "function") {
+          void broadcastGroupCallState(voiceChannelId);
+        } else {
+          const participants = Array.from(room.values()).map((p) => ({
+            userId: p.userId,
+            displayName: p.displayName,
+            avatarUrl: p.avatarUrl,
+          }));
+          const participantIds = [...new Set(participants.map((p) => p.userId).filter(Boolean))];
+          const rows = participantIds.length
+            ? await prisma.block.findMany({
+                where: { OR: [{ blockerId: { in: participantIds } }, { blockedId: { in: participantIds } }] },
+                select: { blockerId: true, blockedId: true },
+              }).catch(() => null)
+            : [];
+          const sockets = await io.in(`group:${conversationId}`).fetchSockets().catch(() => null);
+          if (rows === null || !sockets) {
+            io.to(`group:${conversationId}`).emit("group:call-state", { groupId: conversationId, participants: [] });
+          } else {
+            for (const fetched of sockets) {
+              const recipientId = fetched.data?.userId;
+              const visible = participants.filter(
+                (p) => p.userId === recipientId ||
+                  (recipientId && !rows.some(
+                    (r) => (r.blockerId === recipientId && r.blockedId === p.userId) ||
+                      (r.blockerId === p.userId && r.blockedId === recipientId),
+                  )),
+              );
+              io.to(fetched.id).emit("group:call-state", { groupId: conversationId, participants: visible });
+            }
+          }
+        }
         // 0541 #18: 部屋が空になったら終了判定も呼ぶ (呼び出し側ルートも
         // 呼ぶが、ここでも保証する。二重発火は server.js 側で防がれる)。
         if (room.size === 0) (global as any)._notifyGroupCallEndedIfEmpty?.(conversationId);

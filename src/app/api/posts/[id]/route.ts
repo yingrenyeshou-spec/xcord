@@ -114,12 +114,14 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
         // 2026-11-21: ゴミ箱の引用先を shape で null にするため。
         deletedAt: true,
         author: { select: authorSelect },
-        // 2026-11-23 1141 #13: 引用枠に投票を出すため引用先の投票も取る
-        // (結果表示のみのため votes は取らない)。
+        // 2026-11-23 1141 #13: 引用枠に投票を出すため引用先の投票も取る。
+        // 2026-12-14 連続スイープ 1941 #24: 自分の票だけ含める
+        // (通常フィード・リスト TL と同じ。votes: false だと詳細だけ
+        // 引用枠の myVotes が空になり表示が食い違っていた)。
         poll: {
           include: {
             options: { include: { _count: { select: { votes: true } } } },
-            votes: false,
+            votes: meId ? { where: { userId: meId }, select: { optionId: true, userId: true } } : false,
           },
         },
       },
@@ -157,12 +159,14 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
           // 2026-11-21: ゴミ箱の引用先を shape で null にするため。
           deletedAt: true,
           author: { select: authorSelect },
-          // 2026-11-23 1141 #13: 引用枠に投票を出すため引用先の投票も取る
-          // (結果表示のみのため votes は取らない)。
+          // 2026-11-23 1141 #13: 引用枠に投票を出すため引用先の投票も取る。
+          // 2026-12-14 連続スイープ 1941 #24: 自分の票だけ含める
+          // (通常フィード・リスト TL と同じ。votes: false だと詳細だけ
+          // 引用枠の myVotes が空になり表示が食い違っていた)。
           poll: {
             include: {
               options: { include: { _count: { select: { votes: true } } } },
-              votes: false,
+              votes: meId ? { where: { userId: meId }, select: { optionId: true, userId: true } } : false,
             },
           },
         },

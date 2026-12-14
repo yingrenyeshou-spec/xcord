@@ -23,6 +23,16 @@ export default function GroupSettingsModal({
   const [name, setName] = useState(group.name || "");
   const [iconUrl, setIconUrl] = useState(group.iconUrl || "");
   const [onlyAdminsInvite, setOnlyAdminsInvite] = useState(!!group.onlyAdminsInvite);
+  // 2026-12-14 連続スイープ 2141 #15: 開いた時点の値を控え、変更した
+  // 項目 (dirty) だけを送信する。従来は全項目送信で、管理人2人が
+  // 同時に開くと後から保存した側の古い名前・アイコンが相手の変更を
+  // 巻き戻した。比較相手は現在の group prop ではなく開いた時点の
+  // スナップショット (prop が更新されると未編集項目まで dirty 化する)。
+  const initialRef = useRef({
+    name: group.name || "",
+    iconUrl: group.iconUrl || "",
+    onlyAdminsInvite: !!group.onlyAdminsInvite,
+  });
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState("");
@@ -89,8 +99,17 @@ export default function GroupSettingsModal({
       // 2026-12-13 連続スイープ 0541 #13: 空名・空アイコンは null ではなく
       // 空文字で送る (API は空文字を null へ変換する。null 送信だと従来は
       // 無視されて名前を消せなかった。API 側でも null を受けるよう直した)。
-      const body: any = canEditProfile ? { name: name.trim(), iconUrl } : {};
-      if (isOwner) body.onlyAdminsInvite = onlyAdminsInvite;
+      const body: any = {};
+      if (canEditProfile) {
+        if (name.trim() !== initialRef.current.name.trim()) body.name = name.trim();
+        if (iconUrl !== initialRef.current.iconUrl) body.iconUrl = iconUrl;
+      }
+      if (isOwner && onlyAdminsInvite !== initialRef.current.onlyAdminsInvite) body.onlyAdminsInvite = onlyAdminsInvite;
+      // #15: 変更が無ければ送らない (空 body は API が 400 にする)。
+      if (Object.keys(body).length === 0) {
+        onClose();
+        return;
+      }
       const res = await fetch(`/api/groups/${group.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },

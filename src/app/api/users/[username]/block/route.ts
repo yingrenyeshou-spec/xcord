@@ -245,7 +245,7 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
     where: {
       recipientId: session.user.id,
       actorId: target.id,
-      type: { in: ["like", "reaction", "repost", "mention", "follow", "game_hosted", "group_invite", "group_admin_promoted", "group_admin_demoted", "group_owner_transferred", "group_call_started", "group_call_ended", "friend_accepted"]},
+      type: { in: ["like", "reaction", "repost", "mention", "follow", "game_hosted", "group_invite", "group_admin_promoted", "group_admin_demoted", "group_owner_transferred", "group_call_started", "group_call_ended", "friend_accepted", "bdr_post"]},
     },
   });
   // 2026-12-11 連続スイープ 0741 #2: ブロックしても返信グループ
@@ -327,6 +327,15 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
     // 0741 #3: Tx コミット後に呼ぶ (コミット前だと再取得が旧状態を
     // 読んでキャッシュし直す恐れがある)。
     if (result.notifyRemoved) notifyNotificationsRemoved([session.user.id, target.id]);
+    // 2026-12-14 連続スイープ 2141 #1: 通話中にブロックしたら、同じ
+    // グループ通話に同席している場合はブロックした側を分離する
+    // (server.js の separateBlockedGroupCall。Tx コミット後に呼ぶ)。
+    try {
+      const separate = (globalThis as any)._separateBlockedGroupCall;
+      if (typeof separate === "function") {
+        void separate(session.user.id, target.id).catch(() => {});
+      }
+    } catch {}
     return NextResponse.json({ blocked: result.blocked });
   }
   return result;

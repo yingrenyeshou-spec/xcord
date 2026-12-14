@@ -166,19 +166,29 @@ export async function POST(req: Request) {
   // (PostDraft に (userId, isAuto) の unique 制約がないため)。マイグレーションを
   // 避け、保存時に整理する。既存行があればそれを更新し、他の自動下書きを
   // 削除する。無ければ作成し、同時作成された重複があれば最新1件だけ残す。
+  const draftData = { content, images, visibility, quotePostId, quoteMode, replyToId, pollDraft: pollDraft as any, attachmentMeta: attachmentMeta as any, altByUrl: altByUrl as any, replyPolicy, isSensitive, extrasDraft: extrasDraft as any };
   if (isAuto) {
     const existing = await prisma.postDraft.findFirst({
       where: { userId: session.user.id, isAuto: true },
       select: { id: true },
     });
     if (existing) {
-      const updated = await prisma.postDraft.update({
-        where: { id: existing.id },
-        data: { content, images, visibility, quotePostId, quoteMode, replyToId, pollDraft: pollDraft as any, attachmentMeta: attachmentMeta as any, altByUrl: altByUrl as any, replyPolicy, isSensitive, extrasDraft: extrasDraft as any },
+      // 2026-12-14 連続スイープ 1941 #6: 読んでから素の update だと
+      // 競合削除で P2025 が未捕捉 500 になる。条件付き updateMany で
+      // 0 件なら削除済みとして作成経路へ落とす。
+      const res = await prisma.postDraft.updateMany({
+        where: { id: existing.id, userId: session.user.id, isAuto: true },
+        data: draftData,
       });
-      // 既に重複している自動下書きがあれば整理する (更新した行だけ残す)。
-      await prisma.postDraft.deleteMany({ where: { userId: session.user.id, isAuto: true, id: { not: existing.id } } }).catch(() => {});
-      return NextResponse.json(updated);
+      if (res.count > 0) {
+        const updated = await prisma.postDraft.findUnique({ where: { id: existing.id } });
+        if (updated) {
+          // 既に重複している自動下書きがあれば整理する (更新した行だけ残す)。
+          await prisma.postDraft.deleteMany({ where: { userId: session.user.id, isAuto: true, id: { not: existing.id } } }).catch(() => {});
+          return NextResponse.json(updated);
+        }
+        // 更新直後に消えた場合は作成経路へ落とす。
+      }
     }
     const created = await prisma.postDraft.create({
       data: {
@@ -215,53 +225,53 @@ export async function POST(req: Request) {
     }
     return NextResponse.json(created);
   } else {
-    // 日次 11-16 #2: 連打で同じ内容の下書きが増えないよう、直近の手動下書きと
-    // 内容が同一なら新規作成せず既存行を更新する。
-    // 2026-12-11 連続スイープ 0341 #3: 同一判定を上限削除より先に行う。従来は
-    // 上限いっぱいのときに先に最古の 1 件を消してから同一判定で更新だけして
-    // いたため、行は増えていないのに古い下書きが 1 件ずつ消えていた。
-    const latest = await prisma.postDraft.findFirst({
-      where: { userId: session.user.id, isAuto: false },
-      orderBy: { updatedAt: "desc" },
+    // 2026-12-14 連続スイープ 1941 #6: 同一判定→件数→最古削除→作成を
+    // ユーザー単位ロック付きトランザクションで原子化する。従来は非原子的で
+    // 29件状態の2タブ同時保存で31件になり、上限が破れていた。ロックキーは
+    // PATCH の自動→手動変換 (drafts/[id]) と共通。
+    const userId = session.user.id;
+    const saved = await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"draft-manual:" + userId}))`;
+      // 日次 11-16 #2: 連打で同じ内容の下書きが増えないよう、直近の手動
+      // 下書きと内容が同一なら新規作成せず既存行を更新する。
+      // 2026-12-11 連続スイープ 0341 #3: 同一判定を上限削除より先に行う。
+      const latest = await tx.postDraft.findFirst({
+        where: { userId, isAuto: false },
+        orderBy: { updatedAt: "desc" },
+      });
+      if (latest && isSameDraft(latest, { content, images, visibility, quotePostId, quoteMode, replyToId, pollDraft, attachmentMeta, altByUrl, replyPolicy, isSensitive, extrasDraft })) {
+        const res = await tx.postDraft.updateMany({
+          where: { id: latest.id, userId, isAuto: false },
+          data: draftData,
+        });
+        if (res.count > 0) {
+          const updated = await tx.postDraft.findUnique({ where: { id: latest.id } });
+          if (updated) return updated;
+        }
+        // 競合削除で消えていたら新規作成へ落とす (P2025 の 500 にしない)。
+      }
+      // 手動保存は上限を超えたら古い順に削除 (既に上限超過していても
+      // 作成後に上限へ収まるよう、超過分すべて消す)。
+      const count = await tx.postDraft.count({ where: { userId, isAuto: false } });
+      const excess = count - (DRAFT_MAX_PER_USER - 1);
+      if (excess > 0) {
+        const oldest = await tx.postDraft.findMany({
+          where: { userId, isAuto: false },
+          orderBy: { updatedAt: "asc" },
+          take: excess,
+          select: { id: true },
+        });
+        if (oldest.length > 0) {
+          await tx.postDraft.deleteMany({ where: { id: { in: oldest.map((d) => d.id) }, userId, isAuto: false } });
+        }
+      }
+      return tx.postDraft.create({
+        data: { userId, ...draftData, isAuto: false },
+      });
     });
-    if (latest && isSameDraft(latest, { content, images, visibility, quotePostId, quoteMode, replyToId, pollDraft, attachmentMeta, altByUrl, replyPolicy, isSensitive, extrasDraft })) {
-      const updated = await prisma.postDraft.update({
-        where: { id: latest.id },
-        data: { content, images, visibility, quotePostId, quoteMode, replyToId, pollDraft: pollDraft as any, attachmentMeta: attachmentMeta as any, altByUrl: altByUrl as any, replyPolicy, isSensitive, extrasDraft: extrasDraft as any },
-      });
-      return NextResponse.json(updated);
-    }
-    // 手動保存は上限を超えたら古い順に削除
-    const count = await prisma.postDraft.count({ where: { userId: session.user.id, isAuto: false } });
-    if (count >= DRAFT_MAX_PER_USER) {
-      const oldest = await prisma.postDraft.findFirst({
-        where: { userId: session.user.id, isAuto: false },
-        orderBy: { updatedAt: "asc" },
-        select: { id: true },
-      });
-      if (oldest) await prisma.postDraft.delete({ where: { id: oldest.id } });
-    }
+    return NextResponse.json(saved);
   }
 
-  const created = await prisma.postDraft.create({
-    data: {
-      userId: session.user.id,
-      content,
-      images,
-      visibility,
-      quotePostId,
-      quoteMode,
-      replyToId,
-      pollDraft: pollDraft as any,
-      attachmentMeta: attachmentMeta as any,
-      altByUrl: altByUrl as any,
-      replyPolicy,
-      isSensitive,
-      extrasDraft: extrasDraft as any,
-      isAuto,
-    },
-  });
-  return NextResponse.json(created);
 }
 
 export async function DELETE(req: Request) {

@@ -9,7 +9,7 @@ import { decryptMessage } from "@/lib/dmPrivacy";
 import { isRateLimited } from "@/lib/rateLimit";
 import { getNotifyExcludedRecipientIds, shouldNotify } from "@/lib/notifyPrefs";
 import { groupNameSchema } from "@/lib/validation";
-import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
+import { isValidProfileImageUrl } from "@/lib/imagekitUrl";
 import { removePinnedGroupId, removePinnedGroupIdForAll } from "@/lib/groupPins";
 import { refreshGroupMemberHash } from "@/lib/groupMemberHash";
 
@@ -155,9 +155,13 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   // B1 (2026-11-21 01:41 #5): グループアイコンも投稿画像と同じ allowlist で弾く。
   // safeHref + https だけだと任意ホストが通り、グループアイコンが
   // トラッキングピクセルになる。
+  // 2026-12-14 連続スイープ 2141 #21: アバター/バナーと同じ厳格判定
+  // (isValidProfileImageUrl) にする。従来の isAllowedPostImageUrl
+  // だけでは DM フォルダ配下・非画像拡張子の URL をアイコンに設定
+  // でき、DM 添付が最大100人のメンバー全員に露出していた。
   if (typeof body.iconUrl === "string") {
     const iconUrl = body.iconUrl.trim().slice(0, 1000);
-    if (iconUrl && !isAllowedPostImageUrl(iconUrl)) {
+    if (iconUrl && !isValidProfileImageUrl(iconUrl)) {
       return NextResponse.json({ error: "グループアイコンはアップロードした画像を指定してください" }, { status: 400 });
     }
     data.iconUrl = iconUrl || null;

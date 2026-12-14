@@ -262,6 +262,33 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
   // このフラグで止める（失敗したまま 60 秒呼び出し続けると、相手が応答しても
   // 誰もいない通話に入ってしまうため）。
   const [startFailed, setStartFailed] = useState(false);
+  // 2026-12-14 連続スイープ 2141 #8: 相手が応答したか。発信側の
+  // 60秒呼び出し上限は connected でしか止まらず、55秒で応答して
+  // 相手のマイク取得に5秒以上かかると応答済みでも取り消された。
+  // answer (dm:call-log phase=answer) / ピア入室で接続待ち上限へ
+  // 切り替える。
+  const [peerAnswered, setPeerAnswered] = useState(false);
+  const peerAnsweredAtRef = useRef<number | null>(null);
+  const ringStartedAtRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!isCaller) return;
+    const markAnswered = () => {
+      if (peerAnsweredAtRef.current === null) peerAnsweredAtRef.current = Date.now();
+      setPeerAnswered(true);
+    };
+    const onCallLog = (e: Event) => {
+      const d: any = (e as CustomEvent).detail;
+      if (d?.phase === "answer" && d?.callId === callId) markAnswered();
+    };
+    window.addEventListener("app:dm-call-log", onCallLog);
+    return () => window.removeEventListener("app:dm-call-log", onCallLog);
+  }, [isCaller, callId]);
+  useEffect(() => {
+    if (isCaller && remotePeers.length > 0 && peerAnsweredAtRef.current === null) {
+      peerAnsweredAtRef.current = Date.now();
+      setPeerAnswered(true);
+    }
+  }, [isCaller, remotePeers.length]);
   // 2026-12-07 blitz I班 #14(b): 失敗フラグの ref 版（handleEnd の
   // クロージャから最新の値を読むため）。
   const startFailedRef = useRef(false);
@@ -678,7 +705,7 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
       return;
     }
     videoEnabledRef.current = videoEnabled;
-    if (isCaller && partnerUserId && !connectedRef.current && !everConnectedRef.current && !startFailedRef.current) {
+    if (isCaller && partnerUserId && !connectedRef.current && !everConnectedRef.current && !startFailedRef.current && peerAnsweredAtRef.current === null) {
       getSocket().emit("call:invite", { to: partnerUserId, callId, video: videoEnabled });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -700,22 +727,38 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
     // 確立後の切断は上の猶予付き終了 effect が扱う。
     if (everConnectedRef.current) return;
     const RING_TIMEOUT_MS = 60_000;
-    const startedAt = Date.now();
+    // #8: peerAnswered で effect が再実行されても呼び出し開始時刻は
+    // リセットしない (ref で保持)。
+    if (ringStartedAtRef.current === null) ringStartedAtRef.current = Date.now();
+    const startedAt = ringStartedAtRef.current;
     // 2026-12-13 連続スイープ 2141 #51: 再招待には現在のカメラ状態を載せる。
     // マウント時 video 固定だと、呼び出し中にカメラONにしても相手の
     // 着信バナーが音声のままだった。
     const sendInvite = () => getSocket().emit("call:invite", { to: partnerUserId, callId, video: videoEnabledRef.current });
-    sendInvite();
+    if (!peerAnswered) sendInvite();
+    let ticks = 0;
     const t = window.setInterval(() => {
+      ticks += 1;
+      const answeredAt = peerAnsweredAtRef.current;
+      if (answeredAt !== null) {
+        // #8: 応答済みは再招待を止め、応答から60秒の接続待ち上限に
+        // 切り替える (呼び出し上限で取り消さない)。
+        if (Date.now() - answeredAt >= RING_TIMEOUT_MS) {
+          window.clearInterval(t);
+          window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "相手と接続できませんでした" } }));
+          void handleEndRef.current("failed");
+        }
+        return;
+      }
       if (Date.now() - startedAt >= RING_TIMEOUT_MS) {
         window.clearInterval(t);
         void handleEndRef.current("cancelled");
         return;
       }
-      sendInvite();
-    }, 5000);
+      if (ticks % 5 === 0) sendInvite();
+    }, 1000);
     return () => window.clearInterval(t);
-  }, [autoStart, isCaller, connected, partnerUserId, callId, video, startFailed]);
+  }, [autoStart, isCaller, connected, partnerUserId, callId, video, startFailed, peerAnswered]);
 
   // 2026-11-24 calls-persist D-16: 以前ここにあった isIncoming && !started
   // の着信モーダル分岐（応答／拒否ボタン付き）は到達不能なデッドコードだった
@@ -731,14 +774,14 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
     ? `通話中 ${formatDuration(elapsed)}`
     : reconnecting
       ? "再接続中…"
-      : isCaller
+      : isCaller && !peerAnswered
         ? "呼び出し中…"
         : "接続中…";
   const partnerStatusText = connected
     ? partnerName
     : reconnecting
       ? `${partnerName} と再接続中...`
-      : isCaller
+      : isCaller && !peerAnswered
         ? `${partnerName} を呼び出し中...`
         : `${partnerName} と接続中...`;
 

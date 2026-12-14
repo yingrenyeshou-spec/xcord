@@ -1,65 +1,214 @@
-// D-07 (2026-11-26 UI監査): タイトル画面・/gamesハブ用のキャラ絵キービジュアル。
+// ファイター入口のキービジュアル (タイトル壁画・ハブのエンブレム)。
 // public/fighter-renders/<char>.png.b64 (512px 透過 PNG の base64 テキスト) を
-// fetch して data URI にする。FighterOnline の loadFighterRender と同じ方式で、
-// 新規素材は取得しない。重くならないようタイトル画面で6キャラ・ハブで3キャラだけ
-// 読む (lazy 読み込み・モジュールレベルでキャッシュ)。読み込み中・失敗時は
-// 何も出さない (アイコンだけの従来表示に戻る)。
+// fetch して data URI にする。FighterGame / FighterOnline の loadFighterRender
+// と同じ素材・同じ方式で、新規素材は取得しない。
+//
+// 軽さの方針 (2026-12-14 入口ラウンド):
+// - 開いた瞬間に全キャラを並行 fetch しない。壁画は中央の2人だけ即時、
+//   残りは 150ms ずつずらして読む (初回表示は CSS のロゴ/スラッシュだけで
+//   成立し、キャラ絵は届いた順に滑り込む。レイアウトの高さは固定)。
+// - タイトルで読んだ分はブラウザの HTTP キャッシュに残るため、直後の
+//   キャラセレクトで同じキャラの顔がすぐ出る。さらにタイトル滞在中、
+//   アイドル時に小さいファイル順で最大8人まで 1人ずつ先読みする
+//   (prefetchFighterRendersIdle)。全20人の一括プリロードはしない
+//   (§45C の意図: ロビーで全プリロード禁止・未キャッシュは色ドットのまま)。
+// - 読み込み中・失敗時は絵を出さない (ロゴだけの表示に戻る)。
 import { useEffect, useState } from "react";
 
 const RENDER_SRC_CACHE = new Map<string, string>();
+const RENDER_INFLIGHT = new Map<string, Promise<string | null>>();
 const RENDER_FAILED = new Set<string>();
 
-function useFighterRenderSrc(charId: string): string | null {
+function loadFighterRenderSrc(charId: string): Promise<string | null> {
+  const hit = RENDER_SRC_CACHE.get(charId);
+  if (hit) return Promise.resolve(hit);
+  if (RENDER_FAILED.has(charId)) return Promise.resolve(null);
+  const inflight = RENDER_INFLIGHT.get(charId);
+  if (inflight) return inflight;
+  const p = fetch(`/fighter-renders/${charId}.png.b64`)
+    .then((r) => (r.ok ? r.text() : Promise.reject(new Error("render not found"))))
+    .then((b64) => {
+      const uri = `data:image/png;base64,${b64.trim()}`;
+      RENDER_SRC_CACHE.set(charId, uri);
+      return uri;
+    })
+    .catch(() => {
+      RENDER_FAILED.add(charId);
+      return null;
+    })
+    .finally(() => {
+      RENDER_INFLIGHT.delete(charId);
+    });
+  RENDER_INFLIGHT.set(charId, p);
+  return p;
+}
+
+function useFighterRenderSrc(charId: string, delayMs = 0): string | null {
   const [src, setSrc] = useState<string | null>(() => RENDER_SRC_CACHE.get(charId) ?? null);
   useEffect(() => {
     if (RENDER_SRC_CACHE.has(charId) || RENDER_FAILED.has(charId)) return;
     let alive = true;
-    fetch(`/fighter-renders/${charId}.png.b64`)
-      .then((r) => (r.ok ? r.text() : Promise.reject(new Error("render not found"))))
-      .then((b64) => {
-        const uri = `data:image/png;base64,${b64.trim()}`;
-        RENDER_SRC_CACHE.set(charId, uri);
-        if (alive) setSrc(uri);
-      })
-      .catch(() => {
-        RENDER_FAILED.add(charId);
+    const timer = setTimeout(() => {
+      void loadFighterRenderSrc(charId).then((uri) => {
+        if (alive && uri) setSrc(uri);
       });
+    }, delayMs);
     return () => {
       alive = false;
+      clearTimeout(timer);
     };
-  }, [charId]);
+  }, [charId, delayMs]);
   return src;
 }
 
-function FighterRenderImg({ charId, size }: { charId: string; size: number }) {
-  const src = useFighterRenderSrc(charId);
-  if (!src) return null;
-  return <img src={src} alt="" width={size} height={size} loading="lazy" decoding="async" className="object-contain" style={{ width: size, height: size }} />;
+/**
+ * タイトル滞在中のアイドル先読み。キャラセレクトの顔がすぐ出るよう、
+ * 指定キャラを 1人ずつ間隔を空けて読み、デコードまで済ませる。
+ * 戻り値はキャンセル関数 (画面を離れたら止める)。
+ * データセーバー / 低速回線では何もしない。
+ */
+export function prefetchFighterRendersIdle(charIds: readonly string[]): () => void {
+  if (typeof window === "undefined") return () => {};
+  const conn = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+  if (conn?.saveData || conn?.effectiveType === "slow-2g" || conn?.effectiveType === "2g") return () => {};
+  let cancelled = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const queue = charIds.filter((c) => !RENDER_SRC_CACHE.has(c) && !RENDER_FAILED.has(c));
+  const step = () => {
+    if (cancelled) return;
+    const next = queue.shift();
+    if (!next) return;
+    void loadFighterRenderSrc(next).then((uri) => {
+      if (uri && !cancelled) {
+        const img = new Image();
+        img.src = uri;
+        img.decode?.().catch(() => {});
+      }
+      if (!cancelled && queue.length > 0) timer = setTimeout(step, 350);
+    });
+  };
+  // 壁画の読み込みと競合しないよう、開いてから少し待ってから始める。
+  timer = setTimeout(step, 1400);
+  return () => {
+    cancelled = true;
+    if (timer) clearTimeout(timer);
+  };
 }
 
-/** D-07: キャラ絵のキービジュアル帯 (装飾のみ)。 */
+function FighterRenderImg({ charId, size, delayMs = 0 }: { charId: string; size: number; delayMs?: number }) {
+  const src = useFighterRenderSrc(charId, delayMs);
+  if (!src) return null;
+  return (
+    <img
+      src={src}
+      alt=""
+      width={size}
+      height={size}
+      loading="lazy"
+      decoding="async"
+      draggable={false}
+      className="object-contain"
+      style={{ width: size, height: size }}
+    />
+  );
+}
+
+/** キャラ絵のキービジュアル帯 (装飾のみ)。 */
 export function FighterKeyVisualStrip({ chars, size }: { chars: readonly string[]; size: number }) {
   return (
     <span className="flex flex-wrap items-end justify-center gap-1" aria-hidden="true">
-      {chars.map((c) => (
-        <FighterRenderImg key={c} charId={c} size={size} />
+      {chars.map((c, i) => (
+        <FighterRenderImg key={c} charId={c} size={size} delayMs={i < 2 ? 0 : (i - 1) * 150} />
       ))}
     </span>
   );
 }
 
-/** D-07: タイトル画面のキービジュアル (6キャラ)。 */
-export const FIGHTER_TITLE_KEY_CHARS = ["mario", "pikachu", "link", "kirby", "fox", "samus"] as const;
+/** タイトル画面の壁画キャラ (中央が主役。並び順は左→右)。 */
+export const FIGHTER_TITLE_KEY_CHARS = ["link", "pikachu", "mario", "kirby", "samus", "fox"] as const;
 
-/** V-2706-NEW40: スマブラのエンブレム (○に十字。本家のスマブラマーク)。
-    ハブのスマッシュ対戦カード用。キャラ絵を3人並べると「なぜこの3人?」に
-    なるため、キャラではなくマークを出す。タイトル画面の6キャラ帯はそのまま。 */
-export function FighterSmashEmblem({ size }: { size: number }) {
+/**
+ * キャラセレクト先読み用 (壁画の6人以外をファイルの小さい順に8人)。
+ * steve 94KB / littlemac 210KB / kazuya 225KB / yoshi 233KB /
+ * joker 247KB / marth 256KB / falcon 272KB / chrom 282KB (b64)。
+ * 合計約1.8MB をアイドル時に1人ずつ。これで14/20人の顔が即出る。
+ */
+export const FIGHTER_PREFETCH_CHARS = [
+  "steve", "littlemac", "kazuya", "yoshi", "joker", "marth", "falcon", "chrom",
+] as const;
+
+// 壁画の各キャラの大きさ・重なり・上下ずらし (中央のマリオが最大)。
+const MURAL_LAYOUT = [
+  { width: "21%", marginLeft: "0%", translateY: "6%", z: 1, delay: 600 },
+  { width: "19%", marginLeft: "-5%", translateY: "10%", z: 2, delay: 0 },
+  { width: "27%", marginLeft: "-4%", translateY: "0%", z: 4, delay: 0 },
+  { width: "19%", marginLeft: "-5%", translateY: "12%", z: 3, delay: 150 },
+  { width: "21%", marginLeft: "-5%", translateY: "4%", z: 2, delay: 300 },
+  { width: "20%", marginLeft: "-5%", translateY: "8%", z: 1, delay: 450 },
+] as const;
+
+function FighterMuralChar({ charId, layout }: { charId: string; layout: (typeof MURAL_LAYOUT)[number] }) {
+  const src = useFighterRenderSrc(charId, layout.delay);
+  return (
+    <span
+      className="relative block shrink-0 self-end"
+      style={{ width: layout.width, marginLeft: layout.marginLeft, zIndex: layout.z, transform: `translateY(${layout.translateY})` }}
+    >
+      {src ? (
+        <img
+          src={src}
+          alt=""
+          draggable={false}
+          decoding="async"
+          className="ft-mural-char block h-auto w-full object-contain"
+          style={{ filter: "drop-shadow(0 10px 14px rgba(0,0,0,0.35))" }}
+        />
+      ) : (
+        // 読み込み前も高さを確保してレイアウトをずらさない。
+        <span className="block aspect-square w-full" />
+      )}
+    </span>
+  );
+}
+
+/**
+ * 本家タイトルの壁画 (ファイターが横一列に並ぶ絵) の再現。
+ * ゆっくり横に流れる動きは親側の .ft-mural-pan が付ける。
+ */
+export function FighterMural({ chars }: { chars: readonly string[] }) {
+  return (
+    <span className="flex items-end justify-center" aria-hidden="true">
+      {chars.map((c, i) => (
+        <FighterMuralChar key={c} charId={c} layout={MURAL_LAYOUT[i % MURAL_LAYOUT.length]} />
+      ))}
+    </span>
+  );
+}
+
+/** メニュータイルの右側に大きく出すキャラ絵 (壁画で読んだ分は即表示)。 */
+export function FighterTileChar({ charId }: { charId: string }) {
+  const src = useFighterRenderSrc(charId, 0);
+  if (!src) return null;
+  return (
+    <img
+      src={src}
+      alt=""
+      draggable={false}
+      decoding="async"
+      aria-hidden="true"
+      className="pointer-events-none absolute -right-2 bottom-0 h-[112%] w-auto max-w-[55%] object-contain object-bottom"
+      style={{ filter: "drop-shadow(0 8px 12px rgba(0,0,0,0.4))" }}
+    />
+  );
+}
+
+/** スマブラのエンブレム (○に十字。本家のスマブラマーク)。 */
+export function FighterSmashEmblem({ size, color = "#ffffff", opacity = 0.85 }: { size: number; color?: string; opacity?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 100 100" aria-hidden="true" className="shrink-0">
-      <circle cx="50" cy="50" r="44" fill="none" stroke="#ffffff" strokeOpacity="0.85" strokeWidth="9" />
-      <rect x="44" y="10" width="12" height="80" fill="#ffffff" fillOpacity="0.85" />
-      <rect x="10" y="44" width="80" height="12" fill="#ffffff" fillOpacity="0.85" />
+      <circle cx="50" cy="50" r="44" fill="none" stroke={color} strokeOpacity={opacity} strokeWidth="9" />
+      <rect x="44" y="10" width="12" height="80" fill={color} fillOpacity={opacity} />
+      <rect x="10" y="44" width="80" height="12" fill={color} fillOpacity={opacity} />
     </svg>
   );
 }

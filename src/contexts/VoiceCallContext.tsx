@@ -307,6 +307,13 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
     prevSpeakerRef.current = null;
     // 既に別のボイスチャンネルに参加中の場合は、そちらを離脱してから新しいチャンネルに参加する
     if (voice.joined && targetRef.current && targetRef.current.channelId !== nextTarget.channelId) {
+      // 2026-12-14 連続スイープ 2141 #11: 移動開始時に target を消す。
+      // 従来は参加成功まで旧 target が残り、移動中に届いた旧チャンネルの
+      // stage:speakers (聴衆フラグ固定)・member-removed・channel deleted
+      // が新参加を壊した。target を消せば各ハンドラは旧イベントを無視する
+      // (再接続時の voice:join 再送は pendingJoinTargetRef が担う)。
+      targetRef.current = null;
+      setTarget(null);
       voice.leave();
     }
     pendingJoinRef.current = nextTarget.channelId;
@@ -491,7 +498,10 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     const s = getSocket();
     const onMemberRemoved = ({ conversationId }: any) => {
-      if (targetRef.current?.channelId === `group:${conversationId}`) leave();
+      const cid = `group:${conversationId}`;
+      // #11: 移動先グループから参加処理中に外された場合も抜ける
+      // (旧グループのイベントは target 消去済みでここに当たらない)。
+      if (targetRef.current?.channelId === cid || pendingJoinRef.current === cid) leave();
     };
     s.on("group:member-removed", onMemberRemoved);
     return () => {
@@ -507,7 +517,7 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
     const s = getSocket();
     const onChannelUpdate = (payload: any) => {
       if (payload?.action !== "deleted") return;
-      if (targetRef.current?.channelId === payload?.channelId) leave();
+      if (targetRef.current?.channelId === payload?.channelId || pendingJoinRef.current === payload?.channelId) leave();
     };
     s.on("server:channel-update", onChannelUpdate);
     return () => {

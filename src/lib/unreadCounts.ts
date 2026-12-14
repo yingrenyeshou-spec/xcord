@@ -7,6 +7,7 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "./prisma";
 import { notExpiredWhere } from "./dmPrivacy";
+import { getBidirectionalBlockedIds } from "./blockPairLock";
 
 export type UnreadThreshold = { key: string; since: Date };
 
@@ -63,9 +64,13 @@ async function countUnreadByKey({
               -- 消えるメッセージ: 期限切れ (expiresAt <= now) は未読に数えない。
               -- GroupMessage にのみ expiresAt がある (ChannelMessage には無い)。
               AND (m."expiresAt" IS NULL OR m."expiresAt" > NOW())
-              -- 2026-11-24 1341 #6: 自分がブロックした送信者のメッセージは
-              -- 未読に数えない (検索・一覧と同じ片方向除外)。
+              -- 2026-11-24 1341 #6: ブロック関係のある送信者のメッセージは
+              -- 未読に数えない。
+              -- 2026-12-14 連続スイープ 2141 #3: 双方向除外。従来は
+              -- 自分がブロックした側だけ除外し、被ブロック側の未読が
+              -- ブロックした側の送信で増えていた (履歴・一覧と統一)。
               AND m."senderId" NOT IN (SELECT "blockedId" FROM "Block" WHERE "blockerId" = ${me})
+              AND m."senderId" NOT IN (SELECT "blockerId" FROM "Block" WHERE "blockedId" = ${me})
             GROUP BY m."conversationId"
           `);
     for (const row of rows as Array<{ channelId?: string; conversationId?: string; count: number }>) {
@@ -79,10 +84,8 @@ async function countUnreadByKey({
   // フォールバック: 従来通りの逐次 count（遅いが正しい）
   // 2026-11-24 1341 #6: 集計 SQL 分岐と同じく、ブロックした送信者の
   // メッセージは未読に数えない (グループのみ)。
-  const blockedIds =
-    table === "GroupMessage"
-      ? (await prisma.block.findMany({ where: { blockerId: me }, select: { blockedId: true } })).map((b) => b.blockedId)
-      : [];
+  // #3: フォールバックも集計 SQL と同じ双方向除外。
+  const blockedIds = table === "GroupMessage" ? await getBidirectionalBlockedIds(prisma, me) : [];
   // 2026-12-13 連続スイープ 1541 #6: フォールバックでもチャンネル側に
   // ミュート＋双方向ブロックの除外を付ける (集計SQL分岐と同じ)。
   const channelExcludedIds =

@@ -161,21 +161,58 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   // 直列化した Tx 内で数え直す (account/draft PUT と同じ方式)。
   if (draft.isAuto === true && data.isAuto === false) {
     const userId = session.user.id;
+    // 2026-12-14 連続スイープ 1941 #6: 素の update は競合削除で
+    // P2025 の 500 になる。条件付き updateMany で 0 件を判定し、
+    // 消えていれば 404、他タブが先に変換済みならその行を返す。
     const converted = await prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"draft-manual:" + userId}))`;
+      // 他タブが先に変換済みなら上限判定の対象外 (既に手動行として
+      // 数えられているため、そのまま更新して返す)。
+      const current = await tx.postDraft.findUnique({ where: { id: params.id } });
+      if (!current || current.userId !== userId) return "gone" as const;
+      if (current.isAuto === false) {
+        await tx.postDraft.updateMany({ where: { id: params.id, userId }, data });
+        const row = await tx.postDraft.findUnique({ where: { id: params.id } });
+        return row ?? ("gone" as const);
+      }
       const manualCount = await tx.postDraft.count({ where: { userId, isAuto: false } });
-      if (manualCount >= DRAFT_MAX_PER_USER) return null;
-      return tx.postDraft.update({ where: { id: params.id }, data });
+      if (manualCount >= DRAFT_MAX_PER_USER) return "cap" as const;
+      const res = await tx.postDraft.updateMany({
+        where: { id: params.id, userId, isAuto: true },
+        data,
+      });
+      if (res.count === 0) {
+        const row = await tx.postDraft.findUnique({ where: { id: params.id } });
+        return row && row.userId === userId ? row : ("gone" as const);
+      }
+      const row = await tx.postDraft.findUnique({ where: { id: params.id } });
+      return row ?? ("gone" as const);
     });
-    if (!converted) {
+    if (converted === "cap") {
       return NextResponse.json(
         { error: `手動下書きが上限（${DRAFT_MAX_PER_USER}件）に達しています。不要な下書きを削除してから保存してください` },
         { status: 400 }
       );
     }
+    if (converted === "gone") {
+      return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+    }
     return NextResponse.json(converted);
   }
-  const updated = await prisma.postDraft.update({ where: { id: params.id }, data });
+  // 2026-12-14 連続スイープ 1941 #6: 存在確認後の素の update は
+  // 競合削除で P2025 の 500 になるため、条件付き updateMany で
+  // 0 件を 404 にする。
+  const res = await prisma.postDraft.updateMany({
+    where: { id: params.id, userId: session.user.id },
+    data,
+  });
+  if (res.count === 0) {
+    return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+  }
+  const updated = await prisma.postDraft.findUnique({ where: { id: params.id } });
+  if (!updated || updated.userId !== session.user.id) {
+    return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+  }
   return NextResponse.json(updated);
 }
 
@@ -188,10 +225,8 @@ export async function DELETE(_req: Request, context: { params: Promise<{ id: str
   if (isRateLimited(`draft-delete:${session.user.id}`, 10, 60_000)) {
     return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
   }
-  const draft = await prisma.postDraft.findUnique({ where: { id: params.id } });
-  if (!draft || draft.userId !== session.user.id) {
-    return NextResponse.json({ ok: true });
-  }
-  await prisma.postDraft.delete({ where: { id: params.id } });
+  // 2026-12-14 連続スイープ 1941 #6: 確認後の素の delete は競合削除で
+  // P2025 の 500 になる。deleteMany なら 0 件でも冪等に成功扱いできる。
+  await prisma.postDraft.deleteMany({ where: { id: params.id, userId: session.user.id } });
   return NextResponse.json({ ok: true });
 }

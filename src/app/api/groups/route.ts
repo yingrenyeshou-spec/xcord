@@ -10,6 +10,7 @@ import { countGroupUnread } from "@/lib/unreadCounts";
 import { pushGroupMemberAdded, pushNotification } from "@/lib/realtimeNotify";
 import { filterNotifiable, getNotifyExcludedRecipientIds } from "@/lib/notifyPrefs";
 import { computeGroupMemberHash } from "@/lib/groupMemberHash";
+import { getBidirectionalBlockedIds } from "@/lib/blockPairLock";
 
 const userSelect = { id: true, username: true, displayName: true, avatarUrl: true } as const;
 
@@ -47,8 +48,10 @@ export async function GET() {
   // ブロック送信者の除外を付ける。無いとブロックした相手のメッセージ本文が
   // 一覧プレビューで読めてしまった (履歴・未読集計は除外済み)。
   // memberships の include 内で使うため、ブロック一覧を先に取る。
-  const blocks = await prisma.block.findMany({ where: { blockerId: session.user.id }, select: { blockedId: true } });
-  const blockedIds = blocks.map((b) => b.blockedId);
+  // 2026-12-14 連続スイープ 2141 #3: 除外は双方向。従来は自分が
+  // ブロックした送信者だけ除外し、被ブロック側はブロックした側の
+  // 本文を一覧プレビューで読めた (ライブ配信・検索と統一)。
+  const blockedIds = await getBidirectionalBlockedIds(prisma, session.user.id);
   const notBlockedSender = blockedIds.length > 0 ? { senderId: { notIn: blockedIds } } : {};
 
   const [memberships, me] = await Promise.all([
@@ -82,13 +85,36 @@ export async function GET() {
     memberships.map((m) => ({ conversationId: m.conversationId, since: m.lastReadAt }))
   );
   const notifyByGroup = new Map(memberships.map((m) => [m.conversationId, m.notifyLevel]));
+  // 2026-12-14 連続スイープ 2141 #5: スクショ防止は「誰か1人でもON」で
+  // 全員に効かせる (DM一覧のどちらかONと同じ線引き)。メンバー個人の
+  // 設定値は返さず、グループ単位の有効/無効だけを返す。ON の
+  // グループと消えるメッセージは一覧プレビューに本文・添付を出さない。
+  const screenshotRows = memberships.length > 0
+    ? await prisma.groupMember.findMany({
+        where: {
+          conversationId: { in: memberships.map((m) => m.conversationId) },
+          screenshotProtection: true,
+        },
+        select: { conversationId: true },
+      })
+    : [];
+  const screenshotGroupIds = new Set(screenshotRows.map((r) => r.conversationId));
 
   const groups = memberships
     .map((m) => ({
       ...m.conversation,
       members: sortGroupMembers(m.conversation.members, m.conversation.creatorId),
-      // 最新メッセージの本文は復号して返す (暗号文をクライアントに返さない)
-      messages: m.conversation.messages.map((msg: any) => decryptMessage(msg)),
+      screenshotProtection: screenshotGroupIds.has(m.conversation.id),
+      // 最新メッセージの本文は復号して返す (暗号文をクライアントに返さない)。
+      // #5: スクショ防止ON (誰か1人でも) / 消えるメッセージは
+      // DM一覧と同じく定型文に差し替え、添付も出さない。
+      messages: m.conversation.messages.map((msg: any) => {
+        const decrypted = decryptMessage(msg);
+        const hidePreview = !!msg.expiresAt || screenshotGroupIds.has(m.conversation.id);
+        return hidePreview
+          ? { ...decrypted, content: "メッセージ", images: [], imageUrl: null, replyTo: null, hidePreview: true }
+          : decrypted;
+      }),
       isPinned: pinnedGroupIds.includes(m.conversation.id),
       unreadCount: unreadByGroup.get(m.conversation.id) || 0,
       notifyLevel: notifyByGroup.get(m.conversation.id) || "all",

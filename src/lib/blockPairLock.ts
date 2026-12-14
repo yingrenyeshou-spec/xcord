@@ -16,6 +16,21 @@ export async function lockBlockPair(tx: TxLike, a: string, b: string): Promise<v
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${key}))`;
 }
 
+/**
+ * 2026-12-14 連続スイープ 2141 #3: 自分と双方向どちらかでブロック関係に
+ * ある相手 ID 一覧。グループ履歴・一覧・ピン・未読は従来「自分が
+ * ブロックした送信者」だけ除外し、被ブロック側はブロックした側の
+ * 本文を読めた (ライブ配信・検索は双方向除外済み)。除外集合を
+ * 双方向に統一するための共通ヘルパー。client は prisma / tx のどちらでも可。
+ */
+export async function getBidirectionalBlockedIds(client: TxLike, me: string): Promise<string[]> {
+  const blocks = await client.block.findMany({
+    where: { OR: [{ blockerId: me }, { blockedId: me }] },
+    select: { blockerId: true, blockedId: true },
+  });
+  return Array.from(new Set(blocks.map((b: any) => (b.blockerId === me ? b.blockedId : b.blockerId))));
+}
+
 /** 双方向のブロック関係があるか。ロック取得後の再確認に使う。 */
 export async function isBlockedPair(client: TxLike, a: string, b: string): Promise<boolean> {
   const row = await client.block.findFirst({

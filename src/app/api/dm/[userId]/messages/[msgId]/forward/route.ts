@@ -4,7 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { decrypt } from "@/lib/dmCrypto";
 import { notExpiredWhere } from "@/lib/dmPrivacy";
-import { declinedHiddenPartnerIds, dmHiddenBeforeAt } from "@/lib/dmRequests";
+import { declinedHiddenPartnerIds, dmHiddenBeforeAt, hasIncomingPendingDmRequest } from "@/lib/dmRequests";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { isRateLimited } from "@/lib/rateLimit";
 import { forwardToDm, forwardToGroup, stripForwardControlChars } from "@/lib/messageForward";
@@ -64,6 +64,12 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
     select: { id: true },
   });
   if (block) return NextResponse.json({ error: "ブロック関係のため転送できません" }, { status: 403 });
+  // 2026-12-14 連続スイープ 2141 #16: 承認前 (相手→自分 pending・
+  // 未フォロー) の会話は転送も止める。履歴・既読・リアクションは
+  // 止まるのに転送だけ素通りし、承認前本文を第三者へ複写できた。
+  if (await hasIncomingPendingDmRequest(me, other)) {
+    return NextResponse.json({ error: "メッセージ申請の承認が必要です" }, { status: 403 });
+  }
   // 2026-12-12 連続スイープ 2141 DM #11: 履歴・既読・リアクション・
   // 編集・削除と同じく、自分が相手をフォロー中なら申請不要のため除外
   // する（読める会話なのに転送だけ 404 になっていた）。

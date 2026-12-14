@@ -243,23 +243,46 @@ function removeLegacyDraftCache(): void {
   }
 }
 
-function readDraftCache(userId: string): AccountDraft | null {
+// 2026-12-14 連続スイープ 1941 #1: キャッシュには未送信 (dirty) フラグと
+// 更新時刻を持たせる。従来は編集後1秒以内のタブ閉じ／PUT失敗のあと
+// 再読込すると、loadDraft がサーバーの旧内容でキャッシュを無条件に
+// 上書きし、未送信の編集分が復元不能になっていた。dirty なキャッシュは
+// サーバー値で上書きせず、そのまま返して再送する。
+type DraftCacheEntry = { draft: AccountDraft; dirty: boolean; updatedAt: number };
+
+function readDraftCacheEntry(userId: string): DraftCacheEntry | null {
   const raw = readCache(draftCacheKey(userId));
   if (!raw) return null;
   const parsed = parseLocalValue(raw);
   if (isRecord(parsed) && typeof parsed.content === "string") {
     return {
-      content: parsed.content,
-      visibility: typeof parsed.visibility === "string" ? parsed.visibility : undefined,
-      replyPolicy: typeof parsed.replyPolicy === "string" ? parsed.replyPolicy : undefined,
-      isSensitive: typeof parsed.isSensitive === "boolean" ? parsed.isSensitive : undefined,
+      draft: {
+        content: parsed.content,
+        visibility: typeof parsed.visibility === "string" ? parsed.visibility : undefined,
+        replyPolicy: typeof parsed.replyPolicy === "string" ? parsed.replyPolicy : undefined,
+        isSensitive: typeof parsed.isSensitive === "boolean" ? parsed.isSensitive : undefined,
+      },
+      // 旧形式キャッシュ (フラグ無し) は送信済み扱い (サーバー優先の従来動作)。
+      dirty: parsed._dirty === true,
+      updatedAt: typeof parsed._updatedAt === "number" ? parsed._updatedAt : 0,
     };
   }
   return null;
 }
 
-function writeDraftCache(userId: string, draft: AccountDraft): void {
-  writeCache(draftCacheKey(userId), JSON.stringify(draft));
+function readDraftCache(userId: string): AccountDraft | null {
+  return readDraftCacheEntry(userId)?.draft ?? null;
+}
+
+function writeDraftCache(userId: string, draft: AccountDraft, dirty = false): void {
+  writeCache(
+    draftCacheKey(userId),
+    JSON.stringify({ ...draft, _dirty: dirty, _updatedAt: Date.now() })
+  );
+}
+
+function sameDraft(a: AccountDraft | null, b: AccountDraft): boolean {
+  return JSON.stringify(a ?? null) === JSON.stringify(b);
 }
 
 // 最後に確認したアカウント。アカウント切替後に旧アカウントの保留中 PUT が
@@ -289,7 +312,28 @@ export async function loadDraft(userId: string | null | undefined): Promise<Acco
   removeLegacyDraftCache();
   if (!userId) return null;
   noteDraftUser(userId);
+  ensurePageHideFlush();
+  // 未送信キャッシュがあればサーバー旧内容で上書きせず、それを返して再送する
+  // (PUT が実は届いていて応答だけ失われた場合も同内容の再送で冪等)。
+  const cachedEntry = readDraftCacheEntry(userId);
+  if (cachedEntry?.dirty) {
+    if (draftTimer) clearTimeout(draftTimer);
+    draftTimer = null;
+    putDraftNow(userId, cachedEntry.draft);
+    return cachedEntry.draft;
+  }
   const { ok, json } = await fetchJson("/api/account/draft");
+  // 取得中に入力が入って未送信キャッシュができていたら、サーバー旧内容で
+  // 上書きしない (dirty フラグごと消え、PUT 失敗時に復元不能になっていた)。
+  // 取得中にアカウントが切り替わっていたら旧アカウントの下書きは返さない。
+  if (lastSeenDraftUserId !== userId) return null;
+  const entryAfterFetch = readDraftCacheEntry(userId);
+  if (entryAfterFetch?.dirty) {
+    if (draftTimer) clearTimeout(draftTimer);
+    draftTimer = null;
+    putDraftNow(userId, entryAfterFetch.draft);
+    return entryAfterFetch.draft;
+  }
   if (ok && isRecord(json) && typeof json.content === "string") {
     const draft: AccountDraft = {
       content: json.content,
@@ -321,23 +365,53 @@ function putDraftNow(userId: string, draft: AccountDraft, retry = 0): void {
       replyPolicy: draft.replyPolicy,
       isSensitive: draft.isSensitive,
     }),
+    // pagehide 中に開始しても破棄されないようにする (本文は最大500字で
+    // keepalive の 64KB 制限に当たらない)。
+    keepalive: true,
   })
-    .then(({ status }) => {
+    .then(({ ok, status }) => {
+      if (ok) {
+        // 送信中に新しい編集が入っていなければ未送信フラグを落とす。
+        const entry = readDraftCacheEntry(userId);
+        if (entry?.dirty && sameDraft(entry.draft, draft)) {
+          writeDraftCache(userId, draft, false);
+        }
+        return;
+      }
       // 2026-12-13 連続スイープ 0341 #11: 429 のときは無言で捨てず、
       // 10秒後に再送する (最大6回≒60秒。レート制限の窓は60秒)。
+      // 2026-12-14 連続スイープ 1941 #1: 通信失敗 (status 0)・5xx も
+      // 同じく再送する。尽きても dirty フラグが残り、次回 loadDraft が
+      // サーバー旧内容で上書きせず再送する。
       // 間に新しい入力があればそちらの保存が優先されるため再送しない
       // (draftTimer が立っている／キャッシュが変わっている場合)。
-      if (status !== 429 || retry >= 6) return;
-      if (draftTimer !== null || readDraftCache(userId)?.content !== draft.content) return;
+      const retryable = status === 429 || status === 0 || status >= 500;
+      if (!retryable || retry >= 6) return;
+      if (draftTimer !== null || !sameDraft(readDraftCache(userId), draft)) return;
       pendingDraft = { userId, draft };
       draftTimer = setTimeout(() => {
         draftTimer = null;
         putDraftNow(userId, draft, retry + 1);
-      }, 10_000);
+      }, status === 429 ? 10_000 : 5_000);
     })
     .catch(() => {
-      // 429 以外の失敗時はキャッシュに残っているので次回 load で復旧できる。
+      // fetchJson は例外を投げないため通常ここには来ない。来ても
+      // dirty フラグが残るので次回 loadDraft で再送される。
     });
+}
+
+// 2026-12-14 連続スイープ 1941 #1/#2: タブを閉じる・隠す直前に保留中の
+// デバウンス保存を即時送る (keepalive 付き)。編集後1秒以内のタブ閉じで
+// PUT が始まらないまま消える穴を塞ぐ。dirty フラグと二重の保険。
+let pageHideFlushRegistered = false;
+function ensurePageHideFlush(): void {
+  if (pageHideFlushRegistered || typeof window === "undefined") return;
+  pageHideFlushRegistered = true;
+  const flush = () => flushPendingSaves();
+  window.addEventListener("pagehide", flush);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") flush();
+  });
 }
 
 /**
@@ -349,10 +423,17 @@ export function saveDraft(userId: string | null | undefined, draft: AccountDraft
   removeLegacyDraftCache();
   if (!userId) return;
   noteDraftUser(userId);
-  const cached = readDraftCache(userId);
-  if (JSON.stringify(cached ?? null) === JSON.stringify(draft) && pendingDraft === null) return;
-  writeDraftCache(userId, draft);
-  if (draft.content === "" && (cached === null || cached.content === "")) return;
+  ensurePageHideFlush();
+  const entry = readDraftCacheEntry(userId);
+  const cached = entry?.draft ?? null;
+  // 変化なしでも未送信 (dirty) なら再送を予約する (失敗後の再入力なしでも届く)。
+  if (sameDraft(cached, draft) && pendingDraft === null && !entry?.dirty) return;
+  if (draft.content === "" && (cached === null || cached.content === "")) {
+    // 消すものが無い空下書きは送信不要。dirty も立てない。
+    writeDraftCache(userId, draft, false);
+    return;
+  }
+  writeDraftCache(userId, draft, true);
   pendingDraft = { userId, draft };
   if (draftTimer) clearTimeout(draftTimer);
   draftTimer = setTimeout(() => {
@@ -461,6 +542,11 @@ export function cancelPendingDraftSave(userId: string | null | undefined): void 
   if (draftTimer) clearTimeout(draftTimer);
   draftTimer = null;
   pendingDraft = null;
+  // リッチ自動保存が正になった以上、本文キャッシュを未送信扱いのまま
+  // 残すと次回 loadDraft が本文のみ PUT を再送して添付等を消すため、
+  // dirty だけ落とす (キャッシュ本文自体はフォールバック用に残す)。
+  const entry = readDraftCacheEntry(userId);
+  if (entry?.dirty) writeDraftCache(userId, entry.draft, false);
 }
 
 /** 保留中のデバウンス保存を即時送る (テスト用・ページ離脱時の flush 用)。 */
@@ -475,5 +561,10 @@ export function flushPendingSaves(): void {
     clearTimeout(draftTimer);
     draftTimer = null;
     if (pendingDraft !== null) putDraftNow(pendingDraft.userId, pendingDraft.draft);
+  } else if (lastSeenDraftUserId !== null) {
+    // タイマー無しでも未送信キャッシュが残っていれば送る
+    // (再送上限に達した後・pagehide 時の取りこぼし防止)。
+    const entry = readDraftCacheEntry(lastSeenDraftUserId);
+    if (entry?.dirty) putDraftNow(lastSeenDraftUserId, entry.draft);
   }
 }

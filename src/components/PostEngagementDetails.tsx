@@ -22,23 +22,53 @@ export default function PostEngagementDetails({ postId, initialTab = "likes", co
   // 2026-12-13 日次 #22: offset ページングの追加分。開き直すたびに捨てる。
   const [extra, setExtra] = useState<Record<Tab, any[]>>({ likes: [], reposts: [], quotes: [] });
   const [loadingMore, setLoadingMore] = useState(false);
-  useEffect(() => { if (open) setExtra({ likes: [], reposts: [], quotes: [] }); }, [open, postId]);
+  // 2026-12-14 連続スイープ 1941 #16: ページングは表示件数ではなく
+  // 「取得済みの生件数」で進める。従来は offset=表示件数 (dedup 後)
+  // だったため、取得中に新規いいねが100件入ると次ページが全て重複に
+  // なり、表示件数が増えず同じ offset を永久に叩き続けた。
+  // rawFetched: タブごとの取得済み生件数 (null = 初回ページ分のみ)。
+  // countsOverride / exhausted: loadMore 応答の最新件数と終端判定。
+  const [rawFetched, setRawFetched] = useState<Record<Tab, number | null>>({ likes: null, reposts: null, quotes: null });
+  const [countsOverride, setCountsOverride] = useState<Record<Tab, number | null>>({ likes: null, reposts: null, quotes: null });
+  const [exhausted, setExhausted] = useState<Record<Tab, boolean>>({ likes: false, reposts: false, quotes: false });
+  useEffect(() => {
+    if (open) {
+      setExtra({ likes: [], reposts: [], quotes: [] });
+      setRawFetched({ likes: null, reposts: null, quotes: null });
+      setCountsOverride({ likes: null, reposts: null, quotes: null });
+      setExhausted({ likes: false, reposts: false, quotes: false });
+    }
+  }, [open, postId]);
   const users = [...((data?.[tab] || []) as any[]), ...extra[tab]];
-  const total = data?.counts?.[tab] ?? users.length;
+  const total = countsOverride[tab] ?? data?.counts?.[tab] ?? users.length;
   const loadMore = async () => {
     if (loadingMore) return;
+    // 初回ページ (data[tab]) の生件数から始め、以降は取得済み生件数。
+    const offset = rawFetched[tab] ?? ((data?.[tab] || []) as any[]).length;
     setLoadingMore(true);
     try {
-      const res = await fetch(`/api/posts/${postId}/engagements?offset=${users.length}`);
+      const res = await fetch(`/api/posts/${postId}/engagements?offset=${offset}`);
       if (!res.ok) return;
       const d = await res.json().catch(() => null);
       if (!d) return;
-      // offset は現在のタブの表示件数基準のため、追加分は現在のタブだけ
-      // 取り込む (他タブは表示件数が違うと行を飛ばしてしまう)。
+      const rows = (d[tab] || []) as any[];
+      // offset は現在のタブ基準のため、追加分は現在のタブだけ取り込む
+      // (他タブは取得済み件数が違うと行を飛ばしてしまう)。
       setExtra((prev) => {
         const seen = new Set(users.map((u: any) => u.id));
-        return { ...prev, [tab]: [...prev[tab], ...((d[tab] || []) as any[]).filter((u: any) => !seen.has(u.id))] };
+        return { ...prev, [tab]: [...prev[tab], ...rows.filter((u: any) => !seen.has(u.id))] };
       });
+      // 重複で表示が増えなくても生件数分だけ offset を進める。
+      setRawFetched((prev) => ({ ...prev, [tab]: offset + rows.length }));
+      if (typeof d.counts?.[tab] === "number") {
+        setCountsOverride((prev) => ({ ...prev, [tab]: d.counts[tab] }));
+        // 応答時点の全件を取り切ったら終端 (新規分は開き直しで出る)。
+        if (rows.length === 0 || offset + rows.length >= d.counts[tab]) {
+          setExhausted((prev) => ({ ...prev, [tab]: true }));
+        }
+      } else if (rows.length === 0) {
+        setExhausted((prev) => ({ ...prev, [tab]: true }));
+      }
     } catch { /* 失敗時は一覧をそのままにする */ } finally {
       setLoadingMore(false);
     }
@@ -77,7 +107,7 @@ export default function PostEngagementDetails({ postId, initialTab = "likes", co
               {isLoading && <div className="py-10 text-center text-sm text-muted">読み込み中...</div>}
               {/* 2026-12-13 日次 #22: 100件超は「もっと見る」で offset 取得する
               (従来は100件で打ち切り、残りを見る手段が無かった)。 */}
-              {!isLoading && data && users.length < total && (
+              {!isLoading && data && !exhausted[tab] && users.length < total && (
                 <div className="pb-1 text-center">
                   <button type="button" onClick={loadMore} disabled={loadingMore} className="text-xs text-muted hover:text-primary underline underline-offset-2 disabled:opacity-50">
                     {loadingMore ? "読み込み中..." : `もっと見る（${users.length} / ${total}）`}

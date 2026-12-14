@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { decryptMessages, notExpiredWhere } from "@/lib/dmPrivacy";
 import { isRateLimited } from "@/lib/rateLimit";
+import { getBidirectionalBlockedIds } from "@/lib/blockPairLock";
 
 const userSelect = { id: true, username: true, displayName: true, avatarUrl: true } as const;
 
@@ -27,8 +28,9 @@ export async function GET(_: Request, context: { params: Promise<{ id: string }>
   });
   if (!member) return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
 
-  const blocks = await prisma.block.findMany({ where: { blockerId: session.user.id }, select: { blockedId: true } });
-  const blockedIds = blocks.map((b) => b.blockedId);
+  // 2026-12-14 連続スイープ 2141 #3: 履歴・一覧と同じく双方向除外
+  // (従来は自分がブロックした送信者だけ除外していた)。
+  const blockedIds = await getBidirectionalBlockedIds(prisma, session.user.id);
   const notBlockedSender = blockedIds.length > 0 ? { senderId: { notIn: blockedIds } } : {};
 
   const messages = await prisma.groupMessage.findMany({

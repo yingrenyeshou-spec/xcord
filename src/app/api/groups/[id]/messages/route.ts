@@ -10,6 +10,7 @@ import { hasActiveTimeout } from "@/lib/timeout";
 import { encrypt } from "@/lib/dmCrypto";
 import { decryptMessages, notExpiredWhere } from "@/lib/dmPrivacy";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
+import { getBidirectionalBlockedIds } from "@/lib/blockPairLock";
 
 const userSelect = { id: true, username: true, displayName: true, avatarUrl: true } as const;
 // 引用元 (replyTo) にも期限切れフィルタを付ける (1:1 DM の V-M5 と同じ)。
@@ -110,10 +111,12 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     select: { lastReadAt: true },
   });
   const myLastReadAt = meMember?.lastReadAt ?? null;
-  // 2026-11-24 1341 #6: 自分がブロックした送信者のメッセージは一覧に出さない
-  // (検索ルートと同じ片方向除外。around の対象・前後も同じ条件)。
-  const blocks = await prisma.block.findMany({ where: { blockerId: session.user.id }, select: { blockedId: true } });
-  const blockedIds = blocks.map((b) => b.blockedId);
+  // 2026-11-24 1341 #6: ブロック関係のある送信者のメッセージは一覧に出さない
+  // (around の対象・前後・引用・リアクションも同じ条件)。
+  // 2026-12-14 連続スイープ 2141 #3: 除外は双方向。従来は自分が
+  // ブロックした送信者だけ除外し、被ブロック側はポーリング/再読込で
+  // ブロックした側の全文を読めた (ライブ配信・検索は双方向除外済み)。
+  const blockedIds = await getBidirectionalBlockedIds(prisma, session.user.id);
   const notBlockedSender = blockedIds.length > 0 ? { senderId: { notIn: blockedIds } } : {};
   // P0-7: カーソルページング（チャンネルと同じ契約）。
   // `before=<ISO時刻>` でそれより前の 50 件を新しい順に取り、時系列に反転して返す。
@@ -401,8 +404,8 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
           // どちらか) でも DM と同じく Push 本文を定型文に差し替える。
           preview:
             expiresAt ||
-            m.screenshotProtection ||
-            (conversation?.members || []).some((sm) => sm.userId === session.user.id && sm.screenshotProtection)
+            // 2026-12-14 連続スイープ 2141 #5: 誰か1人でもONなら定型文。
+            (conversation?.members || []).some((sm) => sm.screenshotProtection)
               ? "新しいメッセージが届きました"
               : content
                 ? content.slice(0, 140)

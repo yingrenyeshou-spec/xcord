@@ -3,12 +3,13 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { requireAdminSession } from "@/lib/requireAdmin";
-import { postAudienceUserIds, pushPost, pushPostReply, pushPostToUsers } from "@/lib/realtimeNotify";
+import { postAudienceUserIds, pushPost, pushPostReply, pushPostReplyCount, pushPostReplyToUsers, pushPostToUsers } from "@/lib/realtimeNotify";
+import { buildVisibilityWhere, getCloseFriendOwnerIds, getFollowingIds } from "@/lib/visibility";
 import { shapePoll } from "@/lib/pollTypes";
 import { applyReactionSummaries } from "@/lib/reactionSummary";
 import { isRateLimited } from "@/lib/rateLimit";
 import { hasActiveTimeout } from "@/lib/timeout";
-import { canInteractWithPost } from "@/lib/postAccess";
+import { canInteractWithPost, getExcludedAuthorIds } from "@/lib/postAccess";
 
 // ゴミ箱からの復元 (2026-11-21)。投稿者本人または管理者のみ。
 // deletedAt を null に戻すだけなので、公開範囲・返信・引用・投票は
@@ -136,16 +137,85 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
     bookmarked: false,
   };
 
-  // 復元をタイムラインへ即時反映する。公開投稿のみ送る
-  // (pushPost / pushPostReply は鍵アカしかガードせず、限定投稿を
-  // そのまま送ると timeline ルーム全員に漏れるため、ここで絞る。
-  // 限定投稿は次回の取得で見られる人だけに見える)。
-  // 返信の復元は詳細ページの購読に合わせ post:reply を送る。
-  if (restored.visibility === "public") {
-    if (restored.parentId) {
+  // 復元をライブ配信する。timeline ルーム全体へ送れるのは public かつ
+  // 非鍵アカのものだけで、それ以外は閲覧可の層へ targeted 配信する
+  // (限定投稿をそのまま送ると timeline ルーム全員に漏れるため)。
+  // 2026-12-14 連続スイープ 1941 #8: 返信の復元は公開範囲によらず
+  // 詳細ページへライブ配信する。従来は public 返信だけ pushPostReply
+  // (鍵アカ作者は guard で落ちる) で、限定返信 (followers/close/self) は
+  // 下の分岐が !parentId 条件で返信を除外していたため、誰の画面にも
+  // リロードまで出なかった。閲覧可の層へ targeted 配信し、親の返信
+  // 件数も同じ層＋親作者へ送る (件数は親作者から見た可視件数で数え、
+  // 見られない返信の存在・数を漏らさない。限定返信の作成時と同じ)。
+  if (restored.parentId) {
+    const parentId = restored.parentId;
+    if (restored.visibility === "public" && !restored.author?.isPrivate) {
       await pushPostReply(broadcast);
     } else {
-      await pushPost(broadcast);
+      let audience: string[];
+      if (restored.visibility === "public") {
+        // 鍵アカ作者の public 返信はフォロワー＋作者本人だけが見られる。
+        const followers = await prisma.follow
+          .findMany({ where: { followingId: restored.authorId }, select: { followerId: true } })
+          .catch(() => [] as { followerId: string }[]);
+        audience = [...followers.map((f) => f.followerId), restored.authorId];
+      } else {
+        audience = await postAudienceUserIds(restored.authorId, restored.visibility).catch(() => [restored.authorId]);
+      }
+      // 復元した管理者など、閲覧可の層の外の行為者本人の画面にも届ける。
+      if (!audience.includes(session.user.id)) audience.push(session.user.id);
+      await pushPostReplyToUsers(broadcast, audience);
+      // 親の返信件数を同じ層＋親作者へ送る。
+      try {
+        const parent = await prisma.post
+          .findUnique({
+            where: { id: parentId },
+            select: { authorId: true, author: { select: { isAdmin: true } } },
+          })
+          .catch(() => null);
+        if (parent) {
+          const [followingIds, closeFriendOwnerIds, excludedAuthorIds] = await Promise.all([
+            getFollowingIds(parent.authorId),
+            getCloseFriendOwnerIds(parent.authorId),
+            getExcludedAuthorIds(parent.authorId),
+          ]);
+          const visibleReplies = await prisma.post.count({
+            where: {
+              parentId,
+              ...(parent.author?.isAdmin
+                ? {}
+                : {
+                    AND: [
+                      {
+                        OR: [
+                          { author: { isPrivate: false } },
+                          { authorId: parent.authorId },
+                          ...(followingIds.size > 0 ? [{ authorId: { in: [...followingIds] } }] : []),
+                        ],
+                      },
+                      buildVisibilityWhere({
+                        meId: parent.authorId,
+                        isAdmin: false,
+                        followingIds,
+                        closeFriendOwnerIds,
+                      }),
+                      ...(excludedAuthorIds.size > 0
+                        ? [{ authorId: { notIn: [...excludedAuthorIds].filter((id) => id !== parent.authorId) } }]
+                        : []),
+                    ],
+                  }),
+            },
+          });
+          await pushPostReplyCount(parentId, visibleReplies, {
+            targetUserIds: [...audience, parent.authorId],
+          });
+        }
+      } catch (err) {
+        console.error("[post.restore reply counts] failed", err);
+      }
+    }
+  } else if (restored.visibility === "public") {
+    await pushPost(broadcast);
       // 2026-12-13 連続スイープ 0341 #16: 鍵アカの公開投稿は pushPost では
       // guardTimelinePost が落とすため、作成時・予約ワーカーと同じく
       // フォロワー＋作者本人へ targeted 配信する。
@@ -155,7 +225,6 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
           .catch(() => [] as { followerId: string }[]);
         await pushPostToUsers(broadcast, [...targets.map((t) => t.followerId), restored.authorId], { allowPrivateAuthor: true });
       }
-    }
   } else if (restored.visibility === "followers" && !restored.parentId) {
     // 2026-12-04 連続スイープ 1141 #2: フォロワー限定の復元もフォロワーの
     // `user:<id>` ルームへ個別配信する (返信の復元はホーム配信の対象外のため

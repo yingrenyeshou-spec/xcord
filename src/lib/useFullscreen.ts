@@ -95,3 +95,54 @@ export function useFullscreen(
 
   return { isFullscreen, isSupported, toggle, enter, exit };
 }
+
+/** 全画面の対象ホスト。GamesHub がゲーム全体を包む外枠に付ける。
+ * ファイターはタイトル→キャラセレクト→試合→オンラインで内側の
+ * コンポーネントが入れ替わるため、内側を全画面にすると画面遷移の
+ * たびに解除されてしまう。消えない外枠を対象にすることで、
+ * 全画面のまま画面を行き来できる。 */
+export const FULLSCREEN_HOST_SELECTOR = "[data-xcord-fullscreen-host]";
+
+/** from の祖先にある全画面ホスト (無ければ from 自身) を対象に切り替える。 */
+export function toggleFullscreenFrom(from: HTMLElement | null): void {
+  if (typeof document === "undefined") return;
+  if (document.fullscreenElement) {
+    void document.exitFullscreen().catch(() => {});
+    return;
+  }
+  const target = from?.closest<HTMLElement>(FULLSCREEN_HOST_SELECTOR) ?? from;
+  if (target && typeof target.requestFullscreen === "function") {
+    void target.requestFullscreen().catch(() => {});
+  }
+}
+
+export interface FighterFullscreenKeyEventLike {
+  code?: string;
+  key?: string;
+  altKey?: boolean;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  repeat?: boolean;
+  target?: unknown;
+}
+
+/** ファイターの全画面キー (F / Alt+Enter) として処理してよいか。純粋関数。
+ * F は試合中の割り当てキー (2人対戦の1P攻撃など) と衝突する場合は
+ * 処理しない。Alt+Enter は割り当てと衝突しないため常時使える。
+ * 入力欄・修飾キー付き・長押しリピートでは処理しない。 */
+export function shouldHandleFighterFullscreenKey(
+  e: FighterFullscreenKeyEventLike,
+  boundCodes: Iterable<string>,
+): boolean {
+  if (e.repeat || e.ctrlKey || e.metaKey) return false;
+  const t = e.target as { tagName?: unknown; isContentEditable?: unknown } | null | undefined;
+  if (t && typeof t === "object") {
+    const tag = typeof t.tagName === "string" ? t.tagName.toUpperCase() : "";
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return false;
+    if (t.isContentEditable) return false;
+  }
+  if (e.altKey) return e.code === "Enter" || e.code === "NumpadEnter";
+  if (e.code !== "KeyF") return false;
+  for (const code of boundCodes) if (code === "KeyF") return false;
+  return true;
+}

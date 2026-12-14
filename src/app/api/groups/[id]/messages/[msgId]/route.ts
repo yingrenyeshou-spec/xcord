@@ -164,7 +164,8 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
         ]);
         const excluded = new Set<string>(mutes.map((m) => m.muterId));
         for (const b of blocks) excluded.add(b.blockerId === session.user.id ? b.blockedId : b.blockerId);
-        const senderScreenshot = (conversation?.members || []).some((m) => m.userId === session.user.id && m.screenshotProtection);
+        // 2026-12-14 連続スイープ 2141 #5: 誰か1人でもONなら定型文。
+        const senderScreenshot = (conversation?.members || []).some((m) => m.screenshotProtection);
         const targets = addedMembers.filter((m) => !excluded.has(m.userId));
         for (let ci = 0; ci < targets.length; ci += 100) {
           const chunk = targets.slice(ci, ci + 100);

@@ -440,21 +440,34 @@ export function useWebRTCCall() {
       // 2026-12-14 連続スイープ 1341 #9: offer 作成は sendOffer 経由
       // (直列化・glare 時の保留・古い PC への送信防止)。
       const result = await sendOffer(pc, targetSocketId, callId, { iceRestart: true });
-      if (result === "stale") return;
+      if (result === "stale") {
+        if (iceRestartInFlightRef.current.get(targetSocketId) === inFlightToken) {
+          iceRestartInFlightRef.current.delete(targetSocketId);
+        }
+        return;
+      }
+      // 2026-12-14 連続スイープ 2141 次点: offer 送信直後に inFlight
+      // フラグを消すと、回復途中 (checking 中) の failed 再発火で
+      // 2回目の試行を消費し、15秒タイマーと合わせて上限2回を
+      // 使い切って回復前に諦めた。回復待ちのあいだ inFlight を
+      // 保持し、接続成立 (onconnectionstatechange)・dropPeer・
+      // 下の15秒タイマーのいずれかでだけ解除する。
       window.setTimeout(() => {
+        if (iceRestartInFlightRef.current.get(targetSocketId) === inFlightToken) {
+          iceRestartInFlightRef.current.delete(targetSocketId);
+        }
         if (pcsRef.current.get(targetSocketId) !== pc || callIdRef.current !== callId) return;
         if (pc.connectionState === "connected" || pc.connectionState === "closed") return;
         void restartIceForPeer(pc, targetSocketId, callId);
       }, 15000);
     } catch {
+      if (iceRestartInFlightRef.current.get(targetSocketId) === inFlightToken) {
+        iceRestartInFlightRef.current.delete(targetSocketId);
+      }
       // 2026-12-13 連続スイープ 2141 #16: 待機中に作り直された新 PC は落とさない。
       if (pcsRef.current.get(targetSocketId) === pc && callIdRef.current === callId) {
         dropPeer(targetSocketId);
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "接続が切れました。通話を切り直してください" } }));
-      }
-    } finally {
-      if (iceRestartInFlightRef.current.get(targetSocketId) === inFlightToken) {
-        iceRestartInFlightRef.current.delete(targetSocketId);
       }
     }
   }, [dropPeer, sendOffer]);
@@ -572,7 +585,9 @@ export function useWebRTCCall() {
       const state = pc.connectionState;
       if (state === "connected") {
         // 回復したので再試行回数と待機タイマーをリセットする。
+        // 次点: 回復待ちで保持していた inFlight もここで解除する。
         iceRestartAttemptsRef.current.delete(targetSocketId);
+        iceRestartInFlightRef.current.delete(targetSocketId);
         clearIceRecoveryTimer(targetSocketId);
       } else if (state === "failed") {
         clearIceRecoveryTimer(targetSocketId);

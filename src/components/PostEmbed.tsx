@@ -12,11 +12,33 @@ import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import { getAttachmentKind } from "@/lib/attachments";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
+// 2026-12-14 連続スイープ 1941 #15: preview 用 fetcher はステータスを
+// 見て throw する。従来は 429 でも error JSON を data として受け取り
+// 「表示できません」と誤表示し、通信失敗 (fetch throw) では SWR の
+// error を見ていないため「読み込み中...」のままだった。
+const previewFetcher = async (url: string) => {
+  const r = await fetch(url);
+  const data = await r.json().catch(() => null);
+  if (!r.ok) {
+    const err: any = new Error(data?.error || `preview ${r.status}`);
+    err.status = r.status;
+    throw err;
+  }
+  return data;
+};
 
 // DM・サーバーのチャンネルに貼られた投稿リンクを、Xの引用カードのように埋め込み表示する。
 // カード自体がLinkなので、クリックすると新しいタブを開かずそのまま投稿へ遷移する。
 export default function PostEmbed({ postId }: { postId: string }) {
-  const { data } = useSWR(`/api/posts/${postId}/preview`, fetcher);
+  const { data, error, mutate } = useSWR(`/api/posts/${postId}/preview`, previewFetcher, {
+    // 429・通信失敗・5xx は自動再試行する (表示不可の 403/404 は再試行しない)。
+    onErrorRetry: (err: any, _key, _config, revalidate, { retryCount }) => {
+      const status = err?.status;
+      if (status === 403 || status === 404) return;
+      if (retryCount >= 3) return;
+      setTimeout(() => revalidate({ retryCount }), status === 429 ? 5000 : 2000 * (retryCount + 1));
+    },
+  });
   const { data: session } = useSession();
   // 2026-12-13 連続スイープ 1941 #8: センシティブ表示設定（閲覧者側）。
   // PostCard と同じくセンシティブな投稿のときだけ /api/me を読む
@@ -25,6 +47,26 @@ export default function PostEmbed({ postId }: { postId: string }) {
   const [sensitiveRevealed, setSensitiveRevealed] = useState(false);
   useEffect(() => { setSensitiveRevealed(false); }, [postId]);
 
+  if (!data && error) {
+    const status = (error as any)?.status;
+    // 403/404 は本当に表示できない投稿。それ以外 (429・通信失敗・5xx) は
+    // 一時的な失敗として区別し、再試行できるようにする。
+    if (status === 403 || status === 404) {
+      return <div className="mt-1.5 max-w-sm rounded-lg border border-app bg-secondary/40 p-3 text-sm text-muted">この投稿は表示できません</div>;
+    }
+    return (
+      <div className="mt-1.5 max-w-sm rounded-lg border border-app bg-secondary/40 p-3 text-sm text-muted">
+        {status === 429 ? "アクセスが集中しています。少し待ってから再試行してください" : "投稿を読み込めませんでした"}
+        <button
+          type="button"
+          onClick={(e) => { e.preventDefault(); e.stopPropagation(); void mutate(); }}
+          className="ml-2 underline underline-offset-2 hover:text-primary"
+        >
+          再試行
+        </button>
+      </div>
+    );
+  }
   if (!data) {
     return <div className="mt-1.5 max-w-sm rounded-lg border border-app bg-secondary/40 p-3 text-sm text-muted animate-pulse">投稿を読み込み中...</div>;
   }

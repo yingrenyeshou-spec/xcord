@@ -126,10 +126,76 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   // 先に読むことで述語ロックを張り、並行挿入を直列化失敗として検出させる。
   // 同じ選択肢への同時投票で P2002 になる場合も再試行する (再試行時は
   // 先行した票を削除してから入れるため後勝ちの1票に収束する)。
+  // 2026-12-14 連続スイープ 1941 #7: 可視性・締切チェックと票の保存の
+  // 間に投稿がゴミ箱入り／限定化／ブロック／締切跨ぎになっても票が
+  // 成立していた。トランザクション内で投稿行・投票行を FOR UPDATE で
+  // ロックし (reaction / repost の作成と同じ方式)、削除・visibility・
+  // 締切・鍵アカ化・フォロー解除・ブロック/ミュートを再確認してから
+  // 票を書き換える。ロック後に始まった削除・限定化はこの投票の後に
+  // 直列化されるため、投票時点では見えていたものとして扱える。
+  let voteOutcome: "ok" | "gone" | "closed" = "ok";
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      await prisma.$transaction(
+      voteOutcome = await prisma.$transaction(
         async (tx) => {
+          const lockedPost = await tx.$queryRaw<{ deletedAt: Date | null; visibility: string; authorId: string }[]>`
+            SELECT "deletedAt", visibility, "authorId" FROM "Post" WHERE id = ${poll.postId} FOR UPDATE
+          `;
+          if (
+            lockedPost.length === 0 ||
+            lockedPost[0].deletedAt ||
+            lockedPost[0].visibility !== post.visibility ||
+            lockedPost[0].authorId !== post.authorId
+          ) {
+            return "gone" as const;
+          }
+          const lockedPoll = await tx.$queryRaw<{ closesAt: Date }[]>`
+            SELECT "closesAt" FROM "Poll" WHERE id = ${poll.id} FOR UPDATE
+          `;
+          if (lockedPoll.length === 0) return "gone" as const;
+          if (new Date(lockedPoll[0].closesAt).getTime() <= Date.now()) return "closed" as const;
+          // チェック後に変わりうる閲覧条件 (鍵アカ化・フォロー解除・
+          // 親しい友達解除・ブロック/ミュート) も tx 内で見直す
+          // (canInteractWithPost と同じ判定。管理者・作者本人は素通し)。
+          if (!isAdmin && session.user.id !== post.authorId) {
+            const author = await tx.user.findUnique({
+              where: { id: post.authorId },
+              select: { isPrivate: true },
+            });
+            if (!author) return "gone" as const;
+            const needsFollow = author.isPrivate || post.visibility === "followers";
+            if (needsFollow) {
+              const follow = await tx.follow.findUnique({
+                where: { followerId_followingId: { followerId: session.user.id, followingId: post.authorId } },
+                select: { id: true },
+              });
+              if (!follow) return "gone" as const;
+            }
+            if (post.visibility === "close") {
+              const close = await tx.closeFriend.findFirst({
+                where: { ownerId: post.authorId, targetId: session.user.id },
+                select: { id: true },
+              });
+              if (!close) return "gone" as const;
+            }
+            if (post.visibility === "self") return "gone" as const;
+            const [block, mute] = await Promise.all([
+              tx.block.findFirst({
+                where: {
+                  OR: [
+                    { blockerId: session.user.id, blockedId: post.authorId },
+                    { blockerId: post.authorId, blockedId: session.user.id },
+                  ],
+                },
+                select: { id: true },
+              }),
+              tx.mute.findFirst({
+                where: { muterId: session.user.id, mutedId: post.authorId },
+                select: { id: true },
+              }),
+            ]);
+            if (block || mute) return "gone" as const;
+          }
           await tx.pollVote.findMany({
             where: { pollId: poll.id, userId: session.user.id },
             select: { id: true },
@@ -143,6 +209,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
             })),
             skipDuplicates: true,
           });
+          return "ok" as const;
         },
         { isolationLevel: "Serializable" }
       );
@@ -154,6 +221,13 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
       }
       throw e;
     }
+  }
+
+  if (voteOutcome === "gone") {
+    return NextResponse.json({ error: "この投稿は表示できません" }, { status: 403 });
+  }
+  if (voteOutcome === "closed") {
+    return NextResponse.json({ error: "この投票は締め切られています" }, { status: 400 });
   }
 
   const updated = await prisma.poll.findUnique({
@@ -178,14 +252,23 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   // 全員の PollDisplay が「自分が投票した」と誤認して結果表示＋選択済み
   // マークになってしまうため。受け取り側は自分の myVotes を温存して
   // マージする (PostCard / PollDisplay 参照)。
-  if (shaped && post.visibility === "public" && !post.author?.isPrivate) {
+  // 2026-12-14 連続スイープ 1941 #7: 配信先は投票後に取り直した投稿の
+  // 状態で決める。コミット直後に限定化・鍵アカ化・ゴミ箱入りした場合に
+  // チェック時点の public 判定で timeline 全体へ途中経過を流さない。
+  const freshPost = await prisma.post
+    .findUnique({
+      where: { id: post.id },
+      select: { id: true, authorId: true, visibility: true, author: { select: { isPrivate: true } } },
+    })
+    .catch(() => null);
+  if (shaped && freshPost && freshPost.visibility === "public" && !freshPost.author?.isPrivate) {
     try {
       const io = (global as any)._io;
       if (io) io.to("timeline").emit("poll:updated", { postId: post.id, poll: { ...shaped, myVotes: [] } });
     } catch {
       /* ソケットが無い環境 (next dev 単体起動時など) では何もしない */
     }
-  } else if (shaped && post.visibility === "public" && post.author?.isPrivate) {
+  } else if (shaped && freshPost && freshPost.visibility === "public" && freshPost.author?.isPrivate) {
     // 鍵アカ作者の public 投稿は非フォロワーに見られないため、投票の
     // 質問・選択肢・途中経過を timeline 全体へ流さない。フォロワー＋
     // 作者本人＋投票者へ targeted 配信する (投稿作成の鍵アカ分岐と同じ)。
@@ -201,13 +284,13 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     } catch {
       /* 配信失敗は投票自体を失敗させない */
     }
-  } else if (shaped && post.visibility !== "public") {
+  } else if (shaped && freshPost && freshPost.visibility !== "public") {
     // 2026-12-11 連続スイープ 0341 #7: 限定投稿の投票合計も閲覧可の層へ
     // targeted 配信する (フォロワー／親しい友達＋作者本人)。timeline ルーム全体へ
     // 送ると読めない人に途中経過が漏れるため送れない。従来は投票者本人の
     // POST レスポンスだけが更新され、投票者以外はずっと古い合計のままだった。
     try {
-      const audience = await postAudienceUserIds(post.authorId, post.visibility);
+      const audience = await postAudienceUserIds(freshPost.authorId, freshPost.visibility);
       pushPollUpdatedToUsers(post.id, { ...shaped, myVotes: [] }, audience);
     } catch {
       /* ソケットが無い環境では何もしない */

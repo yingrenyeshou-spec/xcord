@@ -213,7 +213,7 @@ export async function broadcastStageSpeakers(serverId: string, channelId: string
     const room = io.sockets?.adapter?.rooms?.get(`voice:${channelId}`) as Set<string> | undefined;
     if (room) {
       const voiceRooms = (global as any)._voiceRooms as
-        | Map<string, Map<string, { userId: string; audio: boolean }>>
+        | Map<string, Map<string, { userId: string; audio: boolean; video?: boolean; screenSharing?: boolean; canSpeak?: boolean }>>
         | undefined;
       const voiceRoom = voiceRooms?.get(channelId);
       for (const socketId of room) {
@@ -221,9 +221,13 @@ export async function broadcastStageSpeakers(serverId: string, channelId: string
         if (!sock || typeof sock.data?.userId !== "string") continue;
         const canSpeak = speakerIds.has(sock.data.userId);
         sock.data.voiceCanSpeak = canSpeak;
-        if (!canSpeak) {
-          const participant = voiceRoom?.get(socketId);
-          if (participant && participant.audio) {
+        const participant = voiceRoom?.get(socketId);
+        // 2026-12-14 連続スイープ 2141 #2: 受信側が非スピーカーの
+        // トラックを破棄できるよう participant.canSpeak も同期し、
+        // 降格時は映像・画面共有の申告も落とす。
+        if (participant) participant.canSpeak = canSpeak;
+        if (!canSpeak && participant) {
+          if (participant.audio) {
             participant.audio = false;
             io.to(`voice:${channelId}`).emit("voice:audio-changed", {
               socketId,
@@ -231,7 +235,22 @@ export async function broadcastStageSpeakers(serverId: string, channelId: string
               audio: false,
             });
           }
+          participant.video = false;
+          participant.screenSharing = false;
         }
+      }
+      // 2141 #2: canSpeak の変化を voice:state で即配信する (受信側の
+      // トラック破棄・復帰が次の状態配信まで遅れないように)。
+      if (voiceRoom) {
+        const participants = Array.from(voiceRoom.values()).map((participant) => {
+          const out: Record<string, unknown> = {};
+          for (const [key, value] of Object.entries(participant || {})) {
+            if (!key.startsWith("_")) out[key] = value;
+          }
+          return out;
+        });
+        io.to(`voice:${channelId}`).emit("voice:state", { channelId, participants });
+        io.to(`voice-list:${channelId}`).emit("voice:state", { channelId, participants });
       }
     }
   } catch (err) {

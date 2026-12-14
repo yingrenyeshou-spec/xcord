@@ -7,7 +7,7 @@ import { pushGroupMemberAdded, pushGroupMessage, pushNotification, pushUnreadCha
 import { encrypt } from "@/lib/dmCrypto";
 import { decryptMessage } from "@/lib/dmPrivacy";
 import { getNotifyExcludedRecipientIds, shouldNotify } from "@/lib/notifyPrefs";
-import { isRateLimited } from "@/lib/rateLimit";
+import { checkRateLimited, isRateLimited, recordRateLimitHit } from "@/lib/rateLimit";
 import { refreshGroupMemberHash } from "@/lib/groupMemberHash";
 
 const userSelect = { id: true, username: true, displayName: true, avatarUrl: true } as const;
@@ -126,7 +126,11 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   // 2026-12-14 連続スイープ 1341 #23: 被招待者単位の頻度上限。
   // 従来は招待者側 20回/分だけで、複数人から同一相手へ強制追加を
   // 繰り返せた。所属上限は下の Tx 内で確認する。
-  if (isRateLimited(`group-invite-target:${userId}`, 20, 60 * 60_000)) {
+  // 2026-12-14 連続スイープ 2141 #20: ここではチェックのみで消費
+  // しない。従来は挿入前に消費し、満員・ブロック等で失敗しても
+  // 戻らなかったため、失敗する招待20回で被害者の枠を焼き切れた
+  // (作成側 groups/route.ts は成功後記録)。記録は挿入成功後。
+  if (checkRateLimited(`group-invite-target:${userId}`, 20, 60 * 60_000)) {
     return NextResponse.json({ error: "このユーザーは招待を受けすぎています。しばらく待ってください" }, { status: 429 });
   }
 
@@ -221,6 +225,8 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   if (inviteResult === "existed") {
     return NextResponse.json({ ok: true, alreadyMember: true });
   }
+  // #20: 挿入が実際に成功した場合だけ被招待者の枠を記録する。
+  recordRateLimitHit(`group-invite-target:${userId}`);
   // 2026-11-22 0741 #7: 招待者をミュートした相手・グループ通知を OFF に
   // した相手には招待の DB行＋プッシュを送らない（招待自体は成立する）。
   // ブロックは上の招待行為レベルで既に 403。

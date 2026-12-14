@@ -2,10 +2,10 @@ import { prisma } from "./prisma";
 
 // DM のメッセージ申請（フォロー外からの DM は承認制）。
 // 受信者が送信者をフォローしている、または申請が承認済みなら申請は不要。
-export async function dmRequestNeeded(fromUserId: string, toUserId: string): Promise<boolean> {
+export async function dmRequestNeeded(fromUserId: string, toUserId: string, client: any = prisma): Promise<boolean> {
   const [follows, req] = await Promise.all([
-    prisma.follow.findUnique({ where: { followerId_followingId: { followerId: toUserId, followingId: fromUserId } } }),
-    prisma.dMRequest.findUnique({ where: { fromUserId_toUserId: { fromUserId, toUserId } } }),
+    client.follow.findUnique({ where: { followerId_followingId: { followerId: toUserId, followingId: fromUserId } } }),
+    client.dMRequest.findUnique({ where: { fromUserId_toUserId: { fromUserId, toUserId } } }),
   ]);
   // 2026-12-13 1341 #3: 取り消し済みの送信は、受信者が送信者を
   // フォロー中でも申請扱いにする。クールダウン中はライブ配信を止め、
@@ -14,7 +14,7 @@ export async function dmRequestNeeded(fromUserId: string, toUserId: string): Pro
   // 履歴・一覧だけ 403／非表示で新着だけ届く不整合になる)。
   // 逆方向が承認済みの成立済み会話だけは例外にする。
   if (req?.status === "cancelled") {
-    const reverse = await prisma.dMRequest.findUnique({
+    const reverse = await client.dMRequest.findUnique({
       where: { fromUserId_toUserId: { fromUserId: toUserId, toUserId: fromUserId } },
       select: { status: true },
     });
@@ -39,12 +39,24 @@ export async function dmRequestNeeded(fromUserId: string, toUserId: string): Pro
 // 送る場合は別行のため、ここには来ずクールダウンの対象外になる。
 export const DM_DECLINE_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 
-export async function ensureDMRequest(fromUserId: string, toUserId: string) {
-  if (!(await dmRequestNeeded(fromUserId, toUserId))) return null;
+// 2026-12-14 連続スイープ 2141 #19: client に Tx を渡せるようにする。
+// 送信・転送は block-pair ロックを取った Tx 内でブロック再確認→
+// ensure→メッセージ作成を直列化する (ロック外 ensure だとブロック
+// 掃除の後に pending 行が後生えし、解除で古い申請が復活した)。
+// deferNotify: Tx 内では新規 pending 通知をコミット後へ遅らせる
+// (ロールバックした申請の通知を送らない)。登録された関数は
+// 呼び出し側が Tx 成功後に実行する。
+export async function ensureDMRequest(
+  fromUserId: string,
+  toUserId: string,
+  opts?: { client?: any; deferNotify?: (fn: () => Promise<void>) => void }
+) {
+  const client = opts?.client ?? prisma;
+  if (!(await dmRequestNeeded(fromUserId, toUserId, client))) return null;
   const where = { fromUserId_toUserId: { fromUserId, toUserId } };
   const [existing, reverse] = await Promise.all([
-    prisma.dMRequest.findUnique({ where }),
-    prisma.dMRequest.findUnique({
+    client.dMRequest.findUnique({ where }),
+    client.dMRequest.findUnique({
       where: { fromUserId_toUserId: { fromUserId: toUserId, toUserId: fromUserId } },
       select: { status: true },
     }),
@@ -56,14 +68,14 @@ export async function ensureDMRequest(fromUserId: string, toUserId: string) {
   // 0件なら現在状態を読み直してそのまま返す（上書きしない）。
   // 呼び出し側 (DM送信・転送) は戻り値を使わないが、競合時も
   // 承認済み／却下済みの現在状態を返す。
-  const reread = () => prisma.dMRequest.findUnique({ where });
+  const reread = () => client.dMRequest.findUnique({ where });
   // 読んだ時点の行を target へ遷移させる。declined / cancelled から
   // 遷移させる場合は declinedAt も条件に入れ、再却下・再取消 (新しい
   // declinedAt) を上書きしない。
   // 2026-12-13 1341 #3: hiddenBeforeAt は遷移後も消さない。旧行
   // (hiddenBeforeAt 無し) は却下・取消時刻を境界として補う。
   const transition = async (row: NonNullable<typeof existing>, target: string) => {
-    const updated = await prisma.dMRequest.updateMany({
+    const updated = await client.dMRequest.updateMany({
       where: {
         id: row.id,
         status: row.status,
@@ -80,26 +92,36 @@ export async function ensureDMRequest(fromUserId: string, toUserId: string) {
     return { row: await reread(), changed: updated.count > 0 };
   };
   const create = async (status: string) => {
-    try {
-      return { row: await prisma.dMRequest.create({ data: { fromUserId, toUserId, status } }), created: true };
-    } catch (e: any) {
-      // 同時送信で先に作られた場合は現在状態を尊重する。
-      if (e?.code !== "P2002") throw e;
-      return { row: await reread(), created: false };
-    }
+    // 2026-12-14 連続スイープ 2141 #19: createMany + skipDuplicates。
+    // Tx 内で一意制約違反 (P2002) を catch しても Postgres の Tx は
+    // abort 状態になり後続クエリが全て失敗するため、違反自体を
+    // 起こさない形にする。同時送信で先に作られた場合は件数 0 で
+    // 現在状態を尊重する (従来の P2002 catch と同じ意味)。
+    const res = await client.dMRequest.createMany({
+      data: [{ fromUserId, toUserId, status }],
+      skipDuplicates: true,
+    });
+    return { row: await reread(), created: res.count > 0 };
   };
   // 2026-12-07 連続スイープ 2341 #1: 新規 pending 作成時に受信者へ
   // dm_request を送る（friend_request と同じ silent-internal 扱い。
   // DB 行なし・本文なし）。承認前の本文が漏れない。既存 pending の
   // 再送では送らない。realtimeNotify はこちらを import しているため
   // 静的 import すると循環になる。動的 import で遅らせる。
-  const notifyNewPending = async () => {
+  const sendNewPending = async () => {
     try {
       const { pushNotification } = await import("./realtimeNotify");
       await pushNotification({ recipientId: toUserId, type: "dm_request", actorId: fromUserId, entityId: fromUserId });
     } catch (err) {
       console.error("[ensureDMRequest] dm_request push failed", err);
     }
+  };
+  const notifyNewPending = async () => {
+    if (opts?.deferNotify) {
+      opts.deferNotify(sendNewPending);
+      return;
+    }
+    await sendNewPending();
   };
 
   if (reverse?.status === "accepted") {
@@ -125,7 +147,7 @@ export async function ensureDMRequest(fromUserId: string, toUserId: string) {
   if (existing?.status === "declined" || existing?.status === "cancelled") {
     const declinedAt = existing.declinedAt ?? existing.createdAt;
     if (Date.now() - declinedAt.getTime() < DM_DECLINE_COOLDOWN_MS) {
-      await prisma.dMRequest.updateMany({
+      await client.dMRequest.updateMany({
         where: { id: existing.id, status: existing.status, declinedAt: existing.declinedAt },
         data: { hiddenBeforeAt: new Date() },
       });
@@ -141,6 +163,25 @@ export async function ensureDMRequest(fromUserId: string, toUserId: string) {
   const { row, created } = await create("pending");
   if (created) await notifyNewPending();
   return row;
+}
+
+// 2026-12-14 連続スイープ 2141 #16: 相手→自分方向の承認前 (pending)
+// 申請があり、自分が相手をフォローしていないか。履歴 GET・既読・
+// リアクションと同じ判定で、返信引用・転送のゲートに使う
+// (フォロー中は申請不要のため pending 行が残っていても止めない)。
+// client は prisma / tx のどちらでも可 (送信 Tx 内の再確認用)。
+export async function hasIncomingPendingDmRequest(me: string, other: string, client: any = prisma): Promise<boolean> {
+  const [incomingPending, followsSender] = await Promise.all([
+    client.dMRequest.findFirst({
+      where: { fromUserId: other, toUserId: me, status: "pending" },
+      select: { id: true },
+    }),
+    client.follow.findUnique({
+      where: { followerId_followingId: { followerId: me, followingId: other } },
+      select: { followerId: true },
+    }),
+  ]);
+  return !!incomingPending && !followsSender;
 }
 
 // 自分宛ての pending 申請を送ってきたユーザー ID 一覧（DM 一覧・未読バッジから隠すため）。

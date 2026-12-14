@@ -61,6 +61,16 @@ async function recipientCanViewPublishedPost(recipientId: string, authorId: stri
   });
 }
 
+// 2026-12-14 連続スイープ 1941 #21: 開始カーソル回転用。前回実行で
+// 最後に調べた行 (scheduledAt, id) をモジュール内に保持し、次回はその
+// 次から走査して末尾まで行ったら先頭へ回り込む。延期行が先頭 1000 件を
+// 塞いでも、次回以降の実行でその先の公開可能行へ到達できる。
+// scheduledAt 自体は動かさない (ユーザーが指定した予約時刻の表示と、
+// 引用不可 24 時間で引用を外す判定の起点を壊さないため)。
+// プロセス再起動で null に戻るが、その場合は先頭から 1 周すれば再び
+// 回転が始まる (再起動が毎回起きる環境では従来動作に戻るだけ)。
+let scheduledScanCursor: { scheduledAt: Date; id: string } | null = null;
+
 // server.js の定期チェック（60秒ごと）から叩かれる内部 API。
 // 予約時刻を過ぎた予約投稿を最大20件まで公開する。
 // /api/internal/autopost と同じ構成（server.js から内部 API を叩く）。
@@ -86,36 +96,79 @@ export async function POST(req: Request) {
     // 20 件が集まるまで次頁へ進む。延期行は残したまま次頁を読む。
     // 1 回の実行で読むのは最大 1000 件まで（無限ループ防止）。
     // 1 回の実行で公開する件数は従来通り最大 20 件。
+    // 2026-12-14 連続スイープ 1941 #21: カーソルは毎回先頭ではなく、
+    // 前回最後に調べた行の次から始める (開始カーソル回転)。延期行が
+    // 先頭 1000 件を塞ぐと従来は毎回同じ 1000 件だけを読み飛ばし、
+    // 1001 件目以降が永久に公開されなかった (1 人上限 100 件のため
+    // 10 人分で到達する)。末尾まで読んだら先頭へ回り込み、開始位置
+    // 以前の行も同じ実行内で調べる (合計は従来通り最大 1000 件)。
     const MAX_PUBLISH_PER_RUN = 20;
     const PAGE_SIZE = 100;
     const MAX_EXAMINED_PER_RUN = 1000;
     const now = new Date();
 
     const publishedIds: string[] = [];
-    let cursor: { scheduledAt: Date; id: string } | null = null;
+    const scanStart = scheduledScanCursor;
+    // "after": 開始位置より後ろを読む。"wrap": 末尾まで読んだので
+    // 先頭から開始位置まで (開始行自体を含む) を読む。
+    let phase: "after" | "wrap" = "after";
+    let cursor: { scheduledAt: Date; id: string } | null = scanStart;
+    let wrapCursor: { scheduledAt: Date; id: string } | null = null;
+    let lastProcessed: { scheduledAt: Date; id: string } | null = null;
     let examined = 0;
     while (publishedIds.length < MAX_PUBLISH_PER_RUN && examined < MAX_EXAMINED_PER_RUN) {
+      const and: any[] = [];
+      if (phase === "after" && cursor) {
+        and.push({
+          OR: [
+            { scheduledAt: { gt: cursor.scheduledAt } },
+            { scheduledAt: cursor.scheduledAt, id: { gt: cursor.id } },
+          ],
+        });
+      }
+      if (phase === "wrap" && scanStart) {
+        and.push({
+          OR: [
+            { scheduledAt: { lt: scanStart.scheduledAt } },
+            { scheduledAt: scanStart.scheduledAt, id: { lte: scanStart.id } },
+          ],
+        });
+        if (wrapCursor) {
+          and.push({
+            OR: [
+              { scheduledAt: { gt: wrapCursor.scheduledAt } },
+              { scheduledAt: wrapCursor.scheduledAt, id: { gt: wrapCursor.id } },
+            ],
+          });
+        }
+      }
       const page = await prisma.scheduledPost.findMany({
         where: {
           scheduledAt: { lte: now },
-          ...(cursor
-            ? {
-                OR: [
-                  { scheduledAt: { gt: cursor.scheduledAt } },
-                  { scheduledAt: cursor.scheduledAt, id: { gt: cursor.id } },
-                ],
-              }
-            : {}),
+          ...(and.length > 0 ? { AND: and } : {}),
         },
         orderBy: [{ scheduledAt: "asc" }, { id: "asc" }],
         take: PAGE_SIZE,
       });
-      if (page.length === 0) break;
+      if (page.length === 0) {
+        if (phase === "after" && scanStart) {
+          phase = "wrap";
+          continue;
+        }
+        break;
+      }
       examined += page.length;
       const lastRow = page[page.length - 1];
-      cursor = { scheduledAt: lastRow.scheduledAt, id: lastRow.id };
+      if (phase === "after") {
+        cursor = { scheduledAt: lastRow.scheduledAt, id: lastRow.id };
+      } else {
+        wrapCursor = { scheduledAt: lastRow.scheduledAt, id: lastRow.id };
+      }
       for (const sp of page) {
         if (publishedIds.length >= MAX_PUBLISH_PER_RUN) break;
+        // 公開・延期・失敗のどれでも「調べた」行として回転位置を進める。
+        // 公開上限で未処理のまま残った行は進めない (次回そこから読む)。
+        lastProcessed = { scheduledAt: sp.scheduledAt, id: sp.id };
         try {
           // 2026-11-20 03:41 #15: タイムアウト中は公開を延期する
           // (行は削除せず残し、次回の公開処理で再試行される)。
@@ -532,7 +585,19 @@ export async function POST(req: Request) {
           logger.error("scheduled-post publish failed", { scheduledPostId: sp.id, message: err instanceof Error ? err.message : String(err) });
         }
       }
+      if (publishedIds.length >= MAX_PUBLISH_PER_RUN || examined >= MAX_EXAMINED_PER_RUN) break;
+      // 取得枠に満たない頁はその区間の末尾。後半区間なら先頭へ回り込み、
+      // 回り込み区間なら 1 周完了。
+      if (page.length < PAGE_SIZE) {
+        if (phase === "after" && scanStart) {
+          phase = "wrap";
+          continue;
+        }
+        break;
+      }
     }
+    // 次回は今回最後に調べた行の次から始める (1941 #21)。
+    if (lastProcessed) scheduledScanCursor = lastProcessed;
 
     return NextResponse.json({ published: publishedIds.length, ids: publishedIds });
   } catch (err) {

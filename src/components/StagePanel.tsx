@@ -88,9 +88,12 @@ export default function StagePanel({
 
   // 聴衆かどうかをボイスフックへ伝える。PTT のキー操作はこのフラグを見て
   // 聴衆の発言を止める（toggleAudio は PTT 中 return するため、この同期がないと
-  // V キーで抜けられてしまう）。state 未読込時は聴衆扱い（安全側に倒す）。
-  // ただし取得失敗時は聴衆扱いにしない（失敗しただけで強制ミュートされる
-  // のを防ぐ）。
+  // V キーで抜けられてしまう）。
+  // 2026-12-14 連続スイープ 2141 #10: state 未読込時は聴衆扱い
+  // しない。従来は未読込でも isSpeaker=false で聴衆化し、SWR 遅延中に
+  // カメラONで参加したスピーカーのカメラ／共有を殺して復帰しなかった
+  // (強制ミュート側は未読込除外で非対称だった)。取得失敗時も同様に
+  // 直前値を保持する。
   // 2026-12-12 連続スイープ 2141 通話 #1: クリーンアップでフラグを false に
   // 戻さない。戻すと別画面へ移動しただけで聴衆フラグが消え、常駐バーの
   // マイクボタンで聴衆が話せてしまう。フラグは参加中保持し、退出時
@@ -98,9 +101,9 @@ export default function StagePanel({
   // 昇格／降格はこの effect の再実行と VoiceCallContext の stage:speakers
   // 購読が反映する。取得失敗へ遷移した場合は直前の値を保持する（安全側）。
   useEffect(() => {
-    if (!isThisChannel || stageError) return;
+    if (!state || !isThisChannel || stageError) return;
     setStageAudience(!isSpeaker);
-  }, [isThisChannel, isSpeaker, stageError, setStageAudience]);
+  }, [state, isThisChannel, isSpeaker, stageError, setStageAudience]);
 
   const call = async (path: string, body: Record<string, unknown>) => {
     setBusy(true);

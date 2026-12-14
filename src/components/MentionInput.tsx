@@ -198,6 +198,11 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
   const inputRef = useRef<HTMLInputElement | HTMLTextAreaElement>(null);
   const wrapperRef = useRef<HTMLDivElement>(null);
   const activeMentionRef = useRef("");
+  // 2026-12-14 連続スイープ 1941 #5: Escape で閉じたトリガー
+  // ("mode:start") を記録し、keyup の再検出で即開き直さない。
+  // 同じトリガーで入力を続けても閉じたままにし、トリガーを抜ける／
+  // クリックでカーソルを置き直す／候補を確定すると解除する。
+  const dismissedTriggerRef = useRef<string | null>(null);
   const listboxId = useId();
   // 2026-11-29 連続スイープ 1941 #7: maxLength はトリム後の長さで判定する
   // (サーバーは z.string().trim().max(500))。末尾の空白・改行は長さに数え
@@ -251,8 +256,18 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
   };
 
   const updateSuggestions = (text: string, cursor: number) => {
+    // Escape で閉じたトリガーと同じ位置なら開き直さない。
+    const isDismissed = (key: string) => {
+      if (dismissedTriggerRef.current === key) {
+        closeDropdown();
+        return true;
+      }
+      dismissedTriggerRef.current = null;
+      return false;
+    };
     const mention = detectMention(text, cursor);
     if (mention) {
+      if (isDismissed(`mention:${mention.start}`)) return;
       const mentionKey = `mention:${mention.start}:${mention.query}`;
       if (activeMentionRef.current !== mentionKey) {
         activeMentionRef.current = mentionKey;
@@ -268,6 +283,7 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
 
     const emoji = detectEmojiTrigger(text, cursor);
     if (emoji) {
+      if (isDismissed(`emoji:${emoji.start}`)) return;
       const emojiKey = `emoji:${emoji.start}:${emoji.query}`;
       if (activeMentionRef.current !== emojiKey) {
         activeMentionRef.current = emojiKey;
@@ -281,6 +297,7 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
 
     const channel = detectChannelTrigger(text, cursor);
     if (channel) {
+      if (isDismissed(`channel:${channel.start}`)) return;
       // 2026-12-07 日次 #7: channels が渡されている入力欄 (サーバー内チャット)
       // では # はチャンネル補完のまま。渡されていない入力欄 (コンポーザー等)
       // では # をハッシュタグ補完にする (従来は無反応だった)。
@@ -308,6 +325,7 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
 
     const command = detectCommandTrigger(text, cursor);
     if (command) {
+      if (isDismissed(`command:${command.start}`)) return;
       const commandKey = `command:${command.query}`;
       if (activeMentionRef.current !== commandKey) {
         activeMentionRef.current = commandKey;
@@ -319,6 +337,7 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
       return;
     }
 
+    dismissedTriggerRef.current = null;
     closeDropdown();
   };
 
@@ -343,6 +362,13 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
   const handleCursorChange = (event: React.SyntheticEvent<HTMLTextAreaElement | HTMLInputElement>) => {
     const target = event.currentTarget;
     updateSuggestions(target.value, target.selectionStart ?? target.value.length);
+  };
+
+  // クリックでカーソルを置き直したときは Escape の抑止を解いて開き直す
+  // (keyup 経由では解かない。Escape 自体の keyup で開き直るため)。
+  const handleClickCursor = (event: React.SyntheticEvent<HTMLTextAreaElement | HTMLInputElement>) => {
+    dismissedTriggerRef.current = null;
+    handleCursorChange(event);
   };
 
   // D1: カーソル位置へテキストを挿入する（絵文字ピッカー用）。
@@ -581,6 +607,7 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
     // (従来は上限を超えたまま入り、投稿ボタンが無効になっていた)。
     const next = clampMaxLength(`${before}${inserted}${after}`);
     onChange(next);
+    dismissedTriggerRef.current = null;
     closeDropdown();
     requestAnimationFrame(() => {
       const position = Math.min(before.length + inserted.length, next.length);
@@ -707,7 +734,14 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
         if (activeCount) setHighlight((current) => (current - 1 + activeCount) % activeCount);
         return;
       }
-      if ((event.key === "Enter" || event.key === "Tab") && activeCount > 0) {
+      // 2026-12-14 連続スイープ 1941 #5: 候補確定は修飾キーなしの
+      // Enter/Tab のみ。Shift+Enter は改行、Ctrl/Cmd+Enter は送信
+      // (下の分岐)、Shift+Tab はフォーカス移動に譲る。
+      if (
+        (event.key === "Enter" || event.key === "Tab") &&
+        !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey &&
+        activeCount > 0
+      ) {
         event.preventDefault();
         if (mentionOpen) {
           if (highlight < mergedMentions.length) {
@@ -734,6 +768,10 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
         event.preventDefault();
         // 候補だけ閉じる。伝播させると投稿モーダルまで閉じてしまう。
         event.stopPropagation();
+        // 閉じたトリガーを記録する (直後の keyup 再検出で開き直さない)。
+        if (mode !== null && triggerStart >= 0) {
+          dismissedTriggerRef.current = `${mode === "hashtag" ? "channel" : mode}:${triggerStart}`;
+        }
         closeDropdown();
         return;
       }
@@ -762,6 +800,7 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
   useEffect(() => {
     const handleOutsideClick = (event: MouseEvent) => {
       if (wrapperRef.current && !wrapperRef.current.contains(event.target as Node)) {
+        dismissedTriggerRef.current = null;
         closeDropdown();
       }
     };
@@ -782,13 +821,14 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
       composingRef.current = true;
     },
     onCompositionEnd: handleCompositionEnd,
-    onClick: handleCursorChange,
+    onClick: handleClickCursor,
     onKeyUp: handleCursorChange,
     onKeyDown: handleKeyDown,
     onPaste: handlePaste,
     onDrop: handleDrop,
     onDragOver: handleDragOver,
     onBlur: (event: React.FocusEvent<HTMLTextAreaElement | HTMLInputElement>) => {
+      dismissedTriggerRef.current = null;
       closeDropdown();
       onBlur?.(event);
     },

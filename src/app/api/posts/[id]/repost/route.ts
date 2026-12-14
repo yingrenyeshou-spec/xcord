@@ -167,7 +167,7 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
     }
     // 2026-11-20 11:41 #10: リポスト解除でも最新の件数を配信する。
     const removedCounts = await getPostCounts(postId);
-    pushPostCounts(postId, removedCounts.likes, removedCounts.reposts);
+    void pushPostCounts(postId, removedCounts.likes, removedCounts.reposts, undefined, undefined, { actorId: userId });
     return NextResponse.json({ reposted: false });
   }
 
@@ -259,6 +259,20 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
     });
     if (!raced) throw e;
     repost = raced;
+  }
+
+  // 2026-12-14 連続スイープ 1941 #19: 競合で負けた側 (P2002) は
+  // post:new の再配信も件数配信もしない。従来は通知だけ止めて配信は
+  // 無条件だったため、間に解除が挟まると消えたリポスト行が他人の
+  // タイムラインに復活した。現状 (まだ存在するか) だけを返す。
+  if (!repostCreated) {
+    const current = await prisma.repost.findUnique({
+      where: { userId_postId: { userId, postId } },
+      select: { id: true },
+    });
+    if (!current) return NextResponse.json({ reposted: false });
+    const reposter = await prisma.user.findUnique({ where: { id: userId }, select: authorSelect });
+    return NextResponse.json({ reposted: true, repostId: current.id, repostedBy: reposter });
   }
 
   // 2026-11-22 0741 #5: 受信者（投稿者）が行為者をミュートしている場合も
@@ -438,7 +452,7 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
   }
   // 2026-11-20 11:41 #10: リポスト作成でも最新の件数を配信する。
   const createdCounts = await getPostCounts(postId);
-  pushPostCounts(postId, createdCounts.likes, createdCounts.reposts);
+  void pushPostCounts(postId, createdCounts.likes, createdCounts.reposts, undefined, undefined, { actorId: userId });
   // 2026-12-06 日次 #3: クライアント側のローカル挿入 (onPosted) 用に
   // repostId と repostedBy を返す。
   return NextResponse.json({ reposted: true, repostId: repost.id, repostedBy: reposter });

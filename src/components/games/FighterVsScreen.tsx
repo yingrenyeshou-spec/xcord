@@ -18,6 +18,10 @@ import { CHAR_SERIES, getCharacter, type CharacterId } from "@/lib/fighterCharac
 /** O-NEW104: VS画面の読み込み長引き時に出す Tips の表示しきい値 (仮・3秒)。
  *  本家のしきい値が判明したら差し替えること。 */
 const FIGHTER_VS_TIP_AFTER_MS = 3000;
+/** 本家のVS画面には読み込み表示が出ず、長引いたときだけ右下にスマブラ
+ *  マークが回る。最初からスピナーを出すと「待たされている」印象が強い
+ *  ため、表示は1.2秒遅らせる (2026-12-14 試合前ロード短縮)。 */
+const FIGHTER_VS_SPINNER_AFTER_MS = 1200;
 /** O-NEW104: Tips のローテーション間隔 (仮・5秒)。 */
 const FIGHTER_VS_TIP_ROTATE_MS = 5000;
 /** VS画面の読み込み長引き時に出す Tips (O-NEW104)。仮文言。本家の Tips 一覧は
@@ -110,10 +114,10 @@ function loadRenderSrc(charId: CharacterId): Promise<string | null> {
       const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
       const timer = ctrl ? setTimeout(() => ctrl.abort(), 5000) : null;
       try {
-        const r = await fetch(
-          `/fighter-renders/${renderFileName(charId)}.png.b64`,
-          ctrl ? { signal: ctrl.signal } : undefined,
-        );
+        // VSポートレートは最優先で取る (顔が出るまでの体感が待ちの印象を決める)。
+        const init: RequestInit & { priority?: string } = { priority: "high" };
+        if (ctrl) init.signal = ctrl.signal;
+        const r = await fetch(`/fighter-renders/${renderFileName(charId)}.png.b64`, init);
         if (r.status === 404) return null;
         if (!r.ok) continue;
         const url = `data:image/png;base64,${(await r.text()).trim()}`;
@@ -132,6 +136,13 @@ function loadRenderSrc(charId: CharacterId): Promise<string | null> {
   });
   RENDER_INFLIGHT.set(charId, p);
   return p;
+}
+
+/** VSポートレートの先行読み込み (ロビーで自分のキャラ確定時など)。
+ *  選んだキャラ分だけ呼ぶこと (§45C: 全キャラ一括プリロード禁止)。 */
+export function preloadFighterVsPortrait(charId: CharacterId): void {
+  if (typeof window === "undefined") return;
+  void loadRenderSrc(charId);
 }
 
 function VsPortrait({ charId, colorIndex }: { charId: CharacterId | null; colorIndex: number }) {
@@ -233,15 +244,18 @@ export function FighterVsScreen({
   const two = players.length === 2;
   // O-NEW104: 表示が長引いたら下部に Tips を出す (進捗の数字は出さない)。
   const [showTip, setShowTip] = useState(false);
+  const [showSpinner, setShowSpinner] = useState(false);
   const [tipIndex, setTipIndex] = useState(0);
   useEffect(() => {
     const timer = setTimeout(() => setShowTip(true), FIGHTER_VS_TIP_AFTER_MS);
+    const spinnerTimer = setTimeout(() => setShowSpinner(true), FIGHTER_VS_SPINNER_AFTER_MS);
     const rotate = setInterval(
       () => setTipIndex((i) => (i + 1) % FIGHTER_VS_TIPS.length),
       FIGHTER_VS_TIP_ROTATE_MS,
     );
     return () => {
       clearTimeout(timer);
+      clearTimeout(spinnerTimer);
       clearInterval(rotate);
     };
   }, []);
@@ -277,9 +291,13 @@ export function FighterVsScreen({
           判定自体 (呼び出し側の progress / myReady / oppReady による待機) は残す。
           R-NEW343 で解消: 読み込みが長引くと下部に Tips が出る。進捗の数字は
           出さない (V-2911-NEW207) まま、Tips だけ追加 (O-NEW104)。 */}
-      <div className="mt-6 flex justify-center">
-        <span className="fg-spin inline-block h-8 w-8 rounded-full border-4 border-white/40 border-t-white" aria-label="読み込み中" />
-      </div>
+      {/* 本家寄せ: 読み込み表示は長引いたときだけ右下に小さく出す。 */}
+      {showSpinner ? (
+        <span
+          className="fg-spin absolute bottom-3 right-3 inline-block h-6 w-6 rounded-full border-[3px] border-white/40 border-t-white"
+          aria-label="読み込み中"
+        />
+      ) : null}
       {showTip ? (
         <div className="mt-3 text-center text-sm font-bold text-white/70">
           {FIGHTER_VS_TIPS[tipIndex]}

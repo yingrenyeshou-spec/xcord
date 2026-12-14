@@ -137,6 +137,11 @@ export default function GlobalCallManager() {
   // 再 invite で更新）。ソケット再接続後に新しい invite が来なければ、
   // 切断中にキャンセルされた着信としてバナーを消す判定に使う。
   const lastIncomingAtRef = useRef(0);
+  // 2026-12-14 連続スイープ 2141 次点: 着信70秒バックストップの
+  // 起点。同一 callId のカメラ再招待で incoming オブジェクトが
+  // 差し替わるたびにタイマーがリセットされていたため、初回受信
+  // 時刻を callId と対で保持する。
+  const incomingSinceRef = useRef<{ callId: string; since: number } | null>(null);
   // 2026-11-22 05:41 #17: busyDeclinedRef が無制限に増えないよう、追加から
   // 90秒後にエントリを消す (発信側の再送は5秒間隔・呼び出し上限60秒のため、
   // 90秒あれば重複 PATCH 防止の役目は果たす)。サイズ上限 1000 件も付け、
@@ -542,15 +547,20 @@ export default function GlobalCallManager() {
   // 着信表示の取りこぼし対策: 発信側がタブを閉じるなどして call:cancel が
   // 届かなかった場合でも、着信画面が残り続けないよう70秒で消す
   // （発信側の呼び出し上限は60秒のため、通常はそれより先に消える）。
+  const incomingCallId = incoming?.callId;
   useEffect(() => {
-    if (!incoming) return;
-    const id = incoming.callId;
+    if (!incomingCallId) { incomingSinceRef.current = null; return; }
+    if (incomingSinceRef.current?.callId !== incomingCallId) {
+      incomingSinceRef.current = { callId: incomingCallId, since: Date.now() };
+    }
+    const id = incomingCallId;
+    const remaining = Math.max(0, 70_000 - (Date.now() - incomingSinceRef.current.since));
     const t = window.setTimeout(() => {
       clearIncoming(id);
-    }, 70_000);
+    }, remaining);
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [incoming]);
+  }, [incomingCallId]);
 
   // 2026-12-11 連続スイープ 1341 通話 #4: 着信中に受信側がタブを閉じる／
   // リロードすると、発信側へ何も伝わらず60秒間「呼び出し中…」が続く。
@@ -626,9 +636,19 @@ export default function GlobalCallManager() {
         });
         // 409 = 通話ログが既に終了 (キャンセル／拒否／不在) していて
         // 応答できない。リトライしても復活しないため即座に諦める。
-        // 通信失敗・5xx は従来どおりリトライし、最終失敗時は CallModal の
-        // 接続時 PATCH に任せて通話を始める。
-        if (res.status === 409) { callGone = true; break; }
+        // 2026-12-14 連続スイープ 2141 #7: 401/403/404/400 も確定
+        // エラー (ブロック・未認証・通話ログ無し等) で、リトライや
+        // CallModal の接続時 PATCH では復活しない。従来は通信失敗
+        // 扱いで通話へ入り、ボイスからも退出してしまったため、
+        // 409 と同様に中断する。通信失敗・429・5xx は従来どおり
+        // リトライし、最終失敗時は CallModal の接続時 PATCH に
+        // 任せて通話を始める。
+        if ([400, 401, 403, 404, 409].includes(res.status)) {
+          callGone = true;
+          const data = await res.json().catch(() => ({}));
+          window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "通話に応答できませんでした", kind: "discord" } }));
+          break;
+        }
         answered = res.ok;
       } catch {}
     }

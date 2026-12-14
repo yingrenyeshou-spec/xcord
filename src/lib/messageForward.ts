@@ -94,27 +94,43 @@ export async function forwardToDm(
   // 確認後にブロックされても転送が保存・配信された。ブロック作成側と
   // 同じペア単位ロックの Tx 内で再確認してから作る (配信側の
   // pushDmMessage ブロックゲートと二重)。ブロック時は保存もしない。
-  const dm = await prisma.$transaction(async (tx) => {
-    await lockBlockPair(tx, me, targetUserId);
-    if (await isBlockedPair(tx, me, targetUserId)) return null;
-    return tx.directMessage.create({
-      data: {
-        senderId: me,
-        receiverId: targetUserId,
-        content: validated.content ? encrypt(validated.content) : validated.content,
-        expiresAt,
-        imageUrl: validated.images[0] || validated.imageUrl || null,
-        images: validated.images,
-      },
-      include: {
-        sender: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
-      },
+  // 2026-12-14 連続スイープ 2141 #4/#19: 通常送信 (1341 #19) と同じく
+  // 申請行を保存前に・block-pair ロック内 Tx で作る。従来は保存→
+  // ensure の順で失敗を握りつぶして成功返却していたため、承認前
+  // 本文が一瞬読め、申請行作成失敗で恒常公開されていた。ensure が
+  // 失敗したら Tx ごとロールバックし保存しない (成功も返さない)。
+  const deferredNotify: Array<() => Promise<void>> = [];
+  let dm;
+  try {
+    dm = await prisma.$transaction(async (tx) => {
+      await lockBlockPair(tx, me, targetUserId);
+      if (await isBlockedPair(tx, me, targetUserId)) return null;
+      await ensureDMRequest(me, targetUserId, {
+        client: tx,
+        deferNotify: (fn) => deferredNotify.push(fn),
+      });
+      return tx.directMessage.create({
+        data: {
+          senderId: me,
+          receiverId: targetUserId,
+          content: validated.content ? encrypt(validated.content) : validated.content,
+          expiresAt,
+          imageUrl: validated.images[0] || validated.imageUrl || null,
+          images: validated.images,
+        },
+        include: {
+          sender: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
+        },
+      });
     });
-  });
+  } catch (e) {
+    console.error("[forwardToDm] ensure/create failed, message not saved", e);
+    return { ok: false, status: 500, error: "転送に失敗しました" };
+  }
   if (!dm) return { ok: false, status: 403, error: "ブロック関係のためDMを送信できません" };
+  for (const fn of deferredNotify) await fn();
   const view = decryptMessages([{ ...dm, reactions: [] }])[0];
   try {
-    await ensureDMRequest(me, targetUserId);
     await pushDmMessage(view);
   } catch (deliveryError) {
     console.error("[forwardToDm] delivery failed, message already saved", deliveryError);
@@ -229,8 +245,8 @@ export async function forwardToGroup(
           // (送信者・受信者どちらか) では Push 本文を定型文にする。
           preview:
             expiresAt ||
-            m.screenshotProtection ||
-            (conversation?.members || []).some((sm) => sm.userId === me && sm.screenshotProtection)
+            // 2026-12-14 連続スイープ 2141 #5: 誰か1人でもONなら定型文。
+            (conversation?.members || []).some((sm) => sm.screenshotProtection)
               ? "新しいメッセージが届きました"
               : validated.content
                 ? validated.content.slice(0, 140)

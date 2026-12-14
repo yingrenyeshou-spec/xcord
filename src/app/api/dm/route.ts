@@ -101,27 +101,11 @@ export async function GET(req: Request) {
     const prev = latestCallAtByPartner.get(g.toId);
     if (!prev || d > prev) latestCallAtByPartner.set(g.toId, d);
   }
-  // #16: 通話のみの相手も最新順に上限まで (ピン留めは後段で
-  // 結果に残すため、ここでは limit+offset+ピン数分まで取る)。
-  const pinnedForCalls = new Set(((me as any)?.pinnedDmIds || []) as string[]);
-  const callPairs = Array.from(latestCallAtByPartner.entries())
-    .sort((a, b) => b[1].getTime() - a[1].getTime())
-    .filter(([partnerId], index) => index < listLimit + listOffset || pinnedForCalls.has(partnerId));
-  const calls = callPairs.length > 0
-    ? await prisma.dMCallLog.findMany({
-        where: {
-          OR: callPairs.map(([partnerId, startedAt]) => ({
-            startedAt,
-            OR: [
-              { fromId: partnerId, toId: uid },
-              { fromId: uid, toId: partnerId },
-            ],
-          })),
-        },
-        orderBy: { startedAt: "desc" },
-        select: { id: true, fromId: true, toId: true, video: true, status: true, startedAt: true, endedAt: true },
-      })
-    : [];
+  // 2026-12-14 連続スイープ 2141 #17: 通話相手の取得は下の統一窓
+  // (メッセージ相手＋通話相手を同じランキングで offset/limit) が
+  // 決まってから行う。従来は通話相手だけ先頭 limit+offset 件を
+  // 取り直していたため、offset ページでも通話相手が重複し、
+  // メッセージ相手が押し出された。
   const pinnedDmIds = me?.pinnedDmIds || [];
   // 通知を切った相手の未読は 0 として返す（バッジ・太字表示を出さない）。
   // 2026-11-29 連続スイープ 1541 #37: ミュートした相手も同じ扱いにする。
@@ -157,7 +141,7 @@ export async function GET(req: Request) {
   const hiddenBeforeByPartner = await incomingDmHiddenBefore(uid);
   const followedPartnerIds = new Set((follows as any[]).map((f: any) => f.followingId));
   const allVisiblePartnerIds = partnerIds.filter(
-    (id) => !cancelledHiddenSet.has(id) && (followedPartnerIds.has(id) || (!pendingSenders.includes(id) && !declinedHiddenSet.has(id)))
+    (id) => !blockedPartnerIds.has(id) && !cancelledHiddenSet.has(id) && (followedPartnerIds.has(id) || (!pendingSenders.includes(id) && !declinedHiddenSet.has(id)))
   );
   // #16: 最新活動順に limit 件だけを対象にする (補完クエリ・
   // レスポンスサイズを相手総数から切り離す)。ピン留めは常に対象。
@@ -174,13 +158,44 @@ export async function GET(req: Request) {
     const prev = lastActivityByPartner.get(partnerId) || 0;
     if (at.getTime() > prev) lastActivityByPartner.set(partnerId, at.getTime());
   }
-  const rankedVisiblePartnerIds = [...allVisiblePartnerIds].sort(
+  // #17: メッセージ相手と通話のみの相手を同じ最終活動ランキングに
+  // 載せ、同じ offset 窓を切る。ピン留めは窓の外でも常に含める
+  // (クライアントは partner.id で重複除去し、offset はピン留めを
+  // 除く読み込み済み件数で進めるため、窓は非ピン列で切る)。
+  const pendingSenderSetForCalls = new Set(pendingSenders);
+  const callPartnerIds = Array.from(latestCallAtByPartner.keys()).filter(
+    (id) => !blockedPartnerIds.has(id) && !cancelledHiddenSet.has(id)
+      && (followedPartnerIds.has(id) || (!pendingSenderSetForCalls.has(id) && !declinedHiddenSet.has(id)))
+  );
+  const rankedPartnerIds = Array.from(new Set([...allVisiblePartnerIds, ...callPartnerIds])).sort(
     (a, b) => (lastActivityByPartner.get(b) || 0) - (lastActivityByPartner.get(a) || 0)
   );
-  const visiblePartnerIds = Array.from(new Set([
-    ...rankedVisiblePartnerIds.slice(listOffset, listOffset + listLimit),
-    ...rankedVisiblePartnerIds.filter((id) => pinnedDmIds.includes(id)),
-  ]));
+  const pinnedSet = new Set(pinnedDmIds);
+  const rankedUnpinned = rankedPartnerIds.filter((id) => !pinnedSet.has(id));
+  const windowPartnerIds = [
+    ...rankedUnpinned.slice(listOffset, listOffset + listLimit),
+    ...rankedPartnerIds.filter((id) => pinnedSet.has(id)),
+  ];
+  const allVisibleSet = new Set(allVisiblePartnerIds);
+  const visiblePartnerIds = windowPartnerIds.filter((id) => allVisibleSet.has(id));
+  const callPairs = windowPartnerIds
+    .filter((id) => latestCallAtByPartner.has(id))
+    .map((id) => [id, latestCallAtByPartner.get(id)!] as const);
+  const calls = callPairs.length > 0
+    ? await prisma.dMCallLog.findMany({
+        where: {
+          OR: callPairs.map(([partnerId, startedAt]) => ({
+            startedAt,
+            OR: [
+              { fromId: partnerId, toId: uid },
+              { fromId: uid, toId: partnerId },
+            ],
+          })),
+        },
+        orderBy: { startedAt: "desc" },
+        select: { id: true, fromId: true, toId: true, video: true, status: true, startedAt: true, endedAt: true },
+      })
+    : [];
   // 境界以前の未読は数から引く (相手が境界を持つ場合だけ追加集計)。
   // #16: 同時実行は10件まで。
   const hiddenUnreadTargets = Array.from(hiddenBeforeByPartner.entries()).filter(([partnerId]) => unreadByPartner.has(partnerId));

@@ -585,7 +585,11 @@ export default function PostThreadPage() {
         {/* 返信は PostComposer を返信モードで再利用する。公開範囲ピッカー
             （既定値＝親投稿の公開範囲、上限も親投稿まで）・alt 入力・
             attachmentMeta・GIF ピッカーをすべて備える。 */}
+        {/* 2026-12-14 連続スイープ 1941 #14: key で投稿ごとに作り直す。
+            無いと SWR キャッシュ済み投稿への遷移で前投稿向けの返信入力
+            (本文・画像・公開範囲) が別投稿の返信欄へ持ち越されていた。 */}
         <PostComposer
+          key={postId}
           parentId={postId}
           defaultVisibility={parentVisibility}
           maxVisibility={parentVisibility}

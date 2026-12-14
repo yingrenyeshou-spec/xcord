@@ -7,7 +7,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import {
   ArrowLeft, Blocks, Bomb, Brain, CalendarCheck, CircleDot, Crosshair, Crown, Flame, Flag, Gamepad2, Hash, LayoutGrid, Loader2, MousePointerClick,
-  Music, Newspaper, Play, RefreshCw, Spade, Swords, Target, Trophy, User, Users, Wifi, Worm, type LucideIcon,
+  Maximize, Minimize, Music, Newspaper, Play, RefreshCw, Spade, Swords, Target, Trophy, User, Users, Wifi, Worm, type LucideIcon,
 } from "lucide-react";
 import {
   ACHIEVEMENTS, GAME_KEYS, GAME_LABELS, dailyGame, levelFromXp, loadStats, rankTitle, resetServerResults, resetStats,
@@ -15,7 +15,7 @@ import {
 } from "@/lib/gameStats";
 import { getMusicSong } from "@/lib/musicLibrary";
 import { setActivitySource } from "@/lib/activity";
-import { useFullscreen } from "@/lib/useFullscreen";
+import { shouldHandleFighterFullscreenKey, useFullscreen } from "@/lib/useFullscreen";
 import FullscreenButton from "@/components/FullscreenButton";
 import { formatResumeAge, listResumes, RESUME_KEY_PREFIX, type ResumeSummary } from "@/lib/gameResume";
 import { bestPeekLabel } from "@/lib/gameCraft";
@@ -198,6 +198,24 @@ export default function GamesHub() {
   const { isFullscreen: hubFullscreen, isSupported: hubFullscreenSupported, toggle: toggleHubFullscreen } =
     useFullscreen(hubGameRef, { enableFKey: false });
   const showHubFullscreen = activeId !== null && HUB_FULLSCREEN_GAME_IDS.includes(activeId);
+  // ファイター全画面: 対象はこの外枠 (hubGameRef)。タイトル→キャラ
+  // セレクト→試合→オンラインを行き来しても解除されない。内側の
+  // ボタンも同じ外枠を対象にする (toggleFullscreenFrom)。
+  const fighterFullscreen = hubFullscreen && activeId === "fighter";
+  // タイトル画面ではファイター本体が未マウントのため、ここで全画面
+  // キー (F / Alt+Enter) を受ける。本体マウント中は本体側が受ける
+  // (二重に切り替わらないようタイトル表示中だけ有効)。
+  useEffect(() => {
+    if (activeId !== "fighter" || !fighterTitle) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (shouldHandleFighterFullscreenKey(e, [])) {
+        e.preventDefault();
+        toggleHubFullscreen();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [activeId, fighterTitle, toggleHubFullscreen]);
 
   // 初回: ハッシュから状態を復元、戦績を読み込む (SSR との不一致を避けるためマウント後に実行)
   useEffect(() => {
@@ -522,12 +540,15 @@ export default function GamesHub() {
       // 非フルスクリーン時は従来通り (クラスは付けない)。
       <div
         ref={hubGameRef}
+        data-xcord-fullscreen-host=""
         className={`space-y-4${hubFullscreen ? " min-h-full overflow-y-auto bg-[#0b1020] p-3 sm:p-4" : ""}`}
       >
-        <button type="button" onClick={closeGame} className="rounded-full border border-app bg-white/5 px-4 py-2 text-sm font-bold inline-flex items-center gap-1.5 hover:border-accent hover:bg-accent/10 hover:-translate-x-0.5 active:scale-[0.97] transition-all shadow-sm">
+        {/* ファイター全画面中はハブの見出しを隠して試合画面を広く使う
+            (解除は各画面の全画面ボタン / F / Alt+Enter / Esc)。 */}
+        <button type="button" onClick={closeGame} className={`${fighterFullscreen ? "hidden " : ""}rounded-full border border-app bg-white/5 px-4 py-2 text-sm font-bold inline-flex items-center gap-1.5 hover:border-accent hover:bg-accent/10 hover:-translate-x-0.5 active:scale-[0.97] transition-all shadow-sm`}>
           <ArrowLeft size={16} /> 一覧に戻る
         </button>
-        <div className="flex items-center gap-2 flex-wrap">
+        <div className={`${fighterFullscreen ? "hidden" : "flex"} items-center gap-2 flex-wrap`}>
           <active.icon size={22} className="accent" />
           <h2 className="font-bold text-lg">{active.title}</h2>
           <span className="text-xs text-muted inline-flex items-center gap-1">
@@ -568,6 +589,21 @@ export default function GamesHub() {
               フォートナイト・リズム・マリオ・スマブラは自前ボタンを持つため出さない。 */}
           {showHubFullscreen && (
             <FullscreenButton isFullscreen={hubFullscreen} isSupported={hubFullscreenSupported} onToggle={toggleHubFullscreen} />
+          )}
+          {/* ファイターはタイトル画面から全画面に入れるよう、見出しにも
+              ボタンを出す (各画面内にも同じボタンがある)。 */}
+          {activeId === "fighter" && hubFullscreenSupported && (
+            <button
+              type="button"
+              onClick={toggleHubFullscreen}
+              aria-label={hubFullscreen ? "全画面を終了" : "全画面表示"}
+              aria-pressed={hubFullscreen}
+              title={hubFullscreen ? "全画面を終了 (F / Alt+Enter)" : "全画面 (F / Alt+Enter)"}
+              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-white/10 px-3 py-1.5 text-sm font-bold text-white hover:bg-white/20 active:scale-95"
+            >
+              {hubFullscreen ? <Minimize size={14} /> : <Maximize size={14} />}
+              {hubFullscreen ? "全画面終了" : "全画面"}
+            </button>
           )}
         </div>
         {/* 2048 は明るい配色、他のゲームは暗い配色で作られているため、背景を出し分ける */}
@@ -628,7 +664,7 @@ export default function GamesHub() {
           {activeId === "tabletennis" && <TableTennis />}
           {activeId === "tetris" && <TetrisGame initialRoomCode={tetrisRoomCode ?? undefined} />}
         </div>
-        <div className="flex justify-center pt-1">
+        <div className={`${fighterFullscreen ? "hidden" : "flex"} justify-center pt-1`}>
           <button type="button" onClick={closeGame} className="rounded-full border border-app bg-white/5 px-4 py-2 text-sm font-bold inline-flex items-center gap-1.5 hover:border-accent hover:bg-accent/10 hover:-translate-x-0.5 active:scale-[0.97] transition-all shadow-sm">
             <ArrowLeft size={16} /> 一覧に戻る
           </button>

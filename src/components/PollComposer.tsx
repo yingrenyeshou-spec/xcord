@@ -3,7 +3,6 @@
 // - 選択肢は 2〜4 個
 // - 期間は 1時間〜7日
 // - 単一/複数選択の切替
-import { useEffect, useState } from "react";
 import { Plus, X, Vote } from "lucide-react";
 // 2026-12-13 連続スイープ 1941 #32: 文字数クランプは書記素単位で切る
 // (UTF-16 slice / ネイティブ maxLength は上限境界の絵文字を割る)。
@@ -40,13 +39,13 @@ export default function PollComposer({
   onChange: (v: PollComposerValue) => void;
   onClose: () => void;
 }) {
-  const [local, setLocal] = useState<PollComposerValue>(value);
-  useEffect(() => setLocal(value), [value.question, value.durationHours, value.multiSelect, value.options.join("|")]);
-
+  // 2026-12-14 連続スイープ 1941 #20: 親の値を直接描画する完全制御
+  // コンポーネントにする。従来は local state へ同期しており、依存判定が
+  // options.join("|") だったため ["a|b","c"]→["a","b|c"] のような
+  // 下書き復元で表示が古いまま送信内容と食い違っていた。
+  const local = value;
   const setLocalAndEmit = (patch: Partial<PollComposerValue>) => {
-    const next = { ...local, ...patch };
-    setLocal(next);
-    onChange(next);
+    onChange({ ...value, ...patch });
   };
 
   const setOption = (i: number, v: string) => {

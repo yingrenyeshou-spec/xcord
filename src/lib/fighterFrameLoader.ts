@@ -40,6 +40,12 @@
 //   1試合あたり約900回走り巨大コンポーネントを再描画していた)。
 // - 勝利・シールドブレイク等の先頭コマはゲート通過後に低並列で後回し取得する
 //   (待ちには含めない。試合中の帯域を圧迫しないよう同時3件まで)。
+// - 試合前ロード短縮班 (2026-12-14 夜): manifest 一括インデックス化
+//   (/api/fighter/frame-index。2人で約110〜126リクエスト・1.7〜1.9MB →
+//   1リクエスト・gzip約0.06MB。失敗時は技ごと取得へ戻る)。待ち量は
+//   基本8→6・回避/崖8→6・攻撃3→2 (fill は基本16・回避/崖12・入場8・
+//   攻撃6まで後回し取得)。同時fetch 16→24、fill同時 4→8、
+//   ゲートコマ fetchPriority=high / fill・後回し=low。
 // - 待ち量削減班 (2026-12-14): 基本16→8・回避/崖12→8・入場8→4 (攻撃3据え置き)。
 //   削った分はゲート通過直後に fill 取得 (同時4件まで、結果画面系より先) で
 //   旧ゲート量 (基本16・回避/崖12・入場8) まで試合中に揃える。VS最低表示と
@@ -102,21 +108,26 @@ const DEFERRED_MOVES: string[] = [
   "victory1", "victory2", "victory3", "shieldBreak", "getupAttack", "parry", "clap",
 ];
 
-const FIRST_N = 3;
-// 基本状態の待ち上限 (2026-12-14: 60 → 16 → 8)。循環アニメは先頭数コマで
-// 開始でき、1ショット状態も直前コマ保持で成立するため、9コマ目以降は
+// 攻撃技の待ち上限 (2026-12-14 試合前ロード短縮: 3 → 2)。発生前の序盤
+// 2コマで開始でき、3コマ目以降は fill (先頭6コマまで) と試合中の段階
+// 取得で埋まる。直前コマ保持があるため空白にはならない。
+const FIRST_N = 2;
+// 基本状態の待ち上限 (2026-12-14: 60 → 16 → 8 → 6)。循環アニメは先頭数コマで
+// 開始でき、1ショット状態も直前コマ保持で成立するため、7コマ目以降は
 // ゲート後の fill 取得と試合中の段階取得に回す。
-const BASIC_FIRST_N = 8;
-// 回避・崖行動の待ち上限 (12 → 8)。総F (30〜56F) の序盤だけ待てば開始直後の
-// 使用に足り、続きは直前コマ保持 + fill で埋まる。
-const EARLY_FIRST_N = 8;
+const BASIC_FIRST_N = 6;
+// 回避・崖行動の待ち上限 (12 → 8 → 6)。総F (30〜56F) の序盤だけ待てば
+// 開始直後の使用に足り、続きは直前コマ保持 + fill で埋まる。
+const EARLY_FIRST_N = 6;
 // 入場絵の待ち上限 (8 → 4)。カウントダウン中に出るため基本・回避の次に取る。
 const ENTRANCE_FIRST_N = 4;
 const DEFERRED_FIRST_N = 6;
-// fill 取得の到達点 = 旧ゲート量。ここまで試合中に揃えば削減前と同じ絵になる。
+// fill 取得の到達点。基本・回避/崖・入場は旧ゲート量、攻撃はゲーム側
+// プリロードの先頭コマ数 (FRAME_PRELOAD_FIRST_N=6) まで試合中に揃える。
 const BASIC_FILL_N = 16;
 const EARLY_FILL_N = 12;
 const ENTRANCE_FILL_N = 8;
+const ATTACK_FILL_N = 6;
 
 const BASIC_MOVES = new Set(BASIC_MOVES_LIST);
 const EARLY_MOVES = new Set(EARLY_MOVES_LIST);
@@ -127,8 +138,10 @@ const TIER_EARLY = 1;
 const TIER_ENTRANCE = 2;
 const TIER_ATTACK = 3;
 // ゲートで削った分の後回し取得。試合開始直後の行動に効くため結果画面系より先。
+// 攻撃の fill は基本・回避・入場の fill の後 (開始直後は移動・回避が先)。
 const TIER_FILL = 4;
-const TIER_DEFERRED = 5;
+const TIER_FILL_ATTACK = 5;
+const TIER_DEFERRED = 6;
 
 function moveTier(move: string): number {
   if (BASIC_MOVES.has(move)) return TIER_BASIC;
@@ -142,12 +155,17 @@ function moveWaitN(move: string): number {
   if (move === "entrance") return ENTRANCE_FIRST_N;
   return FIRST_N;
 }
-/** fill 取得の到達コマ数 (攻撃は据え置きのため fill なし = 0)。 */
+/** fill 取得の到達コマ数。 */
 function moveFillN(move: string): number {
   if (BASIC_MOVES.has(move)) return BASIC_FILL_N;
   if (EARLY_MOVES.has(move)) return EARLY_FILL_N;
   if (move === "entrance") return ENTRANCE_FILL_N;
-  return 0;
+  return ATTACK_FILL_N;
+}
+function moveFillTier(move: string): number {
+  return BASIC_MOVES.has(move) || EARLY_MOVES.has(move) || move === "entrance"
+    ? TIER_FILL
+    : TIER_FILL_ATTACK;
 }
 function gateMovesFor(charId: string): string[] {
   return [
@@ -160,13 +178,17 @@ function gateMovesFor(charId: string): string[] {
 }
 
 // 同時 fetch 数 (manifest + コマ合計)。DRAWP-T1-9item1: 8 → 16。
-const CONCURRENCY = 16;
+// 2026-12-14 試合前ロード短縮: manifest が一括インデックス化されて
+// ゲートはほぼコマだけになったため 16 → 24 (HTTP/2 多重化前提。
+// 1コマ平均約13KBのため帯域律速の回線では同時数を上げても悪化しない)。
+const CONCURRENCY = 24;
 // manifest は1件が大きい (実測 平均12KB・最大48KB) ため同時数を絞り、
 // コマ取得の帯域・接続を圧迫しない。
 const MANIFEST_CONCURRENCY = 8;
 // fill 取得の同時数。VS最低表示・カウントダウン中はゲーム側 bg が止まって
-// いるため空き帯域を使えるが、試合に入ってからは帯域を圧迫しないよう絞る。
-const FILL_CONCURRENCY = 4;
+// いるため空き帯域を使える。待ち量削減で fill 分が増えたため 4 → 8
+// (オンラインの入力・スナップショットは小さいため圧迫しない)。
+const FILL_CONCURRENCY = 8;
 // 後回し取得の同時数 (試合中の帯域を圧迫しない)。
 const DEFERRED_CONCURRENCY = 3;
 
@@ -186,6 +208,28 @@ export function registerFighterFrameSink(sink: FighterFrameSink | null): void {
   frameSink = sink;
 }
 
+/** ゲーム側 manifest キャッシュへ種付けするための形 (FighterGame /
+ *  FighterOnline の FighterFrameManifest と同じ項目)。 */
+export type FighterFrameManifestSeed = {
+  char: string;
+  move: string;
+  canvas?: number;
+  cycle?: number;
+  frames: Array<{ f: number; file: string; feet_offset_y: number; bbox: [number, number, number, number] }>;
+};
+export type FighterFrameManifestSink = (charId: string, move: string, man: FighterFrameManifestSeed) => void;
+let manifestSink: FighterFrameManifestSink | null = null;
+export function registerFighterFrameManifestSink(sink: FighterFrameManifestSink | null): void {
+  manifestSink = sink;
+  // 登録前に一括インデックスで取得済みの分も渡す (選択画面の先行読み込み等)。
+  if (sink) {
+    for (const [key, man] of INDEX_SEEDS) {
+      const slash = key.indexOf("/");
+      sink(key.slice(0, slash), key.slice(slash + 1), man);
+    }
+  }
+}
+
 type FrameJob = { charId: string; move: string; file: string; tier: number; idx: number };
 type CharLoad = {
   loaded: number;
@@ -203,9 +247,15 @@ const FRAME_DONE = new Set<string>();
 /** 後回し取得を投入済みのキャラ。 */
 const DEFERRED_QUEUED = new Set<string>();
 
-type ManifestJson = { frames?: Array<{ file: string }> };
+type ManifestJson = FighterFrameManifestSeed;
 /** manifest キャッシュ。成功だけ保持し、失敗は次回再試行できるよう捨てる。 */
 const MANIFEST_CACHE = new Map<string, Promise<ManifestJson | null>>();
+/** 一括インデックス取得済みキャラ (このキャラの技一覧は確定しているため、
+ *  インデックスに無い技は manifest fetch せず「絵なし」として扱う)。 */
+const INDEX_KNOWN = new Set<string>();
+/** 一括インデックスで得た manifest (manifestシンクへの後渡し用)。 */
+const INDEX_SEEDS = new Map<string, FighterFrameManifestSeed>();
+const INDEX_INFLIGHT = new Map<string, Promise<boolean>>();
 
 function frameKey(charId: string, move: string, file: string): string {
   return `${charId}/${move}/${file}`;
@@ -217,11 +267,15 @@ function sleep(ms: number): Promise<void> {
 
 type FetchResult = { ok: true; text: string; notFound?: false } | { ok: false; notFound: boolean };
 
-async function fetchTextOnce(url: string, timeoutMs: number): Promise<FetchResult> {
+async function fetchTextOnce(url: string, timeoutMs: number, priority?: "high" | "low"): Promise<FetchResult> {
   const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
   const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
   try {
-    const r = await fetch(url, ctrl ? { signal: ctrl.signal } : undefined);
+    // fetchPriority は対応ブラウザだけが解釈する (未対応は無視される)。
+    const init: RequestInit & { priority?: string } = {};
+    if (ctrl) init.signal = ctrl.signal;
+    if (priority) init.priority = priority;
+    const r = await fetch(url, init);
     if (r.status === 404) return { ok: false, notFound: true };
     if (!r.ok) return { ok: false, notFound: false };
     return { ok: true, text: await r.text() };
@@ -239,13 +293,14 @@ async function fetchTextRetry(
   timeoutMs: number,
   retries: number,
   backoffBaseMs: number,
+  priority?: "high" | "low",
 ): Promise<FetchResult> {
   let last: FetchResult = { ok: false, notFound: false };
   for (let attempt = 0; attempt <= retries; attempt += 1) {
     if (attempt > 0) {
       await sleep(backoffBaseMs * 2 ** (attempt - 1) + Math.random() * 100);
     }
-    const cur = await fetchTextOnce(url, timeoutMs);
+    const cur = await fetchTextOnce(url, timeoutMs, priority);
     last = cur;
     if (cur.ok) return cur;
     if (cur.notFound) return cur;
@@ -261,6 +316,9 @@ function fetchManifest(
   const key = `${charId}/${move}`;
   const hit = MANIFEST_CACHE.get(key);
   if (hit) return hit;
+  // 一括インデックスで技一覧が確定していて、その技が無い = フォルダ無し。
+  // 従来の manifest 404 fetch を出さない。
+  if (INDEX_KNOWN.has(charId)) return Promise.resolve(null);
   const p = (async (): Promise<ManifestJson | null> => {
     const r = await fetchTextRetry(
       `/fighter-frames/${charId}/${move}/manifest.json`,
@@ -283,6 +341,89 @@ function fetchManifest(
   return p;
 }
 
+/**
+ * manifest 一括インデックス (/api/fighter/frame-index) を取得して
+ * MANIFEST_CACHE とゲーム側 manifest キャッシュへ種付けする
+ * (2026-12-14 試合前ロード短縮)。従来の技ごと manifest は 2人で
+ * 約110〜126リクエスト・1.7〜1.9MB あり、ゲートの約2割を占めていた。
+ * 一括取得は 1 リクエスト・gzip 約0.06MB。失敗したら false を返し、
+ * 呼び出し側は従来の技ごと取得へ戻る (試合は止まらない)。
+ */
+function ensureFrameIndex(
+  charIds: string[],
+  opts: Required<FighterFrameLoadOptions>,
+): Promise<void> {
+  const want = charIds.filter((id) => !INDEX_KNOWN.has(id));
+  if (!want.length) return Promise.resolve();
+  const pending = want
+    .map((id) => INDEX_INFLIGHT.get(id))
+    .filter((v): v is Promise<boolean> => v != null);
+  const fresh = want.filter((id) => !INDEX_INFLIGHT.has(id));
+  if (fresh.length) {
+    const job = (async (): Promise<boolean> => {
+      const r = await fetchTextRetry(
+        `/api/fighter/frame-index?chars=${fresh.map(encodeURIComponent).join(",")}`,
+        Math.max(opts.manifestTimeoutMs, 3000),
+        1,
+        opts.backoffBaseMs,
+        "high",
+      );
+      if (!r.ok) return false;
+      let data: { chars?: Record<string, Record<string, unknown>> };
+      try {
+        data = JSON.parse(r.text) as typeof data;
+      } catch {
+        return false;
+      }
+      if (!data.chars || typeof data.chars !== "object") return false;
+      for (const charId of fresh) {
+        const moves = data.chars[charId];
+        if (!moves || typeof moves !== "object") continue;
+        for (const [move, compact] of Object.entries(moves)) {
+          if (!Array.isArray(compact) || compact.length < 3) continue;
+          const [canvas, cycle, rawFrames] = compact as [
+            number | null,
+            number | null,
+            Array<[number, string, number, number[] | null]>,
+          ];
+          if (!Array.isArray(rawFrames)) continue;
+          const man: FighterFrameManifestSeed = {
+            char: charId,
+            move,
+            frames: rawFrames
+              .filter((fr) => Array.isArray(fr) && typeof fr[1] === "string")
+              .map((fr) => ({
+                f: typeof fr[0] === "number" ? fr[0] : 1,
+                file: fr[1],
+                feet_offset_y: typeof fr[2] === "number" ? fr[2] : 96,
+                bbox: (Array.isArray(fr[3]) && fr[3].length === 4
+                  ? fr[3]
+                  : [0, 0, 0, 0]) as [number, number, number, number],
+              })),
+          };
+          if (typeof canvas === "number") man.canvas = canvas;
+          if (typeof cycle === "number") man.cycle = cycle;
+          if (!man.frames.length) continue;
+          const key = `${charId}/${move}`;
+          if (!MANIFEST_CACHE.has(key)) MANIFEST_CACHE.set(key, Promise.resolve(man));
+          INDEX_SEEDS.set(key, man);
+          manifestSink?.(charId, move, man);
+        }
+        INDEX_KNOWN.add(charId);
+      }
+      return true;
+    })().catch(() => false);
+    for (const id of fresh) {
+      INDEX_INFLIGHT.set(id, job);
+      void job.finally(() => {
+        if (INDEX_INFLIGHT.get(id) === job) INDEX_INFLIGHT.delete(id);
+      });
+    }
+    pending.push(job);
+  }
+  return Promise.all(pending).then(() => undefined);
+}
+
 // 1コマを読む (base64 テキスト → data URI → decode)。読めたら true、失敗したら false。
 async function loadFrame(
   job: FrameJob,
@@ -295,6 +436,7 @@ async function loadFrame(
     opts.frameTimeoutMs,
     opts.retries,
     opts.backoffBaseMs,
+    job.tier <= TIER_ATTACK ? "high" : "low",
   );
   if (!r.ok || !r.text.trim()) return false;
   try {
@@ -344,7 +486,7 @@ function pumpTasks(): void {
       const t = taskQueue[i] as Task;
       if (t.kind === "manifest" && activeManifests >= MANIFEST_CONCURRENCY) continue;
       if (t.tier === TIER_DEFERRED && activeDeferred >= DEFERRED_CONCURRENCY) continue;
-      if (t.tier === TIER_FILL && activeFill >= FILL_CONCURRENCY) continue;
+      if ((t.tier === TIER_FILL || t.tier === TIER_FILL_ATTACK) && activeFill >= FILL_CONCURRENCY) continue;
       if (best < 0) {
         best = i;
         continue;
@@ -363,7 +505,7 @@ function pumpTasks(): void {
     activeTasks += 1;
     if (task.kind === "manifest") activeManifests += 1;
     if (task.tier === TIER_DEFERRED) activeDeferred += 1;
-    if (task.tier === TIER_FILL) activeFill += 1;
+    if (task.tier === TIER_FILL || task.tier === TIER_FILL_ATTACK) activeFill += 1;
     void task
       .run()
       .catch(() => undefined)
@@ -371,7 +513,7 @@ function pumpTasks(): void {
         activeTasks -= 1;
         if (task.kind === "manifest") activeManifests -= 1;
         if (task.tier === TIER_DEFERRED) activeDeferred -= 1;
-        if (task.tier === TIER_FILL) activeFill -= 1;
+        if (task.tier === TIER_FILL || task.tier === TIER_FILL_ATTACK) activeFill -= 1;
         pumpTasks();
       });
   }
@@ -524,9 +666,10 @@ function queueDeferred(charId: string, opts: Required<FighterFrameLoadOptions>):
     const fillN = moveFillN(move);
     const waitN = moveWaitN(move);
     if (fillN <= waitN) continue;
-    if (!MANIFEST_CACHE.has(`${charId}/${move}`)) continue;
+    if (!MANIFEST_CACHE.has(`${charId}/${move}`) && !INDEX_KNOWN.has(charId)) continue;
+    const fillTier = moveFillTier(move);
     enqueueTask({
-      tier: TIER_FILL,
+      tier: fillTier,
       idx: -1,
       kind: "manifest",
       run: async () => {
@@ -534,9 +677,9 @@ function queueDeferred(charId: string, opts: Required<FighterFrameLoadOptions>):
         const frames = man?.frames ?? [];
         for (let i = waitN; i < Math.min(fillN, frames.length); i += 1) {
           const fr = frames[i] as { file: string };
-          const job: FrameJob = { charId, move, file: fr.file, tier: TIER_FILL, idx: i };
+          const job: FrameJob = { charId, move, file: fr.file, tier: fillTier, idx: i };
           enqueueTask({
-            tier: TIER_FILL,
+            tier: fillTier,
             idx: i,
             kind: "frame",
             run: async () => {
@@ -601,6 +744,11 @@ export async function loadFighterFramesForChars(
   }
   ctx.emit(todo[0] ?? ids[ids.length - 1] ?? "", true);
   if (todo.length > 0) {
+    // manifest 一括インデックスを先に取る (1リクエスト)。失敗時は
+    // loadCharGate 内の技ごと manifest 取得へ自動で戻る。API が遅い
+    // 場合にゲート全体を止めないよう、1.5秒で見切って並行させる
+    // (後から届いた分はキャッシュ種付けとして効く)。
+    await Promise.race([ensureFrameIndex(todo, opts), sleep(1500)]);
     // 1コマ欠けても全体は reject しない (各キャラ側で吸収する)。
     await Promise.all(todo.map((id) => loadCharGate(id, ctx, opts)));
   }
