@@ -6,7 +6,7 @@ import { prisma } from "@/lib/prisma";
 import { extractMentions } from "@/lib/mentions";
 import { isPostRateLimited, isRateLimited, POST_RATE_LIMITS } from "@/lib/rateLimit";
 import { filterNotifiable, shouldNotify } from "@/lib/notifyPrefs";
-import { pushNotification, pushPost, pushPostCounts, pushPostReply, pushPostReplyCount, pushPostToUsers } from "@/lib/realtimeNotify";
+import { postAudienceUserIds, pushNotification, pushPost, pushPostCounts, pushPostReply, pushPostReplyCount, pushPostToUsers } from "@/lib/realtimeNotify";
 import {
   buildVisibilityWhere,
   canViewPost,
@@ -282,6 +282,9 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: "カーソルが不正です" }, { status: 400 });
   }
   const cursorIdParam = searchParams.get("cursorId");
+  if ((cursorIdParam && cursorIdParam.length > 128) || (userId && userId.length > 128)) {
+    return NextResponse.json({ error: "パラメータが不正です" }, { status: 400 });
+  }
   const meId = session?.user?.id;
   // 2026-11-20 11:41 #6: scope を許可リストで検証する。未知値は
   // 汎用ブランチへ素通りして全公開投稿を返していたため 400 にする。
@@ -316,6 +319,13 @@ export async function GET(req: Request) {
   ]);
   if (MULTI_BATCH_SCOPES.has(scope)) {
     if (isRateLimited(`post-feed:${meId ?? `ip:${getClientIp(req.headers)}`}`, 30, 60_000)) {
+      return NextResponse.json({ error: "フィードの取得が多すぎます。少し待ってください" }, { status: 429 });
+    }
+  }
+  // ids / likes は multi-batch 対象外だったが、likes は最大5バッチの
+  // 補充ループ、ids は100件 IN クエリのため同じく 30回/分に制限する。
+  if (scope === "ids" || scope === "likes") {
+    if (isRateLimited(`post-${scope}:${meId ?? `ip:${getClientIp(req.headers)}`}`, 30, 60_000)) {
       return NextResponse.json({ error: "フィードの取得が多すぎます。少し待ってください" }, { status: 429 });
     }
   }
@@ -588,8 +598,13 @@ export async function GET(req: Request) {
   };
 
   if (scope === "search") {
-    // 保存した検索と同じ上限 200 文字で切り詰める (巨大な LIKE パターンを DB に投げない)。
-    const raw = (searchParams.get("q") || "").trim().slice(0, 200);
+    // 保存した検索と同じ上限 200 文字。
+    // 2026-12-13 連続スイープ 2341 #53: 超過は無言で切り捨てず 400
+    // (切り捨てると別クエリの結果が返る)。
+    const raw = (searchParams.get("q") || "").trim();
+    if (raw.length > 200) {
+      return NextResponse.json({ error: "検索クエリは200文字までです" }, { status: 400 });
+    }
     if (!raw) return NextResponse.json({ items: [], hasMore: false, nextCursor: null, nextCursorId: null });
     // 検索は最大 5 バッチ×200 件の重いクエリのため、ユーザーごとに 30 回/分に制限する。
     // 未ログイン時は IP 別のバケットにする (全員共有の "anon" だと 1 人の連打で全員 429 になる)。
@@ -825,12 +840,16 @@ export async function GET(req: Request) {
     const collected: any[] = [];
     // 2026-11-22 2341 #15: #タグ演算子は単語境界で判定する。DB の contains
     // `#tag` だけだと `#cats` や `#cathedral` もヒットするため、ハッシュタグ
-    // スコープと同じ境界付き正規表現で後処理する。文字種が怪しいタグは
-    // 正規表現に補間しない (ReDoS 対策。contains のまま)。
-    const tagRes = tags
-      .filter((t) => /^[\p{L}\p{N}_]+$/u.test(t))
+    // スコープと同じ境界付き正規表現で後処理する。
+    // 2026-12-13 連続スイープ 2341 #54: 記号入りタグ (#foo-bar 等) も
+    // エスケープして境界判定する。従来は文字種フィルタで外れ contains
+    // のままだったため #foo-barista にも前方一致で誤ヒットした。
+    // 後続がタグ文字・ハイフンなら別タグの前方一致として弾く。
+    const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const tagRes = tags.map(
       // 2026-11-22 0741 #27: 全角 ＃ のタグも境界付きで判定する。
-      .map((t) => new RegExp(`[#＃]${t}(?![\\p{L}\\p{N}_])`, "iu"));
+      (t) => new RegExp(`[#＃]${escapeRegExp(t)}(?![\\p{L}\\p{N}_-])`, "iu")
+    );
     const tagOk = (p: any) => {
       // 2026-12-07 連続スイープ 2341 #20: 引用先の本文の #タグも見る。
       // 従来は本文だけで、引用した投稿が #タグ検索から漏れていた。
@@ -1044,7 +1063,10 @@ export async function GET(req: Request) {
 
   if (scope === "ids") {
     const idsParam = searchParams.get("ids") || "";
-    const ids = idsParam.split(",").map((s) => s.trim()).filter(Boolean);
+    const ids = [...new Set(idsParam.split(",").map((s) => s.trim()).filter(Boolean))];
+    if (ids.some((id) => id.length > 128)) {
+      return NextResponse.json({ error: "ids が不正です" }, { status: 400 });
+    }
     if (ids.length === 0) return NextResponse.json([]);
     // F5: 件数制限。無制限の IN クエリを防ぐため 100 件まで。
     // 400 にした理由: 黙って切り捨てると呼び出し側が欠落に気づかず
@@ -1125,7 +1147,7 @@ export async function GET(req: Request) {
         take: BATCH_SIZE,
         include: {
           ...includeWithMe,
-          parent: { select: { id: true, author: { select: authorSelect } } },
+          parent: { select: { id: true, authorId: true, visibility: true, deletedAt: true, author: { select: authorSelect } } },
         },
       });
       if (found.length === 0) break;
@@ -1139,10 +1161,36 @@ export async function GET(req: Request) {
     // 2026-12-08 0341 #1: 返信件数を可視件数に寄せる (おすすめ分岐と同型)。
     await applyVisibleReplyCounts(visibleReplies, meId, isAdmin, allowedAuthorIds, closeFriendOwnerIds, shapeExcludedIds);
     await loadBookmarksFor(visibleReplies);
-    const shaped = visibleReplies.map((p: any) => ({
-      ...shape(p),
-      replyToUsername: p.parent?.author?.username,
-    }));
+    const replyExcludedIds = await getExcludeIds();
+    const shaped = visibleReplies.map((p: any) => {
+      // 親が削除済み・不可視のときは親作者を出さない (詳細 GET の
+      // replyToUsername / parent と同じ判定)。返信自体が見えても
+      // 親作者の username・プロフィールが漏れる経路だった。
+      const parentVisible =
+        !!p.parent &&
+        !p.parent.deletedAt &&
+        canViewPrivateAccount({
+          meId,
+          isAdmin,
+          authorId: p.parent.authorId,
+          authorPrivate: p.parent.author?.isPrivate,
+          allowedAuthorIds,
+        }) &&
+        canViewPost({
+          meId,
+          isAdmin,
+          authorId: p.parent.authorId,
+          visibility: p.parent.visibility,
+          followingIds: allowedAuthorIds,
+          closeFriendOwnerIds,
+        }) &&
+        !replyExcludedIds.has(p.parent.authorId);
+      return {
+        ...shape(p),
+        parent: parentVisible ? { id: p.parent.id, author: p.parent.author } : null,
+        replyToUsername: parentVisible ? p.parent.author?.username : undefined,
+      };
+    });
     return NextResponse.json({ posts: shaped, hasMore: collected.length > PAGE_SIZE });
   }
 
@@ -1150,7 +1198,10 @@ export async function GET(req: Request) {
     if (!meId) return NextResponse.json({ error: "未認証" }, { status: 401 });
     // P1-13: フォルダ (folder=未指定/All なら全フォルダ) と本文検索 (q) での絞り込み。
     const folderParam = (searchParams.get("folder") || "").trim();
-    const q = (searchParams.get("q") || "").trim().slice(0, 200);
+    const q = (searchParams.get("q") || "").trim();
+    if (folderParam.length > 30 || q.length > 200) {
+      return NextResponse.json({ error: "パラメータが不正です" }, { status: 400 });
+    }
     // 複合カーソルはブックマーク自体 (createdAt, id)。可視性フィルタで弾かれる分を
     // 補うため、投稿 50 件集まるまで繰り返し取得する (生の取得位置でカーソルを進める)。
     const PAGE_SIZE = 50;
@@ -1174,11 +1225,42 @@ export async function GET(req: Request) {
       .catch(() => [] as { postId: string | null; authorId: string | null }[]);
     const bookmarkHiddenAuthorIds = new Set(bookmarkHides.map((h) => h.authorId).filter(Boolean));
     const bookmarkHiddenPostIds = new Set(bookmarkHides.map((h) => h.postId).filter(Boolean));
+    // 2026-12-13 連続スイープ 2341 #41: 可視条件を DB where へ移す。
+    // 従来は取得後に JS で弾いていたため、一致が全て不可視でも
+    // items:[]＋hasMore:true になり、不可視投稿の存在が漏れた
+    // (検索・フォルダ絞り込みの両方)。JS 側の判定は二重チェック
+    // として残す (ミュートワードの引用文・投票文分など)。
+    const bookmarkNotAuthorIds = [
+      ...Array.from(bookmarkExcludeIds),
+      ...Array.from(bookmarkHiddenAuthorIds),
+    ] as string[];
+    const bookmarkPostWhere: any = {
+      AND: [
+        { deletedAt: null },
+        ...(Object.keys(visibleRootFilter).length > 0 ? [visibleRootFilter] : []),
+        ...(q ? [{ content: { contains: q, mode: "insensitive" as const } }] : []),
+        ...(bookmarkNotAuthorIds.length > 0
+          ? [{ authorId: { notIn: bookmarkNotAuthorIds } }]
+          : []),
+        ...(bookmarkHiddenPostIds.size > 0
+          ? [{ id: { notIn: Array.from(bookmarkHiddenPostIds) as string[] } }]
+          : []),
+        ...(mutedWords.length > 0
+          ? [
+              {
+                NOT: mutedWords
+                  .slice(0, 100)
+                  .map((w) => ({ content: { contains: w, mode: "insensitive" as const } })),
+              },
+            ]
+          : []),
+      ],
+    };
     for (let b = 0; b < MAX_BATCHES && kept.length < PAGE_SIZE; b++) {
       const where: any = {
         userId: meId,
         ...(folderParam && folderParam !== "all" ? { folder: folderParam } : {}),
-        ...(q ? { post: { content: { contains: q, mode: "insensitive" } } } : {}),
+        post: bookmarkPostWhere,
       };
       if (cursor) {
         where.OR = cursor.id
@@ -2667,14 +2749,15 @@ export async function POST(req: Request) {
   // ownPostedKeysRef で重複除去される。別タブ・別端末の自分の画面に届けるため)。
   if (!body.parentId && visibility === "close") {
     void (async () => {
-      const targets = await prisma.closeFriend
-        .findMany({ where: { ownerId: session.user.id }, select: { targetId: true } })
-        .catch(() => [] as { targetId: string }[]);
+      // postAudienceUserIds は鍵アカ作者のとき親しい友達∩フォロワーに
+      // 絞る (非フォロワーの親しい友達は REST でも見られないため、
+      // ライブ配信だけ本文が届く漏れを防ぐ)。
+      const targets = await postAudienceUserIds(session.user.id, "close").catch(() => [session.user.id]);
       // 2026-12-10 連続スイープ 1941 #2: 鍵アカ作者の close 投稿も
       // followers 分岐と同じく allowPrivateAuthor を付ける。無いと
       // guardTimelinePost が鍵アカを一律に落とし、親しい友達の誰にも
       // ライブで届かない (1141 #2 で public / followers だけ付いていた)。
-      await pushPostToUsers(result, [...targets.map((t) => t.targetId), session.user.id], { allowPrivateAuthor: true });
+      await pushPostToUsers(result, targets, { allowPrivateAuthor: true });
     })();
   }
   // 2026-12-04 連続スイープ 1141 #2: フォロワー限定の投稿も close と同じ方式で

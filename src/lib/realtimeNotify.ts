@@ -1245,7 +1245,20 @@ export async function postAudienceUserIds(authorId: string, visibility: string):
       const rows = await prisma.closeFriend
         .findMany({ where: { ownerId: authorId }, select: { targetId: true } })
         .catch(() => [] as { targetId: string }[]);
-      return [...new Set([...rows.map((r) => r.targetId), authorId])];
+      const targetIds = rows.map((r) => r.targetId);
+      // 鍵アカ作者の close 投稿は canInteractWithPost / フィードとも
+      // 「親しい友達 かつ フォロワー」だけが見られる。親しい友達指定
+      // だけの非フォロワーへ配信・通知 preview を広げないよう交差させる
+      // (repost の close 分岐と同じ判定)。
+      const author = await prisma.user
+        .findUnique({ where: { id: authorId }, select: { isPrivate: true } })
+        .catch(() => null);
+      if (!author) return [authorId];
+      if (!author.isPrivate) return [...new Set([...targetIds, authorId])];
+      const follows = await prisma.follow
+        .findMany({ where: { followingId: authorId, followerId: { in: targetIds } }, select: { followerId: true } })
+        .catch(() => [] as { followerId: string }[]);
+      return [...new Set([...follows.map((f) => f.followerId), authorId])];
     }
     return [authorId];
   } catch {

@@ -2,6 +2,7 @@
 import { Suspense, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import useSWR from "swr";
+import { useSession } from "next-auth/react";
 import Link from "next/link";
 import { MessageSquare, Rss, LayoutGrid, Monitor, Smartphone, LogOut, Lock, LockKeyhole, ImageIcon, Eye, EyeOff, Upload, AtSign, BellRing, UserPlus, Trash2, Activity } from "lucide-react";
 import { compressImage } from "@/lib/upload";
@@ -86,10 +87,21 @@ export default function SettingsPage() {
   // 2026-11-22 1541 #2: /api/me は strictFetcher にする。従来の fetcher は
   // 失敗時に undefined を返し、読込前に「保存」を押すと空のプロフィールで
   // 全項目が上書きされた。失敗時は error を表示する。
-  const { data: me, error: meError, mutate } = useSWR("/api/me", strictFetcher, { shouldRetryOnError: false });
-  // 2026-11-26 日次 #3: 鍵解除時の確認ダイアログで使う保留中のフォロー申請数。
-  // FollowRequestsSection と同じキーなので SWR が共有し、追加のリクエストは出ない。
-  const { data: followRequests } = useSWR("/api/follow-requests", strictFetcher, { shouldRetryOnError: false });
+  // 2026-12-13 連続スイープ 2341 #1: SWR キーに閲覧者 ID を含め、
+  // マウント時は必ず再検証する。切替直後 (別タブ切替含む) に旧
+  // アカウントの me キャッシュでフォーム初期化・操作させない。
+  // 再検証が成功するまでは下のゲートで画面自体を出さない。
+  const { data: session, status: sessionStatus } = useSession();
+  const viewerId = (session?.user as any)?.id as string | undefined;
+  const { data: me, error: meError, mutate, isValidating: meValidating } = useSWR(
+    viewerId ? ["/api/me", viewerId] : null,
+    strictFetcher,
+    { shouldRetryOnError: false, dedupingInterval: 0, revalidateOnMount: true }
+  );
+  const [meValidatedId, setMeValidatedId] = useState<string | null>(null);
+  useEffect(() => {
+    if (me?.id && !meValidating && !meError) setMeValidatedId(me.id);
+  }, [me, meValidating, meError]);
   const [tab, setTab] = useState<SettingsTabId>("profile");
   const mainScrollRef = useRef<HTMLElement>(null);
   // D4: Esc で設定を閉じる（閉じるボタンの ESC 表示どおり。/home へ戻る）。
@@ -370,6 +382,9 @@ export default function SettingsPage() {
         location.reload();
         return;
       }
+      // 2341 #1: 再検証が終わるまでは旧キャッシュで初期化・
+      // 保存済みアカウント更新・トークン再発行をしない。
+      if (meValidatedId !== me.id) return;
       if (!formInitializedRef.current) {
         formInitializedRef.current = true;
         setDisplayName(me.displayName || "");
@@ -497,7 +512,7 @@ export default function SettingsPage() {
       if (!forgottenCurrent) ensureSwitchToken({ username: me.username, displayName: me.displayName, avatarUrl: me.avatarUrl });
       setSavedAccounts(readSavedAccounts());
     }
-  }, [me]);
+  }, [me, meValidatedId]);
 
   // 2026-12-10 連続スイープ 0741 #12: 保存成功時にレスポンスの user
   // （サーバーで trim 済みの正規値）でフォーム state を同期する。従来は
@@ -1064,13 +1079,15 @@ export default function SettingsPage() {
       await patchPrivacy({ isPrivate: true }, "鍵アカウントを有効化しました");
       return;
     }
-    let pending = typeof (followRequests as any)?.total === "number" ? (followRequests as any).total : Array.isArray(followRequests) ? followRequests.length : -1;
-    if (pending < 0) {
+    // 2026-12-13 連続スイープ 2341 #7: SWR キャッシュの古い件数
+    // (total=0) で確認を省略しない。解除直前に必ず再取得する。
+    let pending = -1;
+    {
       // 2026-11-28 0741 #2: 申請数が確定できないときは解除を中断する
       // (フェイルクローズ)。従来は pending=0 として無言で確認を
       // スキップし、鍵解除が即実行されていた。
       try {
-        const r = await fetch("/api/follow-requests");
+        const r = await fetch("/api/follow-requests", { cache: "no-store" });
         if (!r.ok) {
           setMsg("フォロー申請の件数を確認できませんでした。通信状態を確認してからもう一度お試しください");
           return;
@@ -1336,6 +1353,26 @@ export default function SettingsPage() {
     const selected = bgmSongList.find((s) => s.id === bgmSong);
     return selected && !head.some((s) => s.id === selected.id) ? [...head, selected] : head;
   })();
+
+  // 2341 #1: me の再検証が成功するまでは設定画面を出さない
+  // (旧アカウントの表示・保存・削除カードの誤作用を防ぐ)。
+  // 失敗時は無期限に旧フォームを出さず、再試行を促す。
+  if (!me || meValidatedId !== me.id) {
+    return (
+      <div className="flex-1 flex items-center justify-center p-6 text-muted">
+        {meError ? (
+          <span>
+            設定の読み込みに失敗しました
+            <button className="underline ml-2" onClick={() => mutate()}>再読み込み</button>
+          </span>
+        ) : sessionStatus === "unauthenticated" ? (
+          <Link href="/login" className="underline">ログインしてください</Link>
+        ) : (
+          "読み込み中…"
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="settings-page-shell">
@@ -2261,7 +2298,14 @@ function DeleteAccountCard({ username, meLoaded }: { username?: string | null; m
 
 function FollowRequestsSection() {
   // B5: 鍵アカウントへのフォロー申請一覧。承認すると初めて Follow が作られる。
-  const { data: requests, error: requestsError, mutate, isLoading } = useSWR("/api/follow-requests", strictFetcher, { shouldRetryOnError: false });
+  // 2341 #1: SWR キーに閲覧者 ID を含める。
+  const { data: session } = useSession();
+  const viewerId = (session?.user as any)?.id as string | undefined;
+  const { data: requests, error: requestsError, mutate, isLoading } = useSWR(
+    viewerId ? ["/api/follow-requests", viewerId] : null,
+    strictFetcher,
+    { shouldRetryOnError: false, dedupingInterval: 0 }
+  );
   // 2026-12-09 連続スイープ 1541 #5: API は {items, hasMore,
   // nextCursor, nextCursorId, total} を返す。旧形式 (配列) も読める。
   const requestItems: any[] = Array.isArray(requests) ? requests : (requests?.items ?? []);
@@ -2324,7 +2368,8 @@ function FollowRequestsSection() {
         setExtraRequests([]);
         setHasMore(false);
         setLoadingMore(false);
-        mutate();
+        // 2026-12-13 連続スイープ 2341 #13: 再取得完了まで busy を保持する。
+        await mutate().catch(() => {});
       }
       else alert((await res.json().catch(() => ({}))).error || "処理に失敗しました");
     } catch {
@@ -2376,7 +2421,13 @@ function FollowRequestsSection() {
 }
 
 function PostNotifySubscriptionsCard() {
-  const { data: subs, error: subsError, mutate, isLoading } = useSWR("/api/me/notify-subscriptions", strictFetcher, { shouldRetryOnError: false });
+  const { data: session } = useSession();
+  const viewerId = (session?.user as any)?.id as string | undefined;
+  const { data: subs, error: subsError, mutate, isLoading } = useSWR(
+    viewerId ? ["/api/me/notify-subscriptions", viewerId] : null,
+    strictFetcher,
+    { shouldRetryOnError: false, dedupingInterval: 0 }
+  );
   // B4 (2026-11-18 23:41): 解除 API はトグル式のため、連打で解除→再購読と
   // 反転する。解除ボタンごとに送信中ガードを付け、完了まで disabled にする。
   // 2026-12-12 連続スイープ 2341 #24: 行単位の集合にする (単一値共有だと
@@ -2390,7 +2441,7 @@ function PostNotifySubscriptionsCard() {
       // 2026-12-13 連続スイープ 0741 #15: 解除専用の desired-state 指定。
       // 古い一覧からの再送でも再購読にならない。
       const res = await fetch(`/api/users/${username}/notify-posts`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "unsubscribe" }) });
-      if (res.ok) mutate();
+      if (res.ok) await mutate().catch(() => {});
       else alert((await res.json().catch(() => ({}))).error || "通知の解除に失敗しました");
     } catch {
       // 2026-11-28 0741 #4: 従来は try/finally のみで、通信失敗時に
@@ -2435,7 +2486,13 @@ function PostNotifySubscriptionsCard() {
 function DevicesTab() {
   // 2026-11-21 B2 (0741 #9): 失敗時に throw する strictFetcher を使う。
   // 従来の fetcher は !r.ok 時に undefined を返し、無言の空白になっていた。
-  const { data, error: sessionsError, mutate, isLoading } = useSWR("/api/me/sessions", strictFetcher, { shouldRetryOnError: false });
+  const { data: session } = useSession();
+  const viewerId = (session?.user as any)?.id as string | undefined;
+  const { data, error: sessionsError, mutate, isLoading } = useSWR(
+    viewerId ? ["/api/me/sessions", viewerId] : null,
+    strictFetcher,
+    { shouldRetryOnError: false, dedupingInterval: 0 }
+  );
   // 2026-11-29 連続スイープ 1541 #4: 端末一覧はカーソルページング付きの
   // { sessions, hasMore, nextCursor, nextCursorId } になった。旧配列の
   // キャッシュが残っていても描画できるよう両形に対応する。
@@ -2504,7 +2561,7 @@ function DevicesTab() {
         nextCursorRef.current = null;
         setExtraHasMore(null);
         setLoadingMore(false);
-        mutate();
+        await mutate().catch(() => {});
       } else {
         const d = await res.json().catch(() => ({}));
         setLogoutAllError(d.error || "他の端末のログアウトに失敗しました");
@@ -2533,7 +2590,7 @@ function DevicesTab() {
         nextCursorRef.current = null;
         setExtraHasMore(null);
         setLoadingMore(false);
-        mutate();
+        await mutate().catch(() => {});
       }
       else alert((await res.json().catch(() => ({}))).error || "端末のログアウトに失敗しました");
     } catch {

@@ -26,6 +26,7 @@ import GroupCallPanel from "@/components/GroupCallPanel";
 const ForwardMessageModal = dynamic(() => import("@/components/ForwardMessageModal"), { ssr: false });
 import { useVoiceCall } from "@/contexts/VoiceCallContext";
 import { runChatCommand } from "@/lib/chatCommands";
+import { getAttachmentKind } from "@/lib/attachments";
 import { playUiSound } from "@/lib/uiSounds";
 
 // 2026-11-23 1341 #11: DM 会話画面と同じく !r.ok 時に throw し、SWR の
@@ -78,6 +79,13 @@ function applyGroupReaction(list: any[], data: any): any[] {
 function searchResultAttachmentLabel(r: any): string {
   const urls: any[] = [...(Array.isArray(r?.images) ? r.images : []), ...(r?.imageUrl ? [r.imageUrl] : [])];
   if (urls.some((u) => typeof u === "string" && u.includes("#voice"))) return "ボイスメッセージ";
+  // 2026-12-13 連続スイープ 2341 #60: 動画・音声・ファイルも一律
+  // 「画像」にせず種別で出し分ける (DM一覧プレビューと同じ優先順)。
+  const kinds = new Set(urls.filter((u) => typeof u === "string").map((u) => getAttachmentKind(u)));
+  if (kinds.has("video")) return "動画を送信しました";
+  if (kinds.has("audio")) return "音声を送信しました";
+  if (kinds.has("image")) return "画像を送信しました";
+  if (kinds.has("file")) return "ファイルを送信しました";
   return "画像を送信しました";
 }
 
@@ -226,6 +234,21 @@ function GroupChatPageInner() {
   // (DM検索 0541 #2 と同型)。表示済み最古一致をカーソルにすると
   // 新規一致0件の窓で進まないため。
   const searchNextCursorRef = useRef<{ createdAt: string; id: string } | null>(null);
+  // 2026-12-13 連続スイープ 2341 #52: 検索を閉じるときは世代を進めて
+  // 飛行中の検索・追加取得の応答を破棄し、全状態をクリアする。従来は
+  // 閉じた後に応答が戻ると結果が復活し、開き直したときに旧結果が見えた。
+  const closeSearch = () => {
+    searchSeqRef.current += 1;
+    setShowSearch(false);
+    setSearchQ("");
+    setSearchResults([]);
+    setSearching(false);
+    setSearchError(null);
+    setSearchHasMore(false);
+    setSearchLoadingMore(false);
+    setSearchWindowLimited(false);
+    searchNextCursorRef.current = null;
+  };
   const runSearch = useCallback(async (query: string) => {
     const trimmed = query.trim();
     const seq = ++searchSeqRef.current;
@@ -320,6 +343,10 @@ function GroupChatPageInner() {
       if (seq === searchSeqRef.current) setSearchLoadingMore(false);
     }
   };
+  // 2026-12-13 連続スイープ 2341 #35: 期限切れは検索結果の描画からも
+  // 外す (履歴描画・DM検索と同じ)。期限タイマーは下の nextExpiryMs が
+  // 検索結果分も含めて張る。
+  const visibleSearchResults = searchResults.filter((r: any) => !isExpired(r));
   // 入力のたびに叩かないよう 300ms デバウンスする (DM 一覧の検索と同じ方式)。
   useEffect(() => {
     if (!showSearch) return;
@@ -336,12 +363,12 @@ function GroupChatPageInner() {
   // isExpired がその行だけ描画から外し、次の期限へ張り直す。
   const nextExpiryMs = useMemo(() => {
     let next = Infinity;
-    for (const m of [...safeMessages, ...olderMessages]) {
+    for (const m of [...safeMessages, ...olderMessages, ...searchResults]) {
       const t = m?.expiresAt ? new Date(m.expiresAt).getTime() : NaN;
       if (Number.isFinite(t) && t > nowMs && t < next) next = t;
     }
     return next === Infinity ? null : next;
-  }, [safeMessages, olderMessages, nowMs]);
+  }, [safeMessages, olderMessages, searchResults, nowMs]);
   useEffect(() => {
     if (nextExpiryMs == null) return;
     const t = window.setTimeout(() => setNowMs(Date.now()), Math.max(0, nextExpiryMs - Date.now()));
@@ -745,6 +772,18 @@ function GroupChatPageInner() {
     // 切替先グループの通話へ自動参加する)。key 再マウントでも初期化
     // されるが、意図を明示するためここでも落とす。
     setCallVideo(null);
+    // 2026-12-13 連続スイープ 2341 #52: グループ切替時も検索を閉じて
+    // 世代を進める (前のグループの検索結果・飛行中応答を持ち込まない)。
+    searchSeqRef.current += 1;
+    setShowSearch(false);
+    setSearchQ("");
+    setSearchResults([]);
+    setSearching(false);
+    setSearchError(null);
+    setSearchHasMore(false);
+    setSearchLoadingMore(false);
+    setSearchWindowLimited(false);
+    searchNextCursorRef.current = null;
     // 2026-12-10 連続スイープ 0541 #8: 新着区切りも前のグループのものは捨てる。
     unreadCapturedFor.current = null;
     setFirstUnreadId(null);
@@ -1004,6 +1043,8 @@ function GroupChatPageInner() {
     const onReaction = (data: any) => {
       mutate((prev: any[] = []) => applyGroupReaction(prev, data), { revalidate: false });
       setOlderMessages((prev) => applyGroupReaction(prev, data));
+      // 2026-12-13 連続スイープ 2341 #35: 検索結果にも差分を適用する。
+      setSearchResults((prev) => applyGroupReaction(prev, data));
     };
     // 他のメンバーがメッセージを編集・削除したら、自分の画面にも即時反映する。
     // (最新 50 件だけでなく、読み込んだ過去分 olderMessages 側も差し替える)
@@ -1011,6 +1052,9 @@ function GroupChatPageInner() {
       if (conversationId !== groupId || !message?.id) return;
       mutate((prev: any[] = []) => (Array.isArray(prev) ? prev.map((m) => (m.id === message.id ? { ...m, ...message } : m)) : prev), { revalidate: false });
       setOlderMessages((prev) => prev.map((m) => (m.id === message.id ? { ...m, ...message } : m)));
+      // 2026-12-13 連続スイープ 2341 #35: 編集を検索結果にも反映する
+      // (従来は検索表示だけ旧本文のまま残った)。
+      setSearchResults((prev) => prev.map((m) => (m.id === message.id ? { ...m, ...message } : m)));
     };
     const onDeleted = ({ conversationId, id }: any) => {
       if (conversationId !== groupId || !id) return;
@@ -1018,6 +1062,8 @@ function GroupChatPageInner() {
       // いた返信の replyTo も墓石に差し替える（再取得まで古い引用が残らない）。
       mutate((prev: any[] = []) => (Array.isArray(prev) ? applyReplyTombstone(prev.filter((m) => m.id !== id), id) : prev), { revalidate: false });
       setOlderMessages((prev) => applyReplyTombstone(prev.filter((m) => m.id !== id), id));
+      // 2026-12-13 連続スイープ 2341 #35: 削除を検索結果にも反映する。
+      setSearchResults((prev) => applyReplyTombstone(prev.filter((m) => m.id !== id), id));
     };
     // 自分がこのグループから削除されたら、部屋を抜けて案内を出す。
     // (サーバー側でもソケット部屋から外されるが、クライアント側でも確実に抜ける)
@@ -1178,6 +1224,7 @@ function GroupChatPageInner() {
         // 期待する形と一致する。DM版 2026-11-27 1341 #6 と同じ）。
         mutate((prev: any[] = []) => applyGroupReaction(prev, data), { revalidate: false });
         setOlderMessages((prev) => applyGroupReaction(prev, data));
+        setSearchResults((prev) => applyGroupReaction(prev, data));
       } else {
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "リアクションに失敗しました。", kind: "discord" } }));
       }
@@ -1330,6 +1377,7 @@ function GroupChatPageInner() {
         // DM版 2026-11-27 1341 #6 と同じ）。
         if ((data as any)?.id) {
           setOlderMessages((prev) => prev.map((m) => (m.id === (data as any).id ? { ...m, ...(data as any) } : m)));
+          setSearchResults((prev) => prev.map((m) => (m.id === (data as any).id ? { ...m, ...(data as any) } : m)));
         }
       }
       else {
@@ -1363,6 +1411,7 @@ function GroupChatPageInner() {
       // 404 は既に削除済み (他端末・連打の2通目) のため成功扱いにする。
       if (res.ok || res.status === 404) {
         mutate((prev: any[] = []) => applyReplyTombstone(prev.filter((m) => m.id !== msgId), msgId), { revalidate: false });
+        setSearchResults((prev) => applyReplyTombstone(prev.filter((m) => m.id !== msgId), msgId));
         // 2026-11-27 2141 #1 [Low]: 古い履歴側も同じ削除で更新する
         // （onDeleted と同じ形。ソケット断中でも画面から消える。
         // DM版 2026-11-27 1341 #6 と同じ）。
@@ -1507,7 +1556,7 @@ function GroupChatPageInner() {
               )}
             </div>
           )}
-          <button onClick={() => setShowSearch((v) => !v)} className="text-muted hover:text-primary p-2" title="メッセージを検索"><Search size={18} /></button>
+          <button onClick={() => (showSearch ? closeSearch() : setShowSearch(true))} className="text-muted hover:text-primary p-2" title="メッセージを検索"><Search size={18} /></button>
           <button onClick={() => setShowPinned((v) => !v)} className="text-muted hover:text-primary p-2" title="ピン留めされたメッセージ"><Pin size={18} /></button>
           {/* 2026-11-26 1341 #11: DM通話中はグループ通話に入れない (join() 側でも
               throw してパネルを閉じる)。ボタン側でも無効化し、押せないことを示す。 */}
@@ -1590,11 +1639,11 @@ function GroupChatPageInner() {
                 onChange={(e) => setSearchQ(e.target.value)}
                 autoFocus
               />
-              <button onClick={() => { setShowSearch(false); setSearchQ(""); setSearchResults([]); }} className="text-muted hover:text-primary p-1" title="検索を閉じる"><X size={16} /></button>
+              <button onClick={closeSearch} className="text-muted hover:text-primary p-1" title="検索を閉じる"><X size={16} /></button>
             </div>
             {searching && <div className="text-xs text-muted mt-2">検索中…</div>}
             {searchError && <div className="text-xs text-red-400 mt-2">{searchError}</div>}
-            {!searching && !searchError && searchQ.trim() && searchResults.length === 0 && (
+            {!searching && !searchError && searchQ.trim() && visibleSearchResults.length === 0 && (
               <>
                 <div className="text-xs text-muted mt-2">「{searchQ.trim()}」に一致するメッセージが見つかりませんでした</div>
                 {/* 2026-12-12 連続スイープ 0541 グループ #2: 0件時にも窓切り
@@ -1610,12 +1659,12 @@ function GroupChatPageInner() {
                 )}
               </>
             )}
-            {searchResults.length > 0 && (
+            {visibleSearchResults.length > 0 && (
               <div className="mt-2 max-h-64 overflow-y-auto space-y-1">
-                {searchResults.map((r: any) => (
+                {visibleSearchResults.map((r: any) => (
                   <button
                     key={r.id}
-                    onClick={() => { setShowSearch(false); void jumpToReply(r.id); }}
+                    onClick={() => { closeSearch(); void jumpToReply(r.id); }}
                     className="w-full text-left px-2 py-1.5 rounded hover:bg-tertiary"
                   >
                     <div className="text-xs text-muted">{r.sender?.displayName} · {formatClockTime(r.createdAt)}</div>

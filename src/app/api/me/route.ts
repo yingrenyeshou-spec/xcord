@@ -15,6 +15,8 @@ import { isReservedUsername } from "@/lib/reserved-paths";
 import { isUsernameReservedForOther, reserveOldUsername } from "@/lib/usernameReservation";
 import { deleteImageKitAttachments } from "@/lib/imagekit-server";
 import { ensureMutualFollowFriendship } from "@/lib/friends";
+import { lockBlockPair } from "@/lib/blockPairLock";
+import { lockAccountCredential } from "@/lib/accountCredentialLock";
 
 // 2026-12-12 連続スイープ 2341 #24: アバター/バナーに DM添付・動画・
 // PDF 等の ImageKit URL を設定できていたため厳格判定を入れた。
@@ -458,6 +460,11 @@ export async function PATCH(req: Request) {
   let approvedRequesterIds: string[] = [];
   try {
     const txResult = await prisma.$transaction(async (tx) => {
+      // 2026-12-13 連続スイープ 2341 #2: パスワード変更時は認証情報
+      // ロックを先に取る。トークン発行・activate・端末ログアウトも
+      // 同じロック内で再確認するため、失効コミット後に有効な
+      // トークン／セッションが作られる競合を塞ぐ。
+      if (body.newPassword) await lockAccountCredential(tx, session.user.id);
       const current = await tx.user.findUnique({
         where: { id: session.user.id },
         select: { username: true, passwordHash: true, isPrivate: true, avatarUrl: true, bannerUrl: true },
@@ -486,10 +493,26 @@ export async function PATCH(req: Request) {
       // K2: 自分がミュートしている相手・ブロック関係の相手の申請は
       // 一括承認の対象から外し、pending のまま残す。
       if (body.isPrivate === false && current.isPrivate) {
-        const pendings = await tx.followRequest.findMany({
+        // 2026-12-13 連続スイープ 2341 #4: 申請者ごとに block-pair
+        // ロックを取る (申請者 ID 順で取得しデッドロックを避ける)。
+        // 従来はロックなしで、ブロック掃除の後に一括承認が走ると
+        // ブロック相手がフォロワー化して復活した。ロック取得後に
+        // pending を読み直し、ブロック確認もロック内で行う。
+        const pendingRequesters = await tx.followRequest.findMany({
+          where: { targetId: session.user.id, status: "pending" },
+          select: { requesterId: true },
+        });
+        const lockedRequesterIds = new Set(pendingRequesters.map((pend) => pend.requesterId));
+        for (const requesterId of [...lockedRequesterIds].sort()) {
+          await lockBlockPair(tx, session.user.id, requesterId);
+        }
+        // ロック取得後に届いた新規申請は今回の一括承認対象にしない
+        // (その申請者との block-pair ロックを持っていないため。
+        // pending のまま残し、手動承認／再フォローに任せる)。
+        const pendings = (await tx.followRequest.findMany({
           where: { targetId: session.user.id, status: "pending" },
           select: { id: true, requesterId: true },
-        });
+        })).filter((pend) => lockedRequesterIds.has(pend.requesterId));
         if (pendings.length > 0) {
           const requesterIds = pendings.map((pend) => pend.requesterId);
           const [mutes, blocks] = await Promise.all([

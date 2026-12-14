@@ -1865,6 +1865,14 @@ let illitLoopCount = 0;
 let illitVolume = 1;
 /** ユーザーが明示的に停止した (設定の自動再開を抑止する)。 */
 let illitUserStopped = false;
+/** O-NEW106: アリーナ部屋BGMのセッション限定オーバーライド (曲ID)。
+ *  localStorage には書かない (参加者の永続設定を書き換えないため)。
+ *  アクティブな間だけ BGM 無効ユーザーでも部屋の曲が流れる。 */
+let illitArenaBgm: IllitSongId | null = null;
+/** O-NEW106: 部屋BGMオーバーライドを設定/解除する (null で解除)。 */
+export function setArenaBgmActive(songId: IllitSongId | null): void {
+  illitArenaBgm = songId;
+}
 /** MV モーダルが開いている (開いている間は resumeOnGesture の自動再開を抑止する)。 */
 let illitMvOpen = false;
 /** MV モーダルの開閉をエンジンに知らせる (MvPlayer から呼ぶ)。
@@ -4203,13 +4211,17 @@ export function resumeIllitBgmUser(): boolean {
 /** localStorage の設定を今の再生状態に反映する (グローバルプレイヤー用)。
  * キューモード中やユーザー明示停止中は触らない。 */
 export function applyIllitBgmSettings(): void {
-  if (illitMode === "queue" && illitTimer != null) return;
+  // O-NEW106: キューが存在する間 (一時停止中含む) は触らない
+  // (startIllitBgm がキューを空にしてしまうため)。
+  if (illitMode === "queue" && (illitTimer != null || illitQueue.length > 0)) return;
   if (illitUserStopped) return;
-  if (getIllitBgmEnabled()) {
+  // O-NEW106: 部屋BGMがアクティブな間は BGM 無効でも部屋の曲を流す。
+  if (getIllitBgmEnabled() || illitArenaBgm != null) {
     // リロード直後など何も再生していないときは、保存した位置から再開する。
-    // 復帰できなければ設定の曲を頭から再生する。
-    if (illitTimer == null && illitSong == null && restoreIllitBgmState()) return;
-    startIllitBgm(getIllitBgmSong());
+    // 復帰できなければ設定の曲を頭から再生する。部屋BGM中は復帰より
+    // 部屋の曲を優先する。
+    if (illitArenaBgm == null && illitTimer == null && illitSong == null && restoreIllitBgmState()) return;
+    startIllitBgm(illitArenaBgm ?? getIllitBgmSong());
   } else if (illitTimer == null && illitSong == null) {
     // 2026-12-13 日次 #6: BGM 設定オフでも、保存した再生状態は
     // 一時停止として復元する (再生は始めない)。ミニプレイヤーの

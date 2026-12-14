@@ -5,7 +5,7 @@
 // - 投票ボタンはラベル付きで視認性向上
 // - 公開範囲は「全員」ピルとして控えめに表示
 // - 自動下書き(8秒ごと差分保存)継続
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Vote, X, FileText, CalendarClock, Plus } from "lucide-react";
 import useSWR from "swr";
 import { useSession } from "next-auth/react";
@@ -33,9 +33,15 @@ import { type AttachmentMeta } from "@/lib/videoLimits";
 // 既存の /api/drafts へのリッチ自動保存 (画像・投票・追加分つき、8秒) は
 // そのまま残す。アカウント下書きは本文のみの軽い同期で、復元は
 // 入力が空のときだけ行い、既存の下書き復元と競合しないようにする。
-import { loadDraft, saveDraft } from "@/lib/accountSync";
+import { loadDraft, saveDraft, cancelPendingDraftSave } from "@/lib/accountSync";
 
 const fetcher = (u: string) => fetch(u).then(r => r.json());
+
+// ホーム直置きとモーダルなど、トップレベルコンポーザーが同時に複数
+// マウントされることがある。自動下書き行は1ユーザー1件のため、
+// 最後に操作したインスタンスだけが自動保存する (操作していない側の
+// 古い入力・復元直後のタイマーが、操作中の側の下書きを上書きしない)。
+let activeComposerId: string | null = null;
 
 // 公開範囲の広い順。返信モードなどで親投稿より広い公開範囲にしないためのクランプ用。
 const VISIBILITY_ORDER: Visibility[] = ["public", "followers", "close", "self"];
@@ -140,6 +146,29 @@ export default function PostComposer({
   // 公開範囲・返信制限・センシティブを手で変えたら、アカウント下書きの
   // 非同期復元で上書きしないための印。
   const settingsTouchedRef = useRef(false);
+  // 同時マウント時の自動保存の所有権 (モジュール冒頭の activeComposerId)。
+  const instanceId = useId();
+  const claimActiveComposer = () => { activeComposerId = instanceId; };
+  const isActiveComposer = () => activeComposerId === null || activeComposerId === instanceId;
+  useEffect(() => {
+    claimActiveComposer();
+    // アンマウント時に所有権を空に戻さない。戻すと、モーダルを閉じた直後に
+    // ホーム側の古い自動保存タイマーが「所有者なし」として発火し、
+    // モーダルで保存した下書きを上書きしてしまう。次に操作する
+    // インスタンスが focus / pointerdown で所有権を取り直す。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // 下書きから復元した直後の状態 (ベースライン)。復元しただけでは
+  // 自動保存しない。本文だけ復元するアカウント下書き経路で、復元直後の
+  // 本文のみ保存が自動下書き行の画像・投票・追加分・引用を消していたため。
+  // ユーザーが編集してベースラインと変わったら通常どおり保存する。
+  const draftBaselineRef = useRef<{
+    snapshot: string;
+    content: string;
+    visibility: Visibility;
+    replyPolicy: ReplyPolicy;
+    isSensitive: boolean;
+  } | null>(null);
 
   const [content, setContent] = useState("");
   const [images, setImages] = useState<string[]>([]);
@@ -336,6 +365,51 @@ export default function PostComposer({
     scheduleTimeRef.current = scheduleTime;
   }, [scheduleTime]);
 
+  // 設定系の最新値を ref で追う (下書き復元の非同期コールバックと
+  // ベースライン構築が古いクロージャの値を使わないため)。
+  const visibilityRef = useRef(visibility);
+  useEffect(() => { visibilityRef.current = visibility; }, [visibility]);
+  const replyPolicyRef = useRef(replyPolicy);
+  useEffect(() => { replyPolicyRef.current = replyPolicy; }, [replyPolicy]);
+  const isSensitiveRef = useRef(isSensitive);
+  useEffect(() => { isSensitiveRef.current = isSensitive; }, [isSensitive]);
+  const quoteModeRef = useRef(quoteMode);
+  useEffect(() => { quoteModeRef.current = quoteMode; }, [quoteMode]);
+  const resumeThreadIdRef = useRef(resumeThreadId);
+  useEffect(() => { resumeThreadIdRef.current = resumeThreadId; }, [resumeThreadId]);
+
+  // 自動下書きのスナップショット文字列。自動保存・即時保存・ベースライン・
+  // 送信済み判定で形を揃えるため一箇所で組み立てる。
+  const buildDraftSnapshot = (st: {
+    content: string;
+    images: string[];
+    visibility: Visibility;
+    poll: PollComposerValue | null;
+    quoteMode: "normal" | "image-only";
+    quoteId: string | null;
+    attachmentMeta: AttachmentMeta[];
+    altByUrl: Record<string, string>;
+    replyPolicy: ReplyPolicy;
+    isSensitive: boolean;
+    extras: ExtraPost[];
+    resumeThreadId: string | null;
+  }): string =>
+    JSON.stringify({
+      content: st.content,
+      images: st.images,
+      visibility: st.visibility,
+      poll: st.poll,
+      quoteMode: st.quoteMode,
+      quoteId: st.quoteId,
+      parentId: parentId ?? null,
+      attachmentMeta: st.attachmentMeta,
+      altByUrl: st.altByUrl,
+      replyPolicy: st.replyPolicy,
+      isSensitive: st.isSensitive,
+      extras: st.extras,
+      resumeThreadId: st.resumeThreadId,
+    });
+
   // 2026-11-26 アカウント同期 Team C: 開いた時にサーバーの下書きを復元する。
   // トップレベル投稿のみ。入力が空のときだけ復元し、既存の /api/drafts 経由の
   // 復元 (DraftsMenu) や入力中の内容を上書きしない。サーバー未実装・失敗時は
@@ -349,19 +423,73 @@ export default function PostComposer({
     if (parentId || !userId || accountDraftRestoredForRef.current === userId) return;
     accountDraftRestoredForRef.current = userId;
     loadDraft(userId)
-      .then((draft) => {
-        // 本文が空の下書き (画像だけのリッチ下書き等) の設定はここでは
-        // 適用しない (本文とセットのときだけ戻す)。
-        if (!draft || !draft.content || contentRef.current.trim() !== "") return;
+      .then(async (draft) => {
+        // 本文が空でも画像・投票・追加分・引用・再試行先がある入力へは
+        // 復元しない (作りかけへ別下書きの本文と設定が混ざるため)。
+        const composerIsEmpty = () =>
+          contentRef.current.trim() === "" &&
+          imagesRef.current.length === 0 && !pollRef.current && !quoteIdRef.current &&
+          !resumeThreadIdRef.current &&
+          !extrasRef.current.some((ex) => ex.content.trim() || ex.images.length > 0);
+        if (!draft || !composerIsEmpty()) return;
+        // 自動下書き行に画像・投票・追加分・引用がある場合は丸ごと復元する。
+        // 本文だけ復元すると、編集を始めた時点の自動保存で添付等が
+        // 自動下書き行から消えてしまうため。本文がアカウント下書きと
+        // 食い違う場合 (未送信の新しい本文がある等) は本文を優先し、
+        // リッチ復元はしない。
+        try {
+          const res = await fetch("/api/drafts");
+          const rows = await res.json().catch(() => null);
+          const auto = Array.isArray(rows) ? rows.find((d: any) => d?.isAuto) : null;
+          const autoIsRich = !!auto && (
+            (auto.images?.length ?? 0) > 0 || !!auto.pollDraft || !!auto.quotePostId ||
+            (Array.isArray(auto.extrasDraft) && auto.extrasDraft.length > 0)
+          );
+          if (autoIsRich && (auto.content || "") === (draft.content || "") && composerIsEmpty() && !settingsTouchedRef.current) {
+            await restoreDraft(auto as DraftRecord);
+            return;
+          }
+        } catch { /* リッチ復元に失敗したら本文のみ復元へ落とす */ }
+        if (!draft.content || !composerIsEmpty()) return;
+        const restoredVisibility =
+          !settingsTouchedRef.current && draft.visibility && VISIBILITY_ORDER.includes(draft.visibility as Visibility)
+            ? (draft.visibility as Visibility)
+            : visibilityRef.current;
+        const restoredReplyPolicy =
+          !settingsTouchedRef.current && draft.replyPolicy && ["everyone", "following", "mentioned"].includes(draft.replyPolicy)
+            ? (draft.replyPolicy as ReplyPolicy)
+            : replyPolicyRef.current;
+        const restoredIsSensitive =
+          !settingsTouchedRef.current && typeof draft.isSensitive === "boolean"
+            ? draft.isSensitive
+            : isSensitiveRef.current;
+        // 復元直後の状態をベースラインにし、編集されるまで自動保存しない
+        // (本文のみの復元保存が自動下書き行の添付等を消さないため)。
+        draftBaselineRef.current = {
+          snapshot: buildDraftSnapshot({
+            content: draft.content,
+            images: [],
+            visibility: clampVisibility(restoredVisibility, maxVisibility),
+            poll: null,
+            quoteMode: quoteModeRef.current,
+            quoteId: null,
+            attachmentMeta: [],
+            altByUrl: {},
+            replyPolicy: restoredReplyPolicy,
+            isSensitive: restoredIsSensitive,
+            extras: [],
+            resumeThreadId: null,
+          }),
+          content: draft.content,
+          visibility: clampVisibility(restoredVisibility, maxVisibility),
+          replyPolicy: restoredReplyPolicy,
+          isSensitive: restoredIsSensitive,
+        };
         setContent(draft.content);
         if (!settingsTouchedRef.current) {
-          if (draft.visibility && VISIBILITY_ORDER.includes(draft.visibility as Visibility)) {
-            setVisibility(draft.visibility as Visibility);
-          }
-          if (draft.replyPolicy && ["everyone", "following", "mentioned"].includes(draft.replyPolicy)) {
-            setReplyPolicy(draft.replyPolicy as ReplyPolicy);
-          }
-          if (typeof draft.isSensitive === "boolean") setIsSensitive(draft.isSensitive);
+          setVisibility(restoredVisibility);
+          setReplyPolicy(restoredReplyPolicy);
+          setIsSensitive(restoredIsSensitive);
         }
       })
       .catch(() => {});
@@ -394,8 +522,26 @@ export default function PostComposer({
       activeQuote?.id ||
       extras.some((ex) => ex.content.trim() || ex.images.length > 0)
     ) {
+      // 添付等が付く前にデバウンス中の本文のみ PUT が残っていると、
+      // 後から届いてリッチ自動下書き (画像・投票・追加分) を消すため止める。
+      cancelPendingDraftSave(userId);
       return;
     }
+    // 復元直後 (ベースラインと同一) は保存しない。本文のみ PUT が
+    // 自動下書き行の添付等を消すため。編集されれば通常どおり保存する。
+    const baseline = draftBaselineRef.current;
+    if (
+      baseline &&
+      content === baseline.content &&
+      effectiveVisibility === baseline.visibility &&
+      replyPolicy === baseline.replyPolicy &&
+      isSensitive === baseline.isSensitive
+    ) {
+      return;
+    }
+    // 同時マウント中の非操作インスタンスは保存しない (古い入力で
+    // 操作中インスタンスの下書きを上書きしないため)。
+    if (!isActiveComposer()) return;
     saveDraft(userId, {
       content,
       visibility: effectiveVisibility,
@@ -763,13 +909,16 @@ export default function PostComposer({
     // 19:41 #4: 返信ポリシー・センシティブも含める (変更だけでも再保存されるように)。
     // 2026-11-19 03:41 連続スイープ D4: スレッド追加分 (extras) も含める。
     const hasExtras = extras.some((ex) => ex.content.trim() || ex.images.length > 0);
-    const snapshot = JSON.stringify({ content, images, visibility: effectiveVisibility, poll, quoteMode, quoteId: activeQuote?.id ?? null, parentId: parentId ?? null, attachmentMeta, altByUrl, replyPolicy, isSensitive, extras, resumeThreadId });
+    const snapshot = buildDraftSnapshot({ content, images, visibility: effectiveVisibility, poll, quoteMode, quoteId: activeQuote?.id ?? null, attachmentMeta, altByUrl, replyPolicy, isSensitive, extras, resumeThreadId });
     // 2026-12-13 日次 #23: 引用を外した直後の1回だけ即時保存する。
     // 入力が引用だけだった場合は自動下書き行自体を消す (残すと復元時に
     // 外したはずの引用が戻る)。
     const quoteJustRemoved = quoteRemovedRef.current;
     quoteRemovedRef.current = false;
     if (!content.trim() && images.length === 0 && !poll && !activeQuote && !hasExtras) {
+      // 空になったらベースラインも捨てる (同じ文を打ち直したときに
+      // 保存が止まったままにならないため)。
+      draftBaselineRef.current = null;
       if (quoteJustRemoved && autoDraftIdRef.current) {
         fetch(`/api/drafts/${autoDraftIdRef.current}`, { method: "DELETE" }).catch(() => {});
         autoDraftIdRef.current = null;
@@ -778,11 +927,17 @@ export default function PostComposer({
       return;
     }
     if (snapshot === lastSavedRef.current) return;
+    // 復元直後 (ベースラインと同一) は保存しない。本文だけ復元した
+    // 状態で保存すると自動下書き行の画像・投票・追加分・引用が消える。
+    if (snapshot === draftBaselineRef.current?.snapshot) return;
     // 2026-11-23 1141 #7: 投稿直後に自動下書きの送信が走ると、投稿済みの
     // 内容が下書きとして復活していた。タイマー ID と世代を記録し、投稿成功時
     // (世代が進んだとき) は応答を破棄し、作られた下書き行があれば削除する。
     const genAtSchedule = draftGenRef.current;
     const t = window.setTimeout(async () => {
+      // 同時マウント中の非操作インスタンスのタイマーは発火させない
+      // (モーダルで編集した下書きをホーム側の古い入力が上書きしないため)。
+      if (!isActiveComposer()) return;
       try {
         const res = await fetch("/api/drafts", {
           method: "POST",
@@ -826,8 +981,11 @@ export default function PostComposer({
     const hasExtras = extras.some((ex) => ex.content.trim() || ex.images.length > 0);
     if (!content.trim() && images.length === 0 && !poll && !activeQuote && !hasExtras) return true;
     if (uploadingCount > 0 || quoteRestoring) return false;
-    const snapshot = JSON.stringify({ content, images, visibility: effectiveVisibility, poll, quoteMode, quoteId: activeQuote?.id ?? null, parentId: parentId ?? null, attachmentMeta, altByUrl, replyPolicy, isSensitive, extras, resumeThreadId });
+    const snapshot = buildDraftSnapshot({ content, images, visibility: effectiveVisibility, poll, quoteMode, quoteId: activeQuote?.id ?? null, attachmentMeta, altByUrl, replyPolicy, isSensitive, extras, resumeThreadId });
     if (snapshot === lastSavedRef.current) return true;
+    // 復元直後で未編集なら、既存の自動下書き行がそのまま正なので保存しない
+    // (開いてすぐ閉じただけで添付付き下書きが本文のみに潰れないため)。
+    if (snapshot === draftBaselineRef.current?.snapshot) return true;
     const genAtFlush = draftGenRef.current;
     try {
       const res = await fetch("/api/drafts", {
@@ -861,6 +1019,24 @@ export default function PostComposer({
     registerFlushDraft(() => flushAutoDraftRef.current());
     return () => registerFlushDraft(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 下書きメニューで自動/復元元下書きを削除されたら、保存済み扱いを解く。
+  // そのままだと「保存済み」と誤認して閉じたときに書きかけが消えるため、
+  // 次の自動保存・即時保存で作り直せるようにする。
+  useEffect(() => {
+    const onDraftDeleted = (e: Event) => {
+      const id = (e as CustomEvent<{ id?: string }>).detail?.id;
+      if (!id) return;
+      if (id === autoDraftIdRef.current) {
+        autoDraftIdRef.current = null;
+        lastSavedRef.current = "";
+        draftBaselineRef.current = null;
+      }
+      setConsumeDraftId((prev) => (prev === id ? null : prev));
+    };
+    window.addEventListener("app:draft-deleted", onDraftDeleted);
+    return () => window.removeEventListener("app:draft-deleted", onDraftDeleted);
   }, []);
 
   const saveManualDraft = async () => {
@@ -924,6 +1100,11 @@ export default function PostComposer({
       return;
     }
     settingsTouchedRef.current = true;
+    // 開いているポップオーバーは復元で対象が変わるため閉じる
+    // (追加分 GIF は index 参照のため、復元後の別追加分に付いてしまう)。
+    setShowGif(false);
+    setExtraGifIndex(null);
+    setShowSchedule(false);
     // 2026-11-20 11:41 連続スイープ #20: 入力中の内容がある状態で下書きを復元すると
     // 今の入力が無確認で上書きされるため、確認を挟む。入力が空の場合は確認なしで復元する。
     // DraftsMenu 側に確認はなく、ここに集約する (二重ダイアログなし)。
@@ -993,9 +1174,16 @@ export default function PostComposer({
     // 消し、あれば出し直す (復元前の警告が残る／消えるのを防ぐ)。
     // 動画があっても mp4 等なら警告は出さない (出す条件と整合させる)。
     setVideoWarning(hasMovVideo(d.images || [], restoredMainMeta, restoredExtras) ? MOV_WARNING_TEXT : null);
-    setVisibility((d.visibility as Visibility) || "public");
-    setQuoteMode(d.quoteMode === "image-only" ? "image-only" : "normal");
-    setPoll(d.pollDraft && d.pollDraft.options ? d.pollDraft as PollComposerValue : null);
+    // 不正な公開範囲が入っているとピッカー表示 (public) と送信値がずれるため検証する。
+    const restoredVisibility: Visibility = VISIBILITY_ORDER.includes(d.visibility as Visibility)
+      ? (d.visibility as Visibility)
+      : "public";
+    setVisibility(restoredVisibility);
+    const restoredQuoteMode: "normal" | "image-only" = d.quoteMode === "image-only" ? "image-only" : "normal";
+    setQuoteMode(restoredQuoteMode);
+    const restoredPoll: PollComposerValue | null =
+      d.pollDraft && Array.isArray(d.pollDraft.options) ? (d.pollDraft as PollComposerValue) : null;
+    setPoll(restoredPoll);
     setConsumeDraftId(d.id);
     // 2026-12-09 連続スイープ 1941 #15: 復元した下書きと無関係なスレッド再試行 ID
     // (resumeThreadId) を残さない。復元は DraftsMenu からの明示操作のみで、
@@ -1012,6 +1200,32 @@ export default function PostComposer({
     // それを復元する (リロード後でも残り追加分を送信できる)。
     if (draftResumeThreadId) setResumeThreadId(draftResumeThreadId);
     else if (draftHasMainContent) setResumeThreadId(null);
+    // 復元直後の状態をベースラインにし、編集されるまで自動保存しない
+    // (手動下書きを開いただけで自動下書き行がその内容に潰れないため)。
+    draftBaselineRef.current = {
+      snapshot: buildDraftSnapshot({
+        content: d.content || "",
+        images: d.images || [],
+        visibility: clampVisibility(restoredVisibility, maxVisibility),
+        poll: restoredPoll,
+        quoteMode: restoredQuoteMode,
+        quoteId: d.quotePostId || null,
+        attachmentMeta: restoredMainMeta,
+        altByUrl: draftAlt && typeof draftAlt === "object" ? draftAlt : {},
+        replyPolicy: ["everyone", "following", "mentioned"].includes(draftReplyPolicy)
+          ? (draftReplyPolicy as ReplyPolicy)
+          : replyPolicyRef.current,
+        isSensitive: !!(d as any).isSensitive,
+        extras: restoredExtras,
+        resumeThreadId: draftResumeThreadId || (draftHasMainContent ? null : resumeThreadIdRef.current),
+      }),
+      content: d.content || "",
+      visibility: clampVisibility(restoredVisibility, maxVisibility),
+      replyPolicy: ["everyone", "following", "mentioned"].includes(draftReplyPolicy)
+        ? (draftReplyPolicy as ReplyPolicy)
+        : replyPolicyRef.current,
+      isSensitive: !!(d as any).isSensitive,
+    };
     if (d.quotePostId) {
       try {
         const res = await fetch(`/api/posts?scope=ids&ids=${encodeURIComponent(d.quotePostId)}`);
@@ -1093,14 +1307,13 @@ export default function PostComposer({
   });
   // 自動下書きの snapshot と同じ形 (世代不一致時の判定用)。
   const draftSnapshotOf = (snap: SubmitSnapshot): string =>
-    JSON.stringify({
+    buildDraftSnapshot({
       content: snap.content,
       images: snap.images,
       visibility: clampVisibility(snap.visibility, maxVisibility),
       poll: snap.poll,
       quoteMode: snap.quoteMode,
       quoteId: snap.quoteId,
-      parentId: parentId ?? null,
       attachmentMeta: snap.attachmentMeta,
       altByUrl: snap.altByUrl,
       replyPolicy: snap.replyPolicy,
@@ -1114,6 +1327,8 @@ export default function PostComposer({
     setIsSensitive((prev) => (prev === snap.isSensitive ? false : prev));
   };
   const clearSubmittedMain = (snap: SubmitSnapshot, resetSettings: boolean) => {
+    // 投稿済み内容と同じ文を打ち直しても保存できるようベースラインを捨てる。
+    draftBaselineRef.current = null;
     setContent((prev) => (prev === snap.content ? "" : prev));
     const snapImageCounts = new Map<string, number>();
     for (const url of snap.images) snapImageCounts.set(url, (snapImageCounts.get(url) ?? 0) + 1);
@@ -1398,6 +1613,16 @@ export default function PostComposer({
       return;
     }
     if (!scheduledAt || loading) return;
+    // パネルを開いたまま時刻が過ぎた場合など、送信時点でも範囲を再確認する
+    // (scheduleInRange は再描画時にしか更新されないため)。
+    if (!scheduleInRange) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "現在より後の日時を選んでください (1分後〜30日後の範囲)。", kind: "discord" } }));
+      return;
+    }
+    if (!content.trim() && images.length === 0) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "引用にはコメントまたは画像が必要です", kind: "discord" } }));
+      return;
+    }
     // 2026-11-20 11:41 連続スイープ #16: 投票・スレッド追加は予約に含まれないため、
     // それらがある状態では予約しない (UI でも「予約する」ボタンを disabled にしている)。
     // ここは念のためのガードで、extras が残ったまま予約される経路を断つ。
@@ -1476,7 +1701,11 @@ export default function PostComposer({
     : "いまどうしてる？";
 
   return (
-    <div className={`x-composer ${compact ? "x-composer-compact" : ""}`}>
+    <div
+      className={`x-composer ${compact ? "x-composer-compact" : ""}`}
+      onFocusCapture={claimActiveComposer}
+      onPointerDownCapture={claimActiveComposer}
+    >
       {/* ===== 左: アバター ===== */}
       <div className="x-composer-avatar">
         <Avatar
@@ -1492,7 +1721,7 @@ export default function PostComposer({
       <div className="x-composer-body">
 
         {/* 公開範囲ピル(Xの「全員が返信できます」相当。常時表示) */}
-        <div className="x-composer-audience">
+        <div className="x-composer-audience flex-wrap">
           <VisibilityPicker value={effectiveVisibility} onChange={(v) => { settingsTouchedRef.current = true; setVisibility(v); }} compact maxVisibility={maxVisibility} />
           <ReplyPolicyPicker value={replyPolicy} onChange={(v) => { settingsTouchedRef.current = true; setReplyPolicy(v); }} compact />
           {!activeQuote && (
@@ -1869,7 +2098,7 @@ export default function PostComposer({
                   <CalendarClock size={17} />
                 </button>
                 {showSchedule && (
-                  <div className="absolute left-0 top-full mt-2 w-72 rounded-2xl border border-app bg-secondary shadow-2xl p-3 z-50 space-y-2" onClick={(e) => e.stopPropagation()}>
+                  <div className="absolute left-0 top-full mt-2 w-72 max-w-[85vw] rounded-2xl border border-app bg-secondary shadow-2xl p-3 z-50 space-y-2" onClick={(e) => e.stopPropagation()}>
                     <div className="text-sm font-bold">予約投稿</div>
                     {/* 2026-11-27 AI-UI 第3波 B-C08: 日付と時刻を分けて入力する
                         （ネイティブ入力のまま。カスタムピッカーは別ラウンド）。 */}

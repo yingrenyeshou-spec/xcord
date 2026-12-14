@@ -157,6 +157,9 @@ model User {
 
   drafts       PostDraft[]
   gameProgress GameProgress[]
+  // O-NEW132: 過去の対戦相手 (直近100人。FighterPastOpponent)。
+  fighterPastOpponents      FighterPastOpponent[] @relation("FighterPastOpponentOwner")
+  fighterPastOpponentOf     FighterPastOpponent[] @relation("FighterPastOpponentTarget")
   pollVotes    PollVote[]
   pinnedTags   PinnedTag[]
 
@@ -997,6 +1000,27 @@ model FighterEliteThreshold {
 // 勝敗が決まったオンライン対戦の終了時にサーバー側で更新する。
 // 表示は当面レート値をそのまま「戦闘力」として出す
 // (人口 1,000 人超までは GSP順位表示に切り替えない)。
+// O-NEW132: 過去の対戦相手 (本家 Past Opponents。直近100人)。
+// スマッシュタグ (売却・チャレンジの経済) とは分離し、サーバーを正本に
+// する。記録は fighterEndMatch (server.js) が全ペアを upsert し、
+// lastPlayedAt 降順で101件目以降を消す。charId は相手の最終使用キャラ。
+model FighterPastOpponent {
+  id           String   @id @default(cuid())
+  userId       String
+  opponentId   String
+  charId       String
+  wins         Int      @default(0)
+  losses       Int      @default(0)
+  draws        Int      @default(0)
+  lastPlayedAt DateTime @default(now())
+  user         User     @relation("FighterPastOpponentOwner", fields: [userId], references: [id], onDelete: Cascade)
+  opponent     User     @relation("FighterPastOpponentTarget", fields: [opponentId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, opponentId])
+  @@index([userId, lastPlayedAt])
+  @@index([opponentId])
+}
+
 model FighterRating {
   id        String   @id @default(cuid())
   userId    String
@@ -1036,9 +1060,24 @@ model FighterReplay {
   stageId     String?
   playerCount Int      @default(2)
   data        Json
+  // O-NEW102: Yeah! 数の非正規化カウンタ (人気順ソートを orderBy で行うため。
+  // FighterReplayYeah 行とトランザクションで同期する)。
+  yeahCount   Int      @default(0)
   createdAt   DateTime @default(now())
 
   @@index([userId])
+  @@index([createdAt])
+}
+
+// O-NEW102: 共有リプレイへの Yeah! (いいね)。1人1回のみ (@@unique)。
+model FighterReplayYeah {
+  id        String   @id @default(cuid())
+  replayId  String
+  userId    String
+  createdAt DateTime @default(now())
+
+  @@unique([replayId, userId])
+  @@index([replayId])
   @@index([createdAt])
 }
 

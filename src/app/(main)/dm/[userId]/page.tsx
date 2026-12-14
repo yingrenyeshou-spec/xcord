@@ -19,6 +19,7 @@ import { ReplyComposerBanner, ReplyReference } from "@/components/ChatReply";
 import { startOutgoingCall, isCallActive } from "@/components/GlobalCallManager";
 import Avatar from "@/components/Avatar";
 import { runChatCommand } from "@/lib/chatCommands";
+import { getAttachmentKind } from "@/lib/attachments";
 import { playUiSound } from "@/lib/uiSounds";
 import { usePresenceStatus } from "@/hooks/usePresenceStatus";
 
@@ -71,6 +72,13 @@ function applyDmReaction(list: any[], data: any): any[] {
 function searchResultAttachmentLabel(r: any): string {
   const urls: any[] = [...(Array.isArray(r?.images) ? r.images : []), ...(r?.imageUrl ? [r.imageUrl] : [])];
   if (urls.some((u) => typeof u === "string" && u.includes("#voice"))) return "ボイスメッセージ";
+  // 2026-12-13 連続スイープ 2341 #60: 動画・音声・ファイルも一律
+  // 「画像」にせず種別で出し分ける (グループ検索と同じ優先順)。
+  const kinds = new Set(urls.filter((u) => typeof u === "string").map((u) => getAttachmentKind(u)));
+  if (kinds.has("video")) return "動画";
+  if (kinds.has("audio")) return "音声";
+  if (kinds.has("image")) return "画像";
+  if (kinds.has("file")) return "ファイル";
   return "画像";
 }
 
@@ -1592,6 +1600,23 @@ export default function DMChatPage() {
     setSearchWindowLimited(false);
     searchNextCursorRef.current = null;
   }, [otherId]);
+  // 2026-12-13 連続スイープ 2341 #52: 検索を閉じるときは世代を進めて
+  // 飛行中の検索・追加取得の応答を破棄し、全状態をクリアする。従来は
+  // 閉じた後に応答が戻ると結果が復活し、開き直したときに旧結果が見えた。
+  const closeSearch = () => {
+    searchSeqRef.current += 1;
+    setShowSearch(false);
+    setSearchQ("");
+    setSearchResults([]);
+    setSearchExtra([]);
+    setSearching(false);
+    setSearchError(null);
+    setSearchFirstHasMore(false);
+    setSearchExtraHasMore(null);
+    setSearchLoadingMore(false);
+    setSearchWindowLimited(false);
+    searchNextCursorRef.current = null;
+  };
   const searchHasMore = searchExtraHasMore ?? searchFirstHasMore;
   const searchList = useMemo(() => {
     const seen = new Set<string>();
@@ -1935,7 +1960,7 @@ export default function DMChatPage() {
           </div>
         )}
         <div className="flex items-center gap-1">
-          <button onClick={() => setShowSearch((v) => !v)} disabled={userNotFound || messagesBlocked} className="discord-chat-header-btn disabled:opacity-40 disabled:cursor-not-allowed" title={userNotFound ? "ユーザーが見つかりません" : messagesBlocked ? blockedDisplayText : "会話内を検索"}><Search size={18} /></button>
+          <button onClick={() => (showSearch ? closeSearch() : setShowSearch(true))} disabled={userNotFound || messagesBlocked} className="discord-chat-header-btn disabled:opacity-40 disabled:cursor-not-allowed" title={userNotFound ? "ユーザーが見つかりません" : messagesBlocked ? blockedDisplayText : "会話内を検索"}><Search size={18} /></button>
           <button onClick={() => call(false)} disabled={callDisabled || userNotFound || messagesBlocked} className="discord-chat-header-btn disabled:opacity-40 disabled:cursor-not-allowed" title={userNotFound ? "ユーザーが見つかりません" : messagesBlocked ? blockedDisplayText : (callDisabled ? "フレンド同士のみ通話できます" : "音声通話")}><Phone size={18} /></button>
           <button onClick={() => call(true)} disabled={callDisabled || userNotFound || messagesBlocked} className="discord-chat-header-btn disabled:opacity-40 disabled:cursor-not-allowed" title={userNotFound ? "ユーザーが見つかりません" : messagesBlocked ? blockedDisplayText : (callDisabled ? "フレンド同士のみ通話できます" : "ビデオ通話")}><Video size={18} /></button>
           <div className="relative">
@@ -2016,7 +2041,7 @@ export default function DMChatPage() {
               onChange={(e) => setSearchQ(e.target.value)}
               autoFocus
             />
-            <button onClick={() => { setShowSearch(false); setSearchQ(""); setSearchResults([]); setSearchExtra([]); setSearchExtraHasMore(null); setSearchFirstHasMore(false); setSearchWindowLimited(false); }} className="text-muted hover:text-primary p-1" title="検索を閉じる"><X size={16} /></button>
+            <button onClick={closeSearch} className="text-muted hover:text-primary p-1" title="検索を閉じる"><X size={16} /></button>
           </div>
           {searching && <div className="text-xs text-muted mt-2">検索中…</div>}
           {searchError && <div className="text-xs text-red-400 mt-2">{searchError}</div>}
@@ -2043,7 +2068,7 @@ export default function DMChatPage() {
               {searchList.map((r: any) => (
                 <button
                   key={r.id}
-                  onClick={() => { setShowSearch(false); void jumpToReply(r.id); }}
+                  onClick={() => { closeSearch(); void jumpToReply(r.id); }}
                   className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-tertiary"
                 >
                   <span className="block text-xs text-muted">{r.sender?.displayName || r.sender?.username || ""}・{r.createdAt ? new Date(r.createdAt).toLocaleString() : ""}</span>

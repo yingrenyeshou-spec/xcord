@@ -39,6 +39,30 @@ async function refetchSinglePost(postId: string): Promise<{ visible: boolean; po
 }
 const PAGE_SIZE = 50;
 
+// 2026-12-14 home/posts: 同じ投稿が素の行とリポスト行 (または別人の
+// リポスト行同士) で2行並ぶ重複の防止。API は1レスポンス内では投稿 id
+// で畳む (mergeFeedPosts / dedupeIntoCollected) が、ページをまたぐと
+// 畳まれない: リポスト行はリポスト時刻で先頭ページ、素の行は投稿時刻で
+// 後続ページに出るため、loadMore で同じ投稿が再登場していた。クライアント
+// 側の全挿入経路 (先頭ページ・追加ページ・refresh 合流・保留合流) で
+// 投稿 id 単位に畳み、リポスト行を優先する (API と同じ規則。先に素の行が
+// あって後からリポスト行が来たらその場で置き換える)。
+function dedupeFeedRows(rows: any[]): any[] {
+  const out: any[] = [];
+  const indexById = new Map<string, number>();
+  for (const row of rows) {
+    if (!row?.id) continue;
+    const idx = indexById.get(row.id);
+    if (idx === undefined) {
+      indexById.set(row.id, out.length);
+      out.push(row);
+    } else if (row.repostId && !out[idx].repostId) {
+      out[idx] = row;
+    }
+  }
+  return out;
+}
+
 export default function HomePage() {
   // ホーム (時系列・全投稿) タブは廃止。「おすすめ」(重み付きランキング) /
   // 「フォロー中」 (時系列) の2タブ (本家Xと同じ)。
@@ -318,8 +342,7 @@ export default function HomePage() {
       const existingKeys = new Set(prev.map(keyOf));
       const fresh = mine.filter((p: any) => !existingKeys.has(keyOf(p)));
       if (fresh.length === 0) return prev;
-      const freshIds = new Set(fresh.map((p: any) => p.id));
-      return [...fresh, ...prev.filter((item: any) => !(fresh.some((p: any) => p.repostId) && freshIds.has(item.id) && !item.repostId))];
+      return dedupeFeedRows([...fresh, ...prev]);
     });
   }, [posts, scope]);
   // 03:41 #6: onNew (ソケットハンドラ) は登録時の値を閉じ込めるため、
@@ -465,13 +488,43 @@ export default function HomePage() {
   const [heightsVersion, setHeightsVersion] = useState(0);
   const [timelineScrollTop, setTimelineScrollTop] = useState(0);
   const scrollRafRef = useRef(0);
-  const measureRow = useCallback((key: string) => (el: HTMLDivElement | null) => {
-    if (!el) return;
-    const h = el.offsetHeight;
-    if (h > 0 && rowHeightsRef.current.get(key) !== h) {
-      rowHeightsRef.current.set(key, h);
-      setHeightsVersion((v) => v + 1);
+  // 2026-12-14 home/posts: 行の高さはマウント時だけでなく画像読込・
+  // 投票/引用枠の展開でも変わるため ResizeObserver で追う (従来は
+  // マウント時の実測のみで、スペーサー高さが古いままスクロール位置が
+  // ずれていた)。ref コールバックはキーごとに安定化し、再描画のたびに
+  // observer を張り替えない。
+  const rowRefCallbacksRef = useRef(new Map<string, (el: HTMLDivElement | null) => void>());
+  const rowObserversRef = useRef(new Map<string, ResizeObserver>());
+  const measureRow = useCallback((key: string) => {
+    let cb = rowRefCallbacksRef.current.get(key);
+    if (!cb) {
+      cb = (el: HTMLDivElement | null) => {
+        const prevObserver = rowObserversRef.current.get(key);
+        if (prevObserver) {
+          prevObserver.disconnect();
+          rowObserversRef.current.delete(key);
+        }
+        if (!el) {
+          rowRefCallbacksRef.current.delete(key);
+          return;
+        }
+        const update = () => {
+          const h = el.offsetHeight;
+          if (h > 0 && rowHeightsRef.current.get(key) !== h) {
+            rowHeightsRef.current.set(key, h);
+            setHeightsVersion((v) => v + 1);
+          }
+        };
+        update();
+        if (typeof ResizeObserver !== "undefined") {
+          const observer = new ResizeObserver(update);
+          observer.observe(el);
+          rowObserversRef.current.set(key, observer);
+        }
+      };
+      rowRefCallbacksRef.current.set(key, cb);
     }
+    return cb;
   }, []);
   const timelineWindow = useMemo(() => {
     const list = renderedPosts ?? [];
@@ -583,7 +636,7 @@ export default function HomePage() {
       // タブ切替で新しい読み込みが始まっていたら、この古い結果は破棄する。
       if (requestId !== requestIdRef.current) return;
       if (!list) throw new Error("Timeline request failed");
-      setPosts(list);
+      setPosts(dedupeFeedRows(list));
       loadedScopeRef.current = scope;
       setFeedError(false);
       // 2026-11-24 19:41 #6: 読込中に届いて数えた投稿のうち、先頭ページに
@@ -674,11 +727,10 @@ export default function HomePage() {
       });
       pendingNewIdsRef.current.clear();
       // リポスト行が届いた投稿の素の行は、スナップショット側にあっても
-      // リポスト行で置き換える (prependPost と同じ規則)。
-      const merged = [
-        ...arrived,
-        ...list.filter((p: any) => !arrived.some((a: any) => a.repostId && a.id === p.id)),
-      ];
+      // リポスト行で置き換える (prependPost と同じ規則)。逆に到着分が
+      // 素の行でスナップショット側にリポスト行がある場合も含め、投稿 id
+      // 単位で畳む (従来は前者しか畳まず2行並んだ)。
+      const merged = dedupeFeedRows([...arrived, ...list]);
       setPosts(merged);
       loadedScopeRef.current = scope;
       setFeedError(false);
@@ -785,6 +837,10 @@ export default function HomePage() {
     setPosts((prev) => {
       // 初回読込中はAPIの正規レスポンスを優先し、完了済みの一覧だけを即時更新する。
       if (!prev) return prev;
+      // 2026-12-14 home/posts: 素の行の挿入で、表示済みのリポスト行と
+      // 同じ投稿が2行並ばないようにする (リポスト行の方が情報が多いため
+      // そちらを残す。逆向きのリポスト行挿入は下の除去で素の行を消す)。
+      if (!post.repostId && prev.some((item: any) => item.id === post.id && item.repostId)) return prev;
       const postKey = post.repostId ? `rp-${post.repostId}` : post.id;
       const withoutDuplicate = prev.filter((item: any) => {
         const itemKey = item.repostId ? `rp-${item.repostId}` : item.id;
@@ -975,6 +1031,10 @@ export default function HomePage() {
     // 直されて、画面内に残っていればそのまま再発火する。
     if (loadingMore || !hasMore || refreshing || refreshingRef.current !== 0 || firstPageLoadingRef.current !== 0) return;
     if (Date.now() < loadMoreRetryAfterRef.current) return;
+    // 2026-12-14 home/posts: カーソルが無いのに hasMore のままでは
+    // センチネル observer の張り直し (loadingMore の切替) で無限に
+    // 空回りするため、ここで読み切りとして止める。
+    if (!cursor) { setHasMore(false); return; }
     setLoadingMore(true);
     // 番号は増やさない (先頭ページの読み込みを無効化してはいけない) が、
     // タブ切替で先頭ページが読み直されたらこの古い追加分は破棄する。
@@ -985,17 +1045,15 @@ export default function HomePage() {
         // 固定リストはタイムライン API の cursor で次の 50 件を足す。
         // 2026-11-21 B2 (daily #15): cursorId も渡す (同一ミリ秒の欠落防止)。
         // (daily #16): hasMore はサーバー判定を使い、件数では決めない。
-        if (!cursor) return;
         const data = await fetcher(`/api/lists/${scope.slice(5)}/timeline?cursor=${encodeURIComponent(cursor)}${cursorId ? `&cursorId=${encodeURIComponent(cursorId)}` : ""}`);
         if (requestId !== requestIdRef.current) return;
         // 取得失敗時はカーソルを進めず、通知して次回の再試行に備える。
         if (!data || (!Array.isArray(data) && !Array.isArray(data.items))) throw new Error("List timeline page request failed");
         const list = Array.isArray(data) ? data : data.items;
-        setPosts((prev) => {
-          const existingIds = new Set((prev || []).map((p: any) => p.repostId ? `rp-${p.repostId}` : p.id));
-          const fresh = list.filter((p: any) => !existingIds.has(p.repostId ? `rp-${p.repostId}` : p.id));
-          return [...(prev || []), ...fresh];
-        });
+        // 2026-12-14 home/posts: 空ページではカーソルが進まないため、
+        // hasMore の申告に関わらず読み切りとする (同じページの無限取得防止)。
+        if (list.length === 0) { setHasMore(false); return; }
+        setPosts((prev) => dedupeFeedRows([...(prev || []), ...list]));
         if (!Array.isArray(data)) {
           setCursor(data.nextCursor ?? (list.length > 0 ? list[list.length - 1].createdAt : cursor));
           setCursorId(data.nextCursorId ?? (list.length > 0 ? list[list.length - 1].id : cursorId));
@@ -1007,7 +1065,6 @@ export default function HomePage() {
         }
         return;
       }
-      if (!cursor) return;
       const data = await fetcher(`/api/posts?scope=${scope}&cursor=${encodeURIComponent(cursor)}${cursorId ? `&cursorId=${encodeURIComponent(cursorId)}` : ""}`);
       if (requestId !== requestIdRef.current) return;
       // 取得失敗時はカーソルを進めず、通知して次回の再試行に備える。
@@ -1015,11 +1072,10 @@ export default function HomePage() {
       // 形。配列のまま返るスコープ (close 等) も両対応する。
       if (!data || (!Array.isArray(data) && !Array.isArray(data.items))) throw new Error("Timeline page request failed");
       const list = Array.isArray(data) ? data : data.items;
-      setPosts((prev) => {
-        const existingIds = new Set((prev || []).map((p: any) => p.repostId ? `rp-${p.repostId}` : p.id));
-        const fresh = list.filter((p: any) => !existingIds.has(p.repostId ? `rp-${p.repostId}` : p.id));
-        return [...(prev || []), ...fresh];
-      });
+      // 2026-12-14 home/posts: 空ページは読み切り (リスト分岐と同じ)。
+      if (list.length === 0) { setHasMore(false); return; }
+      // ページ跨ぎの素行/リポスト行の重複は投稿 id 単位で畳む。
+      setPosts((prev) => dedupeFeedRows([...(prev || []), ...list]));
       // 1941 #5: 追加ページでもサーバーの nextCursor/nextCursorId を
       // 使う (おすすめの表示末尾行はランキング順で時系列末尾ではない)。
       if (!Array.isArray(data)) {
@@ -1152,6 +1208,10 @@ export default function HomePage() {
       }
       const key = post.repostId ? `rp-${post.repostId}` : post.id;
       if (postIdsRef.current.has(key)) return;
+      // 2026-12-14 home/posts: 素の投稿が既にリポスト行として表示済みの
+      // 場合は数えない・挿入しない (postIdsRef のキーは rp-… のため
+      // 上の照合では弾けず、ピル加算と素行の二重表示になっていた)。
+      if (!post.repostId && (postsRef.current || []).some((p: any) => p.id === post.id)) return;
       // 2026-12-07 日次 #9: 表示済みの素の投稿のリポストは、スクロール中で
       // 件数だけ数える場合にのみスキップする。先頭にいるときは deliver()
       // → prependPost に渡し、素の行をリポスト行で置き換える (prependPost
@@ -1825,7 +1885,7 @@ export default function HomePage() {
               <MoreHorizontal size={18} className={scope.startsWith("list:") || scope === "close" ? "text-[var(--accent)]" : ""} />
             </button>
             <button
-              onClick={refresh}
+              onClick={() => { scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" }); void refresh(); }}
               disabled={refreshing}
               className="shrink-0 px-3 text-muted hover:text-primary transition-colors disabled:opacity-50"
               title="フィードを更新"
@@ -1883,7 +1943,10 @@ export default function HomePage() {
                     </button>
                   </div>
                 ))}
-                {(!Array.isArray(pinnedLists) || pinnedLists.length === 0) && (
+                {!Array.isArray(pinnedLists) && (
+                  <div className="px-3 py-2 text-sm text-muted">読み込み中…</div>
+                )}
+                {Array.isArray(pinnedLists) && pinnedLists.length === 0 && (
                   <div className="px-3 py-2 text-sm text-muted">ピン留めしたリストはありません</div>
                 )}
                 <Link
@@ -1968,7 +2031,9 @@ export default function HomePage() {
             センチネルを出す (0 件＋hasMore のまま「まだ投稿がありません」
             だけが出て「もっと見る」の手段が無くなっていた)。 */}
         {posts && (posts.length > 0 || hasMore) && (
-          <div ref={sentinelRef} className="py-6 flex items-center justify-center" />
+          <div ref={sentinelRef} className="py-6 flex items-center justify-center text-sm text-muted" aria-live="polite">
+            {loadingMore ? "読み込み中…" : ""}
+          </div>
         )}
       </div>
 

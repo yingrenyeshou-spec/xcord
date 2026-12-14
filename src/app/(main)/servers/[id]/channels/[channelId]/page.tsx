@@ -2660,7 +2660,9 @@ function TextChannelPanel({
     (members || []).map((m: any) => [m.userId, m])
   );
 
-  const { data: searchResults, mutate: mutateSearch } = useSWR(
+  // 2026-12-13 連続スイープ 2341 #51: 読込中かどうかを保持し、
+  // 読込中に「見つかりませんでした」を出さない (第2コピーも同型)。
+  const { data: searchResults, error: searchLoadError, isLoading: searchIsLoading, mutate: mutateSearch } = useSWR(
     showSearch && debouncedSearchQuery.trim() ? `/api/channels/${channelId}/messages?q=${encodeURIComponent(debouncedSearchQuery)}` : null,
     fetcher
   );
@@ -2743,7 +2745,9 @@ function TextChannelPanel({
     } catch {
       // 失敗時は hasMore を残し、再試行できるようにする。
     } finally {
-      setSearchLoadingMore(false);
+      // 2026-12-13 連続スイープ 2341 #51: 世代が進んでいたら新しい
+      // 追加取得のフラグを消さない (二重取得の競合防止)。
+      if (seq === searchLoadMoreSeqRef.current) setSearchLoadingMore(false);
     }
   };
 
@@ -3510,7 +3514,7 @@ function TextChannelPanel({
     }
     return out;
   })();
-  const searchError = !Array.isArray(searchResults) && (searchResults as any)?.error ? String((searchResults as any).error) : null;
+  const searchError = !Array.isArray(searchResults) && (searchResults as any)?.error ? String((searchResults as any).error) : searchLoadError ? "検索に失敗しました" : null;
   const list = showSearch && debouncedSearchQuery.trim() ? searchList : mergedMessages;
   // 2026-11-24 日次 #10: 検索表示中かどうか（行クリックの挙動を切り替える）。
   const isSearchMode = showSearch && !!debouncedSearchQuery.trim();
@@ -3602,7 +3606,8 @@ function TextChannelPanel({
       )}
       {showServerSearch && <ServerSearchModal serverId={serverId} initialQuery={searchQuery} onClose={() => { setShowServerSearch(false); setSearchScope("channel"); }} />}
       <div ref={messagesViewportRef} tabIndex={-1} className="flex-1 overflow-y-auto py-2 chat-message-scroll">
-        {showSearch && debouncedSearchQuery.trim() && !searchError && list?.length === 0 && <div className="text-muted text-center">「{debouncedSearchQuery}」に一致するメッセージは見つかりませんでした</div>}
+        {showSearch && debouncedSearchQuery.trim() && searchIsLoading && <div className="text-muted text-center">検索中…</div>}
+        {showSearch && debouncedSearchQuery.trim() && !searchIsLoading && !searchError && list?.length === 0 && <div className="text-muted text-center">「{debouncedSearchQuery}」に一致するメッセージは見つかりませんでした</div>}
         {showSearch && debouncedSearchQuery.trim() && searchError && <div className="text-muted text-center">{searchError}</div>}
         {!showSearch && messages?.length > 0 && hasMoreHistory && (
           <button type="button" className="load-more-history" onClick={() => loadMoreHistory()} disabled={loadingMore}>
@@ -4637,7 +4642,9 @@ function VoiceChatSidebar({
     (members || []).map((m: any) => [m.userId, m])
   );
 
-  const { data: searchResults, mutate: mutateSearch } = useSWR(
+  // 2026-12-13 連続スイープ 2341 #51: 読込中かどうかを保持し、
+  // 読込中に「見つかりませんでした」を出さない (第2コピーも同型)。
+  const { data: searchResults, error: searchLoadError, isLoading: searchIsLoading, mutate: mutateSearch } = useSWR(
     showSearch && debouncedSearchQuery.trim() ? `/api/channels/${channelId}/messages?q=${encodeURIComponent(debouncedSearchQuery)}` : null,
     fetcher
   );
@@ -4719,7 +4726,9 @@ function VoiceChatSidebar({
     } catch {
       // 失敗時は hasMore を残し、再試行できるようにする。
     } finally {
-      setSearchLoadingMore(false);
+      // 2026-12-13 連続スイープ 2341 #51: 世代が進んでいたら新しい
+      // 追加取得のフラグを消さない (二重取得の競合防止)。
+      if (seq === searchLoadMoreSeqRef.current) setSearchLoadingMore(false);
     }
   };
 
@@ -5307,7 +5316,7 @@ function VoiceChatSidebar({
     }
     return out;
   })();
-  const searchError = !Array.isArray(searchResults) && (searchResults as any)?.error ? String((searchResults as any).error) : null;
+  const searchError = !Array.isArray(searchResults) && (searchResults as any)?.error ? String((searchResults as any).error) : searchLoadError ? "検索に失敗しました" : null;
   const list = showSearch && debouncedSearchQuery.trim() ? searchList : mergedMessages;
   // 2026-11-24 日次 #10: 検索表示中かどうか（行クリックの挙動を切り替える）。
   const isSearchMode = showSearch && !!debouncedSearchQuery.trim();
@@ -5341,7 +5350,8 @@ function VoiceChatSidebar({
       )}
       {showServerSearch && <ServerSearchModal serverId={serverId} initialQuery={searchQuery} onClose={() => { setShowServerSearch(false); setSearchScope("channel"); }} />}
       <div ref={messagesViewportRef} tabIndex={-1} className="flex-1 overflow-y-auto py-2 chat-message-scroll">
-        {showSearch && debouncedSearchQuery.trim() && !searchError && list?.length === 0 && <div className="text-muted text-center text-sm px-3">「{debouncedSearchQuery}」に一致するメッセージは見つかりませんでした</div>}
+        {showSearch && debouncedSearchQuery.trim() && searchIsLoading && <div className="text-muted text-center text-sm px-3">検索中…</div>}
+        {showSearch && debouncedSearchQuery.trim() && !searchIsLoading && !searchError && list?.length === 0 && <div className="text-muted text-center text-sm px-3">「{debouncedSearchQuery}」に一致するメッセージは見つかりませんでした</div>}
         {showSearch && debouncedSearchQuery.trim() && searchError && <div className="text-muted text-center text-sm px-3">{searchError}</div>}
         {!showSearch && messages?.length > 0 && hasMoreHistory && (
           <button type="button" className="load-more-history" onClick={loadMoreHistory} disabled={loadingMore}>
