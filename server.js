@@ -45,6 +45,10 @@ const voiceRooms = new Map();
 // 読めるよう公開する。同一プロセスのため API ルートから global 経由で見える。
 global._voiceRooms = voiceRooms;
 const callRooms = new Map();
+// 2026-12-14 連続スイープ 2141 #12: DM発信POST (REST) からフォールバック
+// 通話 (DBログ無し) の在籍を見られるよう公開する。POST の二重発信ガードは
+// DMCallLog しか見ず、フォールバック通話中でも第三者への着信を作れた。
+global._callRooms = callRooms;
 // 2026-11-21-2141-server #4: グループ通話 (group:<id>) の人数上限。
 // サーバー通話の userLimit と同じく Discord 風に 25 人。
 const GROUP_VOICE_USER_LIMIT = 25;
@@ -70,6 +74,8 @@ const callRejoinExemptionUsed = new Set();
 // よう DB ではなくメモリで持つ。エントリは最大 90 秒 (呼び出し上限 60 秒＋
 // 受信者側 70 秒バックストップ＋余裕) で陳腐化する。
 const pendingDmCallInvites = new Map();
+// 2141 #12: 呼び出し中フォールバック通話も POST 側の二重発信ガードで見る。
+global._pendingDmCallInvites = pendingDmCallInvites;
 // 2026-12-13 連続スイープ 0541 #30: 応答済みフォールバック通話 (DB ログ
 // 無し) の記録。callId の生成時刻だけでは長時間通話の再接続と古い通話の
 // 再入室を区別できないため、2 人が揃った時点で記録し、部屋が空になったら
@@ -746,6 +752,13 @@ app.prepare().then(() => {
     return out;
   }
   function broadcastVoiceState(channelId) {
+    // 2026-12-14 連続スイープ 2141 #1: グループ通話の参加者一覧は
+    // 受信者ごとにブロック関係の相手を除外して送る (voice:state が
+    // group:call-state と同じく名前・アバター・状態を漏らしていた)。
+    if (typeof channelId === "string" && channelId.startsWith("group:")) {
+      void broadcastGroupVoiceState(channelId);
+      return;
+    }
     const room = voiceRooms.get(channelId);
     const participants = room ? Array.from(room.values()).map(publicVoiceParticipant) : [];
     io.to(`voice:${channelId}`).emit("voice:state", { channelId, participants });
@@ -1038,25 +1051,171 @@ app.prepare().then(() => {
     for (const kind of Object.keys(pending)) cancelTrailingCallSignal(socket, kind);
   }
 
+  // [2141-group-block-helpers-begin]
+  // 2026-12-14 連続スイープ 2141 #1: ブロック関係 (双方向) の共通判定。
+  // DB エラー時は fail-closed: blockedUserIdsFor は null、isBlockedPair は
+  // true を返す (取得失敗でブロック相手を通さない)。
+  async function blockedUserIdsFor(userId) {
+    try {
+      const rows = await prisma.block.findMany({
+        where: { OR: [{ blockerId: userId }, { blockedId: userId }] },
+        select: { blockerId: true, blockedId: true },
+      });
+      return new Set(rows.map((r) => (r.blockerId === userId ? r.blockedId : r.blockerId)));
+    } catch {
+      return null;
+    }
+  }
+  async function isBlockedPair(a, b) {
+    if (!a || !b || a === b) return false;
+    try {
+      const row = await prisma.block.findFirst({
+        where: { OR: [{ blockerId: a, blockedId: b }, { blockerId: b, blockedId: a }] },
+        select: { id: true },
+      });
+      return !!row;
+    } catch {
+      return true;
+    }
+  }
+  // 参加者同士のブロック行を1クエリで取る (受信者ごとの除外用)。
+  // DB エラー時は null (呼び出し側が fail-closed で空/本人だけにする)。
+  async function blockRowsAmong(userIds) {
+    const ids = [...new Set(userIds.filter(Boolean))];
+    if (ids.length === 0) return [];
+    try {
+      return await prisma.block.findMany({
+        where: { OR: [{ blockerId: { in: ids } }, { blockedId: { in: ids } }] },
+        select: { blockerId: true, blockedId: true },
+      });
+    } catch {
+      return null;
+    }
+  }
+  function isBlockedPairInRows(rows, a, b) {
+    if (!a || !b || a === b) return false;
+    return rows.some(
+      (r) => (r.blockerId === a && r.blockedId === b) || (r.blockerId === b && r.blockedId === a),
+    );
+  }
+  // グループ通話部屋に userId とブロック関係の参加者がいるか。
+  // true=いる / false=いない / null=DBエラー (join 側は fail-closed で拒否)。
+  // onlyEarlierPeers 時は自分より先に参加した相手だけ見る (同時 join の
+  // 競合で後から入った側だけを分離するため。_joinedAt 無しは先行扱い)。
+  async function groupCallHasBlockedPeer(userId, channelId, opts = {}) {
+    const room = voiceRooms.get(channelId);
+    if (!room || room.size === 0) return false;
+    let selfJoinedAt = null;
+    if (opts.onlyEarlierPeers) {
+      const self = opts.socketId ? room.get(opts.socketId) : null;
+      if (!self) return false;
+      selfJoinedAt = typeof self._joinedAt === "number" ? self._joinedAt : null;
+    }
+    const otherIds = [...new Set(
+      Array.from(room.values())
+        .filter((p) => p.userId !== userId)
+        .filter((p) => !opts.onlyEarlierPeers || selfJoinedAt === null ||
+          typeof p._joinedAt !== "number" || p._joinedAt < selfJoinedAt)
+        .map((p) => p.userId),
+    )];
+    if (otherIds.length === 0) return false;
+    const blockedIds = await blockedUserIdsFor(userId);
+    if (!blockedIds) return null;
+    return otherIds.some((id) => blockedIds.has(id));
+  }
+  // 通話中にブロックされた場合の分離: 同じグループ通話に両者がいたら
+  // ブロックした側を退出させる (ブロックされた側を追い出すとブロックが
+  // 相手に伝わり、制裁にもなるため。ブロックした側は再参加も join 側の
+  // 双方向確認で弾かれる)。ブロック API のコミット後に呼ぶ。
+  async function separateBlockedGroupCall(blockerId, blockedId) {
+    if (!blockerId || !blockedId || blockerId === blockedId) return 0;
+    let evicted = 0;
+    for (const channelId of Array.from(voiceRooms.keys())) {
+      if (!channelId.startsWith("group:")) continue;
+      const room = voiceRooms.get(channelId);
+      if (!room) continue;
+      const userIds = new Set(Array.from(room.values()).map((p) => p.userId));
+      if (userIds.has(blockerId) && userIds.has(blockedId)) {
+        evicted += evictUserFromVoiceChannel(blockerId, channelId, { reason: "blocked" });
+      }
+    }
+    return evicted;
+  }
+  global._separateBlockedGroupCall = separateBlockedGroupCall;
+  // [2141-group-block-helpers-end]
+
+  // 2141 #1: 非同期の受信者別配信が古い状態で上書きしないよう連番で守る。
+  const groupVoiceStateSeq = new Map(); // channelId -> 連番
+  const groupCallStateSeq = new Map(); // groupId -> 連番
+  async function broadcastGroupVoiceState(channelId) {
+    const seq = (groupVoiceStateSeq.get(channelId) || 0) + 1;
+    groupVoiceStateSeq.set(channelId, seq);
+    const room = voiceRooms.get(channelId);
+    const participants = room ? Array.from(room.values()).map(publicVoiceParticipant) : [];
+    if (participants.length === 0) {
+      io.to(`voice:${channelId}`).emit("voice:state", { channelId, participants });
+      io.to(`voice-list:${channelId}`).emit("voice:state", { channelId, participants });
+      return;
+    }
+    const rows = await blockRowsAmong(participants.map((p) => p.userId));
+    const socketLists = await Promise.all([
+      io.in(`voice:${channelId}`).fetchSockets().catch(() => null),
+      io.in(`voice-list:${channelId}`).fetchSockets().catch(() => null),
+    ]);
+    if (groupVoiceStateSeq.get(channelId) !== seq) return;
+    if (!socketLists[0] || !socketLists[1]) {
+      io.to(`voice:${channelId}`).emit("voice:state", { channelId, participants: [] });
+      io.to(`voice-list:${channelId}`).emit("voice:state", { channelId, participants: [] });
+      return;
+    }
+    const seen = new Set();
+    for (const fetched of [...socketLists[0], ...socketLists[1]]) {
+      if (seen.has(fetched.id)) continue;
+      seen.add(fetched.id);
+      const recipientId = fetched.data?.userId;
+      const visible = participants.filter(
+        (p) => p.userId === recipientId ||
+          (rows !== null && recipientId && !isBlockedPairInRows(rows, recipientId, p.userId)),
+      );
+      io.to(fetched.id).emit("voice:state", { channelId, participants: visible });
+    }
+  }
+
   // グループ通話の参加状態をグループの部屋へ知らせる（通話中バナー用）。
-  function broadcastGroupCallState(channelId) {
-    // 2026-12-08 連続スイープ 0941 #3: 非文字列の channelId で
-    // startsWith が投げないよう先に返す (voice:join / voice:leave 側でも
-    // ガードするが、他の呼び出し元からの混入にも備える)。
+  // 2141 #1: 受信者ごとにブロック関係の参加者を除外する。DB エラー時は
+  // fail-closed で空一覧を送る (古いバナーにブロック相手を残さない)。
+  async function broadcastGroupCallState(channelId) {
     if (typeof channelId !== "string") return;
     if (!channelId.startsWith("group:")) return;
     const groupId = channelId.slice(6);
+    const seq = (groupCallStateSeq.get(groupId) || 0) + 1;
+    groupCallStateSeq.set(groupId, seq);
     const room = voiceRooms.get(channelId);
     const participants = room
       ? Array.from(room.values()).map((p) => ({ userId: p.userId, displayName: p.displayName, avatarUrl: p.avatarUrl }))
       : [];
-    io.to(`group:${groupId}`).emit("group:call-state", { groupId, participants });
-    // 2026-12-07 連続スイープ 0541 #8: 部屋が空になったら通話終了通知を
-    // 出す (参加しなかったメンバーへの事後記録＋ group:call-ended の配信)。
-    // voice:leave / disconnect / チャンネル移動 / 追い出しの全経路が
-    // ここを通る。join 時は participants > 0 のため何もしない。
-    if (participants.length === 0) maybeNotifyGroupCallEnded(groupId);
+    if (participants.length === 0) {
+      io.to(`group:${groupId}`).emit("group:call-state", { groupId, participants });
+      maybeNotifyGroupCallEnded(groupId);
+      return;
+    }
+    const rows = await blockRowsAmong(participants.map((p) => p.userId));
+    const sockets = await io.in(`group:${groupId}`).fetchSockets().catch(() => null);
+    if (groupCallStateSeq.get(groupId) !== seq) return;
+    if (rows === null || !sockets) {
+      io.to(`group:${groupId}`).emit("group:call-state", { groupId, participants: [] });
+      return;
+    }
+    for (const fetched of sockets) {
+      const recipientId = fetched.data?.userId;
+      const visible = participants.filter(
+        (p) => p.userId === recipientId ||
+          (recipientId && !isBlockedPairInRows(rows, recipientId, p.userId)),
+      );
+      io.to(fetched.id).emit("group:call-state", { groupId, participants: visible });
+    }
   }
+  global._broadcastGroupCallState = broadcastGroupCallState;
 
   // 2026-12-07 blitz J班 #20: グループ通話の開始通知。部屋が空→1人目に
   // なったときだけ、開始した本人以外の全メンバーへ送る (voice:join 末尾から呼ぶ)。
@@ -1592,6 +1751,9 @@ app.prepare().then(() => {
                 for (const [sid, participant] of entries) {
                   const live = io.sockets.sockets.get(sid);
                   if (live?.data) live.data.voiceCanSpeak = canSpeak;
+                  // 2141 #2: 受信側トラック破棄の判定用に participant へも同期する。
+                  if (participant.canSpeak !== canSpeak) changed = true;
+                  participant.canSpeak = canSpeak;
                   if (!canSpeak && (participant.audio || participant.video || participant.screenSharing)) {
                     participant.audio = false;
                     participant.video = false;
@@ -1606,6 +1768,10 @@ app.prepare().then(() => {
                 if (changed) broadcastVoiceState(channel.id);
               }
             }
+          } catch (err) {
+            // 2026-12-14 連続スイープ 2141 #13: 1人のDB例外でスイープ
+            // 全体を止めない。対象者は次回トリガーで再確認する。
+            process.stderr.write(`[error] recheckServerVoiceAccess user failed: ${err instanceof Error ? err.message : String(err)}\n`);
           } finally {
             release();
           }
@@ -2180,25 +2346,32 @@ app.prepare().then(() => {
     const a = actorId;
     const b = recipientId;
     if (!a || !b || a === b) return false;
+    // 2026-12-14 連続スイープ 2141 #23: DBエラー時は fail-closed。
+    // 従来は catch で null/[] に潰し、ブロック・却下・取消クエリが
+    // 失敗してもフォロー/accepted で通していた。undefined/null を
+    // エラーの番兵として区別し、1件でも失敗したら false にする。
     const blocked = await prisma.block.findFirst({
       where: { OR: [{ blockerId: a, blockedId: b }, { blockerId: b, blockedId: a }] },
       select: { id: true },
-    }).catch(() => null);
-    if (blocked) return false;
+    }).catch(() => undefined);
+    if (blocked === undefined || blocked) return false;
     const [follows, req, declinedRows, cancelledOrPendingRows] = await Promise.all([
-      prisma.follow.findFirst({ where: { followerId: recipientId, followingId: actorId }, select: { followerId: true } }).catch(() => null),
-      prisma.dMRequest.findFirst({ where: { OR: [{ fromUserId: a, toUserId: b }, { fromUserId: b, toUserId: a }], status: "accepted" }, select: { id: true } }).catch(() => null),
+      prisma.follow.findFirst({ where: { followerId: recipientId, followingId: actorId }, select: { followerId: true } }).catch(() => undefined),
+      prisma.dMRequest.findFirst({ where: { OR: [{ fromUserId: a, toUserId: b }, { fromUserId: b, toUserId: a }], status: "accepted" }, select: { id: true } }).catch(() => undefined),
       // 2026-12-07 連続スイープ 0541 #4: クールダウン内の却下行があれば
       // 入力中表示を出さない。判定は src/lib/dmRequests.ts の
       // DM_DECLINE_COOLDOWN_MS (24h)＋declinedAt と同じ (server.js は
       // TS を require できないため直書きする。declinedAt が無い旧行は
       // 作成時刻を却下時刻とみなすのも dmRequests.ts と同じ)。
-      prisma.dMRequest.findMany({ where: { OR: [{ fromUserId: a, toUserId: b }, { fromUserId: b, toUserId: a }], status: "declined" }, select: { declinedAt: true, createdAt: true } }).catch(() => []),
+      prisma.dMRequest.findMany({ where: { OR: [{ fromUserId: a, toUserId: b }, { fromUserId: b, toUserId: a }], status: "declined" }, select: { declinedAt: true, createdAt: true } }).catch(() => null),
       // 2026-12-13 連続スイープ 2141 #19: 取消 (cancelled) 行も見る。
       // 履歴 GET は取消をフォロー中でも 403 にするのに、ここは取消を
       // 見ず join:dm / dm:typing がフォロー例外で通っていた。
-      prisma.dMRequest.findMany({ where: { OR: [{ fromUserId: a, toUserId: b }, { fromUserId: b, toUserId: a }], status: { in: ["cancelled", "pending"] } }, select: { status: true } }).catch(() => []),
+      prisma.dMRequest.findMany({ where: { OR: [{ fromUserId: a, toUserId: b }, { fromUserId: b, toUserId: a }], status: { in: ["cancelled", "pending"] } }, select: { status: true } }).catch(() => null),
     ]);
+    if (follows === undefined || req === undefined || declinedRows === null || cancelledOrPendingRows === null) {
+      return false;
+    }
     // 取消があるペアは、承認済み・再申請中 (pending) でない限り弾く
     // (src/lib/dmRequests.ts の hiddenPartnerSets と同じ例外)。
     if (!req && Array.isArray(cancelledOrPendingRows) &&
@@ -2444,6 +2617,37 @@ app.prepare().then(() => {
     if (size > 65536) return false;
     return true;
   }
+  // [2141-sdp-helper-begin]
+  // 2026-12-14 連続スイープ 2141 #2: 非スピーカー (ステージ聴衆・
+  // タイムアウト中) の offer/answer は、全メディア m-line が
+  // recvonly/inactive のときだけ中継する。direction 行が無い m-line は
+  // SDP 既定の sendrecv として扱う。SDP が読めなければ false。
+  function sdpDirectionsAllowReceiveOnly(signal) {
+    const sdp = typeof signal?.sdp === "string" ? signal.sdp : signal?.sdp?.sdp;
+    if (typeof sdp !== "string" || !sdp) return false;
+    let sessionDirection = null;
+    const sections = [];
+    let current = null;
+    for (const rawLine of sdp.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (line.startsWith("m=")) {
+        current = { media: line.slice(2).split(" ")[0], direction: null };
+        sections.push(current);
+      } else if (line === "a=sendrecv" || line === "a=sendonly" ||
+                 line === "a=recvonly" || line === "a=inactive") {
+        const direction = line.slice(2);
+        if (current) current.direction = direction;
+        else sessionDirection = direction;
+      }
+    }
+    if (sections.length === 0) return false;
+    return sections.every((section) => {
+      if (section.media === "application") return true;
+      const direction = section.direction || sessionDirection || "sendrecv";
+      return direction === "recvonly" || direction === "inactive";
+    });
+  }
+  // [2141-sdp-helper-end]
   // 2026-12-13 ソケット監査 #4: mario:snapshot の要素の深さ・キー数制限。
   // 正規スナップショット (src/lib/marioCoop.ts serializeCoopSnapshot) は
   // 深さ 3 (snap > 配列 > 要素)・1オブジェクト最大 17キー・配列最大
@@ -36830,6 +37034,10 @@ setInterval(() => {
           socket.emit("room:denied", { type: "channel", id: channelId });
           reply({ ok: false, error: "denied" });
         }
+      } catch {
+        // 2141 #13: DB例外時は無応答にせず fail-closed で拒否を返す。
+        socket.emit("room:denied", { type: "channel", id: channelId });
+        reply({ ok: false, error: "denied" });
       } finally {
         releaseJoinLock();
       }
@@ -36905,13 +37113,23 @@ setInterval(() => {
       // 2026-12-14 連続スイープ 1341 #7: 現在の通話参加状態を本人へ1回
       // 送る。参加者0人でも空の group:call-state を送る (従来は0人のとき
       // 何も送らず、終了済み通話のバナーが残ったままになった)。
-      const emitCurrentGroupCallState = () => {
+      const emitCurrentGroupCallState = async () => {
         const room = voiceRooms.get(`group:${conversationId}`);
+        let participants = room
+          ? Array.from(room.values()).map((p) => ({ userId: p.userId, displayName: p.displayName, avatarUrl: p.avatarUrl }))
+          : [];
+        // 2141 #1: 本人への初期状態でもブロック相手を除外する
+        // (DBエラー時は本人分だけの fail-closed)。
+        if (participants.length > 0) {
+          const blockedIds = await blockedUserIdsFor(socket.data.userId);
+          participants = participants.filter(
+            (p) => p.userId === socket.data.userId ||
+              (blockedIds !== null && !blockedIds.has(p.userId)),
+          );
+        }
         socket.emit("group:call-state", {
           groupId: conversationId,
-          participants: room
-            ? Array.from(room.values()).map((p) => ({ userId: p.userId, displayName: p.displayName, avatarUrl: p.avatarUrl }))
-            : [],
+          participants,
         });
       };
       // 2026-12-13 連続スイープ 0541 #29: 既に参加済みの再送は制限枠を
@@ -36919,7 +37137,7 @@ setInterval(() => {
       // 知らせる (従来は制限超過でライブ更新が無言停止した)。
       // 再送時も現在状態を返す (クライアント側の表示だけ初期化された場合に
       // 空/参加中のどちらでも揃えられるように。送信先は本人のみ)。
-      if (socket.rooms.has(`group:${conversationId}`)) { emitCurrentGroupCallState(); reply({ ok: true }); return; }
+      if (socket.rooms.has(`group:${conversationId}`)) { await emitCurrentGroupCallState(); reply({ ok: true }); return; }
       // 2026-12-10 連続スイープ 0541 通話 #13: join:dm と同じ 10回/分
       // (canJoinGroup は毎回 DB へのメンバー確認を行うため)。
       if (gameRateLimited(`join:group:${socket.data.userId}`, 10, 60 * 1000)) {
@@ -36934,12 +37152,16 @@ setInterval(() => {
           socket.join(`group:${conversationId}`);
           // 開いた直後からバナーが正しく出るよう今の参加状態を1回送る
           // (0人なら空状態を送って古いバナーを消す。1341 #7)。
-          emitCurrentGroupCallState();
+          await emitCurrentGroupCallState();
           reply({ ok: true });
         } else {
           socket.emit("room:denied", { type: "group", id: conversationId, reason: "denied" });
           reply({ ok: false, error: "denied" });
         }
+      } catch {
+        // 2141 #13: DB例外時は無応答にせず fail-closed で拒否を返す。
+        socket.emit("room:denied", { type: "group", id: conversationId, reason: "denied" });
+        reply({ ok: false, error: "denied" });
       } finally {
         releaseJoinLock();
       }
@@ -41404,7 +41626,19 @@ setInterval(() => {
       const me = socket.data.userId;
       // 2026-12-04 1341 #13: call:invite／call:join と同じ 5回/分で制限する。
       // 従来は無制限で、連打のたびに DB 照会＋相手への call:cancelled 送信が走った。
-      if (gameRateLimited(`call:cancel:${me}`, 5, 60 * 1000)) return;
+      // 2026-12-14 連続スイープ 2141 次点: 本物の呼び出し中通話の終了通知は
+      // 制限で無言で握り潰さない。呼び出し記録 (pendingDmCallInvites) が
+      // 一致する cancel は制限対象外とし、制限に当たった分は
+      // call:cancel-failed を返してクライアントの PATCH フォールバックへ
+      // 回す。終了済み (墓標あり) の再送は通知済みのため無言で捨てる。
+      if (endedCallInviteIds.has(callId)) return;
+      const pendingCancelInvite = pendingDmCallInvites.get(callId);
+      const pendingCancelMatches = pendingCancelInvite &&
+        pendingCancelInvite.from === me && pendingCancelInvite.to === to;
+      if (!pendingCancelMatches && gameRateLimited(`call:cancel:${me}`, 5, 60 * 1000)) {
+        socket.emit("call:cancel-failed", { callId, to });
+        return;
+      }
       const verdict = await verifyRingingCallEnd(me, to, callId, "cancel");
       // 2026-11-24 calls-persist C-1: 検証に通らず捨てると相手の着信バナーが
       // 70秒バックストップまで残るため、発信者へ call:cancel-failed を返し
@@ -41428,7 +41662,16 @@ setInterval(() => {
       if (typeof to !== "string" || to.length > 128) return;
       const me = socket.data.userId;
       // 2026-12-04 1341 #13: call:cancel と同じく 5回/分で制限する。
-      if (gameRateLimited(`call:decline:${me}`, 5, 60 * 1000)) return;
+      // 2141 次点: call:cancel と同じく、本物の呼び出しへの decline は
+      // 制限対象外、制限に当たった分は call:decline-failed を返す。
+      if (endedCallInviteIds.has(callId)) return;
+      const pendingDeclineInvite = pendingDmCallInvites.get(callId);
+      const pendingDeclineMatches = pendingDeclineInvite &&
+        pendingDeclineInvite.from === to && pendingDeclineInvite.to === me;
+      if (!pendingDeclineMatches && gameRateLimited(`call:decline:${me}`, 5, 60 * 1000)) {
+        socket.emit("call:decline-failed", { callId, to });
+        return;
+      }
       const verdict = await verifyRingingCallEnd(me, to, callId, "decline");
       if (verdict === "invalid") {
         socket.emit("call:decline-failed", { callId, to });
@@ -41847,8 +42090,17 @@ setInterval(() => {
           // 2026-12-11 連続スイープ 2141 通話 #12: 発信者が呼び出し中に
           // 抜けた場合、呼び出し記録も消す（切断救済の誤発火防止）。
           // call:cancel 経路では既に消えているため、ここは保険。
+          // 2026-12-14 連続スイープ 2141 次点: 記録を無言で消すだけだと、
+          // call:cancel がレート制限で落ちた場合に受信者の着信が
+          // バックストップまで残る。呼び出し中の発信者の退出は
+          // キャンセルとして受信者へ即通知してから記録を消す。
           const pendingInvite = pendingDmCallInvites.get(callId);
-          if (pendingInvite?.from === socket.data.userId) pendingDmCallInvites.delete(callId);
+          if (pendingInvite?.from === socket.data.userId) {
+            pendingDmCallInvites.delete(callId);
+            if (wasInRoom && Date.now() - pendingInvite.createdAt <= 90 * 1000) {
+              io.to(`user:${pendingInvite.to}`).emit("call:cancelled", { callId });
+            }
+          }
         }
       }
       if (!wasInRoom) return;
@@ -41912,12 +42164,26 @@ setInterval(() => {
           // broadcastVoiceState で voice: / voice-list: 両部屋全員へ配信し、
           // 購読→解除→再購読のサイクルで全体配信を増幅できた。
           const subscribeRoom = voiceRooms.get(channelId);
+          let subscribeParticipants = subscribeRoom
+            ? Array.from(subscribeRoom.values()).map(publicVoiceParticipant)
+            : [];
+          // 2141 #1: グループ通話の初期一覧もブロック相手を除外する
+          // (DBエラー時は本人分だけ＝実質空の fail-closed)。
+          if (channelId.startsWith("group:") && subscribeParticipants.length > 0) {
+            const blockedIds = await blockedUserIdsFor(socket.data.userId);
+            subscribeParticipants = subscribeParticipants.filter(
+              (p) => p.userId === socket.data.userId ||
+                (blockedIds !== null && !blockedIds.has(p.userId)),
+            );
+          }
           socket.emit("voice:state", {
             channelId,
-            participants: subscribeRoom
-              ? Array.from(subscribeRoom.values()).map(publicVoiceParticipant)
-              : [],
+            participants: subscribeParticipants,
           });
+        } catch (err) {
+          // 2026-12-14 連続スイープ 2141 #13: DB例外時は購読させず
+          // (fail-closed)、残りのチャンネルの購読処理は続ける。
+          process.stderr.write(`[error] voice:subscribe failed: ${err instanceof Error ? err.message : String(err)}\n`);
         } finally {
           releaseSubscribeLock();
           unregisterVoiceAccessInFlight(channelId, socket.data.userId);
@@ -42090,6 +42356,17 @@ setInterval(() => {
         if (!stillAllowed) {
           socket.emit("voice:join-denied", { channelId, reason: "denied" });
           return;
+        }
+        // 2026-12-14 連続スイープ 2141 #1: グループ通話はブロック関係
+        // (双方向) の参加者が既にいたら参加させない。理由は汎用の
+        // denied にし、誰とブロック関係かは明かさない。DBエラー時
+        // (null) も fail-closed で拒否する。
+        if (isGroupCall) {
+          const blockedConflict = await groupCallHasBlockedPeer(userId, channelId);
+          if (blockedConflict !== false) {
+            socket.emit("voice:join-denied", { channelId, reason: "denied" });
+            return;
+          }
         }
         if (voiceChannel) {
           const freshChannel = await prisma.channel.findUnique({
@@ -42293,6 +42570,11 @@ setInterval(() => {
         audio: joinedAudio,
         screenSharing: false,
         deafened: false,
+        // 2141 #2: 受信側が非スピーカーのトラックを破棄できるよう
+        // 発言可否を参加者情報にも載せる (昇格・降格時に同期する)。
+        canSpeak,
+        // 2141 #1: 同時 join 競合の分離判定用 (公開情報には出さない)。
+        _joinedAt: Date.now(),
       });
       // 2026-12-07 連続スイープ 0541 #8: グループ通話への参加を記録する
       // (終了時に参加しなかったメンバーを特定するため。開始通知が
@@ -42324,9 +42606,25 @@ setInterval(() => {
         audio: joinedParticipant ? joinedParticipant.audio : joinedAudio,
         screenSharing: joinedParticipant?.screenSharing || false,
         deafened: joinedParticipant?.deafened || false,
+        canSpeak,
       });
       broadcastVoiceState(channelId);
       broadcastGroupCallState(channelId);
+      // 2141 #1: 同時 join の競合でブロック相手と同席してしまった場合は
+      // 後から入った側を分離する (挿入前の確認だけでは両者が空部屋を
+      // 見て同時に入るケースを塞げない。メディアは voice:signal 側の
+      // 双方向確認でも止まる)。
+      if (isGroupCall) {
+        void (async () => {
+          const conflict = await groupCallHasBlockedPeer(userId, channelId, {
+            onlyEarlierPeers: true,
+            socketId: socket.id,
+          });
+          if (conflict === true) {
+            evictUserFromVoiceChannel(userId, channelId, { reason: "blocked" });
+          }
+        })().catch(() => {});
+      }
       // 2026-12-07 blitz J班 #20: グループ通話の開始 (空→1人目) を、
       // グループ画面を開いていないメンバーにも知らせる。join 自体を遅らせない
       // よう非同期で走らせ、失敗は notifyGroupCallStarted 内で握りつぶす。
@@ -42336,6 +42634,15 @@ setInterval(() => {
       } finally {
         releaseVoiceJoinLock();
       }
+      } catch (err) {
+        // 2026-12-14 連続スイープ 2141 #13: DB例外時は join-denied を
+        // 返して fail-closed にする。従来は無応答で、クライアントが
+        // 5秒待ちの末に参加した扱いになっていた。挿入済みなら
+        // 拒否を送らない (参加確定後の配信例外で蹴らない)。
+        process.stderr.write(`[error] voice:join failed: ${err instanceof Error ? err.message : String(err)}\n`);
+        if (socket.connected && !voiceRooms.get(channelId)?.has(socket.id)) {
+          socket.emit("voice:join-denied", { channelId, reason: "denied" });
+        }
       } finally {
         socket.data._voiceJoinInFlight?.delete(channelId);
         finishJoinAttempt(socket, "voice", channelId, voiceJoinAttemptSeq);
@@ -42351,6 +42658,35 @@ setInterval(() => {
       const room = voiceRooms.get(channelId);
       if (!room?.has(socket.id) || !room.has(targetSocketId)) return;
       if (!isSignalRelayAllowed(signal, "voice", socket.id, targetSocketId)) return;
+      // 2026-12-14 連続スイープ 2141 #1/#2: offer/answer の中継前に
+      // (a) グループ通話では送信者と宛先のブロック関係 (双方向) を、
+      // (b) 非スピーカー (ステージ聴衆・タイムアウト中) では SDP の
+      // direction が recvonly/inactive のみであることを確認する。
+      // candidate はメディア方向を持たないため対象外 (受信接続の
+      // 確立に必要)。ブロック判定は宛先ごとに5秒キャッシュする
+      // (再ネゴ連打で DB を叩かない。通話中ブロックは分離処理が主)。
+      if (signal.type === "offer" || signal.type === "answer") {
+        const sender = room.get(socket.id);
+        const target = room.get(targetSocketId);
+        if (channelId.startsWith("group:") && sender && target && sender.userId !== target.userId) {
+          const now = Date.now();
+          let cache = socket.data._groupSignalBlockCache?.get(targetSocketId);
+          if (!cache || cache.targetUserId !== target.userId || now - cache.at > 5000) {
+            const blocked = await isBlockedPair(sender.userId, target.userId);
+            cache = { targetUserId: target.userId, blocked, at: now };
+            if (!socket.data._groupSignalBlockCache) socket.data._groupSignalBlockCache = new Map();
+            if (socket.data._groupSignalBlockCache.size > 64) socket.data._groupSignalBlockCache.clear();
+            socket.data._groupSignalBlockCache.set(targetSocketId, cache);
+            const roomNow = voiceRooms.get(channelId);
+            if (!roomNow?.has(socket.id) || !roomNow.has(targetSocketId)) return;
+          }
+          if (cache.blocked) return;
+        }
+        const canSpeak = typeof socket.data.voiceCanSpeak === "boolean"
+          ? socket.data.voiceCanSpeak
+          : sender?.canSpeak;
+        if (canSpeak === false && !sdpDirectionsAllowReceiveOnly(signal)) return;
+      }
       io.to(targetSocketId).emit("voice:signal", { fromSocketId: socket.id, signal });
     });
     socket.on("voice:toggle-video", async ({ channelId, video } = {}) => {
@@ -42403,6 +42739,7 @@ setInterval(() => {
           canSpeak = socket.data.voiceCanSpeak !== false;
         }
         socket.data.voiceCanSpeak = canSpeak;
+        participant.canSpeak = canSpeak;
         participant.video = !!video && canSpeak;
         // B1 (2026-11-21 01:41 #13): 連打で全状態ブロードキャストが洪水に
         // なるため 200ms 窓で間引く。最新値は participant に書き戻し済みの
@@ -42462,6 +42799,7 @@ setInterval(() => {
           canSpeak = socket.data.voiceCanSpeak !== false;
         }
         socket.data.voiceCanSpeak = canSpeak;
+        participant.canSpeak = canSpeak;
         const nextAudio = !!audio && canSpeak;
         participant.audio = nextAudio;
         if (!nextAudio) {
@@ -42530,6 +42868,7 @@ setInterval(() => {
           }).catch(() => null);
           if (timedOutChannel?.serverId && (await isTimedOutInServer(socket.data.userId, timedOutChannel.serverId))) {
             socket.data.voiceCanSpeak = false;
+            participant.canSpeak = false;
             participant.audio = false;
             participant.speakingLevel = 0;
             io.to(`voice:${channelId}`).emit("voice:audio-level", { socketId: socket.id, userId: participant.userId, level: 0 });
@@ -42628,6 +42967,7 @@ setInterval(() => {
           canSpeak = socket.data.voiceCanSpeak !== false;
         }
         socket.data.voiceCanSpeak = canSpeak;
+        participant.canSpeak = canSpeak;
         participant.screenSharing = !!screenSharing && canSpeak;
         // B1 (2026-11-21 01:41 #13): toggle-video と同じく 200ms 窓で間引く。
         // 2026-11-24 0541 #14: 弾いた分は 200ms 後の trailing 送信を1回だけ送る。
