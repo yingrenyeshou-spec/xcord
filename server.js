@@ -35225,8 +35225,12 @@ app.prepare().then(() => {
         if (!p || !p.userId) continue;
         const isWinnerSlot = winningTeam >= 0 ? teamOfSlot(slot) === winningTeam : winner === slot + 1;
         const result = winner === 0 ? "draw" : isWinnerSlot ? "win" : "loss";
-        const dealt = match.state && match.state.fighters && match.state.fighters[slot]
-          ? Math.round(match.state.fighters[slot].dealt || 0) : 0;
+        // score は PostgreSQL bigint (int64)。NaN/Infinity/巨大値が混ざると
+        // Prisma 変換で createMany 全体が落ちるため、有限値へ丸めて上限で止める。
+        const dealtRaw = match.state && match.state.fighters && match.state.fighters[slot]
+          ? Number(match.state.fighters[slot].dealt || 0) : 0;
+        const dealt = Number.isFinite(dealtRaw)
+          ? Math.max(0, Math.min(9_000_000_000_000_000_000, Math.round(dealtRaw))) : 0;
         let rowReason = reason || "ko";
         if (reason === "disconnect") {
           // N-GRACE10-EXEMPT: 開始からの経過時間に関わらず、切断した側は
