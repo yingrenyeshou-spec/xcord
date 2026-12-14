@@ -24,6 +24,15 @@ import type { LockEvent, TetrisSnapshot } from "@/lib/tetrisEngine";
 import { reportGameResult, updateScoreRecord } from "@/lib/gameStats";
 import TetrisGame, { type TetrisVersusHooks } from "./TetrisGame";
 import {
+  TETRIS_PROVISIONAL_GAMES,
+  TETRIS_RATING_DEFAULT,
+  tetrisExpectedWin,
+  tetrisNextRank,
+  tetrisRankOf,
+  type TetrisRatingDelta,
+  type TetrisRatingInfo,
+} from "@/lib/tetrisRank";
+import {
   ONLINE_RESULT_FALLBACK_MS,
   clearReportFromLock,
   countdownNumber,
@@ -35,6 +44,118 @@ import {
 const OPP_CELL = 12;
 const OPP_W = 10 * OPP_CELL; // 120
 const OPP_H = 20 * OPP_CELL; // 240
+
+type TetrisRankTopEntry = {
+  rank: number;
+  userId: string;
+  displayName: string;
+  avatarUrl: string | null;
+  rating: number;
+  wins: number;
+  losses: number;
+  streak: number;
+  isMe: boolean;
+};
+
+/** ランクチップ (色帯＋ランク名＋戦闘力)。 */
+function RankChip({ rating, small }: { rating: number; small?: boolean }) {
+  const band = tetrisRankOf(rating);
+  return (
+    <span
+      className={`inline-flex items-center gap-1 rounded-full font-black text-slate-950 ${small ? "px-2 py-0.5 text-[11px]" : "px-3 py-1 text-xs"}`}
+      style={{ background: band.gradient }}
+    >
+      <span aria-hidden>{band.icon}</span>
+      {band.name}
+      <span className="tabular-nums">{rating.toLocaleString()}</span>
+    </span>
+  );
+}
+
+/** 自分の戦闘力カード (メニュー上部)。 */
+function MyRankCard({ me, myRank }: { me: TetrisRatingInfo; myRank: number | null }) {
+  const band = tetrisRankOf(me.rating);
+  const next = tetrisNextRank(me.rating);
+  const games = me.wins + me.losses;
+  const winRate = games > 0 ? Math.round((me.wins / games) * 100) : null;
+  return (
+    <div className="w-full max-w-[420px] rounded-2xl border border-white/10 bg-white/5 p-4">
+      <div className="flex items-center justify-between gap-3">
+        <div>
+          <div className="text-[11px] font-bold text-white/60">戦闘力{myRank ? ` ・ ${myRank}位` : ""}</div>
+          <div className="text-4xl font-black tabular-nums" style={{ color: band.color }}>
+            {me.rating.toLocaleString()}
+          </div>
+        </div>
+        <div className="text-right">
+          <RankChip rating={me.rating} />
+          <div className="mt-1 text-xs font-bold text-white/70">{band.title}</div>
+          {games < TETRIS_PROVISIONAL_GAMES && (
+            <div className="mt-0.5 text-[11px] font-bold text-amber-300">
+              認定戦 {games}/{TETRIS_PROVISIONAL_GAMES}
+            </div>
+          )}
+        </div>
+      </div>
+      {next && (
+        <div className="mt-3">
+          <div className="h-2 overflow-hidden rounded-full bg-white/10">
+            <div
+              className="h-full rounded-full transition-all"
+              style={{ width: `${Math.round(next.progress * 100)}%`, background: next.band.gradient }}
+            />
+          </div>
+          <div className="mt-1 text-right text-[11px] font-bold text-white/60">
+            {next.band.name}まであと{next.remain}
+          </div>
+        </div>
+      )}
+      <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs font-bold text-white/75">
+        <span className="tabular-nums">{me.wins}勝 {me.losses}敗{winRate !== null ? ` (${winRate}%)` : ""}</span>
+        {me.streak >= 2 && <span className="text-orange-300">🔥{me.streak}連勝中</span>}
+        <span className="tabular-nums">最高 {me.peak.toLocaleString()}</span>
+        {me.bestStreak >= 2 && <span>最長{me.bestStreak}連勝</span>}
+      </div>
+    </div>
+  );
+}
+
+/** 戦闘力ランキング (上位)。 */
+function RankRanking({ top }: { top: TetrisRankTopEntry[] }) {
+  if (top.length === 0) return null;
+  return (
+    <div className="w-full max-w-[420px] rounded-2xl border border-white/10 bg-white/5 p-3">
+      <div className="mb-2 text-xs font-black text-white/70">🏆 戦闘力ランキング</div>
+      <ol className="flex flex-col gap-1">
+        {top.slice(0, 10).map((e) => {
+          const band = tetrisRankOf(e.rating);
+          return (
+            <li
+              key={e.userId}
+              className={`flex items-center gap-2 rounded-lg px-2 py-1 text-sm ${e.isMe ? "bg-cyan-500/20 font-black" : ""}`}
+            >
+              <span className="w-6 shrink-0 text-center font-black tabular-nums text-white/70">
+                {e.rank === 1 ? "👑" : e.rank}
+              </span>
+              {e.avatarUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={e.avatarUrl} alt="" className="h-6 w-6 shrink-0 rounded-full object-cover" />
+              ) : (
+                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-white/10 text-[11px] font-black">
+                  {e.displayName.slice(0, 1)}
+                </span>
+              )}
+              <span className="min-w-0 flex-1 truncate font-bold">{e.displayName}</span>
+              {e.streak >= 3 && <span className="shrink-0 text-xs text-orange-300">🔥{e.streak}</span>}
+              <span className="shrink-0 text-xs font-black" style={{ color: band.color }}>{band.name}</span>
+              <span className="w-14 shrink-0 text-right font-black tabular-nums">{e.rating.toLocaleString()}</span>
+            </li>
+          );
+        })}
+      </ol>
+    </div>
+  );
+}
 
 /** 相手ボード (サーバー経由のスナップショットのみ描く)。 */
 function OpponentBoard({ state }: { state: TetrisNetState | null }) {
@@ -144,6 +265,24 @@ export default function TetrisOnline({
   if (netRef.current === null) netRef.current = new TetrisNetClient();
 
   const [joinCode, setJoinCode] = useState("");
+  // 戦闘力 (2026-12-14)。me/top は API、delta は tetris:rating で受け取る。
+  const [myRating, setMyRating] = useState<TetrisRatingInfo>(TETRIS_RATING_DEFAULT);
+  const [myRank, setMyRank] = useState<number | null>(null);
+  const [rankTop, setRankTop] = useState<TetrisRankTopEntry[]>([]);
+  const [oppInfo, setOppInfo] = useState<TetrisPlayerInfo | null>(null);
+  const [ranked, setRanked] = useState(false);
+  const [ratingDelta, setRatingDelta] = useState<(TetrisRatingDelta & { voidMatch?: boolean }) | null>(null);
+  const refreshRank = useCallback(async () => {
+    try {
+      const res = await fetch("/api/games/tetris-rank");
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data?.me) setMyRating(data.me as TetrisRatingInfo);
+      setMyRank(typeof data?.myRank === "number" ? data.myRank : null);
+      if (Array.isArray(data?.top)) setRankTop(data.top as TetrisRankTopEntry[]);
+    } catch { /* 表示だけなので失敗しても対戦は続行 */ }
+  }, []);
+  useEffect(() => { void refreshRank(); }, [refreshRank]);
   const [copied, setCopied] = useState(false);
   // GO! で TetrisGame のエンジンを seed で開始させる合図 (増えるたびに開始)。
   const [startTick, setStartTick] = useState(0);
@@ -189,6 +328,9 @@ export default function TetrisOnline({
     const net = netRef.current as TetrisNetClient;
     const unsubs = [
       net.on("tetris:matched", (info) => {
+        setOppInfo(info.opponent);
+        setRanked(info.ranked === true);
+        setRatingDelta(null);
         dispatch({
           type: "matched",
           matchId: info.matchId,
@@ -199,6 +341,7 @@ export default function TetrisOnline({
       }),
       net.on("tetris:opponent-joined", (info) => {
         if (info.matchId !== stateRef.current.matchId) return;
+        setOppInfo(info.opponent);
         dispatch({ type: "opponentJoined", opponent: info.opponent });
       }),
       net.on("tetris:start", (info: TetrisMatchStart) => {
@@ -208,6 +351,9 @@ export default function TetrisOnline({
         ) {
           return;
         }
+        setOppInfo(info.opponent);
+        setRanked(info.ranked === true);
+        setRatingDelta(null);
         koSentRef.current = { key: stateRef.current.matchKey + 1, self: false, opp: false };
         readySentRef.current = null;
         dispatch({
@@ -253,6 +399,19 @@ export default function TetrisOnline({
         clearFallbackTimer();
         dispatch({ type: "serverResult", info });
       }),
+      net.on("tetris:rating", (info) => {
+        if (stateRef.current.matchId && info.matchId !== stateRef.current.matchId) return;
+        setRatingDelta(info);
+        setMyRating((prev) => ({
+          ...prev,
+          rating: info.after,
+          wins: info.wins,
+          losses: info.losses,
+          streak: info.streak,
+          peak: Math.max(prev.peak, info.after),
+        }));
+        void refreshRank();
+      }),
       net.on("tetris:rematch-request", (info) => {
         if (stateRef.current.matchId && info.matchId !== stateRef.current.matchId) return;
         dispatch({ type: "rematchRequested" });
@@ -279,7 +438,7 @@ export default function TetrisOnline({
     return () => {
       for (const unsub of unsubs) unsub();
     };
-  }, [armFallbackTimer, clearFallbackTimer]);
+  }, [armFallbackTimer, clearFallbackTimer, refreshRank]);
 
   // アンマウント時に部屋から抜ける・購読を外す・タイマーを止める。
   useEffect(() => {
@@ -521,7 +680,13 @@ export default function TetrisOnline({
         <div>
           <h2 className="text-lg font-black">🧱 テトリス オンライン対戦</h2>
           {state.peerName && inMatch && (
-            <p className="text-xs text-white/70">相手: {state.peerName}</p>
+            <p className="mt-1 flex flex-wrap items-center gap-2 text-xs text-white/70">
+              <span>相手: {state.peerName}</span>
+              {typeof oppInfo?.rating === "number" && <RankChip rating={oppInfo.rating} small />}
+              <span className={`rounded-full px-2 py-0.5 font-black ${ranked ? "bg-amber-400/20 text-amber-300" : "bg-white/10 text-white/60"}`}>
+                {ranked ? "⚔️ ランク戦" : "フリー対戦"}
+              </span>
+            </p>
           )}
         </div>
         <button
@@ -542,13 +707,14 @@ export default function TetrisOnline({
       {/* ---- メニュー ---- */}
       {state.stage === "menu" && (
         <div className="mt-4 flex flex-col items-center gap-3">
+          <MyRankCard me={myRating} myRank={myRank} />
           <button
             type="button"
             onClick={doQuickplay}
             disabled={state.busy}
             className="w-full max-w-[320px] rounded-full bg-cyan-500 px-6 py-3 text-sm font-black text-white hover:bg-cyan-400 disabled:opacity-40"
           >
-            クイックマッチ
+            ⚔️ クイックマッチ
           </button>
           <button
             type="button"
@@ -579,6 +745,7 @@ export default function TetrisOnline({
               参加する
             </button>
           </div>
+          <RankRanking top={rankTop} />
         </div>
       )}
 
@@ -588,7 +755,8 @@ export default function TetrisOnline({
           <div className="text-4xl">
             <span className="animate-pulse">🔍</span>
           </div>
-          <p className="text-sm font-bold">待機中…</p>
+          <RankChip rating={myRating.rating} />
+          <p className="text-sm font-bold">近い戦闘力の相手を探しています…</p>
           <button
             type="button"
             onClick={doCancelQueue}
@@ -681,7 +849,27 @@ export default function TetrisOnline({
 
           {/* カウントダウン */}
           {state.stage === "countdown" && (
-            <div className="absolute inset-0 z-10 flex items-center justify-center rounded-2xl bg-black/50">
+            <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 rounded-2xl bg-black/50 p-4">
+              <div className="flex flex-wrap items-center justify-center gap-3 text-center">
+                <div>
+                  <div className="text-sm font-black">あなた</div>
+                  <RankChip rating={myRating.rating} />
+                </div>
+                <div className="text-2xl font-black text-amber-300">VS</div>
+                <div>
+                  <div className="text-sm font-black">{state.peerName ?? "相手"}</div>
+                  {typeof oppInfo?.rating === "number" ? (
+                    <RankChip rating={oppInfo.rating} />
+                  ) : (
+                    <span className="text-xs font-bold text-white/60">戦闘力 ?</span>
+                  )}
+                </div>
+              </div>
+              {ranked && typeof oppInfo?.rating === "number" && (
+                <div className="text-xs font-bold text-white/75">
+                  勝率予想 {Math.round(tetrisExpectedWin(myRating.rating, oppInfo.rating) * 100)}%
+                </div>
+              )}
               <span className="text-8xl font-black tabular-nums text-white drop-shadow-lg">
                 {state.countdown === 0 ? "GO!" : state.countdown}
               </span>
@@ -708,6 +896,36 @@ export default function TetrisOnline({
               <p className="text-sm tabular-nums text-white/80">
                 自分 {state.result.myScore} / 相手 {state.result.oppScore}
               </p>
+              {ranked && ratingDelta && (
+                <div className="flex flex-col items-center gap-1">
+                  {ratingDelta.voidMatch ? (
+                    <span className="text-xs font-bold text-white/60">戦闘力は動きませんでした</span>
+                  ) : (
+                    <>
+                      <span className={`text-2xl font-black tabular-nums ${ratingDelta.delta >= 0 ? "text-emerald-300" : "text-red-300"}`}>
+                        戦闘力 {ratingDelta.before.toLocaleString()} → {ratingDelta.after.toLocaleString()}
+                        <span className="ml-2">{ratingDelta.delta >= 0 ? "+" : ""}{ratingDelta.delta}</span>
+                      </span>
+                      {ratingDelta.streakBonus > 0 && (
+                        <span className="text-xs font-black text-orange-300">
+                          🔥{ratingDelta.streak}連勝ボーナス +{ratingDelta.streakBonus}
+                        </span>
+                      )}
+                      {ratingDelta.rankUp && (
+                        <span className="animate-bounce text-lg font-black text-amber-300">
+                          🎉 {ratingDelta.rankUp}にランクアップ！
+                        </span>
+                      )}
+                      {ratingDelta.rankDown && (
+                        <span className="text-sm font-black text-white/60">
+                          {ratingDelta.rankDown}にランクダウン…
+                        </span>
+                      )}
+                    </>
+                  )}
+                  <RankChip rating={ratingDelta.after} />
+                </div>
+              )}
               {state.rematchDeclined && (
                 <p className="text-xs font-bold text-white/70">相手が断りました</p>
               )}

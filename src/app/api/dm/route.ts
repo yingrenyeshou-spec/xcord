@@ -20,7 +20,10 @@ function callPreviewText(c: { status: string; fromId: string; video: boolean }, 
 }
 
 // DM会話リスト取得
-export async function GET() {
+// 2026-12-14 連続スイープ 1341 #16: ?limit= (既定200・最大200) と
+// ?offset= でページングできる。従来は相手数無制限で巨大JSON＋
+// 補完クエリ無制限並列だった。ピン留め相手は上限外でも含める。
+export async function GET(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 
@@ -31,6 +34,11 @@ export async function GET() {
   if (isRateLimited(`dm-list:${uid}`, 30, 60_000)) {
     return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
   }
+  const { searchParams } = new URL(req.url);
+  const limitParam = Number.parseInt(searchParams.get("limit") || "", 10);
+  const offsetParam = Number.parseInt(searchParams.get("offset") || "", 10);
+  const listLimit = Number.isFinite(limitParam) ? Math.min(200, Math.max(1, limitParam)) : 200;
+  const listOffset = Number.isFinite(offsetParam) ? Math.max(0, offsetParam) : 0;
 
   // P0-7 (F2): 従来は DM 全履歴を無制限に取得して JS で相手ごとに重複除去していた。
   // 会話相手を groupBy で列挙し、相手ごとに最新 1 件だけを取る（履歴の件数に比例しない）。
@@ -93,7 +101,12 @@ export async function GET() {
     const prev = latestCallAtByPartner.get(g.toId);
     if (!prev || d > prev) latestCallAtByPartner.set(g.toId, d);
   }
-  const callPairs = Array.from(latestCallAtByPartner.entries());
+  // #16: 通話のみの相手も最新順に上限まで (ピン留めは後段で
+  // 結果に残すため、ここでは limit+offset+ピン数分まで取る)。
+  const pinnedForCalls = new Set(((me as any)?.pinnedDmIds || []) as string[]);
+  const callPairs = Array.from(latestCallAtByPartner.entries())
+    .sort((a, b) => b[1].getTime() - a[1].getTime())
+    .filter(([partnerId], index) => index < listLimit + listOffset || pinnedForCalls.has(partnerId));
   const calls = callPairs.length > 0
     ? await prisma.dMCallLog.findMany({
         where: {
@@ -143,18 +156,43 @@ export async function GET() {
   // プレビュー・未読数に出さない。
   const hiddenBeforeByPartner = await incomingDmHiddenBefore(uid);
   const followedPartnerIds = new Set((follows as any[]).map((f: any) => f.followingId));
-  const visiblePartnerIds = partnerIds.filter(
+  const allVisiblePartnerIds = partnerIds.filter(
     (id) => !cancelledHiddenSet.has(id) && (followedPartnerIds.has(id) || (!pendingSenders.includes(id) && !declinedHiddenSet.has(id)))
   );
+  // #16: 最新活動順に limit 件だけを対象にする (補完クエリ・
+  // レスポンスサイズを相手総数から切り離す)。ピン留めは常に対象。
+  const lastActivityByPartner = new Map<string, number>();
+  for (const g of sentPartners) {
+    if (g._max.createdAt) lastActivityByPartner.set(g.receiverId, g._max.createdAt.getTime());
+  }
+  for (const g of receivedPartners) {
+    if (!g._max.createdAt) continue;
+    const prev = lastActivityByPartner.get(g.senderId) || 0;
+    if (g._max.createdAt.getTime() > prev) lastActivityByPartner.set(g.senderId, g._max.createdAt.getTime());
+  }
+  for (const [partnerId, at] of latestCallAtByPartner) {
+    const prev = lastActivityByPartner.get(partnerId) || 0;
+    if (at.getTime() > prev) lastActivityByPartner.set(partnerId, at.getTime());
+  }
+  const rankedVisiblePartnerIds = [...allVisiblePartnerIds].sort(
+    (a, b) => (lastActivityByPartner.get(b) || 0) - (lastActivityByPartner.get(a) || 0)
+  );
+  const visiblePartnerIds = Array.from(new Set([
+    ...rankedVisiblePartnerIds.slice(listOffset, listOffset + listLimit),
+    ...rankedVisiblePartnerIds.filter((id) => pinnedDmIds.includes(id)),
+  ]));
   // 境界以前の未読は数から引く (相手が境界を持つ場合だけ追加集計)。
-  for (const [partnerId, before] of hiddenBeforeByPartner) {
-    if (!unreadByPartner.has(partnerId)) continue;
-    const hiddenUnread = await prisma.directMessage.count({
-      where: { senderId: partnerId, receiverId: uid, read: false, createdAt: { lte: before }, AND: [notExpiredWhere()] },
-    });
-    const rest = (unreadByPartner.get(partnerId) || 0) - hiddenUnread;
-    if (rest > 0) unreadByPartner.set(partnerId, rest);
-    else unreadByPartner.delete(partnerId);
+  // #16: 同時実行は10件まで。
+  const hiddenUnreadTargets = Array.from(hiddenBeforeByPartner.entries()).filter(([partnerId]) => unreadByPartner.has(partnerId));
+  for (let ci = 0; ci < hiddenUnreadTargets.length; ci += 10) {
+    await Promise.all(hiddenUnreadTargets.slice(ci, ci + 10).map(async ([partnerId, before]) => {
+      const hiddenUnread = await prisma.directMessage.count({
+        where: { senderId: partnerId, receiverId: uid, read: false, createdAt: { lte: before }, AND: [notExpiredWhere()] },
+      });
+      const rest = (unreadByPartner.get(partnerId) || 0) - hiddenUnread;
+      if (rest > 0) unreadByPartner.set(partnerId, rest);
+      else unreadByPartner.delete(partnerId);
+    }));
   }
   // P0-1 (2026-11-19 軽量化): 従来は相手ごとに findFirst を 1 回ずつ発行する
   // N+1 だった。1 回の findMany（新しい順・相手数×20件の窓）で全相手分を
@@ -191,8 +229,12 @@ export async function GET() {
     // 入れる。従来は最新1件を取ってから境界以前の相手分を continue
     // していたため、表示可能な自分の送信分があるのに会話自体が
     // 一覧から消えた。
-    const extra = await Promise.all(
-      missingPartnerIds.map((partnerId) => {
+    // #16: 補完クエリの同時実行は10件まで (従来は窓外全員分を
+    // 一斉に発行していた)。
+    const extra: any[] = [];
+    for (let ci = 0; ci < missingPartnerIds.length; ci += 10) {
+      const chunkExtra = await Promise.all(
+        missingPartnerIds.slice(ci, ci + 10).map((partnerId) => {
         const hiddenBefore = hiddenBeforeByPartner.get(partnerId);
         return prisma.directMessage.findFirst({
           where: {
@@ -209,8 +251,10 @@ export async function GET() {
           orderBy: { createdAt: "desc" },
           include: userSelect,
         });
-      })
-    );
+        })
+      );
+      extra.push(...chunkExtra);
+    }
     for (const m of extra) {
       if (!m) continue;
       const partnerId = m.senderId === uid ? m.receiverId : m.senderId;
@@ -236,6 +280,28 @@ export async function GET() {
   // 2026-11-29 連続スイープ 1541 #37: ミュートした相手の不在着信も
   // 未読に加算しない (最終段の mutedPartnerIds による 0 化と二重の安全策)。
   for (const mutedId of mutedPartnerIds) missedByPartner.delete(mutedId);
+  // 2026-12-14 連続スイープ 1341 #21: 承認待ち・却下・取消相手の
+  // 不在着信は未読に加算しない。hiddenBeforeAt 以前の不在着信も
+  // 数から引く (通話ログ GET の境界と同じ)。
+  for (const partnerId of Array.from(missedByPartner.keys())) {
+    if (
+      cancelledHiddenSet.has(partnerId) ||
+      (!followedPartnerIds.has(partnerId) && (pendingSenders.includes(partnerId) || declinedHiddenSet.has(partnerId)))
+    ) {
+      missedByPartner.delete(partnerId);
+    }
+  }
+  const missedHiddenTargets = Array.from(hiddenBeforeByPartner.entries()).filter(([partnerId]) => missedByPartner.has(partnerId));
+  for (let ci = 0; ci < missedHiddenTargets.length; ci += 10) {
+    await Promise.all(missedHiddenTargets.slice(ci, ci + 10).map(async ([partnerId, before]) => {
+      const hiddenMissed = await prisma.dMCallLog.count({
+        where: { fromId: partnerId, toId: uid, status: "missed", calleeSeenAt: null, endedAt: { not: null }, startedAt: { lte: before } },
+      });
+      const rest = (missedByPartner.get(partnerId) || 0) - hiddenMissed;
+      if (rest > 0) missedByPartner.set(partnerId, rest);
+      else missedByPartner.delete(partnerId);
+    }));
+  }
 
   // 2026-12-13 連続スイープ 2141 #20: スクショ防止 ON (自分・相手
   // どちらか) の会話と消えるメッセージ (expiresAt 付き) は、一覧
@@ -333,5 +399,11 @@ export async function GET() {
     }))
     // 従来は最新メッセージ順に並んでいたため、その並びを保つ
     .sort((a, b) => new Date(b.lastMessage.createdAt).getTime() - new Date(a.lastMessage.createdAt).getTime());
-  return NextResponse.json(result);
+  // #16: 通話のみの相手が加わっても上限を超えない (ピン留めは残す)。
+  const pinnedResult = result.filter((r) => r.isPinned);
+  const unpinnedResult = result.filter((r) => !r.isPinned).slice(0, listLimit);
+  const cappedResult = [...pinnedResult, ...unpinnedResult].sort(
+    (a, b) => new Date(b.lastMessage.createdAt).getTime() - new Date(a.lastMessage.createdAt).getTime()
+  );
+  return NextResponse.json(cappedResult);
 }

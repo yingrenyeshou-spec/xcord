@@ -59,6 +59,7 @@ export class FighterVsGate {
   private timedOut = false;
   private enteredFlag = false;
   private started = false;
+  private readySent = false;
   private startedAt = 0;
   private timerId: unknown = null;
   private minTimerId: unknown = null;
@@ -83,10 +84,16 @@ export class FighterVsGate {
     clearTimeoutFn(id);
   }
 
-  /** ゲート開始 (上限タイマーを動かす)。 */
+  /** ゲート開始 (上限タイマーを動かす)。cancel 後の再開では状態を初期化する。 */
   start(): void {
     if (this.started) return;
     this.started = true;
+    this.myLoaded = false;
+    this.oppLoaded = false;
+    this.released = false;
+    this.timedOut = false;
+    this.enteredFlag = false;
+    this.readySent = false;
     this.startedAt = this.now();
     this.timerId = this.setTimeout(() => {
       this.timedOut = true;
@@ -99,13 +106,19 @@ export class FighterVsGate {
   markLoading(): void {
     this.myLoaded = false;
     this.oppLoaded = false;
+    this.readySent = false;
   }
 
   /** 自分のフレーム読み込み完了。fighter:ready 送信の合図を出す。 */
   markLoaded(): void {
     if (this.enteredFlag) return;
     this.myLoaded = true;
-    this.opts.onReadyToSend?.();
+    // fighter:ready の合図は最初の1回だけ (読み込み完了通知が複数経路から
+    // 来てもサーバーへ重ねて送らない)。
+    if (!this.readySent) {
+      this.readySent = true;
+      this.opts.onReadyToSend?.();
+    }
     this.tryEnter();
   }
 

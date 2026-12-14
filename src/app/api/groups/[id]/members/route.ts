@@ -88,11 +88,19 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const userId = String(body.userId || "");
   if (!userId) return NextResponse.json({ error: "userIdが必要です" }, { status: 400 });
   // ブロック関係がある相手は招待できない (DM送信・リアクションと同じ双方向確認)。
+  // 2026-12-14 連続スイープ 1341 #4: 招待者↔被招待者だけでなく、
+  // 被招待者と既存全メンバー間も確認する。従来は第三者がブロック
+  // 関係の相手を既存メンバーのいるグループへ強制同席させられた。
+  const existingMembers = await prisma.groupMember.findMany({
+    where: { conversationId: params.id },
+    select: { userId: true },
+  });
+  const existingMemberIds = existingMembers.map((m) => m.userId);
   const block = await prisma.block.findFirst({
     where: {
       OR: [
-        { blockerId: session.user.id, blockedId: userId },
-        { blockerId: userId, blockedId: session.user.id },
+        { blockerId: userId, blockedId: { in: existingMemberIds } },
+        { blockerId: { in: existingMemberIds }, blockedId: userId },
       ],
     },
     select: { id: true },
@@ -115,6 +123,12 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   if (existingMember) {
     return NextResponse.json({ ok: true, alreadyMember: true });
   }
+  // 2026-12-14 連続スイープ 1341 #23: 被招待者単位の頻度上限。
+  // 従来は招待者側 20回/分だけで、複数人から同一相手へ強制追加を
+  // 繰り返せた。所属上限は下の Tx 内で確認する。
+  if (isRateLimited(`group-invite-target:${userId}`, 20, 60 * 60_000)) {
+    return NextResponse.json({ error: "このユーザーは招待を受けすぎています。しばらく待ってください" }, { status: 429 });
+  }
 
   // 2026-11-23 1341 #12: 人数確認＋招待をトランザクションに包む。
   // 別々だった頃は、99人の状態で2件の同時招待が両方とも上限チェックを通過
@@ -125,7 +139,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   // 両方走って二重になっていた。トランザクション内で既存確認→挿入したか
   // どうかを返し、既存だった場合は通知・システムメッセージを送らない。
   // 同時挿入の競合は P2002／P2034 でリトライし、再試行で既存を確認する。
-  let inviteResult: "inserted" | "existed" | "full" | "forbidden" = "full";
+  let inviteResult: "inserted" | "existed" | "full" | "forbidden" | "blocked" | "targetFull" = "full";
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       inviteResult = await prisma.$transaction(async (tx) => {
@@ -153,7 +167,28 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
           select: { userId: true },
         });
         if (already) return "existed" as const;
-        const memberCount = await tx.groupMember.count({ where: { conversationId: params.id } });
+        // #4/#23: ブロック・所属上限も Tx 内で再確認する (確認後の
+        // ブロック・他グループへの同時追加との競合対策。所属上限は
+        // 作成側と同じ advisory lock で直列化する)。
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"group-member-cap:" + userId}))`;
+        const membersNow = await tx.groupMember.findMany({
+          where: { conversationId: params.id },
+          select: { userId: true },
+        });
+        const memberIdsNow = membersNow.map((m) => m.userId);
+        const blockNow = await tx.block.findFirst({
+          where: {
+            OR: [
+              { blockerId: userId, blockedId: { in: memberIdsNow } },
+              { blockerId: { in: memberIdsNow }, blockedId: userId },
+            ],
+          },
+          select: { id: true },
+        });
+        if (blockNow) return "blocked" as const;
+        const targetMembershipCount = await tx.groupMember.count({ where: { userId } });
+        if (targetMembershipCount >= 100) return "targetFull" as const;
+        const memberCount = membersNow.length;
         if (memberCount >= 100) return "full" as const;
         await tx.groupMember.create({
           data: { conversationId: params.id, userId },
@@ -173,6 +208,12 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   }
   if (inviteResult === "forbidden") {
     return NextResponse.json({ error: "このグループではメンバーの招待は管理人のみ行えます" }, { status: 403 });
+  }
+  if (inviteResult === "blocked") {
+    return NextResponse.json({ error: "ブロック関係のため招待できません" }, { status: 403 });
+  }
+  if (inviteResult === "targetFull") {
+    return NextResponse.json({ error: "このユーザーは参加できるグループ数の上限（100）に達しています" }, { status: 403 });
   }
   if (inviteResult === "full") {
     return NextResponse.json({ error: "このグループはメンバー上限（100人）に達しています" }, { status: 400 });

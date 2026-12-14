@@ -10,7 +10,7 @@ import { isValidReactionEmoji } from "@/lib/validation";
 import { isSuperEmoji, SUPER_DAILY_LIMIT } from "@/lib/superReaction";
 import { checkSuperDailyLimit, lockSuperReactionUser, recordSuperReactionUsage } from "@/lib/superReactionServer";
 import { hasActiveTimeout } from "@/lib/timeout";
-import { declinedHiddenPartnerIds, dmHiddenBeforeAt } from "@/lib/dmRequests";
+import { cancelledHiddenPartnerIds, declinedHiddenPartnerIds, dmHiddenBeforeAt } from "@/lib/dmRequests";
 
 export async function POST(req: Request, context: { params: Promise<{ userId: string }> }) {
   const params = await context.params;
@@ -34,7 +34,10 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
     if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
     throw e;
   }
-  const emoji = String(body.emoji || "").trim().slice(0, 16);
+  // 2026-12-14 連続スイープ 1341 #26 双子: DM側も16字切り捨てを
+  // やめ、32字超だけ拒否する (カスタム絵文字名15-20字対応)。
+  const emoji = String(body.emoji || "").trim();
+  if (emoji.length > 32) return NextResponse.json({ error: "絵文字が不正です" }, { status: 400 });
   const messageId = String(body.messageId || "");
   if (!emoji || !messageId) return NextResponse.json({ error: "パラメータ不足" }, { status: 400 });
   // 17:41 11-15 #3: 任意の16文字テキストはリアクションにできない。絵文字1文字か :name: 形式だけ。
@@ -82,6 +85,13 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
   // followsSender と同じ判定）。declinedHiddenPartnerIds は両方向の却下行
   // を見るため、自分が却下した相手・相手が自分を却下した場合の両方を扱う。
   // 却下状態が漏れないよう 404 で返す。
+  // 2026-12-14 連続スイープ 1341 #29: 取消 (cancelled) は
+  // フォロー例外なしで先に判定する。declinedHidden は取消も含むが
+  // !followsSender 例外で素通りし、履歴403でも操作が成功していた。
+  const cancelledHidden = await cancelledHiddenPartnerIds(userId);
+  if (cancelledHidden.includes(partnerId)) {
+    return NextResponse.json({ error: "メッセージが見つかりません" }, { status: 404 });
+  }
   const declinedHidden = await declinedHiddenPartnerIds(userId);
   if (declinedHidden.includes(partnerId) && !followsSender) {
     return NextResponse.json({ error: "メッセージが見つかりません" }, { status: 404 });

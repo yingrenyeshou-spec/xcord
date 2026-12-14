@@ -15,14 +15,25 @@ const userSelect = { id: true, username: true, displayName: true, avatarUrl: tru
 // 引用元 (replyTo) にも期限切れフィルタを付ける (1:1 DM の V-M5 と同じ)。
 // notExpiredWhere() は呼び出し時の時刻で評価する必要があるため、include は関数化する。
 // 期限切れの引用元は replyTo: null として返る (親の全文が引用で蘇らない)。
-function replyInclude() {
+// 2026-12-14 連続スイープ 1341 #5: 閲覧者がブロックした送信者の
+// 引用は返さない (replyTo: null → 墓石)。従来は期限切れだけ除外し、
+// ブロック相手の全文・画像が返信引用から漏れた。expiresAt も返し、
+// 画面側で期限到達時に墓石化できるようにする (#15/#22)。
+function replyInclude(blockedIds: string[] = []) {
   return {
     replyTo: {
-      where: notExpiredWhere(),
+      where: {
+        AND: [
+          notExpiredWhere(),
+          ...(blockedIds.length > 0 ? [{ senderId: { notIn: blockedIds } }] : []),
+        ],
+      },
       select: {
         id: true,
         content: true,
         images: true,
+        expiresAt: true,
+        senderId: true,
         sender: { select: userSelect },
       },
     },
@@ -137,7 +148,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     const aroundInclude = {
       sender: { select: userSelect },
       ...reactionsInclude(blockedIds),
-      ...replyInclude(),
+      ...replyInclude(blockedIds),
     };
     const older = await prisma.groupMessage.findMany({
       where: {
@@ -179,7 +190,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     },
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     take: 50,
-    include: { sender: { select: userSelect }, ...reactionsInclude(blockedIds), ...replyInclude() },
+    include: { sender: { select: userSelect }, ...reactionsInclude(blockedIds), ...replyInclude(blockedIds) },
   });
   return NextResponse.json(withRead(await withReplyTombstones(decryptMessages(messages.reverse())), session.user.id, myLastReadAt));
 }

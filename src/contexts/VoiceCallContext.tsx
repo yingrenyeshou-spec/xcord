@@ -540,7 +540,12 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
     if (next) {
       micWasOnBeforeDeafenRef.current = voice.audioEnabled;
       if (voice.audioEnabled) voice.toggleAudio();
-    } else if (micWasOnBeforeDeafenRef.current && !voice.audioEnabled) {
+    } else if (micWasOnBeforeDeafenRef.current && !voice.audioEnabled && !voice.stageAudience) {
+      // 2026-12-14 連続スイープ 1341 #13: デフン中に降格・強制
+      // ミュートされた場合は解除でマイクを復活させない。PTT 中に
+      // デフン→PTTオフしたケース (audioEnabled=true のまま
+      // トラックだけ無効) の復元は useVoiceChannel のデフン解除
+      // effect が最新 ref 群で行うため、ここでは何もしない。
       voice.toggleAudio();
     }
     const channelId = targetRef.current?.channelId;

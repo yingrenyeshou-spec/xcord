@@ -39,8 +39,19 @@ const KEY_ID_OLD = "k0";
 const KEY_ID_LEGACY = "legacy";
 
 function requireConfiguredKey(): void {
+  // 2026-12-14 連続スイープ 1341 次点: 設定済みだが形式不正な鍵を
+  // 無言で無視して派生鍵へフォールバックすると、意図と違う鍵で
+  // 暗号化が進み、後で正しい鍵に直した時点で過去分が読めなくなる。
+  // 設定されているのに不正なら fail-closed で例外にする。
   const hex = process.env.DM_ENCRYPTION_KEY;
-  if (hex && /^[0-9a-fA-F]{64}$/.test(hex)) return;
+  if (hex && !/^[0-9a-fA-F]{64}$/.test(hex)) {
+    throw new Error("DM_ENCRYPTION_KEY is malformed: expected 64 hex chars");
+  }
+  const oldHex = process.env.DM_ENCRYPTION_KEY_OLD;
+  if (oldHex && !/^[0-9a-fA-F]{64}$/.test(oldHex)) {
+    throw new Error("DM_ENCRYPTION_KEY_OLD is malformed: expected 64 hex chars");
+  }
+  if (hex) return;
   if (process.env.NEXTAUTH_SECRET) return;
   throw new Error(
     "DM encryption key is not configured: set DM_ENCRYPTION_KEY (64 hex chars) or NEXTAUTH_SECRET",
@@ -68,9 +79,11 @@ type KeyEntry = { id: string; key: Buffer };
  * - 先頭: DM_ENCRYPTION_KEY があればそれ (k1)、無ければ派生鍵 (legacy)。
  * - 2番目以降 (復号専用): DM_ENCRYPTION_KEY_OLD (k0)、および現行鍵が
  *   DM_ENCRYPTION_KEY の場合の派生鍵 (legacy。設定前に暗号化された dm1 用)。
- * 形式が不正な環境変数は無視する (起動を壊さない)。
+ * 形式が不正な環境変数は例外にする (無言フォールバックで意図と
+ * 違う鍵で暗号化が進むのを防ぐ。2026-12-14 1341 次点)。
  */
 function getKnownKeys(): KeyEntry[] {
+  requireConfiguredKey();
   const keys: KeyEntry[] = [];
   const hex = process.env.DM_ENCRYPTION_KEY;
   if (hex && /^[0-9a-fA-F]{64}$/.test(hex)) {

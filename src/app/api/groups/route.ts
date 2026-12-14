@@ -5,7 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { decryptMessage, notExpiredWhere } from "@/lib/dmPrivacy";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { groupNameSchema } from "@/lib/validation";
-import { isRateLimited } from "@/lib/rateLimit";
+import { checkRateLimited, isRateLimited, recordRateLimitHit } from "@/lib/rateLimit";
 import { countGroupUnread } from "@/lib/unreadCounts";
 import { pushGroupMemberAdded, pushNotification } from "@/lib/realtimeNotify";
 import { filterNotifiable, getNotifyExcludedRecipientIds } from "@/lib/notifyPrefs";
@@ -146,13 +146,11 @@ export async function POST(req: Request) {
   const allIds = Array.from(new Set([session.user.id, ...otherMemberIds]));
   // 2026-11-22 1341 #12: 作成時も招待と同じ双方向ブロック確認を入れる。
   // 無いと招待経路では 403 になるブロック相手を、作成時に直接メンバーに入れられた。
+  // 2026-12-14 連続スイープ 1341 #4: 作成者↔招待者だけでなく
+  // 全ペアを確認する。従来は第三者がブロック関係の2人を同じ
+  // グループへ強制同席させ、ブロックを無効化できた。
   const blocks = await prisma.block.findMany({
-    where: {
-      OR: [
-        { blockerId: session.user.id, blockedId: { in: otherMemberIds } },
-        { blockerId: { in: otherMemberIds }, blockedId: session.user.id },
-      ],
-    },
+    where: { blockerId: { in: allIds }, blockedId: { in: allIds } },
     select: { id: true },
   });
   if (blocks.length > 0) {
@@ -203,20 +201,53 @@ export async function POST(req: Request) {
   // 2件目の INSERT を P2002 で弾いて既存返却に読み替える (逐次向けの
   // 集合比較はそのまま維持)。トランザクションだけではデフォルトの
   // 分離レベルでこのレースは防げないため、一意制約が最後の砦になる。
+  // 2026-12-14 連続スイープ 1341 #23: 被招待者単位の頻度上限と
+  // 所属上限。従来は作成で99人を一括強制追加でき、受信者側の
+  // 上限が無かった。頻度は全員分を先にチェックし、通った場合だけ
+  // 全員分を記録する (一部だけ消費しない)。
+  if (otherMemberIds.some((id) => checkRateLimited(`group-invite-target:${id}`, 20, 60 * 60_000))) {
+    return NextResponse.json({ error: "招待を受けすぎているユーザーが含まれています。しばらく待ってください" }, { status: 429 });
+  }
   const memberHash = computeGroupMemberHash(allIds);
   let group;
   try {
-    group = await prisma.groupConversation.create({
-      data: {
-        name,
-        creatorId: session.user.id,
-        memberHash,
-        members: { create: allIds.map((userId) => ({ userId, isAdmin: userId === session.user.id })) },
-      },
-      // 2026-12-06 1341 #3: 一覧 GET と同じく個人設定系フィールドを返さない。
-      include: { members: { select: { userId: true, isAdmin: true, joinedAt: true, user: { select: userSelect } } } },
-    });
+    group = await prisma.$transaction(async (tx) => {
+      // 所属上限の確認と作成を直列化する (招待側と同じロックキー。
+      // デッドロック回避のため ID 昇順に取る)。
+      for (const id of [...allIds].sort()) {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"group-member-cap:" + id}))`;
+      }
+      // #4: ブロック確認と作成の競合対策に Tx 内でも全ペアを見る。
+      const blocksNow = await tx.block.findMany({
+        where: { blockerId: { in: allIds }, blockedId: { in: allIds } },
+        select: { id: true },
+      });
+      if (blocksNow.length > 0) throw new Error("GROUP_CREATE_BLOCKED");
+      const membershipCounts = await tx.groupMember.groupBy({
+        by: ["userId"],
+        where: { userId: { in: allIds } },
+        _count: { _all: true },
+      });
+      if (membershipCounts.some((c) => c._count._all >= 100)) throw new Error("GROUP_MEMBER_CAP");
+      return tx.groupConversation.create({
+        data: {
+          name,
+          creatorId: session.user.id,
+          memberHash,
+          members: { create: allIds.map((userId) => ({ userId, isAdmin: userId === session.user.id })) },
+        },
+        // 2026-12-06 1341 #3: 一覧 GET と同じく個人設定系フィールドを返さない。
+        include: { members: { select: { userId: true, isAdmin: true, joinedAt: true, user: { select: userSelect } } } },
+      });
+    }, { maxWait: 10_000, timeout: 30_000 });
+    for (const id of otherMemberIds) recordRateLimitHit(`group-invite-target:${id}`);
   } catch (e: any) {
+    if (e?.message === "GROUP_CREATE_BLOCKED") {
+      return NextResponse.json({ error: "ブロック関係のためグループを作成できません" }, { status: 403 });
+    }
+    if (e?.message === "GROUP_MEMBER_CAP") {
+      return NextResponse.json({ error: "参加できるグループ数の上限（100）に達しているユーザーが含まれています" }, { status: 403 });
+    }
     if (e?.code === "P2002") {
       const raced = await findExistingGroup();
       if (raced) return NextResponse.json({ ...raced, members: sortGroupMembers(raced.members, raced.creatorId), existing: true });

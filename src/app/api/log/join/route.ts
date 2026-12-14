@@ -1,0 +1,50 @@
+import { NextResponse } from "next/server";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
+import { LOG_ROOM_MAX_MEMBERS } from "@/lib/dayLog";
+
+// POST: 招待コードで参加 {code}
+export async function POST(req: Request) {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  const meId = session.user.id;
+  // コード総当たり防止
+  if (isRateLimited(`log-room:join:${meId}`, 20, 10 * 60_000)) {
+    return NextResponse.json({ error: "試行が多すぎます" }, { status: 429 });
+  }
+  let body: any;
+  try { body = await parseJsonBody(req); }
+  catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "大きすぎます" }, { status: 413 });
+    throw e;
+  }
+  const code = typeof body?.code === "string" ? body.code.trim().toUpperCase().slice(0, 16) : "";
+  if (!code) return NextResponse.json({ error: "コードを入れてください" }, { status: 400 });
+  const room = await prisma.logRoom.findUnique({
+    where: { inviteCode: code },
+    include: { _count: { select: { members: true } } },
+  });
+  if (!room) return NextResponse.json({ error: "ルームが見つかりません" }, { status: 404 });
+
+  // ブロック関係がある相手のルームには入れない (強制同席防止)
+  const memberIds = (await prisma.logRoomMember.findMany({ where: { roomId: room.id }, select: { userId: true } })).map((m) => m.userId);
+  if (memberIds.includes(meId)) return NextResponse.json({ room: { id: room.id, name: room.name } });
+  const blocked = await prisma.block.findFirst({
+    where: {
+      OR: [
+        { blockerId: meId, blockedId: { in: memberIds } },
+        { blockedId: meId, blockerId: { in: memberIds } },
+      ],
+    },
+    select: { id: true },
+  });
+  if (blocked) return NextResponse.json({ error: "参加できません" }, { status: 403 });
+  if (room._count.members >= LOG_ROOM_MAX_MEMBERS) {
+    return NextResponse.json({ error: `満員です (${LOG_ROOM_MAX_MEMBERS}人まで)` }, { status: 400 });
+  }
+  await prisma.logRoomMember.create({ data: { roomId: room.id, userId: meId } });
+  return NextResponse.json({ room: { id: room.id, name: room.name } });
+}

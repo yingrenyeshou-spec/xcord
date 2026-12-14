@@ -10,7 +10,7 @@ import { pushDmMessageDeleted, pushDmMessageEdited } from "@/lib/realtimeNotify"
 import { deleteImageKitAttachments } from "@/lib/imagekit-server";
 import { isRateLimited } from "@/lib/rateLimit";
 import { hasActiveTimeout } from "@/lib/timeout";
-import { declinedHiddenPartnerIds } from "@/lib/dmRequests";
+import { cancelledHiddenPartnerIds, declinedHiddenPartnerIds } from "@/lib/dmRequests";
 
 // 2026-12-07 連続スイープ 0541 #3: 却下済み（declined-hidden）の会話では
 // 編集・削除できない。履歴 GET と同じく、自分が相手をフォロー中なら申請
@@ -18,6 +18,10 @@ import { declinedHiddenPartnerIds } from "@/lib/dmRequests";
 // declinedHiddenPartnerIds は両方向の却下行を見る。却下状態が漏れないよう
 // 404 で返す。メッセージの相手は sender（自分）側から見た receiverId。
 async function assertNotDeclinedHidden(me: string, partnerId: string) {
+  // 2026-12-14 連続スイープ 1341 #29: 取消はフォロー例外なしで
+  // 先に判定する (履歴403でも編集・削除が成功していた)。
+  const cancelledHidden = await cancelledHiddenPartnerIds(me);
+  if (cancelledHidden.includes(partnerId)) return true;
   const [declinedHidden, followsSender] = await Promise.all([
     declinedHiddenPartnerIds(me),
     prisma.follow.findUnique({

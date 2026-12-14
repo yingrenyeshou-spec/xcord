@@ -155,9 +155,25 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
   // 申請と同じ抜け)。declined 行はクールダウン判定のため残す。
   // 2026-12-12 連続スイープ 2341 #8: accepted も消す。残すとブロック
   // 解除後にフォロー無しで DM が解錠されたまま復活する。
+  // 2026-12-14 連続スイープ 1341 #20: pending 行は削除せず
+  // cancelled + hiddenBeforeAt=now へ遷移させる。削除すると
+  // hiddenBeforeAt 境界が消え、解除・再承認でブロック前の未承認
+  // メッセージまで表示されていた。accepted (承認済み) は従来通り
+  // 削除する (解除後にフォロー無しで解錠されたままにしない)。
+  const blockedAt = new Date();
+  await prisma.dMRequest.updateMany({
+    where: {
+      status: "pending",
+      OR: [
+        { fromUserId: session.user.id, toUserId: target.id },
+        { fromUserId: target.id, toUserId: session.user.id },
+      ],
+    },
+    data: { status: "cancelled", declinedAt: blockedAt, hiddenBeforeAt: blockedAt },
+  });
   await prisma.dMRequest.deleteMany({
     where: {
-      status: { in: ["pending", "accepted"] },
+      status: "accepted",
       OR: [
         { fromUserId: session.user.id, toUserId: target.id },
         { fromUserId: target.id, toUserId: session.user.id },

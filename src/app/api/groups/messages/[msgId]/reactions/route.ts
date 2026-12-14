@@ -23,8 +23,10 @@ export async function GET(req: Request, context: { params: Promise<{ msgId: stri
     return NextResponse.json({ error: "リアクション一覧の取得が多すぎます。少し待ってください" }, { status: 429 });
   }
   const { searchParams } = new URL(req.url);
-  const emoji = String(searchParams.get("emoji") || "").slice(0, 16);
+  // 2026-12-14 連続スイープ 1341 #26: 切り捨てず32字超だけ拒否。
+  const emoji = String(searchParams.get("emoji") || "");
   if (!emoji) return NextResponse.json({ error: "emoji必須" }, { status: 400 });
+  if (emoji.length > 32) return NextResponse.json({ error: "絵文字が不正です" }, { status: 400 });
 
   // 期限切れメッセージのリアクション一覧は読めない (DM 版と同じ)。
   const message = await prisma.groupMessage.findFirst({

@@ -33,7 +33,11 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
     throw e;
   }
-  const emoji = String(body.emoji || "").trim().slice(0, 16);
+  // 2026-12-14 連続スイープ 1341 #26: 16字で切り捨てない。
+  // カスタム絵文字名は2-20字許可のため :name: が17字以上だと末尾
+  // コロンが切れて400になっていた。32字超だけ拒否する。
+  const emoji = String(body.emoji || "").trim();
+  if (emoji.length > 32) return NextResponse.json({ error: "絵文字が不正です" }, { status: 400 });
   const messageId = String(body.messageId || "");
   if (!emoji || !messageId) return NextResponse.json({ error: "パラメータ不足" }, { status: 400 });
   // 17:41 11-15 #3: 任意の16文字テキストはリアクションにできない。絵文字1文字か :name: 形式だけ。
@@ -42,37 +46,38 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const userId = session.user.id;
   const member = await prisma.groupMember.findUnique({ where: { conversationId_userId: { conversationId: params.id, userId } } });
   if (!member) return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
-  // 2026-12-06 1341 #2: タイムアウト中はリアクションもできない (送信 POST
-  // と同じゲート。従来は送信だけブロックされ、リアクションは素通りだった)。
-  if (await hasActiveTimeout(session.user.id)) {
-    return NextResponse.json({ error: "タイムアウト中はリアクションできません" }, { status: 403 });
-  }
   // 2026-11-22 1341 #15: 期限切れメッセージにはリアクションできない。
   // findUnique は where に一意キーしか取れないため findFirst に変え、
-  // notExpiredWhere() を付ける（DM 版のリアクションと同じ方式）。
+  // notExpiredWhere() を付ける (DM 版のリアクションと同じ方式)。
   const message = await prisma.groupMessage.findFirst({ where: { id: messageId, ...notExpiredWhere() }, select: { conversationId: true, senderId: true, isSystem: true } });
   if (!message || message.conversationId !== params.id) return NextResponse.json({ error: "メッセージが見つかりません" }, { status: 404 });
-  // 2026-12-12 連続スイープ 0541 グループ #13: システムメッセージ
-  // (加入・退出・キック等の履歴行) にはリアクションを付けられない。
-  // 画面側はボタンを出さないが、API 直叩きで付けられないよう止める
-  // (編集・削除の isSystem ゲートと同じ)。
-  if (message.isSystem) return NextResponse.json({ error: "システムメッセージにはリアクションできません" }, { status: 403 });
-  // 2026-11-22 05:41 #10: 1:1 DM のリアクションと同じく、リアクターと
-  // メッセージ送信者の間にブロック関係があれば 403 にする。無いとブロック
-  // した相手がブロックした側のメッセージにリアクションを付けて部屋全体へ
-  // pushGroupReaction で配信できてしまう (グループ送信はブロック相手への
-  // 通知・未読を抑制しているがリアクションは素通りだった)。
-  const block = await prisma.block.findFirst({
-    where: {
-      OR: [
-        { blockerId: userId, blockedId: message.senderId },
-        { blockerId: message.senderId, blockedId: userId },
-      ],
-    },
-    select: { id: true },
-  });
-  if (block) return NextResponse.json({ error: "ブロック関係のためリアクションできません" }, { status: 403 });
   const existing = await prisma.groupMessageReaction.findUnique({ where: { userId_messageId_emoji: { userId, messageId, emoji } } });
+  // 2026-12-14 連続スイープ 1341 #25: 自分のリアクションの取消は
+  // ブロック後・タイムアウト中・システム行でもできるようにする。
+  // 従来は判定が既存確認より前にあり、付けた本人が外せなかった。
+  // 付与 (existing なし) のときだけ各ゲートを適用する。
+  if (!existing) {
+    // 2026-12-06 1341 #2: タイムアウト中はリアクションもできない (送信 POST
+    // と同じゲート。従来は送信だけブロックされ、リアクションは素通りだった)。
+    if (await hasActiveTimeout(session.user.id)) {
+      return NextResponse.json({ error: "タイムアウト中はリアクションできません" }, { status: 403 });
+    }
+    // 2026-12-12 連続スイープ 0541 グループ #13: システムメッセージ
+    // (加入・退出・キック等の履歴行) にはリアクションを付けられない。
+    if (message.isSystem) return NextResponse.json({ error: "システムメッセージにはリアクションできません" }, { status: 403 });
+    // 2026-11-22 05:41 #10: 1:1 DM のリアクションと同じく、リアクターと
+    // メッセージ送信者の間にブロック関係があれば 403 にする。
+    const block = await prisma.block.findFirst({
+      where: {
+        OR: [
+          { blockerId: userId, blockedId: message.senderId },
+          { blockerId: message.senderId, blockedId: userId },
+        ],
+      },
+      select: { id: true },
+    });
+    if (block) return NextResponse.json({ error: "ブロック関係のためリアクションできません" }, { status: 403 });
+  }
 
   let reacted: boolean;
   if (existing) {

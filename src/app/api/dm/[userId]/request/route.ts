@@ -58,9 +58,21 @@ export async function GET(_req: Request, context: { params: Promise<{ userId: st
     orderBy: { createdAt: "desc" },
     select: { status: true, fromUserId: true },
   });
+  // 2026-12-14 連続スイープ 1341 次点: accepted は、より新しい
+  // declined / cancelled より優先する。従来は最新行を返し、成立済み
+  // 会話なのに却下表示・バナーが出ることがあった。
+  const acceptedEither = await prisma.dMRequest.findFirst({
+    where: {
+      OR: [{ fromUserId: me, toUserId: other }, { fromUserId: other, toUserId: me }],
+      status: "accepted",
+    },
+    orderBy: { createdAt: "desc" },
+    select: { status: true, fromUserId: true },
+  });
   const request =
     incomingPending ??
     pendingEither ??
+    acceptedEither ??
     (await prisma.dMRequest.findFirst({
       where: { OR: [{ fromUserId: me, toUserId: other }, { fromUserId: other, toUserId: me }] },
       orderBy: { createdAt: "desc" },

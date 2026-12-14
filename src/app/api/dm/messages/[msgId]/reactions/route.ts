@@ -16,7 +16,8 @@ export async function GET(req: Request, context: { params: Promise<{ msgId: stri
     return NextResponse.json({ error: "リアクション一覧の取得が多すぎます。少し待ってください" }, { status: 429 });
   }
   const { searchParams } = new URL(req.url);
-  const emoji = String(searchParams.get("emoji") || "").slice(0, 16);
+  const emoji = String(searchParams.get("emoji") || "");
+  if (emoji.length > 32) return NextResponse.json({ error: "絵文字が不正です" }, { status: 400 });
   if (!emoji) return NextResponse.json({ error: "emoji必須" }, { status: 400 });
 
   // 2026-11-22 05:41 #3: 期限切れメッセージのリアクション一覧は読めない。

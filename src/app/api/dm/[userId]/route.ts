@@ -31,6 +31,10 @@ function replyInclude(hidden?: { senderId: string; before: Date } | null) {
         id: true,
         content: true,
         images: true,
+        // 2026-12-14 連続スイープ 1341 #15: 引用元の期限を返し、
+        // 画面側で期限到達時に墓石化・返信バナー解除できるようにする。
+        expiresAt: true,
+        senderId: true,
         sender: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
       },
     },
@@ -430,6 +434,13 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
   if (params.userId === session.user.id) {
     return NextResponse.json({ error: "自分自身にはDMを送信できません" }, { status: 400 });
   }
+  // 2026-12-14 連続スイープ 1341 次点: 試行レート制限を DB 照会の
+  // 前に置く (無効な送信先・ブロック相手への試行でも DB を叩き
+  // 続けられないようにする)。通常の送信制限 (下) はそのまま。
+  const attemptIp = getClientIp(req.headers);
+  if (isRateLimited(`dm:attempt:user:${session.user.id}`, 30, 10_000) || isRateLimited(`dm:attempt:ip:${attemptIp}`, 90, 10_000)) {
+    return NextResponse.json({ error: "メッセージの送信間隔が短すぎます" }, { status: 429 });
+  }
 
   const recipient = await prisma.user.findUnique({ where: { id: params.userId }, select: { id: true } });
   if (!recipient) {
@@ -505,14 +516,37 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
   // 配信ステップ (ensureDMRequest / pushDmMessage) の失敗では 500 を
   // 返さない。メッセージは保存済みのため、作成済みメッセージを 200 で
   // 返し、再送による重複送信と「送信に失敗しました」の誤表示を防ぐ。
+  // 2026-12-14 連続スイープ 1341 #19: 申請行をメッセージ保存より
+  // 先に作る。従来は保存→申請行作成の順で、承認前本文が一瞬
+  // 読める窓があり、申請行作成に失敗すると無ゲートのまま200で
+  // 恒常公開されていた。ensureDMRequest が失敗したら保存しない。
+  try {
+    await ensureDMRequest(session.user.id, params.userId);
+  } catch (error) {
+    return prismaErrorResponse(error, "dm.request");
+  }
   let dm;
   try {
     // 消えるメッセージ: 送信者のこの会話での設定が > 0 なら expiresAt を付ける。
     // 本文は保存時に暗号化する (空文字は画像のみメッセージのため暗号化しない)。
     const expiresAt = await getDmExpiresAt(session.user.id, params.userId);
     const storedContent = content ? encrypt(content) : content;
-    dm = await prisma.$transaction(async (tx) =>
-      tx.directMessage.create({
+    dm = await prisma.$transaction(async (tx) => {
+      // 次点: ブロック競合で通常送信が保存されるのを防ぐ。ブロック
+      // ルートと同じペア単位 advisory lock を取り、Tx 内でブロックを
+      // 再確認してから作る (ブロック作成と直列化される)。
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"block-pair:" + [session.user.id, params.userId].sort().join(":")}))`;
+      const blockNow = await tx.block.findFirst({
+        where: {
+          OR: [
+            { blockerId: session.user.id, blockedId: params.userId },
+            { blockerId: params.userId, blockedId: session.user.id },
+          ],
+        },
+        select: { id: true },
+      });
+      if (blockNow) throw new Error("DM_SEND_BLOCKED");
+      return tx.directMessage.create({
         data: {
           senderId: session.user.id,
           receiverId: params.userId,
@@ -526,18 +560,18 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
           sender: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
           ...replyInclude(),
         },
-      })
-    );
-  } catch (error) {
+      });
+    });
+  } catch (error: any) {
+    if (error?.message === "DM_SEND_BLOCKED") {
+      return NextResponse.json({ error: "ブロック関係のためDMを送信できません" }, { status: 403 });
+    }
     return prismaErrorResponse(error, "dm.create");
   }
 
   // レスポンスとソケット配信は復号したものを使う (暗号文をクライアントに返さない)。
   const view = decryptMessage({ ...dm, reactions: [] });
   try {
-    // フォロー外からの DM はメッセージ申請になる（承認されるまで相手の一覧に出ない）。
-    // 承認前の本文がトースト等に漏れないよう、申請を先に作ってから配信する。
-    await ensureDMRequest(session.user.id, params.userId);
     await pushDmMessage(view);
   } catch (deliveryError) {
     // 配信の失敗はメッセージ自体の保存を無かったことにしない。

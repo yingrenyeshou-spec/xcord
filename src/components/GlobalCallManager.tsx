@@ -32,6 +32,12 @@ import { isDnd } from "@/lib/dndState";
 // (DMページの call() は DMCallLog の POST を先に行うため、そちらも
 // isCallActive() で事前に弾く。POST だけ先行すると呼び出しログだけ残る。)
 let activeCallIdForGuard: string | null = null;
+// 2026-12-14 連続スイープ 1341 #10: 着信鳴動中もモジュール級で
+// 保持する。従来は発信ガードが activeCall しか見ず、着信中に
+// 別相手へ発信すると着信バナー・着信音が残り続け、着信に応答
+// すると activeCall が差し替わって発信側が宙ぶらりんになった。
+let incomingCallIdForGuard: string | null = null;
+let incomingFromForGuard: string | null = null;
 // 2026-11-24 calls-persist A: フルスクリーン内の FullscreenCallBar が
 // DM通話中であること・相手名を読むためのモジュール変数（id と対で同期）。
 let activeCallNameForGuard: string | null = null;
@@ -44,9 +50,17 @@ let activeCallElapsedForGuard: number = 0;
 // 同期する（CallModal のローカル state だけではフルスクリーン内バーに届かない）。
 let activeCallDeafenedForGuard: boolean = false;
 
-/** 現在 DM通話中かどうか (発信ガード用)。 */
+/** 現在 DM通話中かどうか (発信ガード用)。
+ * 2026-12-14 連続スイープ 1341 #10: 着信鳴動中も含める。DMページは
+ * POST 前にこれで弾くため、着信中の発信で呼び出しログだけが
+ * 先行作成されることも防げる。 */
 export function isCallActive(): boolean {
-  return !!activeCallIdForGuard;
+  return !!activeCallIdForGuard || !!incomingCallIdForGuard;
+}
+
+/** 着信鳴動中かどうか (発信ガード用)。 */
+export function isIncomingCallRinging(): boolean {
+  return !!incomingCallIdForGuard;
 }
 
 /** 現在の DM通話の情報（フルスクリーン内バー用）。state を持たないため
@@ -139,6 +153,17 @@ export default function GlobalCallManager() {
     return true;
   }, []);
 
+  // 2026-12-14 連続スイープ 1341 #10: 着信の変更は全経路ここを通し、
+  // ref と発信ガード用モジュール変数を同期的に更新する
+  // (applyActiveCall と同じ流儀。effect 同期だけだと着信直後の
+  // 発信を弾けない)。
+  const applyIncoming = (next: IncomingCallInfo | null) => {
+    incomingRef.current = next;
+    incomingCallIdForGuard = next?.callId ?? null;
+    incomingFromForGuard = next?.from ?? null;
+    setIncoming(next);
+  };
+
   const clearIncoming = (callId?: string) => {
     // callId が指定され、今の着信と違う場合は何もしない（古い通話の
     // キャンセルが新しい着信のバナー・着信音を消さないようにする）
@@ -150,8 +175,7 @@ export default function GlobalCallManager() {
     // 2026-12-12 連続スイープ 2141 通話 #4: ref も同期的に落とす。
     // state→ref の effect 同期だけだと、キャンセル直後に完了した
     // acceptCall の再確認が古い着信を見て通話を復活させてしまう。
-    incomingRef.current = null;
-    setIncoming(null);
+    applyIncoming(null);
     clearIncomingCall(callId);
     stopRingtone();
   };
@@ -193,8 +217,7 @@ export default function GlobalCallManager() {
             // video だけ更新し、バナーの音声／ビデオ表示を追従させる。
             if (incomingRef.current.video !== !!data?.video) {
               const updated = { ...incomingRef.current, video: !!data?.video };
-              incomingRef.current = updated;
-              setIncoming(updated);
+              applyIncoming(updated);
               emitIncomingCall(updated);
             }
           }
@@ -235,8 +258,7 @@ export default function GlobalCallManager() {
         return;
       }
       const info: IncomingCallInfo = { callId: data?.callId, from: data?.from, fromName: data?.fromName, video: !!data?.video };
-      setIncoming(info);
-      incomingRef.current = info;
+      applyIncoming(info);
       lastIncomingAtRef.current = Date.now();
       emitIncomingCall(info);
       startRingtone(info.callId);
@@ -383,8 +405,7 @@ export default function GlobalCallManager() {
           // 同一 callId では video フラグだけ更新する。
           if (incomingRef.current?.callId === d.callId && incomingRef.current.video !== !!d.video) {
             const updated = { ...incomingRef.current, video: !!d.video };
-            incomingRef.current = updated;
-            setIncoming(updated);
+            applyIncoming(updated);
             emitIncomingCall(updated);
           }
           return;
@@ -416,8 +437,7 @@ export default function GlobalCallManager() {
           return;
         }
         const info: IncomingCallInfo = { callId: d.callId, from: d.fromId, fromName: d.fromName || "通話", video: !!d.video };
-        setIncoming(info);
-        incomingRef.current = info;
+        applyIncoming(info);
         lastIncomingAtRef.current = Date.now();
         emitIncomingCall(info);
         startRingtone(info.callId);
@@ -468,6 +488,15 @@ export default function GlobalCallManager() {
       const next = e.detail;
       if (activeCallRef.current && next?.callId && activeCallRef.current.callId !== next.callId) {
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通話中です。現在の通話を終了してから発信してください", kind: "discord" } }));
+        return;
+      }
+      // 2026-12-14 連続スイープ 1341 #10: 着信鳴動中に別通話の
+      // 発信が来たら弾く (startOutgoingCall 側ガードの裏側。直接
+      // app:start-call を送る経路でも着信と発信を両立させない)。
+      // 既に invite が飛んでいる可能性があるため相手へ cancel も送る。
+      if (incomingRef.current && next?.callId && incomingRef.current.callId !== next.callId) {
+        if (next.partnerUserId) getSocket().emit("call:cancel", { to: next.partnerUserId, callId: next.callId });
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "着信中です。応答か拒否してから発信してください", kind: "discord" } }));
         return;
       }
       // 2026-12-13 連続スイープ 2141 #14: 同一 callId の着信が残っている
@@ -711,6 +740,31 @@ export async function startOutgoingCall(toUserId: string, toName: string, video:
     window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通話中です。現在の通話を終了してから発信してください", kind: "discord" } }));
     return activeCallIdForGuard;
   }
+  // 2026-12-14 連続スイープ 1341 #10: 着信鳴動中は別相手への発信を
+  // 弾く。同一 callId (着信ログ再利用) のみ通し、着信表示は
+  // app:start-call ハンドラが消す。DMページ経由は POST 済みの
+  // 呼び出しログが残るため、ここで cancelled へ倒してから返す
+  // (throw すると呼び出し元が await しておらず未処理 rejection
+  // になる)。ログ未作成の経路は throw し、呼び出し元に失敗を伝える。
+  const blockForIncoming = async (createdCallId?: string): Promise<boolean> => {
+    if (!incomingCallIdForGuard) return false;
+    const targetCallId = createdCallId || existingCallId;
+    if (targetCallId && targetCallId === incomingCallIdForGuard) return false;
+    window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: incomingFromForGuard === toUserId ? "相手から着信中です。着信に応答してください" : "着信中です。応答か拒否してから発信してください", kind: "discord" } }));
+    if (targetCallId) {
+      await fetch(`/api/dm/${toUserId}/call`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ callId: targetCallId, action: "end", status: "cancelled" }),
+      }).catch(() => {});
+    }
+    return true;
+  };
+  const ringingCallId = incomingCallIdForGuard;
+  if (await blockForIncoming()) {
+    if (existingCallId) return ringingCallId as string;
+    throw new Error("incoming-call-ringing");
+  }
   let callId = existingCallId || "";
   if (!callId) {
     // サーバー側で DMCallLog を事前作成し、その id を callId として使う。
@@ -752,6 +806,13 @@ export async function startOutgoingCall(toUserId: string, toName: string, video:
     }
   }
   if (!callId) callId = [myUserId, toUserId].sort().join("-") + "-" + Date.now();
+  // 2026-12-14 連続スイープ 1341 #10: POST 待機中に着信が始まった
+  // 場合も invite 前に弾く (作成済みログは cancelled へ倒す)。
+  const ringingCallIdAfterPost = incomingCallIdForGuard;
+  if (await blockForIncoming(callId)) {
+    if (existingCallId) return ringingCallIdAfterPost as string;
+    throw new Error("incoming-call-ringing");
+  }
   // 2026-11-22 1341 #1: 発信時もボイスチャンネル参加中なら抜ける。
   // 抜けずに発信すると acceptCall 側と同じく両方のマイクが生きる。
   // 2026-11-26 0541 #3 [Low]: 退出は POST 成功後 (callId 確定後) に移した。

@@ -6,12 +6,19 @@ import { areFriends } from "@/lib/friends";
 import { pushDmCallUpdate, pushUnreadChanged } from "@/lib/realtimeNotify";
 import { isRateLimited } from "@/lib/rateLimit";
 import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
+import { cancelledHiddenPartnerIds, declinedHiddenPartnerIds, dmHiddenBeforeAt } from "@/lib/dmRequests";
 
 // 通話ボタンが押された時の最終ゲート(プロフィール UI が Friend でない時のブロックをすり抜けても API 側で止める)
 export async function POST(req: Request, context: { params: Promise<{ userId: string }> }) {
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-14 連続スイープ 1341 次点: 試行レート制限を DB 照会の
+  // 前に置く。従来は対象解決・フレンド・ブロック・ミュート照会を
+  // 全て終えてからで、無効な試行でも DB を叩き続けられた。
+  if (isRateLimited(`dm-call-attempt:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "通話の開始が多すぎます。少し待ってください" }, { status: 429 });
+  }
 
   const target = await prisma.user.findUnique({ where: { id: params.userId }, select: { id: true } });
   if (!target) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
@@ -126,10 +133,20 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
         ],
       },
       orderBy: { startedAt: "desc" },
-      select: { id: true, video: true },
+      select: { id: true, video: true, fromId: true, toId: true },
     });
     if (existingRinging) {
-      return { kind: "existing" as const, video: existingRinging.video, callId: existingRinging.id };
+      // 2026-12-14 連続スイープ 1341 #8: 逆向き ringing (相手が
+      // 先に発信中) を自分の発信として再利用しない。従来は両者が
+      // 発信者として入室し、誰も answer せず missed 化していた。
+      // incoming: true を返し、クライアントは発信せず着信として
+      // 応答させる。
+      return {
+        kind: "existing" as const,
+        video: existingRinging.video,
+        callId: existingRinging.id,
+        incoming: existingRinging.fromId !== session.user.id,
+      };
     }
     // 2026-11-23 1341 #1 [Med]: 通話中の二重発信ガード (サーバー側)。
     // クライアント側のガードはタブ単位のため、別タブなら2通話に同時参加できた。
@@ -174,7 +191,7 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
     return { kind: "created" as const, callId: log.id };
   });
   if (created.kind === "existing") {
-    return NextResponse.json({ ok: true, video: created.video, callId: created.callId, alreadyRinging: true });
+    return NextResponse.json({ ok: true, video: created.video, callId: created.callId, alreadyRinging: true, incoming: created.incoming });
   }
   if (created.kind === "busy") {
     return NextResponse.json({ error: "通話中です。現在の通話を終了してから発信してください" }, { status: 409 });
@@ -212,7 +229,19 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
       if (callerInVoice) break;
     }
   }
-  if (!callerInVoice) {
+  // 2026-12-14 連続スイープ 1341 #21: プッシュ前にブロックを
+  // 再確認する (開始確認と作成の間にブロックされた場合に着信
+  // プッシュだけ届くのを防ぐ)。
+  const blockBeforePush = await prisma.block.findFirst({
+    where: {
+      OR: [
+        { blockerId: session.user.id, blockedId: target.id },
+        { blockerId: target.id, blockedId: session.user.id },
+      ],
+    },
+    select: { id: true },
+  });
+  if (!callerInVoice && !blockBeforePush) {
     const callerForPush = await prisma.user.findUnique({ where: { id: session.user.id }, select: { displayName: true } });
     pushDmCallUpdate({ fromId: session.user.id, toId: target.id, callId: log.id, phase: "start", status: "ringing", video, fromName: callerForPush?.displayName ?? null });
   }
@@ -247,10 +276,42 @@ export async function GET(req: Request, context: { params: Promise<{ userId: str
   if (!beforeParam && beforeIdParam) {
     return NextResponse.json({ error: "カーソルが不正です" }, { status: 400 });
   }
+  // 2026-12-14 連続スイープ 1341 #21: 通話ログ GET にも履歴 GET と
+  // 同じゲート (ブロック・承認待ち・取消・却下) と hiddenBeforeAt
+  // 境界を付ける。従来は pair 条件だけで、履歴403でも日時・video・
+  // status・duration が読めた。
+  const [partnerUser, blockRow, incomingPending, followsSender, cancelledHidden, declinedHidden, hiddenBefore] = await Promise.all([
+    prisma.user.findUnique({ where: { id: other }, select: { id: true } }),
+    prisma.block.findFirst({
+      where: { OR: [{ blockerId: me, blockedId: other }, { blockerId: other, blockedId: me }] },
+      select: { id: true },
+    }),
+    prisma.dMRequest.findFirst({ where: { fromUserId: other, toUserId: me, status: "pending" }, select: { id: true } }),
+    prisma.follow.findUnique({
+      where: { followerId_followingId: { followerId: me, followingId: other } },
+      select: { followerId: true },
+    }),
+    cancelledHiddenPartnerIds(me),
+    declinedHiddenPartnerIds(me),
+    dmHiddenBeforeAt(other, me),
+  ]);
+  if (!partnerUser) return NextResponse.json({ error: "ユーザーが見つかりません" }, { status: 404 });
+  if (blockRow) return NextResponse.json({ error: "ブロック関係のため表示できません" }, { status: 403 });
+  if (cancelledHidden.includes(other)) {
+    return NextResponse.json({ error: "メッセージ申請が取り消されたため表示できません" }, { status: 403 });
+  }
+  if (incomingPending && !followsSender) {
+    return NextResponse.json({ error: "メッセージ申請の承認が必要です" }, { status: 403 });
+  }
+  if (declinedHidden.includes(other) && !followsSender) {
+    return NextResponse.json({ error: "メッセージ申請が却下されたため表示できません" }, { status: 403 });
+  }
   const logs = await prisma.dMCallLog.findMany({
     where: {
       AND: [
         { OR: [{ fromId: me, toId: other }, { fromId: other, toId: me }] },
+        // 取消・却下前の相手からの通話は境界以前を出さない。
+        ...(hiddenBefore ? [{ NOT: { fromId: other, toId: me, startedAt: { lte: hiddenBefore } } }] : []),
         // 複合カーソル (startedAt, id)。同一ミリ秒のログが複数あると
         // startedAt だけでは境界が欠落するため、beforeId があれば第2キーにする。
         ...(beforeDate
@@ -316,6 +377,21 @@ export async function PATCH(req: Request, context: { params: Promise<{ userId: s
     where: { id: callId, OR: [{ fromId: meId, toId: otherId }, { fromId: otherId, toId: meId }] },
   });
   if (!record) return NextResponse.json({ ok: false, notFound: true });
+  // 2026-12-14 連続スイープ 1341 #21: PATCH 前にブロックを再確認
+  // する。ブロック後の answer は受け付けず、end はログを閉じる
+  // ためだけに通してプッシュ・未読合図は送らない。
+  const blockRow = await prisma.block.findFirst({
+    where: {
+      OR: [
+        { blockerId: meId, blockedId: otherId },
+        { blockerId: otherId, blockedId: meId },
+      ],
+    },
+    select: { id: true },
+  });
+  if (blockRow && action === "answer") {
+    return NextResponse.json({ error: "ブロック関係のため応答できません" }, { status: 403 });
+  }
 
   let resolvedStatus = finalStatus;
   if (action === "answer") {
@@ -409,6 +485,7 @@ export async function PATCH(req: Request, context: { params: Promise<{ userId: s
   }
   // 応答/終了のたびに両者へ即時プッシュ。「不在着信」がすぐDMに反映されない問題の対策。
   // 不在着信は着信側に通知トースト+赤バッジを出すため、発信者名と最終状態も一緒に送る。
+  if (blockRow) return NextResponse.json({ ok: true });
   const caller = await prisma.user.findUnique({ where: { id: record.fromId }, select: { displayName: true } });
   pushDmCallUpdate({
     fromId: record.fromId,

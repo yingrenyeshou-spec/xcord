@@ -8,7 +8,7 @@
 // ポートレートは /fighter-renders/<char>.png.b64 から読む (FighterOnline の
 // loadFighterRender と同じ URL 形式。ドンキーコングだけ dk.png.b64)。
 "use client";
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { CHAR_SERIES, getCharacter, type CharacterId } from "@/lib/fighterCharacters";
 
 /** 両プレイヤーの読み込み進捗 (Team 2・NEW24)。欠けコマ数 missing は
@@ -93,7 +93,46 @@ function renderFileName(charId: CharacterId): string {
   return charId === "donkeyKong" ? "dk" : charId;
 }
 
-const RENDER_SRC_CACHE = new Map<string, string | null>();
+// 取得済みポートレートだけ保持する。失敗は保持しない (従来は null を永久に
+// キャッシュし、一度の通信失敗でそのキャラの絵が二度と出なかった)。
+// 読み込み中の Promise も共有し、同じキャラの二重 fetch を防ぐ。
+const RENDER_SRC_CACHE = new Map<string, string>();
+const RENDER_INFLIGHT = new Map<string, Promise<string | null>>();
+
+function loadRenderSrc(charId: CharacterId): Promise<string | null> {
+  const hit = RENDER_SRC_CACHE.get(charId);
+  if (hit) return Promise.resolve(hit);
+  const inflight = RENDER_INFLIGHT.get(charId);
+  if (inflight) return inflight;
+  const attempt = async (): Promise<string | null> => {
+    // タイムアウト + 1回だけ再試行 (ハングでスピナーが残り続けないように)。
+    for (let i = 0; i < 2; i += 1) {
+      const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), 5000) : null;
+      try {
+        const r = await fetch(
+          `/fighter-renders/${renderFileName(charId)}.png.b64`,
+          ctrl ? { signal: ctrl.signal } : undefined,
+        );
+        if (r.status === 404) return null;
+        if (!r.ok) continue;
+        const url = `data:image/png;base64,${(await r.text()).trim()}`;
+        RENDER_SRC_CACHE.set(charId, url);
+        return url;
+      } catch {
+        // 次の試行へ。
+      } finally {
+        if (timer != null) clearTimeout(timer);
+      }
+    }
+    return null;
+  };
+  const p = attempt().finally(() => {
+    if (RENDER_INFLIGHT.get(charId) === p) RENDER_INFLIGHT.delete(charId);
+  });
+  RENDER_INFLIGHT.set(charId, p);
+  return p;
+}
 
 function VsPortrait({ charId, colorIndex }: { charId: CharacterId | null; colorIndex: number }) {
   const [src, setSrc] = useState<string | null>(() =>
@@ -101,23 +140,10 @@ function VsPortrait({ charId, colorIndex }: { charId: CharacterId | null; colorI
   );
   useEffect(() => {
     if (!charId) return;
-    const hit = RENDER_SRC_CACHE.get(charId);
-    if (hit !== undefined) {
-      setSrc(hit);
-      return;
-    }
     let alive = true;
-    fetch(`/fighter-renders/${renderFileName(charId)}.png.b64`)
-      .then((r) => (r.ok ? r.text() : Promise.reject(new Error("render not found"))))
-      .then((b64) => {
-        const url = `data:image/png;base64,${b64.trim()}`;
-        RENDER_SRC_CACHE.set(charId, url);
-        if (alive) setSrc(url);
-      })
-      .catch(() => {
-        RENDER_SRC_CACHE.set(charId, null);
-        if (alive) setSrc(null);
-      });
+    void loadRenderSrc(charId).then((url) => {
+      if (alive) setSrc(url);
+    });
     return () => {
       alive = false;
     };
@@ -145,7 +171,7 @@ function VsPortrait({ charId, colorIndex }: { charId: CharacterId | null; colorI
   );
 }
 
-function VsPlayerPanel({ player, ready }: { player: FighterVsPlayer; ready: boolean | null }) {
+const VsPlayerPanel = memo(function VsPlayerPanel({ player, ready }: { player: FighterVsPlayer; ready: boolean | null }) {
   const color = fighterVsSlotColor(player.slot);
   const charName = player.charId != null ? getCharacter(player.charId).name : "???";
   // V-2911-NEW234: ローカル VS画面と同じ英字全大文字を主表示にする。
@@ -183,7 +209,7 @@ function VsPlayerPanel({ player, ready }: { player: FighterVsPlayer; ready: bool
       </div>
     </div>
   );
-}
+});
 
 export function FighterVsScreen({
   players,

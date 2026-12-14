@@ -8,6 +8,7 @@
 import { getSocket } from "@/lib/socket";
 import type { Socket } from "socket.io-client";
 import type { RotationState, TetrominoKind } from "@/lib/tetrisEngine";
+import type { TetrisRatingDelta } from "@/lib/tetrisRank";
 
 /** 通信仕様のバージョン。サーバー側 TETRIS_PROTOCOL_VERSION と一致させること。 */
 export const TETRIS_PROTOCOL_VERSION = 1;
@@ -15,7 +16,15 @@ export const TETRIS_PROTOCOL_VERSION = 1;
 /** ガベージが相手へ届くまでの遅延 (ms)。サーバー側 TETRIS_GARBAGE_DELAY_MS と同じ。 */
 export const TETRIS_GARBAGE_DELAY_MS = 600;
 
-export type TetrisPlayerInfo = { userId: string; name: string };
+export type TetrisPlayerInfo = {
+  userId: string;
+  name: string;
+  /** 戦闘力 (2026-12-14)。未取得なら null。 */
+  rating?: number | null;
+  wins?: number | null;
+  losses?: number | null;
+  streak?: number | null;
+};
 
 export type TetrisNetState = {
   matchId: string;
@@ -55,6 +64,8 @@ export type TetrisMatchStart = {
   /** 開始時刻 (epoch ms)。ここまでカウントダウン表示する。 */
   startsAt: number;
   youAre: 1 | 2;
+  /** クイックマッチ (戦闘力が動く) かどうか。 */
+  ranked?: boolean;
   opponent: TetrisPlayerInfo;
 };
 
@@ -77,6 +88,7 @@ export type TetrisMatchResult = {
   winnerUserId: string;
   loserUserId: string;
   reason: "ko" | "leave" | "disconnect";
+  ranked?: boolean;
   winnerScore?: number;
   loserScore?: number;
 };
@@ -87,7 +99,8 @@ export type TetrisResultInfo = TetrisMatchResult;
 export type TetrisAck = { ok: boolean; error?: string; [key: string]: unknown };
 
 type TetrisEventMap = {
-  "tetris:matched": { matchId: string; code: string; opponent: TetrisPlayerInfo; seed: number; youAre: 1 | 2 };
+  "tetris:matched": { matchId: string; code: string; opponent: TetrisPlayerInfo; seed: number; youAre: 1 | 2; ranked?: boolean };
+  "tetris:rating": TetrisRatingDelta & { voidMatch?: boolean };
   "tetris:opponent-joined": { matchId: string; opponent: TetrisPlayerInfo };
   "tetris:start": TetrisMatchStart;
   "tetris:opponent-state": TetrisNetState;

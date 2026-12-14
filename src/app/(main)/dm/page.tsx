@@ -77,6 +77,10 @@ export default function DMListPage() {
   // 後も「さらに表示」が消えず空ページを無限に取得できた）。
   const [extraRequestsHasMore, setExtraRequestsHasMore] = useState<boolean | null>(null);
   const [loadingMoreRequests, setLoadingMoreRequests] = useState(false);
+  // 2026-12-14 連続スイープ 1341 次点: 申請ページングの遅延応答が
+  // 処理済み申請を復活させないよう世代カウンタと処理済み集合を持つ。
+  const requestsGenerationRef = useRef(0);
+  const handledRequestIdsRef = useRef<Set<string>>(new Set());
   const allRequests = useMemo(() => {
     const seen = new Set(requests.map((r: any) => r.fromUser.id));
     return [...requests, ...extraRequests.filter((r: any) => !seen.has(r.fromUser.id))];
@@ -86,14 +90,20 @@ export default function DMListPage() {
     const last = allRequests[allRequests.length - 1];
     if (!last || loadingMoreRequests || !requestsHasMore) return;
     setLoadingMoreRequests(true);
+    const generation = requestsGenerationRef.current;
     try {
       const r = await fetch(`/api/dm/requests?before=${encodeURIComponent(last.createdAt)}&beforeId=${encodeURIComponent(last.id)}`);
       const d = await r.json().catch(() => ({}));
+      // 取得中に承認・却下・通知駆動の破棄があったら古い応答を捨てる。
+      if (generation !== requestsGenerationRef.current) return;
       if (!r.ok || !Array.isArray(d?.requests)) {
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "申請の読み込みに失敗しました", kind: "discord" } }));
         return;
       }
-      setExtraRequests((prev) => [...prev, ...d.requests]);
+      setExtraRequests((prev) => [
+        ...prev,
+        ...d.requests.filter((r: any) => !handledRequestIdsRef.current.has(r.fromUser.id)),
+      ]);
       setExtraRequestsHasMore(!!d.hasMore);
     } catch {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "申請の読み込みに失敗しました", kind: "discord" } }));
@@ -113,6 +123,8 @@ export default function DMListPage() {
         body: JSON.stringify({ fromUserId, action }),
       });
       if (res.ok) {
+        requestsGenerationRef.current += 1;
+        handledRequestIdsRef.current.add(fromUserId);
         // 2026-12-10 連続スイープ 0541 #12: 処理済みの行が「さらに表示」
         // で読んだ古いページに残っていたらそこからも消す（SWR の1ページ目
         // だけ再取得しても古いページは残るため）。
@@ -148,6 +160,7 @@ export default function DMListPage() {
         // 1ページ目の再取得では検証できないため、取消・他端末での
         // 処理後もプレビューとボタンが残った。通知駆動の更新時に
         // 追加分を破棄し、必要なら「さらに表示」で取り直させる。
+        requestsGenerationRef.current += 1;
         setExtraRequests([]);
         setExtraRequestsHasMore(null);
         // 2026-12-07 連続スイープ 2341 #1: dm_request を受けたとき申請
@@ -179,8 +192,13 @@ export default function DMListPage() {
   // 即時更新する。L-1: 30 秒ごとの再取得ポーリングはやめ、タブへ戻った
   // ときの 1 回取得で取りこぼしを拾う (表示中の画面はソケットが担う)。
   const [activeGroupCalls, setActiveGroupCalls] = useState<Record<string, { participantCount: number; startedByName?: string | null }>>({});
+  // 2026-12-14 連続スイープ 1341 次点: refresh の遅延応答が
+  // ソケットで知った開始・終了を上書きしないよう、ソケットイベント
+  // 時刻をグループごとに記録する。
+  const groupCallSocketEventRef = useRef<Map<string, { at: number; active: boolean }>>(new Map());
   useEffect(() => {
     const refresh = async () => {
+      const refreshStartedAt = Date.now();
       try {
         const r = await fetch("/api/groups/active-calls");
         if (!r.ok) return;
@@ -193,6 +211,15 @@ export default function DMListPage() {
           // ソケットで知った開始者名は API 再取得で消さない。
           const merged: Record<string, { participantCount: number; startedByName?: string | null }> = {};
           for (const [gid, v] of Object.entries(next)) merged[gid] = { ...v, startedByName: prev[gid]?.startedByName ?? null };
+          // refresh 開始後にソケットで知った開始・終了を優先する。
+          for (const [gid, ev] of groupCallSocketEventRef.current) {
+            if (ev.at < refreshStartedAt) continue;
+            if (ev.active) {
+              if (prev[gid]) merged[gid] = prev[gid];
+            } else {
+              delete merged[gid];
+            }
+          }
           return merged;
         });
       } catch {}
@@ -200,6 +227,7 @@ export default function DMListPage() {
     const onStarted = (e: Event) => {
       const d = (e as CustomEvent<any>).detail || {};
       if (!d.groupId) return;
+      groupCallSocketEventRef.current.set(d.groupId, { at: Date.now(), active: true });
       setActiveGroupCalls((prev) => ({
         ...prev,
         [d.groupId]: { participantCount: d.participants?.length || 1, startedByName: d.startedByName || prev[d.groupId]?.startedByName || null },
@@ -208,6 +236,7 @@ export default function DMListPage() {
     const onEnded = (e: Event) => {
       const d = (e as CustomEvent<any>).detail || {};
       if (!d.groupId) return;
+      groupCallSocketEventRef.current.set(d.groupId, { at: Date.now(), active: false });
       setActiveGroupCalls((prev) => {
         if (!(d.groupId in prev)) return prev;
         const next = { ...prev };

@@ -23,7 +23,7 @@ function WikiArticlePageInner() {
   const is404 = (error as any)?.status === 404;
 
   return (
-    <div className="mx-auto max-w-2xl px-4 py-4">
+    <div className="mx-auto max-w-4xl px-4 py-4">
       {error ? (
         is404 ? (
           <div>
@@ -52,9 +52,9 @@ function WikiArticlePageInner() {
               公開しました
             </p>
           )}
-          <div className="flex items-start gap-2">
-            <BookOpen size={20} className="mt-0.5 shrink-0" />
-            <h1 className="flex-1 text-xl font-bold break-words">{data.title}</h1>
+          <div className="flex items-start gap-2 border-b border-app pb-2">
+            <BookOpen size={22} className="mt-1 shrink-0" />
+            <h1 className="flex-1 font-serif text-2xl font-bold break-words">{data.title}</h1>
             {data.status === "draft" && (
               <span className="shrink-0 rounded-full bg-amber-500/15 text-warn text-xs font-bold px-2 py-0.5">
                 下書き
@@ -78,18 +78,32 @@ function WikiArticlePageInner() {
           </div>
 
           {headings.length > 1 && (
-            <nav className="mt-3 rounded-xl border border-app bg-secondary px-4 py-3" aria-label="目次">
-              <p className="text-sm font-bold">目次</p>
-              <ul className="mt-1.5 space-y-1">
-                {headings.map((h) => (
-                  <li key={h.id} style={{ paddingLeft: `${(h.level - 1) * 12}px` }}>
-                    <a href={`#${h.id}`} className="text-sm text-accent hover:underline break-words">
-                      {h.text}
-                    </a>
-                  </li>
-                ))}
-              </ul>
-            </nav>
+            <details
+              open
+              className="mt-3 inline-block min-w-52 max-w-full border border-app bg-secondary px-4 py-2.5"
+            >
+              <summary className="cursor-pointer text-sm font-bold">目次</summary>
+              <ol className="mt-1.5 space-y-1">
+                {(() => {
+                  const counters = [0, 0, 0, 0, 0, 0];
+                  const minLevel = Math.min(...headings.map((h) => h.level));
+                  return headings.map((h) => {
+                    const depth = h.level - minLevel;
+                    counters[depth] += 1;
+                    for (let d = depth + 1; d < counters.length; d++) counters[d] = 0;
+                    const num = counters.slice(0, depth + 1).join(".");
+                    return (
+                      <li key={h.id} style={{ paddingLeft: `${depth * 16}px` }}>
+                        <a href={`#${h.id}`} className="text-sm hover:underline break-words">
+                          <span className="mr-1.5 text-muted">{num}</span>
+                          <span className="text-accent">{h.text}</span>
+                        </a>
+                      </li>
+                    );
+                  });
+                })()}
+              </ol>
+            </details>
           )}
 
           <div className="mt-3 flex gap-2">
@@ -121,7 +135,7 @@ function WikiArticlePageInner() {
             )}
           </div>
 
-          <div className="mt-4 rounded-xl border border-app bg-secondary px-4 py-3 text-sm leading-relaxed break-words">
+          <div className="flow-root mt-4 text-[15px] leading-relaxed break-words">
             {renderAiMarkdown(data.content)}
           </div>
         </>

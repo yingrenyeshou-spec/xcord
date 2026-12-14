@@ -100,7 +100,7 @@ function withRequestBodyLimit(req: Request, maxBytes: number): Request {
     duplex: "half",
   } as RequestInit & { duplex: "half" });
 }
-const ALLOWED_FOLDERS = new Set(["posts", "avatars", "dm", "channels", "emojis", "stories", "servers", "games"]);
+const ALLOWED_FOLDERS = new Set(["posts", "avatars", "dm", "channels", "emojis", "stories", "servers", "games", "wiki", "logs"]);
 
 // 画像に加えて、動画・音声・一般的なドキュメント/アーカイブを添付できる。
 // 実行可能ファイルやHTMLなど、ブラウザ実行につながりやすい形式は許可しない。

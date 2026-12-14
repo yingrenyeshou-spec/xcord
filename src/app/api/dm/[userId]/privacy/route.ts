@@ -23,13 +23,27 @@ export async function GET(_req: Request, context: { params: Promise<{ userId: st
   }
   const partner = await prisma.user.findUnique({ where: { id: params.userId }, select: { id: true } });
   if (!partner) return NextResponse.json({ error: "ユーザーが見つかりません" }, { status: 404 });
-  const setting = await prisma.dMNotifySetting.findUnique({
-    where: { userId_partnerId: { userId: me, partnerId: params.userId } },
-  });
+  const [setting, partnerSetting] = await Promise.all([
+    prisma.dMNotifySetting.findUnique({
+      where: { userId_partnerId: { userId: me, partnerId: params.userId } },
+    }),
+    prisma.dMNotifySetting.findUnique({
+      where: { userId_partnerId: { userId: params.userId, partnerId: me } },
+      select: { screenshotProtection: true },
+    }),
+  ]);
+  // 2026-12-14 連続スイープ 1341 #6: スクショ防止は両方向 OR で
+  // 返す。従来は自分の行だけ返し、有効化した本人の画面にしか
+  // 効かなかった (プッシュ/一覧秘匿の「どちらかON」と不整合)。
+  // 自分の設定値は ownScreenshotProtection で別に返す (トグル表示用)。
+  const ownScreenshotProtection = setting?.screenshotProtection ?? false;
+  const partnerScreenshotProtection = partnerSetting?.screenshotProtection ?? false;
   return NextResponse.json({
     level: setting?.level ?? "all",
     disappearSeconds: setting?.disappearSeconds ?? 0,
-    screenshotProtection: setting?.screenshotProtection ?? false,
+    screenshotProtection: ownScreenshotProtection || partnerScreenshotProtection,
+    ownScreenshotProtection,
+    partnerScreenshotProtection,
   });
 }
 
@@ -91,9 +105,16 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
     update: data,
     create: { userId: me, partnerId: params.userId, ...data },
   });
+  const partnerSetting = await prisma.dMNotifySetting.findUnique({
+    where: { userId_partnerId: { userId: params.userId, partnerId: me } },
+    select: { screenshotProtection: true },
+  });
+  const partnerScreenshotProtection = partnerSetting?.screenshotProtection ?? false;
   return NextResponse.json({
     level: setting.level,
     disappearSeconds: setting.disappearSeconds,
-    screenshotProtection: setting.screenshotProtection,
+    screenshotProtection: setting.screenshotProtection || partnerScreenshotProtection,
+    ownScreenshotProtection: setting.screenshotProtection,
+    partnerScreenshotProtection,
   });
 }

@@ -1,0 +1,91 @@
+// テトリス・クイックマッチのランク／戦闘力 (2026-12-14)。
+// サーバー (server.js の tetris:* ) が正本で、ここは表示用の定義だけ。
+// 数値を変えるときは server.js 側の TETRIS_RANK_* と揃えること。
+// シーズンは無い (戦闘力は積み上がり続ける)。
+
+export const TETRIS_RATING_INITIAL = 1500;
+export const TETRIS_PROVISIONAL_GAMES = 10;
+
+export type TetrisRankBand = {
+  /** この戦闘力以上でこのランク。 */
+  min: number;
+  name: string;
+  title: string;
+  /** チップ・文字色 (Tailwind の任意値で使う)。 */
+  color: string;
+  /** 背景グラデーション (CSS)。 */
+  gradient: string;
+  icon: string;
+};
+
+// 下から順。初期値 1500 はゴールド真ん中から始まる。
+export const TETRIS_RANK_BANDS: TetrisRankBand[] = [
+  { min: 0, name: "アイアン", title: "積み始め", color: "#9ca3af", gradient: "linear-gradient(135deg,#4b5563,#9ca3af)", icon: "⬛" },
+  { min: 1100, name: "ブロンズ", title: "ライン職人", color: "#d08a4e", gradient: "linear-gradient(135deg,#7c4a21,#d08a4e)", icon: "🟫" },
+  { min: 1300, name: "シルバー", title: "高速落下士", color: "#cbd5e1", gradient: "linear-gradient(135deg,#64748b,#e2e8f0)", icon: "⬜" },
+  { min: 1500, name: "ゴールド", title: "テトリス使い", color: "#facc15", gradient: "linear-gradient(135deg,#a16207,#fde047)", icon: "🟨" },
+  { min: 1700, name: "プラチナ", title: "Tスピン職人", color: "#5eead4", gradient: "linear-gradient(135deg,#0f766e,#5eead4)", icon: "🟩" },
+  { min: 1900, name: "ダイヤ", title: "盤面の支配者", color: "#67e8f9", gradient: "linear-gradient(135deg,#0369a1,#67e8f9)", icon: "🟦" },
+  { min: 2100, name: "マスター", title: "超高速の手", color: "#c084fc", gradient: "linear-gradient(135deg,#7e22ce,#c084fc)", icon: "🟪" },
+  { min: 2300, name: "グランドマスター", title: "積み神の弟子", color: "#fb7185", gradient: "linear-gradient(135deg,#9f1239,#fb7185)", icon: "🟥" },
+  { min: 2500, name: "レジェンド", title: "テトリ神", color: "#fbbf24", gradient: "linear-gradient(135deg,#b45309,#fbbf24 55%,#fff7cc)", icon: "👑" },
+];
+
+export function tetrisRankOf(rating: number): TetrisRankBand {
+  let band = TETRIS_RANK_BANDS[0];
+  for (const b of TETRIS_RANK_BANDS) if (rating >= b.min) band = b;
+  return band;
+}
+
+/** 次のランクまでの残り。最上位なら null。 */
+export function tetrisNextRank(rating: number): { band: TetrisRankBand; remain: number; progress: number } | null {
+  const cur = tetrisRankOf(rating);
+  const idx = TETRIS_RANK_BANDS.indexOf(cur);
+  const next = TETRIS_RANK_BANDS[idx + 1];
+  if (!next) return null;
+  const span = next.min - cur.min;
+  return {
+    band: next,
+    remain: next.min - rating,
+    progress: span > 0 ? Math.min(1, Math.max(0, (rating - cur.min) / span)) : 1,
+  };
+}
+
+/** Elo 期待勝率 (表示用。サーバーの計算と同式)。 */
+export function tetrisExpectedWin(myRating: number, oppRating: number): number {
+  return 1 / (1 + Math.pow(10, (oppRating - myRating) / 400));
+}
+
+export type TetrisRatingInfo = {
+  rating: number;
+  wins: number;
+  losses: number;
+  peak: number;
+  streak: number;
+  bestStreak: number;
+};
+
+export const TETRIS_RATING_DEFAULT: TetrisRatingInfo = {
+  rating: TETRIS_RATING_INITIAL,
+  wins: 0,
+  losses: 0,
+  peak: TETRIS_RATING_INITIAL,
+  streak: 0,
+  bestStreak: 0,
+};
+
+export type TetrisRatingDelta = {
+  matchId: string;
+  ranked: boolean;
+  before: number;
+  after: number;
+  delta: number;
+  /** 連勝ボーナス分 (delta の内数)。 */
+  streakBonus: number;
+  wins: number;
+  losses: number;
+  streak: number;
+  /** ランクが変わったときだけ入る。 */
+  rankUp: string | null;
+  rankDown: string | null;
+};

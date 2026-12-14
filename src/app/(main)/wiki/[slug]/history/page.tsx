@@ -373,7 +373,7 @@ export default function WikiHistoryPage() {
                 )}
               </div>
             ) : (
-              <div className="mt-3 text-sm leading-relaxed break-words">
+              <div className="flow-root mt-3 text-sm leading-relaxed break-words">
                 {renderAiMarkdown(viewing.content)}
               </div>
             )}

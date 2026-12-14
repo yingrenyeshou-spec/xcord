@@ -36,16 +36,29 @@ export async function GET(_: Request, context: { params: Promise<{ id: string }>
     orderBy: { createdAt: "desc" },
     include: {
       sender: { select: userSelect },
+      // 2026-12-14 連続スイープ 1341 #5: 引用元もブロック除外
+      // (履歴 GET の replyInclude と同じ)。expiresAt も返す。
       replyTo: {
-        where: notExpiredWhere(),
+        where: {
+          AND: [
+            notExpiredWhere(),
+            ...(blockedIds.length > 0 ? [{ senderId: { notIn: blockedIds } }] : []),
+          ],
+        },
         select: {
           id: true,
           content: true,
           images: true,
+          expiresAt: true,
+          senderId: true,
           sender: { select: userSelect },
         },
       },
     },
   });
-  return NextResponse.json(decryptMessages(messages));
+  // 引用が除外された行には墓石を付ける (履歴 GET と同じ表示)。
+  const view = decryptMessages(messages).map((m: any) =>
+    m.replyToId && !m.replyTo ? { ...m, replyTo: { id: m.replyToId, deleted: true } } : m
+  );
+  return NextResponse.json(view);
 }

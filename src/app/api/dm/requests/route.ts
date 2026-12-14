@@ -110,16 +110,43 @@ export async function GET(req: Request) {
           AND: [notExpiredWhere()],
         },
         orderBy: { createdAt: "asc" },
-        select: { content: true, createdAt: true },
+        select: { content: true, createdAt: true, expiresAt: true },
       })
     )
+  );
+  // 2026-12-14 連続スイープ 1341 次点: スクショ防止 (どちらかON)
+  // ・消えるメッセージは申請一覧プレビューでも本文を出さない。
+  // 従来は最大100字がそのまま返り、秘匿を迂回していた。
+  const screenshotRows = visibleReqs.length > 0
+    ? await prisma.dMNotifySetting.findMany({
+        where: {
+          screenshotProtection: true,
+          OR: [
+            { userId: me, partnerId: { in: visibleReqs.map((r) => r.fromUserId) } },
+            { userId: { in: visibleReqs.map((r) => r.fromUserId) }, partnerId: me },
+          ],
+        },
+        select: { userId: true, partnerId: true },
+      })
+    : [];
+  const screenshotPartnerIds = new Set(
+    screenshotRows.map((r) => (r.userId === me ? r.partnerId : r.userId))
   );
   return NextResponse.json({
     // 2026-11-21 21:41 #10: プレビューは最初の1通の全文ではなく100文字に切り捨てる
     // (承認前の本文を一覧APIから全文漏らさない。CSSのtruncateは見た目だけのため)。
     // 2026-12-10 連続スイープ 0541 #12: id を返す（クライアントの「さらに表示」
     // が beforeId カーソルに使う。従来は id が無く続きが取れなかった）。
-    requests: visibleReqs.map((r, i) => ({ id: r.id, fromUser: r.fromUser, preview: decryptForDisplay(previews[i]?.content || "").slice(0, 100), createdAt: r.createdAt })),
+    requests: visibleReqs.map((r, i) => {
+      const hidePreview = !!previews[i]?.expiresAt || screenshotPartnerIds.has(r.fromUserId);
+      return {
+        id: r.id,
+        fromUser: r.fromUser,
+        preview: hidePreview ? "メッセージ" : decryptForDisplay(previews[i]?.content || "").slice(0, 100),
+        hidePreview,
+        createdAt: r.createdAt,
+      };
+    }),
     hasMore,
   });
 }

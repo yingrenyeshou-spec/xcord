@@ -3,7 +3,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
 import { useSession } from "next-auth/react";
 import Link from "next/link";
-import { Home, Users, Bell, Mail, Settings, Compass, User, Hash, Bookmark, Plus, Sparkles, Feather, CalendarClock, List, Gamepad2, Music, Trophy, BookOpen, Search, MoreHorizontal } from "lucide-react";
+import { Home, Users, Bell, Mail, Settings, Compass, User, Hash, Bookmark, Plus, Sparkles, Feather, CalendarClock, List, Gamepad2, Music, Trophy, BookOpen, Camera, Search, MoreHorizontal } from "lucide-react";
 import useSWR from "swr";
 import AccountSwitcher from "./AccountSwitcher";
 import { LogoMark } from "./Logo";
@@ -131,6 +131,7 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
               <NavItem href="/tournaments" icon={<Trophy size={22} />} label="トーナメント" active={pathname?.startsWith("/tournaments")} compact={isX} />
               <NavItem href="/music" icon={<Music size={22} />} label="ミュージック" active={pathname?.startsWith("/music")} compact={isX} />
               <NavItem href="/wiki" icon={<BookOpen size={22} />} label="Wiki" active={pathname?.startsWith("/wiki")} compact={isX} />
+              <NavItem href="/log" icon={<Camera size={22} />} label="今ログ" active={pathname?.startsWith("/log")} compact={isX} />
             </>
           )}
           <NavItem href="/studio" icon={<Sparkles size={22} />} label="AI Studio" active={pathname?.startsWith("/studio")} compact={isX} />
@@ -262,6 +263,7 @@ const MORE_MENU_LINKS = [
   { href: "/bookmarks", label: "ブックマーク", icon: <Bookmark size={18} /> },
   { href: "/scheduled", label: "予約投稿", icon: <CalendarClock size={18} /> },
   { href: "/wiki", label: "Wiki", icon: <BookOpen size={18} /> },
+  { href: "/log", label: "今ログ", icon: <Camera size={18} /> },
 ];
 
 function MobileNav({ pathname, profileHref, serverHref, notificationCount, messageCount = 0 }: {

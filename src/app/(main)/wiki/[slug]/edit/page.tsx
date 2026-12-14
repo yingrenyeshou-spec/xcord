@@ -6,6 +6,7 @@ import { useParams, useRouter } from "next/navigation";
 import useSWR from "swr";
 import { BookOpen, Eye, Pencil, Trash2, X } from "lucide-react";
 import { renderAiMarkdown } from "@/lib/aiMarkdown";
+import WikiEditor from "../../WikiEditor";
 import { useMe } from "@/hooks/useSharedData";
 import { wikiFetcher, type WikiPageDetail } from "../../wikiTypes";
 
@@ -30,14 +31,6 @@ function CharCounter({ value, max }: { value: number; max: number }) {
   return (
     <p className={`mt-1 text-right text-xs ${remain <= 10 ? "text-warn" : "text-muted"}`}>
       {value} / {max}文字
-    </p>
-  );
-}
-
-function MarkdownHelp() {
-  return (
-    <p className="text-xs text-muted">
-      見出し・太字・リンク・表・画像・タスクリスト・脚注に対応しています（例：# 見出し、**太字**、[文字](URL)、![説明](画像URL)）。
     </p>
   );
 }
@@ -315,7 +308,7 @@ export default function WikiEditPage() {
 
             <div>
               <div className="mb-1 flex items-center gap-2">
-                <span className="text-sm font-bold">本文（Markdown）</span>
+                <span className="text-sm font-bold">本文</span>
                 <span className="flex-1" />
                 <div className="flex rounded-full border border-app overflow-hidden text-xs font-bold">
                   <button
@@ -343,16 +336,9 @@ export default function WikiEditPage() {
                 </div>
               </div>
               {tab === "edit" ? (
-                <textarea
-                  value={content}
-                  onChange={(e) => setContent(e.target.value)}
-                  maxLength={CONTENT_MAX}
-                  rows={16}
-                  placeholder="本文を Markdown で書く"
-                  className={`${inputCls} resize-y font-mono`}
-                />
+                <WikiEditor value={content} onChange={setContent} maxLength={CONTENT_MAX} />
               ) : (
-                <div className="min-h-[300px] rounded-lg border border-app bg-secondary px-3 py-2 text-sm leading-relaxed break-words">
+                <div className="flow-root min-h-[300px] rounded-lg border border-app bg-secondary px-3 py-2 text-sm leading-relaxed break-words">
                   {content.trim() ? (
                     renderAiMarkdown(content)
                   ) : (
@@ -361,7 +347,6 @@ export default function WikiEditPage() {
                 </div>
               )}
               <CharCounter value={content.length} max={CONTENT_MAX} />
-              <MarkdownHelp />
             </div>
 
             <div>

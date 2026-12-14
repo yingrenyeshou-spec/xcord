@@ -125,3 +125,33 @@ export class FighterQualityScaler {
     return false;
   }
 }
+
+/**
+ * キャッシュ上限 (2026-12-14 描画・重さ改善班)。
+ * フレーム画像本体は FighterGame 側で 1200 コマ LRU 済みだが、manifest と
+ * 失敗記録は無制限に増えていた (全キャラを眺めるだけで manifest 1316 件分
+ * の frames 配列が残る)。試合中キャラ (pin 済み) は keep で守り、それ以外
+ * の古いものから捨てる。捨てた manifest は次回使用時に再取得されるだけで
+ * 見た目・判定は変わらない。
+ */
+export const FIGHTER_MANIFEST_CACHE_MAX = 512;
+export const FIGHTER_FRAME_FAILED_MAX = 8192;
+
+/** Map/Set が max を超えたら、keep(key) が false の古いキーから捨てる。
+ *  挿入順 = 古い順。keep 対象しか残っていない場合は上限超過を許す
+ *  (試合中キャラを追放しないため)。捨てた件数を返す。 */
+export function evictOldestKeys<K>(
+  cache: Map<K, unknown> | Set<K>,
+  max: number,
+  keep?: (key: K) => boolean,
+): number {
+  if (cache.size <= max) return 0;
+  let evicted = 0;
+  for (const key of cache.keys()) {
+    if (cache.size <= max) break;
+    if (keep && keep(key)) continue;
+    cache.delete(key);
+    evicted += 1;
+  }
+  return evicted;
+}

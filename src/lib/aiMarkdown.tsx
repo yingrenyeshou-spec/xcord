@@ -27,7 +27,7 @@ type InlineNode =
   | { kind: "strike"; children: InlineNode[] }
   | { kind: "code"; text: string }
   | { kind: "link"; text: string; href: string }
-  | { kind: "image"; alt: string; src: string }
+  | { kind: "image"; alt: string; src: string; placement?: "right" | "left" | "center" }
   | { kind: "footnoteRef"; label: string };
 
 // リストのネスト深さ上限 (2026-12-11 連続スイープ 1741 #6)。
@@ -41,7 +41,7 @@ const MAX_LIST_DEPTH = 10;
 // renderAiMarkdown は同期的に1記事分を描き切るため、トップレベル呼び出し
 // (depth === 0) で初期化し、引用の再帰呼び出しでは共有する。
 // 画像は1記事20枚まで (それ以上はリンク扱いにする)。
-const MAX_IMAGES_PER_ARTICLE = 20;
+const MAX_IMAGES_PER_ARTICLE = 50;
 let articleImageCount = 0;
 let articleFootnoteDefs = new Map<string, string>();
 let articleHeadingState: { used: Map<string, number>; seq: number } = {
@@ -285,13 +285,22 @@ function parseInline(text: string): InlineNode[] {
       if (closeBracket >= i + 2 && text[closeBracket + 1] === "(") {
         const closeParen = text.indexOf(")", closeBracket + 2);
         if (closeParen > closeBracket + 2) {
-          const src = text.slice(closeBracket + 2, closeParen).trim();
+          // ![説明](URL "right") の配置指定 (2026-12-14 Wiki MediaWiki化)。
+          // right=本文右のサムネイル+キャプション、left=左、center=中央。
+          const inner = text.slice(closeBracket + 2, closeParen).trim();
+          const titleMatch = /^(\S+)\s+"(right|left|center|thumb)"$/.exec(inner);
+          const src = titleMatch ? titleMatch[1] : inner;
+          const placement = titleMatch
+            ? titleMatch[2] === "thumb"
+              ? ("right" as const)
+              : (titleMatch[2] as "right" | "left" | "center")
+            : undefined;
           const alt = text.slice(i + 2, closeBracket);
           if (isSafeLink(src)) {
             flush();
             if (isAllowedPostImageUrl(src) && articleImageCount < MAX_IMAGES_PER_ARTICLE) {
               articleImageCount++;
-              nodes.push({ kind: "image", alt, src });
+              nodes.push({ kind: "image", alt, src, placement });
             } else {
               nodes.push({ kind: "link", text: alt || src, href: src });
             }
@@ -411,7 +420,38 @@ function renderInlineNodes(nodes: InlineNode[], keyPrefix: string): ReactNode[] 
             {n.text}
           </code>
         );
-      case "image":
+      case "image": {
+        if (n.placement === "right" || n.placement === "left") {
+          // MediaWiki の thumb: 本文の横に浮かせ、説明を画像の下に出す。
+          return (
+            <span
+              key={key}
+              className={`block w-60 max-w-[58%] border border-app bg-secondary p-1.5 mb-2 ${
+                n.placement === "right" ? "float-right ml-3 clear-right" : "float-left mr-3 clear-left"
+              }`}
+            >
+              <img src={n.src} alt={n.alt} loading="lazy" className="w-full" />
+              {n.alt && (
+                <span className="block pt-1 text-xs leading-snug text-secondary">{n.alt}</span>
+              )}
+            </span>
+          );
+        }
+        if (n.placement === "center") {
+          return (
+            <span key={key} className="block my-2 text-center clear-both">
+              <img
+                src={n.src}
+                alt={n.alt}
+                loading="lazy"
+                className="mx-auto max-w-full border border-app"
+              />
+              {n.alt && (
+                <span className="block pt-1 text-xs text-secondary">{n.alt}</span>
+              )}
+            </span>
+          );
+        }
         return (
           <img
             key={key}
@@ -421,6 +461,7 @@ function renderInlineNodes(nodes: InlineNode[], keyPrefix: string): ReactNode[] 
             className="my-2 max-w-full rounded-lg border border-app"
           />
         );
+      }
       case "footnoteRef":
         return (
           <sup key={key}>
@@ -537,6 +578,7 @@ export function stripAiMarkdown(text: string): string {
 // ---------- ブロック ----------
 
 function isBlockStart(line: string, nextLine?: string): boolean {
+  if (/^\{\{(infobox|gallery)\b/.test(line.trim())) return true;
   if (/^(#{1,6})\s+\S/.test(line)) return true;
   if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) return true;
   if (/^```/.test(line)) return true;
@@ -733,6 +775,144 @@ function parseList(
   };
 }
 
+
+// ---------- Wiki: インフォボックス / ギャラリー (2026-12-14 MediaWiki化) ----------
+// {{infobox
+// title=名前
+// image=https://ik.imagekit.io/.../x.jpg
+// caption=説明
+// 生年月日=2000年1月1日
+// 所属=...
+// }}
+// 画像を上に、プロフィール情報をその下に表で出す右寄せボックス。
+// {{gallery
+// https://.../a.jpg|説明
+// https://.../b.jpg|説明
+// }}
+// 画像は isAllowedPostImageUrl を通ったものだけ描画する (通常画像と同じ)。
+function parseWikiBlock(
+  lines: string[],
+  start: number,
+  key: string
+): { node: ReactNode; next: number } | null {
+  const open = /^\{\{(infobox|gallery)\s*$/.exec(lines[start].trim());
+  if (!open) return null;
+  const kind = open[1];
+  const body: string[] = [];
+  let i = start + 1;
+  while (i < lines.length && lines[i].trim() !== "}}") {
+    body.push(lines[i]);
+    i++;
+    if (body.length > 200) break;
+  }
+  if (i >= lines.length) return null; // 閉じが無いものは通常段落として描く
+  const next = i + 1;
+
+  if (kind === "gallery") {
+    const items: { src: string; caption: string }[] = [];
+    for (const raw of body) {
+      const line = raw.trim().replace(/^\|\s*/, "");
+      if (!line) continue;
+      const sep = line.indexOf("|");
+      const src = (sep === -1 ? line : line.slice(0, sep)).trim();
+      const caption = sep === -1 ? "" : line.slice(sep + 1).trim();
+      if (isAllowedPostImageUrl(src) && articleImageCount < MAX_IMAGES_PER_ARTICLE) {
+        articleImageCount++;
+        items.push({ src, caption });
+      }
+    }
+    if (items.length === 0) return { node: null, next };
+    return {
+      node: (
+        <div
+          key={key}
+          className="clear-both my-3 grid grid-cols-2 gap-2 sm:grid-cols-3"
+        >
+          {items.map((it, idx) => (
+            <figure key={idx} className="border border-app bg-secondary p-1.5">
+              <img
+                src={it.src}
+                alt={it.caption}
+                loading="lazy"
+                className="aspect-[4/3] w-full object-cover"
+              />
+              {it.caption && (
+                <figcaption className="pt-1 text-xs leading-snug text-secondary">
+                  {renderInlineNodes(parseInline(it.caption), `${key}-g${idx}`)}
+                </figcaption>
+              )}
+            </figure>
+          ))}
+        </div>
+      ),
+      next,
+    };
+  }
+
+  // infobox
+  let title = "";
+  let image = "";
+  let caption = "";
+  const rows: { label: string; value: string }[] = [];
+  for (const raw of body) {
+    const line = raw.trim().replace(/^\|\s*/, "");
+    if (!line) continue;
+    const eq = line.indexOf("=");
+    if (eq <= 0) continue;
+    const label = line.slice(0, eq).trim().slice(0, 60);
+    const value = line.slice(eq + 1).trim().slice(0, 500);
+    if (!label || !value) continue;
+    if (label === "title") { title = value; continue; }
+    if (label === "image" || label === "画像") { image = value; continue; }
+    if (label === "caption" || label === "説明") { caption = value; continue; }
+    if (rows.length < 40) rows.push({ label, value });
+  }
+  const showImage =
+    image && isAllowedPostImageUrl(image) && articleImageCount < MAX_IMAGES_PER_ARTICLE;
+  if (showImage) articleImageCount++;
+  if (!title && !showImage && rows.length === 0) return { node: null, next };
+  return {
+    node: (
+      <aside
+        key={key}
+        className="mb-3 w-full border border-app bg-secondary text-sm sm:float-right sm:ml-4 sm:w-[300px] sm:max-w-[46%] sm:clear-right"
+      >
+        {title && (
+          <div className="bg-tertiary px-3 py-2 text-center text-base font-bold break-words">
+            {renderInlineNodes(parseInline(title), `${key}-t`)}
+          </div>
+        )}
+        {showImage && (
+          <figure className="p-1.5">
+            <img src={image} alt={caption || title} loading="lazy" className="w-full" />
+            {caption && (
+              <figcaption className="pt-1 text-center text-xs leading-snug text-secondary">
+                {renderInlineNodes(parseInline(caption), `${key}-c`)}
+              </figcaption>
+            )}
+          </figure>
+        )}
+        {rows.length > 0 && (
+          <dl>
+            {rows.map((row, idx) => (
+              <div
+                key={idx}
+                className="flex gap-2 border-t border-app px-3 py-1.5"
+              >
+                <dt className="w-24 shrink-0 font-bold break-words">{row.label}</dt>
+                <dd className="min-w-0 flex-1 break-words">
+                  {renderInlineNodes(parseInline(row.value), `${key}-r${idx}`)}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        )}
+      </aside>
+    ),
+    next,
+  };
+}
+
 // AI回答のMarkdown文字列をReact要素に変換する。
 // depth は引用の再帰深さ (外部からは指定しない。既定 0)。
 export function renderAiMarkdown(content: string, depth = 0): ReactNode {
@@ -761,6 +941,12 @@ export function renderAiMarkdown(content: string, depth = 0): ReactNode {
       i++;
       continue;
     }
+    const wikiBlock = parseWikiBlock(lines, i, nextKey());
+    if (wikiBlock) {
+      if (wikiBlock.node) blocks.push(wikiBlock.node);
+      i = wikiBlock.next;
+      continue;
+    }
     const heading = parseHeadingLine(line);
     if (heading) {
       const level = heading.level;
@@ -770,7 +956,7 @@ export function renderAiMarkdown(content: string, depth = 0): ReactNode {
       const children = renderInlineNodes(parseInline(heading.text), nextKey());
       if (level === 1) {
         blocks.push(
-          <h1 key={nextKey()} id={id} className="text-xl font-bold mt-3 mb-1.5 leading-6">
+          <h1 key={nextKey()} id={id} className="text-xl font-bold mt-3 mb-1.5 leading-6 clear-both">
             {children}
           </h1>
         );
@@ -779,7 +965,7 @@ export function renderAiMarkdown(content: string, depth = 0): ReactNode {
           <h2
             key={nextKey()}
             id={id}
-            className="text-lg font-bold mt-3 mb-1 leading-6 border-b border-app pb-1"
+            className="text-lg font-bold mt-4 mb-1.5 leading-6 border-b border-app pb-1 clear-both"
           >
             {children}
           </h2>
