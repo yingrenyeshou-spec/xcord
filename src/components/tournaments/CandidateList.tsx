@@ -3,16 +3,20 @@
 // 作成者は承認／却下できる。承認された候補だけがブラケットに入る。
 "use client";
 import { useMemo, useState } from "react";
-import { Check, X } from "lucide-react";
+import { Check, Pencil, Trash2, X } from "lucide-react";
 import {
   CANDIDATE_STATUS_LABEL,
+  canDeleteCandidate,
   candidateFilterOptions,
   filterCandidates,
   tournamentCandidateApproveUrl,
+  validateCandidateInput,
   type CandidateFilter,
   type CandidateStatus,
   type TournamentCandidate,
+  type TournamentStatus,
 } from "@/lib/tournamentTypes";
+import { deleteCandidate, updateCandidate } from "@/lib/tournamentApi";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 
 function toast(text: string) {
@@ -23,17 +27,22 @@ export default function CandidateList({
   tournamentId,
   candidates,
   isCreator,
+  tournamentStatus,
   onChanged,
 }: {
   tournamentId: string;
   candidates: TournamentCandidate[];
   isCreator: boolean;
+  tournamentStatus?: TournamentStatus;
   onChanged?: () => void;
 }) {
   const [className, setClassName] = useState("");
   const [grade, setGrade] = useState("");
   const [status, setStatus] = useState<CandidateStatus | "all">("all");
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [draft, setDraft] = useState({ name: "", grade: "", className: "", note: "" });
+  const deletable = tournamentStatus === undefined || canDeleteCandidate(tournamentStatus);
 
   const options = useMemo(() => candidateFilterOptions(candidates), [candidates]);
   const filter: CandidateFilter = useMemo(
@@ -65,6 +74,59 @@ export default function CandidateList({
       setBusyId(null);
     }
   };
+
+  const startEdit = (c: TournamentCandidate) => {
+    setEditingId(c.id);
+    setDraft({ name: c.name, grade: c.grade, className: c.className, note: c.note ?? "" });
+  };
+
+  const saveEdit = async (c: TournamentCandidate) => {
+    if (busyId) return;
+    const v = validateCandidateInput({ ...draft, imageUrl: c.imageUrl ?? undefined });
+    if (!v.ok || !v.value) {
+      toast(v.errors[0] || "入力が正しくありません");
+      return;
+    }
+    setBusyId(c.id);
+    try {
+      await updateCandidate(tournamentId, c.id, {
+        name: v.value.name,
+        className: v.value.className,
+        grade: v.value.grade,
+        // 空文字でメモを消せるよう、undefined ではなく文字列のまま送る
+        note: draft.note.trim(),
+        imageUrl: c.imageUrl ?? undefined,
+      });
+      toast("保存しました");
+      setEditingId(null);
+      onChanged?.();
+    } catch (err: any) {
+      toast(err?.message || err?.error || "保存できませんでした");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const remove = async (c: TournamentCandidate) => {
+    if (busyId || !deletable) return;
+    if (!window.confirm(`「${c.name}」を削除しますか？`)) return;
+    setBusyId(c.id);
+    try {
+      await deleteCandidate(tournamentId, c.id);
+      toast("削除しました");
+      if (editingId === c.id) setEditingId(null);
+      onChanged?.();
+    } catch (err: any) {
+      toast(err?.message || err?.error || "削除できませんでした");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const inputCls =
+    "w-full rounded-lg border border-app bg-secondary px-3 py-2 text-sm text-primary outline-none focus:border-[var(--accent)]";
+  const actionBtnCls =
+    "inline-flex shrink-0 items-center gap-1 rounded-full border border-app bg-secondary px-2.5 py-1.5 text-xs text-primary hover:bg-tertiary transition-colors disabled:opacity-50";
 
   const selectCls =
     "rounded-full border border-app bg-secondary px-3 py-1.5 text-sm text-primary outline-none";
@@ -102,8 +164,69 @@ export default function CandidateList({
         <p className="mt-4 text-sm text-muted">候補がありません</p>
       ) : (
         <ul className="mt-3 space-y-2">
-          {shown.map((c) => (
-            <li key={c.id} className="flex items-center gap-3 rounded-xl border border-app bg-secondary px-3 py-2">
+          {shown.map((c) =>
+            editingId === c.id ? (
+              <li key={c.id} className="rounded-xl border border-app bg-secondary px-3 py-3">
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="col-span-2 block">
+                    <span className="mb-1 block text-xs text-muted">名前</span>
+                    <input
+                      className={inputCls}
+                      value={draft.name}
+                      maxLength={30}
+                      onChange={(e) => setDraft((d) => ({ ...d, name: e.target.value }))}
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="mb-1 block text-xs text-muted">学年</span>
+                    <input
+                      className={inputCls}
+                      value={draft.grade}
+                      maxLength={10}
+                      onChange={(e) => setDraft((d) => ({ ...d, grade: e.target.value }))}
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="mb-1 block text-xs text-muted">何組</span>
+                    <input
+                      className={inputCls}
+                      value={draft.className}
+                      maxLength={10}
+                      onChange={(e) => setDraft((d) => ({ ...d, className: e.target.value }))}
+                    />
+                  </label>
+                  <label className="col-span-2 block">
+                    <span className="mb-1 block text-xs text-muted">一言メモ</span>
+                    <input
+                      className={inputCls}
+                      value={draft.note}
+                      maxLength={200}
+                      onChange={(e) => setDraft((d) => ({ ...d, note: e.target.value }))}
+                    />
+                  </label>
+                </div>
+                <div className="mt-3 flex justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={busyId === c.id}
+                    onClick={() => setEditingId(null)}
+                    className={actionBtnCls}
+                  >
+                    キャンセル
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyId === c.id}
+                    onClick={() => saveEdit(c)}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full bg-accent px-3 py-1.5 text-xs font-bold text-white disabled:opacity-50"
+                  >
+                    <Check size={13} />
+                    {busyId === c.id ? "保存中…" : "保存"}
+                  </button>
+                </div>
+              </li>
+            ) : (
+            <li key={c.id} className="flex flex-wrap items-center gap-3 rounded-xl border border-app bg-secondary px-3 py-2">
               {c.imageUrl && isAllowedPostImageUrl(c.imageUrl) ? (
                 // 2026-12-07 連続スイープ 1741 #4: 任意ホストの画像 URL を
                 // そのまま <img> すると候補一覧がトラッキングピクセルになる
@@ -159,8 +282,32 @@ export default function CandidateList({
                   却下
                 </button>
               )}
+              {isCreator && (
+                <button
+                  type="button"
+                  disabled={busyId === c.id}
+                  onClick={() => startEdit(c)}
+                  className={actionBtnCls}
+                >
+                  <Pencil size={13} />
+                  編集
+                </button>
+              )}
+              {isCreator && (
+                <button
+                  type="button"
+                  disabled={busyId === c.id || !deletable}
+                  title={deletable ? undefined : "開始後は削除できません"}
+                  onClick={() => remove(c)}
+                  className={actionBtnCls}
+                >
+                  <Trash2 size={13} />
+                  削除
+                </button>
+              )}
             </li>
-          ))}
+            ),
+          )}
         </ul>
       )}
     </div>

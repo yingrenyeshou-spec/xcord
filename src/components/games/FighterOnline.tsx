@@ -7998,7 +7998,8 @@ function currentTrackLabel(): string | null {
 // 音が出なくても対戦は続ける (失敗は握りつぶす)。
 let fighterOnlineAudioCtx: AudioContext | null = null;
 // O-NEW75: マッチ成立の OS 通知。別タブ/最小化中 (document.hidden) のときだけ
-// Notification API で知らせる。許可は QP 参加クリック時 (ユーザー操作) に求め、
+// Notification API で知らせる。許可は設定画面で明示的に有効化した
+// ときだけ求める (参加クリックに便乗して許可ダイアログを出さない)。
 // 未許可・非対応では何もしない (トースト+ビープは従来通り)。
 function fighterNotifyMatchFound() {
   try {
@@ -8006,11 +8007,6 @@ function fighterNotifyMatchFound() {
     if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
     const n = new Notification("マッチングしました！", { body: "対戦相手が見つかりました。タブに戻ってください。", tag: "fighter-match-found" });
     n.onclick = () => { try { window.focus(); } catch { /* noop */ } n.close(); };
-  } catch { /* noop */ }
-}
-function fighterRequestNotifyPermission() {
-  try {
-    if (typeof Notification !== "undefined" && Notification.permission === "default") void Notification.requestPermission().catch(() => {});
   } catch { /* noop */ }
 }
 function fighterOnlineBeep(freq: number, durSec: number, delaySec = 0, vol = 0.08) {
@@ -17071,7 +17067,6 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
     // N-FFA-UI / N-QP-FSITEM / N-QP-TEAM: 希望人数・FSメーター・アイテム・チーム戦も送る。
     // O-COOP: 協力プレイ (4人チーム戦) のときは相方のキャラも送る
     // (サーバー対応前は無視され、ソロ扱いになる)。
-    fighterRequestNotifyPermission(); // O-NEW75: 参加クリック時に OS 通知の許可を求める
     const res = await joinQuickplay(charId, qpStocks, qpTimeLimit, [], onlineRuleAny, myColor, qpStaminaHp, qpStageForm, qpPlayerCount, qpFsMeterOn, qpItemsOn, qpTeamMode, onlineCoop && qpTeamMode && qpPlayerCount === 4 ? coopCharId : undefined, qpLaunchRate, qpHazardsOn, qpHandicaps, qpUnderdogBoost, qpMode, ctlSettings);
     setBusy(false);
     applyPenaltyAck(res);

@@ -851,3 +851,47 @@ export function resizeRoundDeadlines(
   }
   return next;
 }
+
+// ---------------------------------------------------------------------------
+// 設定の後からの変更 (2026-12-14): どの設定がいつまで変えられるかの純粋判定。
+// UI (編集フォームの無効化・理由表示) とサーバー (PATCH の 400 判定) で共有する。
+// ---------------------------------------------------------------------------
+
+/**
+ * ロックされている設定フィールド名 → ロック理由 (短い日本語) のマップ。
+ * マップに無いフィールドは変更可。
+ * - seedMode / winMode / firstToVotes / thirdPlace / losersBracket:
+ *   ブラケット生成・勝敗判定に焼き込まれるため running / finished でロック。
+ * - voteStartAt: 投票が始まってしまったら (votingStarted) ロック。
+ *   開始前 (collecting / ready、running でも開始時刻前で票なし) は変更可。
+ * - allowVoteChange: finished でロック (running 中は変更可)。
+ * - title / description / showLiveCounts / roundDeadlineMinutes: 常時変更可
+ *   (マップに含めない)。
+ * votingStarted の判定は呼び出し側が行う (サーバーは status=running かつ
+ * voteStartAt が過去/なし、または票が1票以上あるときに true とする)。
+ */
+export function lockedTournamentSettings(
+  status: TournamentStatus,
+  votingStarted: boolean,
+): Record<string, string> {
+  const locked: Record<string, string> = {};
+  if (status === "running" || status === "finished") {
+    locked.seedMode = "開始後は変更できません";
+    locked.winMode = "開始後は変更できません";
+    locked.firstToVotes = "開始後は変更できません";
+    locked.thirdPlace = "開始後は変更できません";
+    locked.losersBracket = "開始後は変更できません";
+  }
+  if (votingStarted) {
+    locked.voteStartAt = "投票開始後は変更できません";
+  }
+  if (status === "finished") {
+    locked.allowVoteChange = "終了後は変更できません";
+  }
+  return locked;
+}
+
+/** 候補を削除できるか。開始前 (collecting / ready) のみ true。 */
+export function canDeleteCandidate(status: TournamentStatus): boolean {
+  return status === "collecting" || status === "ready";
+}

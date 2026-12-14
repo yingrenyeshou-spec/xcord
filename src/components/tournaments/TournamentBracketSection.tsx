@@ -5,7 +5,7 @@
 // から読む (キャッシュ共有)。Socket は tournament:{id} ルームを購読し、
 // tournament:vote / tournament:update で即座に反映する。
 "use client";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import useSWR from "swr";
 import { ArrowDown, ArrowUp, Crown, Play } from "lucide-react";
 import BracketView from "@/components/tournaments/BracketView";
@@ -30,6 +30,17 @@ import {
   isVotingOpen,
   resolveVoteAction,
 } from "@/lib/tournamentTypes";
+
+
+// 優勝バナーの紙吹雪 (CSSのみ・表示時1回)。位置等は決定的に散らす。
+const CONFETTI = Array.from({ length: 24 }, (_, i) => ({
+  left: (i * 37 + 3) % 100,
+  size: 6 + (i % 3) * 2,
+  drift: ((i * 29) % 61) - 30,
+  rot: 240 + ((i * 47) % 360),
+  delay: (i * 137) % 900,
+  duration: 2200 + ((i * 53) % 900),
+}));
 
 function toast(text: string) {
   window.dispatchEvent(new CustomEvent("app:toast", { detail: { text, kind: "discord" } }));
@@ -290,12 +301,33 @@ export default function TournamentBracketSection({
       {/* 投票ルールの説明 (2026-12-08)。設定が読めたら表示する。 */}
       {settings && <TournamentVoteRules settings={settings} voteStartAt={voteStartAt} />}
       {champion && (
-        <div className="mb-4 flex items-center gap-2 rounded-2xl border border-app bg-secondary px-4 py-3">
-          <Crown size={20} className="text-yellow-400 shrink-0" />
-          <span className="font-bold">優勝: {champion.name}</span>
-          <span className="text-sm text-secondary">
-            {[champion.grade, champion.className].filter(Boolean).join(" ")}
-          </span>
+        <div className="tn-champion mb-4 rounded-2xl border border-app bg-secondary px-4 py-5 text-center">
+          {CONFETTI.map((p, i) => (
+            <span
+              key={i}
+              aria-hidden
+              className={`tn-confetti tn-confetti-c${i % 5}`}
+              style={
+                {
+                  left: `${p.left}%`,
+                  width: p.size,
+                  height: p.size * 0.55,
+                  "--tn-drift": `${p.drift}px`,
+                  "--tn-rot": `${p.rot}deg`,
+                  animationDelay: `${p.delay}ms`,
+                  animationDuration: `${p.duration}ms`,
+                } as CSSProperties
+              }
+            />
+          ))}
+          <Crown size={40} className="tn-champion-crown mx-auto" aria-hidden />
+          <p className="tn-champion-label mt-1 text-xs font-black">優勝</p>
+          <p className="tn-champion-name mt-0.5 text-2xl sm:text-3xl font-black break-words">{champion.name}</p>
+          {[champion.grade, champion.className].filter(Boolean).join(" ") && (
+            <p className="mt-1 text-sm text-secondary">
+              {[champion.grade, champion.className].filter(Boolean).join(" ")}
+            </p>
+          )}
         </div>
       )}
 

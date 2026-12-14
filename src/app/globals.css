@@ -6501,3 +6501,179 @@ html[data-ui-mode="hybrid"] .x-post-btn {
   100% { transform: translateY(0); opacity: 1; }
 }
 .craft-new-posts { animation: craftNewPosts .25s ease-out; }
+
+/* =========================================================
+   トーナメント演出 (2026-12-14) tn- クラス群
+   BracketView / TournamentBracketSection 専用。
+   transform/opacity 中心・one-shot 中心。金色は両テーマで読める範囲。
+   ========================================================= */
+:root { --tn-gold: #d9a514; --tn-gold-bright: #f5c542; --tn-gold-deep: #9a6b00; }
+
+/* 1. ブラケット登場: ラウンド列が左から順にフェード+スライドイン */
+@keyframes tnColIn {
+  from { opacity: 0; transform: translateX(-14px) translateY(6px); }
+  to   { opacity: 1; transform: translateX(0) translateY(0); }
+}
+.tn-col { animation: tnColIn .45s cubic-bezier(.22,1,.36,1) both; animation-delay: var(--tn-delay, 0ms); }
+
+/* 7. ラウンド見出し */
+.tn-round-final { color: var(--tn-gold-deep); letter-spacing: .12em; font-size: 15px; }
+.tn-round-semi { color: var(--tn-gold); letter-spacing: .06em; }
+.tn-round-crown { color: var(--tn-gold); }
+@keyframes tnLivePulse {
+  0%, 100% { transform: scale(1); opacity: 1; box-shadow: 0 0 0 0 rgba(239,68,68,.55); }
+  50%      { transform: scale(1.25); opacity: .75; box-shadow: 0 0 0 5px rgba(239,68,68,0); }
+}
+.tn-live-dot {
+  width: 7px; height: 7px; border-radius: 9999px; background: #ef4444;
+  display: inline-block; animation: tnLivePulse 1.6s ease-in-out infinite;
+}
+
+/* 5. カード/行ホバー */
+.tn-card { transition: transform .18s cubic-bezier(.22,1,.36,1); }
+.tn-card:hover { transform: translateY(-1px); }
+.tn-card-inner { transition: box-shadow .18s ease; }
+.tn-card:hover .tn-card-inner { box-shadow: 0 6px 18px rgba(0,0,0,.18); }
+.tn-row-clickable { transition: transform .15s cubic-bezier(.22,1,.36,1), box-shadow .15s ease, background-color .15s ease; }
+.tn-row-clickable:hover { transform: translateY(-1px); box-shadow: 0 3px 10px rgba(0,0,0,.16); position: relative; z-index: 1; }
+.tn-row-clickable:active { transform: scale(.98); }
+
+/* 2. 勝ち上がり: 勝者行の金スイープ + 次ラウンドへの光るコネクタ */
+.tn-row-winner {
+  background: linear-gradient(100deg, rgba(245,197,66,.28), rgba(245,197,66,.10) 60%, transparent);
+}
+.tn-row-winner::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(105deg, transparent 30%, rgba(255,226,130,.75) 50%, transparent 70%);
+  transform: translateX(-110%);
+  animation: tnGoldSweep .9s ease-out .15s both;
+}
+@keyframes tnGoldSweep { to { transform: translateX(110%); } }
+.tn-winner-crown { color: var(--tn-gold); }
+.tn-row-loser { opacity: .45; filter: grayscale(1); }
+@keyframes tnConnectorGrow { from { transform: scaleX(0); opacity: 0; } to { transform: scaleX(1); opacity: 1; } }
+.tn-card-advance::after {
+  content: ""; position: absolute; top: 50%; right: -1rem; width: 1rem; height: 3px;
+  margin-top: -1.5px; border-radius: 9999px; pointer-events: none; z-index: 2;
+  background: linear-gradient(90deg, var(--tn-gold-bright), var(--tn-gold));
+  box-shadow: 0 0 8px rgba(245,197,66,.85);
+  transform-origin: left center;
+  animation: tnConnectorGrow .55s cubic-bezier(.22,1,.36,1) .25s both;
+}
+
+/* 8. 決着した瞬間: 枠が金に光って収まる (クラス付与/マウント時1回) */
+@keyframes tnDecidedGlow {
+  0%   { box-shadow: 0 0 0 2px rgba(245,197,66,.95), 0 0 22px rgba(245,197,66,.75); }
+  100% { box-shadow: 0 0 0 1px rgba(217,165,20,.45), 0 0 6px rgba(245,197,66,.18); }
+}
+.tn-card-decided { animation: tnDecidedGlow 1.2s ease-out both; border-color: rgba(217,165,20,.55); }
+
+/* 3. 票の反応: 数字ポップ・得票率バー・自分の投票 */
+@keyframes tnVotePop {
+  0% { transform: scale(1.45); }
+  55% { transform: scale(.92); }
+  100% { transform: scale(1); }
+}
+.tn-vote-num { display: inline-block; animation: tnVotePop .35s cubic-bezier(.34,1.56,.64,1); }
+.tn-vote-bar {
+  position: absolute; left: 0; right: 0; bottom: 0; height: 3px;
+  background: rgba(127,127,127,.18); pointer-events: none; overflow: hidden;
+}
+.tn-vote-bar-fill {
+  display: block; height: 100%; border-radius: 0 9999px 9999px 0;
+  background: var(--accent); opacity: .55;
+  transition: width .5s cubic-bezier(.22,1,.36,1);
+}
+.tn-vote-bar-lead {
+  background: linear-gradient(90deg, var(--tn-gold), var(--tn-gold-bright));
+  opacity: 1; box-shadow: 0 0 6px rgba(245,197,66,.7);
+}
+.tn-row-mine { box-shadow: inset 0 0 0 2px var(--accent); }
+@keyframes tnCheckPop {
+  0% { transform: scale(.4); opacity: 0; }
+  60% { transform: scale(1.18); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+.tn-check-pop { animation: tnCheckPop .35s cubic-bezier(.34,1.56,.64,1) both; }
+
+/* 4. 接戦バッジ+脈打つグロー / 締切間際 */
+.tn-close-badge {
+  display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0;
+  font-size: 10px; font-weight: 800; line-height: 1; padding: 3px 7px;
+  border-radius: 9999px; color: #ea580c;
+  background: rgba(249,115,22,.14); border: 1px solid rgba(249,115,22,.45);
+}
+@keyframes tnCloseGlow {
+  0%, 100% { box-shadow: 0 0 0 1px rgba(249,115,22,.35), 0 0 6px rgba(249,115,22,.18); }
+  50%      { box-shadow: 0 0 0 2px rgba(249,115,22,.75), 0 0 16px rgba(249,115,22,.45); }
+}
+.tn-card-close { animation: tnCloseGlow 1.4s ease-in-out infinite; border-color: rgba(249,115,22,.55); }
+@keyframes tnUrgentPulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50%      { transform: scale(1.14); opacity: .7; }
+}
+.tn-urgent {
+  display: inline-block; color: #ef4444; font-weight: 800;
+  animation: tnUrgentPulse .8s ease-in-out infinite;
+}
+
+/* 6. 優勝演出: 金シャイン + 弾むCrown + 紙吹雪 (表示時1回) */
+.tn-champion {
+  position: relative; overflow: hidden;
+  border-color: rgba(217,165,20,.6);
+  background:
+    radial-gradient(ellipse 70% 90% at 50% 0%, rgba(245,197,66,.30), transparent 65%),
+    var(--bg-secondary, transparent);
+  box-shadow: 0 0 0 1px rgba(217,165,20,.35), 0 10px 32px rgba(217,165,20,.22);
+}
+.tn-champion::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(105deg, transparent 35%, rgba(255,230,150,.55) 50%, transparent 65%);
+  transform: translateX(-110%);
+  animation: tnGoldSweep 1.4s ease-out .3s both;
+}
+@keyframes tnCrownBounce {
+  0% { transform: translateY(-16px) scale(.6) rotate(-8deg); opacity: 0; }
+  45% { transform: translateY(3px) scale(1.12) rotate(3deg); opacity: 1; }
+  65% { transform: translateY(-4px) scale(.97) rotate(-2deg); }
+  82% { transform: translateY(1px) scale(1.03) rotate(1deg); }
+  100% { transform: translateY(0) scale(1) rotate(0deg); opacity: 1; }
+}
+.tn-champion-crown {
+  color: var(--tn-gold);
+  filter: drop-shadow(0 3px 8px rgba(217,165,20,.55));
+  animation: tnCrownBounce .9s cubic-bezier(.34,1.56,.64,1) both;
+}
+.tn-champion-label { color: var(--tn-gold-deep); letter-spacing: .45em; text-indent: .45em; }
+.tn-champion-name {
+  background: linear-gradient(100deg, var(--tn-gold-deep), var(--tn-gold-bright) 45%, var(--tn-gold-deep) 90%);
+  -webkit-background-clip: text; background-clip: text;
+  -webkit-text-fill-color: transparent; color: transparent;
+}
+@keyframes tnConfettiFall {
+  0%   { transform: translate3d(0,-14px,0) rotate(0deg); opacity: 0; }
+  10%  { opacity: 1; }
+  100% { transform: translate3d(var(--tn-drift, 0px), 190px, 0) rotate(var(--tn-rot, 360deg)); opacity: 0; }
+}
+.tn-confetti {
+  position: absolute; top: 0; border-radius: 2px; pointer-events: none; opacity: 0;
+  animation-name: tnConfettiFall; animation-timing-function: cubic-bezier(.22,.61,.36,1);
+  animation-fill-mode: both;
+}
+.tn-confetti-c0 { background: var(--tn-gold-bright); }
+.tn-confetti-c1 { background: var(--accent); }
+.tn-confetti-c2 { background: #f472b6; }
+.tn-confetti-c3 { background: #34d399; }
+.tn-confetti-c4 { background: #fb923c; }
+
+/* reduced-motion: tn- 演出を個別に停止 (全体キル規則への上乗せ) */
+@media (prefers-reduced-motion: reduce) {
+  .tn-col, .tn-live-dot, .tn-row-winner::before, .tn-card-advance::after,
+  .tn-card-decided, .tn-vote-num, .tn-check-pop, .tn-card-close,
+  .tn-urgent, .tn-champion::after, .tn-champion-crown, .tn-confetti {
+    animation: none !important;
+  }
+  .tn-confetti { display: none; }
+  .tn-card, .tn-row-clickable, .tn-vote-bar-fill { transition: none !important; }
+  .tn-card:hover, .tn-row-clickable:hover, .tn-row-clickable:active { transform: none; }
+}

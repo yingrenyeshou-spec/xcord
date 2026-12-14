@@ -5,18 +5,20 @@
 import { useSession } from "next-auth/react";
 import { useParams, useRouter } from "next/navigation";
 import useSWR from "swr";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, Trophy } from "lucide-react";
 import TournamentShareButton from "@/components/tournaments/TournamentShareButton";
 import TournamentBracketSection from "@/components/tournaments/TournamentBracketSection";
 import TournamentExportImport from "@/components/tournaments/TournamentExportImport";
 import CandidateForm from "@/components/tournaments/CandidateForm";
 import CandidateList from "@/components/tournaments/CandidateList";
+import TournamentSettingsEditor from "@/components/tournaments/TournamentSettingsEditor";
 import {
   TOURNAMENT_STATUS_LABEL,
   approvedCandidates,
   isTournamentCreator,
   type Tournament,
   type TournamentCandidate,
+  type TournamentSettings,
 } from "@/lib/tournamentTypes";
 
 const fetcher = async (url: string) => {
@@ -39,7 +41,7 @@ export default function TournamentDetail() {
   // 読込中 (loading) は表示したままにし、ログイン中の見た目を変えない。
   const isGuest = sessionStatus === "unauthenticated";
 
-  const { data: tournamentData, error: tError } = useSWR<Tournament | { tournament: Tournament }>(
+  const { data: tournamentData, error: tError, mutate: mutateTournament } = useSWR<Tournament | { tournament: Tournament }>(
     id ? `/api/tournaments/${id}` : null,
     fetcher,
   );
@@ -49,6 +51,11 @@ export default function TournamentDetail() {
   );
 
   const tournament: Tournament | undefined = (tournamentData as any)?.tournament ?? (tournamentData as Tournament | undefined);
+  // settings / votingOpen は詳細応答のトップレベル（tournament 内にある形も吸収する）
+  const settings: TournamentSettings | null =
+    (tournamentData as any)?.settings ?? (tournament as any)?.settings ?? null;
+  const votingOpen: boolean | undefined =
+    (tournamentData as any)?.votingOpen ?? (tournament as any)?.votingOpen;
   const candidates: TournamentCandidate[] = Array.isArray(candidatesData)
     ? candidatesData
     : Array.isArray((candidatesData as any)?.candidates)
@@ -77,7 +84,11 @@ export default function TournamentDetail() {
     <div className="mx-auto max-w-2xl px-4 py-4">
       <button
         type="button"
-        onClick={() => router.back()}
+        onClick={() => {
+          // 共有リンク・直接URLで開いた場合は戻り先が無いため一覧へ。
+          if (typeof window !== "undefined" && window.history.length > 1) router.back();
+          else router.push("/tournaments");
+        }}
         className="inline-flex items-center gap-1 text-sm text-muted hover:text-primary"
       >
         <ArrowLeft size={16} />
@@ -85,8 +96,16 @@ export default function TournamentDetail() {
       </button>
 
       <div className="mt-3">
-        <h1 className="text-xl font-bold">{tournament.title}</h1>
-        <p className="mt-1 text-sm text-muted">{TOURNAMENT_STATUS_LABEL[tournament.status] ?? tournament.status}</p>
+        <div className="flex flex-wrap items-center gap-2">
+          <Trophy size={20} className="shrink-0 text-[var(--accent)]" />
+          <h1 className="text-xl font-bold">{tournament.title}</h1>
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-soft)] px-2.5 py-0.5 text-xs font-semibold text-[var(--accent)]">
+            {tournament.status === "running" && (
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-red-500" aria-hidden />
+            )}
+            {TOURNAMENT_STATUS_LABEL[tournament.status] ?? tournament.status}
+          </span>
+        </div>
         {tournament.status === "collecting" && (
           <p className="mt-1 text-sm text-muted">承認済み {approvedCount}人・募集中</p>
         )}
@@ -106,6 +125,20 @@ export default function TournamentDetail() {
           isCreator={isCreator}
           onImported={(newId) => router.push(`/tournaments/${newId}`)}
         />
+        {isCreator && settings && (
+          <TournamentSettingsEditor
+            tournamentId={tournament.id}
+            status={tournament.status}
+            settings={settings}
+            title={tournament.title}
+            description={tournament.description}
+            votingOpen={votingOpen}
+            onSaved={() => {
+              mutateTournament();
+              mutateCandidates();
+            }}
+          />
+        )}
       </div>
 
       {/* B班: ブラケット表示（投票・進行） */}
@@ -123,6 +156,7 @@ export default function TournamentDetail() {
             tournamentId={tournament.id}
             candidates={candidates}
             isCreator={isCreator}
+            tournamentStatus={tournament.status}
             onChanged={() => mutateCandidates()}
           />
         </div>

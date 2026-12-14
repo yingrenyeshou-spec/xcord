@@ -102,6 +102,46 @@ export async function deleteTournament(id: string): Promise<void> {
   await api(`/api/tournaments/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
+/**
+ * 設定の後変更 (2026-12-14)。payload は title / description と設定キー
+ * (seedMode / roundDeadlineMinutes / voteStartAt / winMode / firstToVotes /
+ * allowVoteChange / showLiveCounts / thirdPlace / losersBracket) を
+ * トップレベルでも settings 入れ子でも送れる。ロック対象を現在値と異なる
+ * 値で送ると 400 (ApiError)。応答は更新後の detail をそのまま返す。
+ */
+export async function updateTournament(id: string, payload: Record<string, unknown>): Promise<any> {
+  return api<any>(`/api/tournaments/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+/** 候補の編集 (作成者のみ。全 status で可)。重複は 409 (ApiError)。 */
+export async function updateCandidate(
+  tournamentId: string,
+  candidateId: string,
+  input: { name: string; className: string; grade: string; note?: string; imageUrl?: string },
+): Promise<TournamentCandidate> {
+  const data = await api<any>(
+    `/api/tournaments/${encodeURIComponent(tournamentId)}/candidates/${encodeURIComponent(candidateId)}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    },
+  );
+  return (data?.candidate ?? data) as TournamentCandidate;
+}
+
+/** 候補の削除 (作成者のみ。collecting / ready のみ、開始後は 400)。 */
+export async function deleteCandidate(tournamentId: string, candidateId: string): Promise<void> {
+  await api(
+    `/api/tournaments/${encodeURIComponent(tournamentId)}/candidates/${encodeURIComponent(candidateId)}`,
+    { method: "DELETE" },
+  );
+}
+
 export async function fetchCandidates(
   id: string,
   className?: string,

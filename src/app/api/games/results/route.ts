@@ -21,8 +21,16 @@ const RESULT_VALUES = ["win", "loss", "draw", "score"] as const;
 // ゲームごとの score 絶対値の上限 (これを超える申告は不正とみなす)。
 // 2048 は 4x4 盤の理論最大が約 393 万点。タイム系は秒数 (負値) なので 1 日分で十分。
 const DEFAULT_MAX_SCORE_ABS = 1_000_000_000;
+// PostgreSQL の bigint (Prisma BigInt) は int64 で、上限は
+// 9,223,372,036,854,775,807 (約 9.22e18)。これを超える BigInt を渡すと
+// Prisma が "Could not convert argument value ... to ArgumentValue" で落ちる
+// (2026-12-14 本番ログ: クリッカーの 10^63 級スコアで多発)。
+// double で正確に表せて int64 に収まる 9e18 を保存上限とし、クリッカーの
+// 正規の巨大スコアは拒否せずここへクランプする (ランキングは上限で張り付くが、
+// 保存自体は成功する。桁数まで順位付けしたくなったら Decimal 化が要る)。
+const PG_BIGINT_SAFE_MAX = 9_000_000_000_000_000_000;
 const MAX_SCORE_ABS: Record<string, number> = {
-  clicker: 1e300,
+  clicker: PG_BIGINT_SAFE_MAX,
   game2048: 4_000_000,
   minesweeper: 86_400,
   memory: 86_400,
@@ -77,10 +85,9 @@ export async function POST(req: Request) {
     difficulty = body.difficulty;
   }
   const reason: string | null = difficulty ? difficultyReason(difficulty) : null;
-  // V-H2 (2026-11-19 変更): スコアは DB の BigInt に収まる範囲のみ受け付ける。
-  // クリッカーの累計は INT_MAX (2,147,483,647) をすぐに超えるため、Int32 の
-  // 範囲チェックではランキングが上限に張り付いていた。1e300 までの整数を受け付け、
-  // BigInt に変換して保存する (double の精度で十分な順位付けができる)。
+  // V-H2 (2026-11-19 変更、2026-12-14 上限訂正): スコアは DB の BigInt
+  // (PostgreSQL int64、約 9.22e18) に収まる範囲のみ保存する。クリッカーの
+  // 累計は INT_MAX も int64 も超えるため、保存時に 9e18 へクランプする。
   // 負の値はタイム系 (lowerIsBetter: 負の秒数で送る) のみ。gameStats.ts の
   // syncResultToServer が lowerIsBetter の記録だけを -Math.round(value) にする。
   const TIME_SCORE_GAMES = ["game2048", "minesweeper", "memory", "solitaire"] as const;
@@ -103,14 +110,18 @@ export async function POST(req: Request) {
     if (body.score > 0 && (POSITIVE_SCORE_FORBIDDEN_GAMES as readonly string[]).includes(game)) {
       return NextResponse.json({ error: "score が不正です" }, { status: 400 });
     }
-    // スコアはクライアント申告のため、1e300 を 1 回 POST するだけで全体ランキング 1 位に
+    // スコアはクライアント申告のため、巨大値を 1 回 POST するだけで全体ランキング 1 位に
     // なれてしまっていた。ゲームごとにあり得る上限を超える値は拒否する。
-    // クリッカーは累計が指数的に伸びる設計なので従来どおり (1e300) のまま。
+    // クリッカーだけは累計が指数的に伸びて正規でも int64 を超えるため、
+    // 拒否ではなく PG_BIGINT_SAFE_MAX へクランプして保存する。
     const maxAbs = MAX_SCORE_ABS[game] ?? DEFAULT_MAX_SCORE_ABS;
-    if (Math.abs(body.score) > maxAbs) {
+    if (game === "clicker") {
+      score = Math.min(body.score, PG_BIGINT_SAFE_MAX);
+    } else if (Math.abs(body.score) > maxAbs) {
       return NextResponse.json({ error: "score が不正です" }, { status: 400 });
+    } else {
+      score = body.score;
     }
-    score = body.score;
   }
   let opponentId: string | null = null;
   if (body?.opponentId !== undefined && body?.opponentId !== null) {
@@ -191,8 +202,8 @@ export async function POST(req: Request) {
     );
   }
   const row = await prisma.gameResult.create({
-    // score は BigInt 列。JSON の number (double) から変換する。
-    // 整数値の double なら BigInt() に渡せる (1e60 でも可)。
+    // score は BigInt 列 (int64)。上の検証/クランプで |score| <= 9e18 に
+    // 収まっているため BigInt() 変換が PostgreSQL の範囲を超えない。
     data: { userId, game, result, score: score === null ? null : BigInt(Math.round(score)), opponentId, reason },
   });
   // BigInt は JSON にできないため、レスポンスでは number に戻す。

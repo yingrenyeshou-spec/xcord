@@ -395,13 +395,28 @@ async function getPrimaryKey(table) {
     ORDER BY kcu.ordinal_position`, table);
   return rows.map(r => r.name);
 }
+// 主キー以外のユニーク制約 (例: Follow の @@unique([followerId, followingId])) は
+// ON CONFLICT (主キー) では拾えず、既存行と重なる行で 23505 になる。
+// 2026-12-14 本番で Follow の重複により復旧全体が中断したため、重複行は
+// その行だけスキップして継続する (既存データは上書き・削除しない)。
+// 主キー一致の更新がユニーク制約に触れた場合も文は原子的に失敗し、
+// 既存行は変わらないので、そのままスキップしてよい。
+function isUniqueViolationError(error) {
+  return error?.meta?.code === "23505" || String(error?.message || "").includes("23505") || String(error?.message || "").includes("duplicate key value violates unique constraint");
+}
 async function restoreRow(table, row, pk) {
-  if (!pk.length || !row || typeof row !== "object") return;
+  if (!pk.length || !row || typeof row !== "object") return false;
   const tableSql = quoteIdent(table);
   const excluded = Object.keys(row).filter(k => !pk.includes(k)).map(k => `${quoteIdent(k)} = EXCLUDED.${quoteIdent(k)}`).join(", ");
   const conflictTarget = pk.map(quoteIdent).join(", ");
   const sql = `INSERT INTO ${tableSql} SELECT * FROM jsonb_populate_record(NULL::${tableSql}, $1::jsonb) ON CONFLICT (${conflictTarget}) DO ${excluded ? `UPDATE SET ${excluded}` : "NOTHING"}`;
-  await prisma.$executeRawUnsafe(sql, JSON.stringify(row));
+  try {
+    await prisma.$executeRawUnsafe(sql, JSON.stringify(row));
+    return true;
+  } catch (error) {
+    if (isUniqueViolationError(error)) return false;
+    throw error;
+  }
 }
 async function deleteRow(table, row, pk) {
   if (!pk.length || !row || typeof row !== "object") return;
@@ -419,12 +434,17 @@ async function restoreServerChannelLinks(serverRows) {
     const available = new Set(found.map(item => item.id));
     const welcomeChannelId = row.welcomeChannelId && available.has(row.welcomeChannelId) ? row.welcomeChannelId : null;
     const aiChannelId = row.aiChannelId && available.has(row.aiChannelId) ? row.aiChannelId : null;
-    await prisma.$executeRawUnsafe(
-      `UPDATE "Server" SET "welcomeChannelId" = $1, "aiChannelId" = $2 WHERE "id" = $3`,
-      welcomeChannelId,
-      aiChannelId,
-      row.id,
-    );
+    try {
+      await prisma.$executeRawUnsafe(
+        `UPDATE "Server" SET "welcomeChannelId" = $1, "aiChannelId" = $2 WHERE "id" = $3`,
+        welcomeChannelId,
+        aiChannelId,
+        row.id,
+      );
+    } catch (error) {
+      if (!isUniqueViolationError(error)) throw error;
+      console.log(`[restore] server channel links skipped for ${row.id} (unique violation)`);
+    }
   }
 }
 function isForeignKeyError(error) {
@@ -628,6 +648,7 @@ async function runRestore(budget) {
   const pkCache = new Map();
   const seen = new Set();
   let filesDone = 0;
+  let skippedDuplicateEvents = 0;
   for (const key of pendingKeys) {
     const pack = await downloadJsonlGz(key, budget, false);
     for (const event of pack.rows.sort((a, b) => String(a.changedAt).localeCompare(String(b.changedAt)))) {
@@ -642,7 +663,7 @@ async function runRestore(budget) {
       const pk = pkCache.get(table) || await getPrimaryKey(table);
       pkCache.set(table, pk);
       if (event.operation === "DELETE") await deleteRow(table, event.oldData, pk);
-      else await restoreRow(table, event.rowData, pk);
+      else if (!(await restoreRow(table, event.rowData, pk))) skippedDuplicateEvents++;
     }
     // このファイルは完了。境目をこのキーまで進める (次回はここから再開)。
     try {
@@ -661,7 +682,7 @@ async function runRestore(budget) {
     }
   }
   await prisma.$executeRawUnsafe(`INSERT INTO ${quoteIdent(MARKER_TABLE)} ("id") VALUES ('b2-logical-restore-v1') ON CONFLICT ("id") DO NOTHING`);
-  console.log(`[restore] completed: ${latest.size} tables, ${seen.size} events scanned`);
+  console.log(`[restore] completed: ${latest.size} tables, ${seen.size} events scanned${skippedDuplicateEvents ? `, ${skippedDuplicateEvents} duplicate event row(s) skipped` : ""}`);
 }
 
 // スナップショットを1テーブルずつ DL→投入する(全テーブル分の行をメモリに
@@ -677,10 +698,12 @@ async function restoreSnapshots(latest, budget) {
         const pack = await downloadJsonlGz(latest.get(table), budget, true);
         const pk = await getPrimaryKey(table);
         if (table === "Server") serverRowsForLinks = pack.rows.map(row => ({ ...row }));
+        let skippedDuplicates = 0;
         for (const row of pack.rows) {
-          await restoreRow(table, table === "Server" ? { ...row, welcomeChannelId: null, aiChannelId: null } : row, pk);
+          const applied = await restoreRow(table, table === "Server" ? { ...row, welcomeChannelId: null, aiChannelId: null } : row, pk);
+          if (!applied) skippedDuplicates++;
         }
-        console.log(`[restore] snapshot restored: ${table} (${pack.rows.length} rows)`);
+        console.log(`[restore] snapshot restored: ${table} (${pack.rows.length} rows${skippedDuplicates ? `, ${skippedDuplicates} duplicate(s) skipped` : ""})`);
         restoredTables++;
       } catch (error) {
         if (isForeignKeyError(error)) deferred.push(table);
