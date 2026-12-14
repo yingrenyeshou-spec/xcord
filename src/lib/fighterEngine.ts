@@ -864,7 +864,7 @@ function mkDef(
     autocancel?: [number, number][]; electric?: boolean;
     hitlagMult?: number; hitstunMod?: number; angleDeg?: number;
     hits?: MultiHit[]; reflectWindow?: [number, number];
-    shieldBonus?: number; tripChance?: number;
+    shieldBonus?: number; tripChance?: number; shieldstunMult?: number;
     intangible?: AttackDef["intangible"];
   },
 ): AttackDef {
@@ -876,7 +876,7 @@ function mkDef(
     autocancel: o.autocancel, electric: o.electric,
     hitlagMult: o.hitlagMult, hitstunMod: o.hitstunMod, angleDeg: o.angleDeg,
     hits: o.hits, reflectWindow: o.reflectWindow,
-    shieldBonus: o.shieldBonus, tripChance: o.tripChance, intangible: o.intangible,
+    shieldBonus: o.shieldBonus, tripChance: o.tripChance, intangible: o.intangible, shieldstunMult: o.shieldstunMult, // S-2911-NEW195: mkDef 経由でも届くよう伝播
     damage: o.damage, baseKb: o.baseKb, growthKb: o.growthKb, lift: o.lift,
     reach: o.reach, radius: o.radius,
     hitDir: o.hitDir, spike: o.spike,
@@ -957,14 +957,14 @@ export const ATTACKS: Record<AttackKind, AttackDef> = {
   // カズヤのコマンド入力ワザ (本家 §14-9)。ボタン版の通常ワザも残る (二段構え)。
   // 風神拳: 13.5%、発生 8F、総 35F。クロウチダッシュから A タップ。地上 BKB 102/KBG 88/角度 88°→比率法 629/5.15 (Dragdown 2026-11-18。196Z3 追加1。旧 320/3.6 @80° は 0% で 89% 弱かった)。
   // S-SH6: 風神拳のシールド削りは +4 (本家 Shield damage 表)。
-  wgf: mkDef("wgf", 8, 4, 23, { damage: 13.5, baseKb: 629, growthKb: 5.15, lift: 240, reach: 40, radius: 38, moveScale: 0.3, angleDeg: 88, shieldBonus: 4, hitstunMod: 15 }), // P6 2026-11-24: ヒットストゥン +15 (本家 SmashWiki「Hitstun」表: 地上 +15/空中 +13。単一値のため地上の +15 を採用)
+  wgf: mkDef("wgf", 8, 4, 23, { damage: 13.5, baseKb: 629, growthKb: 5.15, lift: 240, reach: 40, radius: 38, moveScale: 0.3, angleDeg: 88, shieldBonus: 4, hitstunMod: 15, shieldstunMult: 1.2 }), // P6 2026-11-24: ヒットストゥン +15 (本家 SmashWiki「Hitstun」表: 地上 +15/空中 +13。単一値のため地上の +15 を採用)。S-2911-NEW181: シールドストゥン倍率 1.2 (SmashWiki Shieldstun 頁 m 一覧。地上 13.5%/空中 13.0% とも 12F→14F)
   // 電光風神拳: 14.5%、発生 8F、総 35F、電気属性。↘ と A の同時押し (3F 窓)。
   // ヒットストゥン補正 +19 (P7 2026-11-24。本家 SmashWiki「Hitstun」表:
   // 地上 +19/空中 +14。旧 +16 のコメントは UFD にヒットストゥン表はなく誤り。
   // 本家は 0% で最風→最風が繋がる。ヒットラグ ~9F を含むため +10 では足りず +19)。
   // 196C。地上 BKB 102/KBG 5/角度 88°→比率法 550/0.31 (Dragdown 2026-11-18。196Z3 追加1。旧 340/3.8 @80° は 0% で 89% 弱かった)。
   // S-SH6: 最風のシールド削りは +5 (本家 Shield damage 表)。
-  ewgf: mkDef("ewgf", 8, 4, 23, { damage: 14.5, baseKb: 550, growthKb: 0.31, lift: 260, reach: 40, radius: 38, moveScale: 0.3, electric: true, hitstunMod: 19, angleDeg: 88, shieldBonus: 5 }),
+  ewgf: mkDef("ewgf", 8, 4, 23, { damage: 14.5, shieldstunMult: 1.2, baseKb: 550, growthKb: 0.31, lift: 260, reach: 40, radius: 38, moveScale: 0.3, electric: true, hitstunMod: 19, angleDeg: 88, shieldBonus: 5 }),
   // スピニングデーモン→レフトフック (K-NEW-2。UFD: 623B。1段目 7.0% F10-11・
   // 2段目 (レフトフック) 14.5% F34-35・総 66F。F4-9 無敵)。BKB/KBG は UFD に
   // 記載なしのため比率法で推定（未確認）。1段目は相手を留めるため小ふっとび
@@ -1050,6 +1050,12 @@ export type ActiveAttack = {
   tiltAngle?: -1 | 0 | 1;
   /** ジョルトブローの遅延フレーム (NEW6): B を押し続けた分だけパンチが遅れる (最大 17F) */
   joltDelayF?: number;
+  /** ピカチュウ ロケットずつき (C-2906-NEW439): 手動でためたF数
+      (総ためF − スマッシュ初期ため20F)。解放遅延の計算材料 */
+  skullManualChargeF?: number;
+  /** ピカチュウ ロケットずつき (C-2906-NEW439/441): 解放遅延F
+      floor(12×手動ためF/80)。押し合い無効窓の計算材料として保持する */
+  skullDelayF?: number;
   /** スマッシュの角度 (NEW4): 解放時の上下入力。1 = 上、-1 = 下、0 = 正面。リトル・マック横スマの下角度用 */
   smashAngle?: -1 | 0 | 1;
   /** R.O.B. 空後の前方推進を出したか (NEW20。実F19 に 1 回だけ加速する) */
@@ -1111,9 +1117,15 @@ export type ActiveAttack = {
   /** リンク空下のポゴ (C-2706-NEW5): 次のポゴ判定が再出現する攻撃フレーム
       (mhFrame 単位)。未設定 = 予約なし。 */
   pogoRearmAt?: number;
-  /** 同一ヒット ID (C-NEW-15): group 名 → 当たった相手の id。同じ group の
-      後続段はこの相手に当たらない (多段ヒット分岐で判定対象から外す)。 */
-  hitGroups?: Record<string, number>;
+  /** 同一ヒット ID (C-NEW-15): group 名 → 当たった相手の id 一覧。同じ group の
+      後続段はこの相手に当たらない (多段ヒット分岐で判定対象から外す)。
+      C-2906-NEW459: 多人数同時ヒットのため配列化 (旧: 1人だけ記録)。 */
+  hitGroups?: Record<string, number[]>;
+  /** 相手別ヒット済みレジストリ (C-2906-NEW459): "段キー:相手id" → true。
+      単発近接 (front/back/elbow/boom) と多段各段 (mh<idx>) が同じ相手に
+      二重に当たらないための記録。前/後ろ判定は別キーのため、下スマ前判定に
+      当たった相手も後ろ窓では再度当たりうる。 */
+  hitVictimKeys?: Record<string, true>;
   /** ファルコンキックの壁跳ね返り済み (C-NEW-22): 跳ね返り後は vy=500 の
       下降リセットをしない (重力で上昇→落下する)。1 回のキックで 1 回だけ。 */
   kickBounced?: boolean;
@@ -1203,6 +1215,9 @@ export type ActiveAttack = {
   bombDetonate?: boolean;
   /** ダークダイブ: 掴み成立フレーム (〆は掴み+17F・終了は掴み+40F。UFD) */
   ddGrabFrame?: number;
+  /** ファルコンダイブ: 投げ成功済みか (C-2906-NEW445。成功時は技終了後も
+      無力化せず上B再使用可。本家「当たる限り繰り返し可」) */
+  fdGrabbed?: boolean;
   /** ダークダイブ: 〆 (explodeDarkDive) を出したか (二重発火防止) */
   ddFinisherDone?: boolean;
   /** ヘブンズドア (K-NEW-8): 空振り時の頂点アッパーを出したか (二重発火防止) */
@@ -1341,6 +1356,11 @@ export type FighterState = {
   techBuffer: number;
   techLockout: number;
   techFlash: number;
+  /** 受け身不能の赤衝撃波の表示用タイマー (V-2911-NEW245。0.4 秒。
+      壁・天井スプラット時に速度超過 (受け身不能) だった場合のみ立つ。
+      地面叩きつけで出るかは出典未確認のため保留し、付与しない。
+      判定・ダメージ・吹っ飛びには影響しない表示専用) */
+  untechFlash: number;
   /** その場受け身後の行動ロック (仕様編 S-A3: 本家は 27F から行動可。秒)。
       前転・後転受け身は dodge の dur (40F) でロックされるため、こちらは
       その場受け身用。0 の間だけ行動できる (canActBase に含める)。 */
@@ -1624,15 +1644,29 @@ export type FighterState = {
   /** DK: ジャイアントパンチのチャージ量 (0..1) */
   punchCharge: number;
   punchCharging: boolean;
-  /** カービィ: ハンマーフリップのため量 (0..1。フルチャージ 135F。K-33) */
+  /** カービィ: ハンマーフリップのため量 (0..1。C-2906-NEW461: ため入り 15F を
+      除いた 120F の進捗 c = clamp((保持F−15)/120, 0, 1)。フル到達は入力から
+      135F。K-33) */
   hammerCharge: number;
+  /** カービィ: ハンマーフリップの保持F数 (C-2906-NEW461。入力ティックを 0.5F
+      として数え、保持中は 1 ティック = 0.5F ずつ増える。135 で頭打ち) */
+  hammerChargeF: number;
   /** カービィ: ハンマーフリップのため中 (K-33) */
   hammerCharging: boolean;
+  /** カービィ: ハンマーをため入り 15F 前に離したか (C-2906-NEW461。離しても
+      即発射せず、保持F数が 15 に達した時点で自動発射する) */
+  hammerReleased: boolean;
   /** カービィ: フルチャージ到達からの経過ティック (C-0506-NEW2。26F = 52ティック
       ごとに 1.2% の反動ダメージ。ため解除・被弾・KO で 0 に戻る) */
   hammerRecoilT: number;
   skullCharge: number; // ロケットずつきのため量 0-1 (P-13)
   skullCharging: boolean; // ロケットずつきのため中 (P-13)
+  /** ピカチュウ: ロケットずつきのため前ラグの残り (秒。本家: ため開始まで
+      13F。C-2906-NEW439。スマッシュ入力時は初期ため20Fで前ラグなし) */
+  skullPreChargeT: number;
+  /** ピカチュウ: ロケットずつきの初期ためF (スマッシュ入力20 / 通常0。
+      C-2906-NEW439。手動ためF = 総ためF − この値) */
+  skullInitialChargeF: number;
   /** DK: ジャイアントパンチのため前ラグの残り (秒。本家: ため開始まで 7F。P1) */
   punchPreChargeT: number;
   /** DK: ジャイアントパンチのキャンセル後隙の残り (秒。本家: シールド・つかみ・
@@ -1712,6 +1746,12 @@ export type FighterState = {
   /** 弱の連段 (C-MA11): 現在のジャブの段 (1〜3)。0 = 連段中でない。
       崖上がり攻撃のジャブ流用は 0 のまま (汎用の弱定義を使う) */
   jabStage: number;
+  /** 弱の選択式分岐 (C-2906-NEW443/NEW122): 弱1開始からの攻撃ボタンの
+      押し回数・離し回数と計数中か。弱2相対の連打窓で 3回以上押し・
+      2回以上離していれば連打段へ分岐する (マック・ファルコン) */
+  jabPressCount: number;
+  jabReleaseCount: number;
+  jabCountActive: boolean;
   /** 復活台 (S-RP2。本家): 台の上での待機の残り (秒。最大 5 秒。0 = 台にいない) と
       待機した合計時間 (秒。降りた後の無敵 = 2.0 − 待機×0.2、最小 1.0 秒) */
   platformT: number;
@@ -1724,7 +1764,7 @@ export type FighterState = {
   shieldBreakerAngle: number;
   /** マルス: カウンター成功時の遅延反撃 (C-M12。本家: 両者 21F フリーズし、
       反撃ダメージはフリーズ明けに入る)。null = 保留中の反撃なし */
-  counterPending: { victimId: number; damage: number; baseKb: number; growthKb: number; lift: number; dir: 1 | -1; x: number; y: number; fixedKb?: number; angleDeg?: number; shieldBonus?: number; rebelsGuard?: boolean; scintillaFinal?: { damage: number; baseKb: number; growthKb: number; shieldBonus?: number } } | null;
+  counterPending: { victimId: number; damage: number; baseKb: number; growthKb: number; lift: number; dir: 1 | -1; x: number; y: number; fixedKb?: number; angleDeg?: number; shieldBonus?: number; rebelsGuard?: boolean; reach?: number; radius?: number; scintillaFinal?: { damage: number; baseKb: number; growthKb: number; shieldBonus?: number } } | null;
   /** カウンター遅延反撃までの残り (秒)。21F = 0.35 秒。タイマー欄で減り、
       ヒットストップ中も進む (フリーズと同時に切れる) */
   counterPendingT: number;
@@ -1755,6 +1795,22 @@ export type FighterState = {
   swallowing: number | null;
   /** 埋まっている (DK ヘッドバット) */
   buried: number;
+  /** V-2911-NEW241: 埋まり付与直後の初期持続時間 (秒。表示専用メタデータ。
+      残り時間合図の進行率 = 1 - buried/buriedMax。0 = 合図なし) */
+  buriedMax: number;
+  /** V-2911-NEW241: 投げ埋めかどうか (表示専用。合図の境界が通常埋めと異なる) */
+  buriedFromThrow: boolean;
+  /** NEW263: 眠りの残り時間 (秒。SmashWiki「Asleep」: 持続は 70+p+25k F
+      (同ストック時) + ストック差補正、連打でスティック -8F/ボタン -14.4F、
+      ふっとび被弾で起床。空中では開始せず着地してから数える
+      (Peach Blossom/Snooze 型)。0 = 眠っていない。 */
+  sleepT: number;
+  /** NEW263: 眠りの総時間 (秒。描画の割合写像用)。 */
+  sleepTotalT: number;
+  /** NEW263: 起床アニメ FuraSleepEnd の残り (秒。本家 Ultimate は 59F・中断不可)。 */
+  sleepEndT: number;
+  /** NEW263: 眠りが地上で開始済みか (地面消失で起床する判定用)。 */
+  sleepStarted: boolean;
   /** クランプルしている (カズヤ魔神拳の Fist-Down 効果。61F 崩れ落ち、終了後は受け身ミス状態になる) */
   crumple: number;
   /** 埋まり中に受けたヒットの蓄積 KB (本家: KB 90 未満のヒットは KB が蓄積され、
@@ -1772,6 +1828,10 @@ export type FighterState = {
       腹へのヒットはダメージを 50/50 で分割し、実質 36.02HP 分で割れる。
       0.08HP/16F で再生。0 になるとアーマーなし (割れた状態) */
   bellyHp: number;
+  /** カービィ: ストーンの石 HP (C-2906-NEW433。本家 Stone protection:
+      空中 F29-46 は石 HP 25 の間ダメージ・ノックバックを受けず、累計
+      ダメージで尽きた一撃は 0.5 倍ダメージで変身が解ける。変身開始で 25) */
+  stoneHp: number;
   /** 埋めからの抜けラグ (秒。本家: 抜けると 12F 動けず、地上なら少し飛び出す) */
   buryEscapeT: number;
   /** もがきの入力クールダウン残り (秒。S-2106-11。本家: 同ボタン 1F・異ボタン 2F。
@@ -1913,6 +1973,18 @@ export type FighterState = {
   heldBombOf: number | null;
   /** 持っている爆弾の信管の残り時間 (秒。0 で持っている場所で爆発する)。 */
   heldBombFuseT: number;
+  /** 持っている爆弾の残り HP (C-2906-NEW421。本家 HP 50。地面アイテム・
+      持たれ状態でも壊せるかは未確認のため、ボムである以上 HP を引き継ぐ) */
+  heldBombHp: number;
+  /** 持っている爆弾への攻撃ヒットの間隔 (秒。スティーブ設置物と同型の 0.3 秒) */
+  heldBombHitCd: number;
+  /** リンクの矢を持っている (誰の矢か = 元のリンクの fighter id。null = なし。
+      C-2906-NEW424/425: 壁・床に刺さった矢を拾った状態。攻撃で投げ、
+      リンクが NB を使うと 2 本同時発射して消費する) */
+  heldArrowOf: number | null;
+  /** S-2911-NEW226: アイテム投げの保留状態 (発生Fで投げ、総Fまで硬直)。
+      tv は入力時点で確定した投げベクトルのスナップショット。null = なし。 */
+  itemThrowPending: { kind: "crown" | "gyro" | "bomb" | "arrow"; t: number; releaseF: number; totalF: number; tv: ItemThrowVector; released: boolean } | null;
   /** R.O.B. ロボバーナーの燃料 0..1 (最大 143F。地上で 90F で全回復)。 */
   robFuel: number;
   /** R.O.B. アームローターの連打回数 (0..5。最大で総 107F)。 */
@@ -2091,6 +2163,12 @@ export type FighterState = {
   /** S-0306-NEW10: A+B スマッシュの方向 (押下時の入力方向。無方向は "neutral" で
       前スマッシュになる) */
   abSmashDir: "side" | "up" | "down" | "neutral";
+  /** O-NEW109: プレイヤー別の操作設定 (名前タグ相当)。オンラインでは
+      参加時に各自の設定が入る。未設定 (ローカル・旧スナップショット) は
+      state 側の部屋全体設定にフォールバックする。 */
+  tapJump?: boolean;
+  stickSensitivity?: number;
+  abSmash?: boolean;
   /** 最後に攻撃ボタンを押した時刻 (fightTime。EWGF のジャストフレーム判定用。
       本家: ↘の1F前・同時・1F後の3F窓)。-1 = 未入力。 */
   attackEdgeAt: number;
@@ -2210,6 +2288,10 @@ export type FighterState = {
   fsFlowerAcc: number;
   /** FS-TEAM-D: セフィロス用 — スローの残り時間 (秒。>0 の間は移動が鈍る)。 */
   fsSlowT: number;
+  /** V-2911-NEW236: スーパーノヴァの睡眠表示タイマー (秒。表示専用。
+      睡眠本体は NEW263 の sleepT (本家式 500〜1320F) で、付与時にその
+      持続を写し fsTick で sleepT に追随させる。0 = 睡眠表示なし) */
+  fsSleepT: number;
   /** FS-A 2026-11-26: 発動中の切りふだ種別 (null = 発動中でない)。
       契約は FS-CONTRACT-2026-11-26.md §2。 */
   fsKind: FinalSmashKind | null;
@@ -2380,6 +2462,9 @@ export type CrownItem = {
   life: number;
   grounded: boolean;
   armT: number;
+  /** S-2911-NEW228: 接地中の足場インデックス (動く足場の追従用)。
+      未接地・旧スナップショット互換のため optional。 */
+  groundPlatform?: number;
 };
 
 /** R.O.B. のジャイロの落とし物 (王冠の CrownItem と同型)。
@@ -2394,6 +2479,8 @@ export type GyroItem = {
   life: number;
   grounded: boolean;
   armT: number;
+  /** S-2911-NEW228: 接地中の足場インデックス (王冠と同型)。 */
+  groundPlatform?: number;
   /** 接触ダメージの再ヒット猶予 (ファイター id → 最後に当てた fightTime)。 */
   hitAt: Record<number, number>;
 };
@@ -2408,6 +2495,42 @@ export type BombItem = {
   fuseT: number;
   grounded: boolean;
   armT: number;
+  /** 残り HP (C-2906-NEW421。本家 HP 50。未指定 = 50) */
+  hp?: number;
+  /** 攻撃ヒットの間隔 (秒) */
+  hitCd?: number;
+  /** S-2911-NEW228: 接地中の足場インデックス (王冠と同型)。 */
+  groundPlatform?: number;
+};
+
+/** リンクの矢の落とし物 (C-2906-NEW424。王冠の CrownItem と同型)。
+    壁・床に刺さった矢がアイテム化したもの。拾って投げられる。
+    life は本家値未確認のため王冠・ジャイロと同じ 12 秒を仮採用する。 */
+export type ArrowItem = {
+  x: number; y: number;
+  vx: number; vy: number;
+  ownerId: number;
+  life: number;
+  grounded: boolean;
+  armT: number;
+  /** S-2911-NEW228: 接地中の足場インデックス (王冠と同型)。 */
+  groundPlatform?: number;
+};
+
+/** リモートボム爆発の持続判定 (C-2906-NEW423。本家: 爆発 F12-13 の 2F)。
+    explodeBomb の即時判定 (1F 目) の後に登録し、残り framesLeft
+    サブティック (STEP=1/120 のため 2 = 1F) の間、半径内に入った相手にも
+    当てる。hitIds で二重ヒットを防ぐ。bornFrame は生成サブティックでの
+    二重処理を防ぐ。 */
+export type BombExplosion = {
+  x: number; y: number;
+  ownerId: number;
+  blastRadius: number;
+  damage: number; baseKb: number; growthKb: number; lift: number;
+  angleDeg?: number;
+  hitIds: number[];
+  framesLeft: number;
+  bornFrame: number;
 };
 
 /** スティーブの素材 (本家 STEVE_SPEC §4)。redstone は 1/3 単位で数える
@@ -2465,8 +2588,16 @@ export type Projectile = {
   reflected?: boolean;
   /** 爆弾の信管 (秒) */
   fuse?: number;
-  /** 爆風の半径 (px。C-L2: リンクのリモートボムは本家約 82px。未指定 = 110) */
+  /** 爆風の半径 (px。C-2906-NEW419: リンクのリモートボムは 14.0u×5.375 ≒ 75px。
+      未指定 = 110 はサムスのボム用フォールバック) */
   blastRadius?: number;
+  /** 接触判定半径 (C-2906-NEW420。radius は描画半径。未指定時は radius) */
+  hitRadius?: number;
+  /** リンクのリモートボムの残り HP (C-2906-NEW421。本家 HP 50。
+      サムスのボムには付かない = 攻撃で壊せない) */
+  hp?: number;
+  /** ボムへの攻撃ヒットの間隔 (秒。スティーブ設置物と同型の 0.3 秒) */
+  bombHitCd?: number;
   /** 自分にも当たる (ピカチュウのかみなり) */
   hitsOwner?: boolean;
   /** 電気属性 (ヒットラグ 1.5 倍) */
@@ -2561,6 +2692,78 @@ export type Projectile = {
     x/y は中心座標。t は出現からの経過 (秒)。アイテムは付けない
     (アイテム自体が未実装のため)。 */
 export type StageBalloon = { x: number; y: number; vx: number; t: number; id: number };
+
+/** S-2911-NEW212: いろいろ乱闘 (Custom Smash) の設定。カテゴリ内排他・
+    カテゴリ間併用可・全員一律・最大4人・オンライン不可 (本家)。
+    実装済みは gravity / speed / camera(fixed のみ UI) で、size / head /
+    body / status は型と土台のみ (数値未確認のため効果なし・UI 非表示)。
+    camera の angled は角度の出典が取れていないため UI に出さない
+    (値が来ても通常カメラのまま)。 */
+export type CustomSmashOptions = {
+  size: "off" | "mega" | "mini";
+  head: "off" | "flower" | "bunny";
+  body: "off" | "metal" | "clear" | "tail" | "rocket" | "screw" | "backShield";
+  status: "off" | "curry" | "reflect";
+  gravity: "off" | "light" | "heavy";
+  speed: "off" | "slow" | "fast";
+  camera: "off" | "fixed" | "angled";
+};
+
+/** S-2911-NEW212: 未知値・欠落を off に倒して正規化する (保存データ・
+    リプレイ・オンライン経由の不正値でも壊れないため)。 */
+export function normalizeCustomSmash(opts?: Partial<CustomSmashOptions> | null): CustomSmashOptions {
+  const o = (opts ?? {}) as Record<string, unknown>;
+  const pick = <T extends string>(v: unknown, allowed: readonly T[]): T =>
+    (typeof v === "string" && (allowed as readonly string[]).includes(v) ? (v as T) : ("off" as T));
+  return {
+    size: pick(o.size, ["off", "mega", "mini"] as const),
+    head: pick(o.head, ["off", "flower", "bunny"] as const),
+    body: pick(o.body, ["off", "metal", "clear", "tail", "rocket", "screw", "backShield"] as const),
+    status: pick(o.status, ["off", "curry", "reflect"] as const),
+    gravity: pick(o.gravity, ["off", "light", "heavy"] as const),
+    speed: pick(o.speed, ["off", "slow", "fast"] as const),
+    camera: pick(o.camera, ["off", "fixed", "angled"] as const),
+  };
+}
+
+/** S-2911-NEW212: いずれかのカテゴリが on か (最大4人ゲート用)。 */
+export function customSmashAnyOn(cs: CustomSmashOptions): boolean {
+  return cs.size !== "off" || cs.head !== "off" || cs.body !== "off" ||
+    cs.status !== "off" || cs.gravity !== "off" || cs.speed !== "off" ||
+    cs.camera !== "off";
+}
+
+/** S-2911-NEW212: 重力倍率 (light=2/3・heavy=4/3。ファイター本体のみに
+    掛ける。アイテム・飛び道具・ギミック・最大落下速度には掛けない。
+    ジャンプ初速は変えない)。 */
+export function customGravityMult(state: MatchState): number {
+  const g = state.customSmash?.gravity;
+  return g === "light" ? 2 / 3 : g === "heavy" ? 4 / 3 : 1;
+}
+
+/** S-2911-NEW212: 速度倍率 (slow=0.5・fast=1.5。stepMatch の dt 換算に
+    掛ける。リプレイ再生は記録済みティック数で進めるため掛けない)。 */
+export function customSpeedMult(state: MatchState): number {
+  const v = state.customSmash?.speed;
+  return v === "slow" ? 0.5 : v === "fast" ? 1.5 : 1;
+}
+
+/** S-2911-NEW211: カスタムバランスの1刻みあたりの倍率増分。-3〜+3 で
+    最大 ±0.3倍 (0.7〜1.3倍。本家 R-NEW464) の両端から線形補間した値で、
+    1刻み=0.1倍の明文は未確認。出典が確定したらここだけ差し替える。 */
+const CUSTOM_BALANCE_STEP = 0.1;
+
+/** S-2911-NEW211: カスタムバランス (本家 Rules「Custom Balance」)。
+    ファイター個別の永続値 -3〜+3 を与ダメージ倍率に換算する。変更後の
+    ダメージはふっとび計算にも入る (1v1倍率と違い KB 対象)。ルールで
+    有効化したときだけ適用し、オンラインでは opts を渡さないため常時無効
+    (本家: ローカル無線・オンライン不可、1人用はトレーニングのみ)。
+    アイテム由来ダメージ (isItem) には乗せない (親判断。片翼1.3倍の前例)。 */
+export function customBalanceMult(state: MatchState, attacker: FighterState): number {
+  if (!state.customBalanceOn) return 1;
+  const v = state.customBalance?.[attacker.charId] ?? 0;
+  return 1 + CUSTOM_BALANCE_STEP * Math.max(-3, Math.min(3, v));
+}
 
 export type MatchState = {
   stageId: string;
@@ -2658,6 +2861,11 @@ export type MatchState = {
   /** リンクのリモートボムの落とし物一覧 (L-NEW-2。王冠・ジャイロと同型)。
       UI はこれを読んで落ちている爆弾を描く。 */
   bombItems: BombItem[];
+  /** リンクの矢の落とし物一覧 (C-2906-NEW424。王冠・ジャイロ・爆弾と同型)。
+      UI はこれを読んで落ちている矢を描く。 */
+  arrowItems: ArrowItem[];
+  /** リモートボム爆発の持続判定一覧 (C-2906-NEW423。爆発 2F 化) */
+  explosions: BombExplosion[];
   /** スティーブの設置物 (本家 STEVE_SPEC §1-§4。UI が読む)。
       ブロックは左上＋w/h、トロッコ・TNT・作業台は中心座標。
       steveCarts[].rider は乗っているファイターの state.fighters での添字 (null = 空)。
@@ -2738,6 +2946,10 @@ export type MatchState = {
   trainingFixedDamage?: boolean;
   /** S-NEW25: 練習モードでダミーに設定するダメージ (0〜999)。 */
   trainingDamage?: number;
+  /** S-2911-NEW221: 練習モードで自分 (P1) に設定するダメージ (0〜999。
+   * 本家 P1 Damage %。開始時と復活時にこの値へ戻る。0 = 未設定扱いで
+   * 開始時・復活時ともハンデ値を残す。S-2911-NEW208)。 */
+  trainingP1Damage?: number;
   /** S-NEW24: 3〜4人乱闘用のスポーン全員分 (P1/P2 は stage.spawns と同じ、
       P3/P4 は主足場の中央 ±90)。復活時もここから取る。 */
   matchSpawns?: Vec2[];
@@ -2751,8 +2963,9 @@ export type MatchState = {
   /** サドンデス開始からの経過時間 (スクリーンシュリンク・ボブ-omb用) */
   suddenDeathT: number;
   /** スーパーサドンデス (S-2106-15。本家: 特殊乱闘の独立モード)。
-      R-1906-NEW11: 開始時は通常の試合 (0%) で、全員 1 ストック到達で
-      縮小が始まる (superSuddenActive)。createMatch の superSudden で指定する。 */
+      S-2911-NEW85: 全プレイヤー全ストック 300% 開始 (R-NEW552 で確定)。
+      全員 1 ストック到達で縮小が始まる (superSuddenActive)。
+      createMatch の superSudden で指定する。 */
   superSudden: boolean;
   /** スーパーサドンデスで画面縮小するか (既定 true)。UI のトグルで変える。 */
   superSuddenShrink: boolean;
@@ -2763,14 +2976,23 @@ export type MatchState = {
       勝者にならない。サーバー側が読む suddenDeathParticipants と同型)。 */
   suddenDeathParticipants: number[] | null;
   /** R-1906-NEW11: スーパーサドンデスが本格化したか (全員 1 ストック到達で
-      true。開始時は false で通常の試合として始まる)。 */
+      true。開始時は false。開始%は本格化前後とも 300% (S-2911-NEW85))。 */
   superSuddenActive: boolean;
   /** R-1906-NEW4: アンダードッグブーストの ON/OFF (本家 Rules「Underdog Boost」)。
       ブースト量は出典に数値なし・暫定値 (与ダメージ x1.10・ふっとび x1.05)。 */
   underdogBoost: boolean;
-  /** R-1906-NEW3: ダメージハンデ (スロット順の開始時ダメージ 0〜300%。
+  /** R-1906-NEW3 / S-2911-NEW208: ダメージハンデ (スロット順の各ストック
+      開始時ダメージ 0〜300%。復活・シェアストック復活でもこの値に戻る。
       空 = 全員 0%。Auto は未実装のため残課題)。 */
   handicaps: number[];
+  /** S-2911-NEW212: いろいろ乱闘の設定 (既定は全 off。オンラインの
+      createMatch 経路は opts を渡さないため全 off のまま)。 */
+  customSmash: CustomSmashOptions;
+  /** S-2911-NEW211: カスタムバランスの有効化 (既定 false。オンラインは
+      opts を渡さないため常時 false)。 */
+  customBalanceOn: boolean;
+  /** S-2911-NEW211: キャラ別のカスタムバランス値 -3〜+3 (既定は空=全員0)。 */
+  customBalance: Partial<Record<CharacterId, number>>;
   /** ボブ-omb (サドンデス 14 秒後に落下。null = なし。UI が描画する) */
   bobOmb: { x: number; y: number; vy: number } | null;
   /** ボブ-omb を既に落としたか (1 試合に 1 回だけ) */
@@ -2958,6 +3180,10 @@ const SHIELD_DAMAGE_SCALE = 2.38;
     マリオ上スマッシュ中央撃墜の通過速度は 250% で 1273px/s、300% で 2492px/s。
     閾値はその間の 2000px/s (本家の公開値はないため実測の近似値)。 */
 const FAST_KO_SPEED = 2000;
+/** V-2911-NEW248: 上KO種別の抽選テーブル (本家: ブラスト/スター/画面の3種が
+    概ねランダム。具体的な確率%の出典がないため等分 (各1/3) で開始し、
+    実機体感でこの並び・重複を調整する)。 */
+const TOP_KO_KINDS = ["star", "screen", "blast"] as const;
 /** メテオブラストラインの速度しきい値 (S-2911-NEW151 / 本家 SmashWiki「Blast line」・
     「Meteor smash」・DrakRoar パラメータ集 dead_down_damage_speed)。
     本家 Ultimate: 全ステージに下側「メテオブラストライン」があり、カメラの下限から
@@ -3024,6 +3250,7 @@ export function createFighter(id: number, name: string, spawn: Vec2, facing: 1 |
     techBuffer: 0,
     techLockout: 0,
     techFlash: 0,
+    untechFlash: 0,
     techLockT: 0,
     techKind: null,
     meteorSlam: false,
@@ -3128,10 +3355,14 @@ export function createFighter(id: number, name: string, spawn: Vec2, facing: 1 |
     punchCharge: 0,
     punchCharging: false,
     hammerCharge: 0,
+    hammerChargeF: 0,
     hammerCharging: false,
+    hammerReleased: false,
     hammerRecoilT: 0,
     skullCharge: 0,
     skullCharging: false,
+    skullPreChargeT: 0,
+    skullInitialChargeF: 0,
     punchPreChargeT: 0,
     punchCancelT: 0,
     samusCharge: 0,
@@ -3166,6 +3397,9 @@ export function createFighter(id: number, name: string, spawn: Vec2, facing: 1 |
     gracePummel: false,
     throwInputBuffer: null,
     jabStage: 0,
+    jabPressCount: 0,
+    jabReleaseCount: 0,
+    jabCountActive: false,
     platformT: 0,
     platformWaited: 0,
     shieldBreakerCharge: 0,
@@ -3183,12 +3417,19 @@ export function createFighter(id: number, name: string, spawn: Vec2, facing: 1 |
     swallowed: null,
     swallowing: null,
     buried: 0,
+    buriedMax: 0,
+    buriedFromThrow: false,
+    sleepT: 0,
+    sleepTotalT: 0,
+    sleepEndT: 0,
+    sleepStarted: false,
     crumple: 0,
     storedKb: null,
     cargoCarry: false,
     cargo: false,
     throwAnim: null,
     bellyHp: 18.01,
+    stoneHp: 0,
     buryEscapeT: 0,
     mashCdT: 0,
     wallSplatT: 0,
@@ -3242,6 +3483,10 @@ export function createFighter(id: number, name: string, spawn: Vec2, facing: 1 |
     heldGyroCharge: 0,
     heldBombOf: null,
     heldBombFuseT: 0,
+    heldBombHp: 50,
+    heldBombHitCd: 0,
+    heldArrowOf: null,
+    itemThrowPending: null,
     robFuel: 1,
     armRotorMash: 0,
     chromFlareChargeF: 0,
@@ -3361,6 +3606,7 @@ export function createFighter(id: number, name: string, spawn: Vec2, facing: 1 |
     fsFlowerT: 0,
     fsFlowerAcc: 0,
     fsSlowT: 0,
+    fsSleepT: 0,
     fsKind: null,
     fsT: 0,
     fsDur: 0,
@@ -3425,11 +3671,12 @@ export function createMatch(opts: {
       オンライン両端で同じ値になる。リプレイの決定性を保つ。 */
   matchSeed?: number;
   /** スーパーサドンデス (S-2106-15。本家: 特殊乱闘の独立モード)。
-      R-1906-NEW11: 開始時は通常の試合 (0%) で、全員 1 ストック到達で縮小開始。
-      画面縮小・ボム兵あり。UI のモード選択で指定する。 */
+      S-2911-NEW85: 全員全ストック 300% 開始。全員 1 ストック到達で縮小開始。
+      S-2911-NEW216: タイム戦・体力制・FSメーター・ハンデ・ハンデブーストは
+      併用不可 (createMatch 冒頭で正規化する)。画面縮小・ボム兵あり。 */
   superSudden?: boolean;
-  /** R-1906-NEW3: ダメージハンデ (スロット順の開始時ダメージ 0〜300%。
-      本家 Rules「Damage Handicap」。Auto は別途のため今回は対象外)。 */
+  /** R-1906-NEW3 / S-2911-NEW208: ダメージハンデ (スロット順の各ストック
+      開始時ダメージ 0〜300%。本家 Rules「Damage Handicap」。Auto は対象外)。 */
   handicaps?: number[];
   /** R-1906-NEW4: アンダードッグブースト (本家 Rules「Underdog Boost」)。
       負けているプレイヤーに与ダメージ・ふっとびの小さなブーストを与える。
@@ -3445,7 +3692,15 @@ export function createMatch(opts: {
   /** S-NEW24 / N-FFA-58-S3: 3〜8人乱闘の参加者 (name/charId/isCpu/cpuLevel)。指定時は
       p1/p2 系の指定より優先する。2人以下なら従来通り。
       N-QP-TEAM: team (-1 = チームなし、0 = 赤、1 = 青) も指定できる。 */
-  players?: { name: string; charId: CharacterId; isCpu?: boolean; cpuLevel?: number; team?: number }[];
+  players?: { name: string; charId: CharacterId; isCpu?: boolean; cpuLevel?: number; team?: number; tapJump?: boolean; stickSensitivity?: number; abSmash?: boolean }[];
+  /** O-NEW109: 1v1 経路 (p1/p2) のプレイヤー別操作設定。未指定は
+      state 側の部屋全体設定にフォールバックする。 */
+  p1Ctl?: { tapJump?: boolean; stickSensitivity?: number; abSmash?: boolean };
+  p2Ctl?: { tapJump?: boolean; stickSensitivity?: number; abSmash?: boolean };
+  /** V-2911-NEW232: 1v1 経路の CPU フラグ (players[].isCpu と対)。
+      未指定は false。training 時は p2 が既定で true (ダミー)。 */
+  p1Cpu?: boolean;
+  p2Cpu?: boolean;
   /** N-QP-FSITEM: FSメーターの ON/OFF (既定 false。本家: ルールのトグル)。 */
   fsMeterOn?: boolean;
   /** N-QP-FSITEM: アイテムの ON/OFF (既定 false。本家: ルールのトグル。
@@ -3469,6 +3724,8 @@ export function createMatch(opts: {
   trainingFixedDamage?: boolean;
   /** S-NEW25: 練習モードでダミーに設定するダメージ (0〜999)。 */
   trainingDamage?: number;
+  /** S-2911-NEW221: 練習モードで自分 (P1) に設定するダメージ (0〜999)。 */
+  trainingP1Damage?: number;
   /** 1v1 ダメージ倍率 (false = 無効。テスト用。既定 true) */
   v1Mult?: boolean;
   /** タップジャンプ (S-CTL1 / 本家: 上入力でジャンプする。既定 true) */
@@ -3479,14 +3736,32 @@ export function createMatch(opts: {
   abSmash?: boolean;
   /** 練習モードの判定表示フラグ (S-0306-NEW19。描画は UI 側) */
   trainingShowHitbox?: boolean;
+  /** S-2911-NEW212: いろいろ乱闘の設定 (未知値は off。いずれか on の
+      ときは最大4人に丸める)。 */
+  customSmash?: Partial<CustomSmashOptions>;
+  /** S-2911-NEW211: カスタムバランスの有効化 (既定 false)。 */
+  customBalanceOn?: boolean;
+  /** S-2911-NEW211: キャラ別の値 -3〜+3 (生成時に整数へクランプ)。 */
+  customBalance?: Partial<Record<CharacterId, number>>;
 }): MatchState {
   const stage = getStage(opts.stageId);
   const stocks = Math.max(1, Math.min(99, opts.stocks ?? 3)); // P1-10: ストック 1〜99 (R-1906-NEW9。本家 1〜99)
   // S-2911-NEW125: タイム戦フラグ。タイム戦で制限時間の指定がなければ
   // 既定 2:30 (150秒。本家 Time の既定)。0 を明示したときは無限。
-  const timeBattle = opts.timeBattle ?? false;
-  const staminaHp = [10, 50, 100, 150, 200, 250, 300, 500, 999].includes(opts.staminaHp ?? 0) ? (opts.staminaHp ?? 0) : 0;
+  // S-2911-NEW216: スーパーサドンデスの併用正規化 (防御)。UI を迂回した入力
+  // (リプレイ・保存ルールセット適用等) でも壊れないようエンジン入口で丸める。
+  // 本家: ストック制のみ (タイム・体力不可)、FSメーター/ハンデ/ハンデ
+  // ブーストの項目なし。ボム兵は縮小 ON 時のみ (縮小なし+ボム兵のみは不可)。
+  const superSudden = opts.superSudden ?? false;
+  const superSuddenShrink = opts.superSuddenShrink ?? true;
+  const superSuddenBobombs = superSuddenShrink && (opts.superSuddenBobombs ?? true);
+  const timeBattle = superSudden ? false : (opts.timeBattle ?? false);
+  const staminaHp = superSudden ? 0 : ([10, 50, 100, 150, 200, 250, 300, 500, 999].includes(opts.staminaHp ?? 0) ? (opts.staminaHp ?? 0) : 0);
   const training = opts.training ?? false;
+  // S-2911-NEW212: いろいろ乱闘 (未知値は off)。いずれか on なら最大4人
+  // (本家。5人以上指定は開始不可ではなく4人に丸める)。
+  const customSmash = normalizeCustomSmash(opts.customSmash);
+  const customSmashCap = customSmashAnyOn(customSmash) ? 4 : 8;
   // S-NEW24 / N-FFA-58-S3: 3〜8人乱闘のスポーン (P3/P4 は主足場の中央 ±90、
   // P5/P6 は ±180、P7/P8 は ±270。P1/P2 は従来通り。±180/±270 は暫定値
   // (本家の 8人乱闘はステージ中央付近に並ぶ。正確な座標は未確認))。
@@ -3508,32 +3783,65 @@ export function createMatch(opts: {
   const mkSpawn = (id: number) => matchSpawns[id - 1] ?? stage.spawns[0];
   const mkFacing = (id: number): 1 | -1 => (mkSpawn(id).x < mainCx ? 1 : -1) as 1 | -1;
   const fighters: FighterState[] = (opts.players && opts.players.length >= 3)
-    ? opts.players.slice(0, 8).map((pl, i) => {
+    ? opts.players.slice(0, customSmashCap).map((pl, i) => {
         const f = createFighter(i + 1, pl.name, mkSpawn(i + 1), mkFacing(i + 1), training ? 99 : stocks, pl.charId, staminaHp, pl.team ?? -1);
         // S-0306-NEW16: ピティ切りふだの CPU 除外用に isCpu を入れる。
         f.isCpu = pl.isCpu ?? false;
+        // O-NEW109: プレイヤー別の操作設定を写す (未指定は未設定のまま
+        // state 側フォールバック)。
+        if (typeof pl.tapJump === "boolean") f.tapJump = pl.tapJump;
+        if (typeof pl.stickSensitivity === "number") f.stickSensitivity = pl.stickSensitivity;
+        if (typeof pl.abSmash === "boolean") f.abSmash = pl.abSmash;
         return f;
       })
     : [
         createFighter(1, opts.p1Name ?? "プレイヤー1", stage.spawns[0], 1, training ? 99 : stocks, opts.p1Char ?? "mario", staminaHp),
         createFighter(2, opts.p2Name ?? "プレイヤー2", stage.spawns[1], -1, training ? 99 : stocks, opts.p2Char ?? "link", staminaHp),
       ];
-  // S-NEW25: 練習モードは P2 がダミー (ダメージ固定・無限ストックの対象)。
-  // 開始時のダメージも設定値にしておく (固定でなくてもその値から始める)。
-  if (training && fighters[1]) {
-    fighters[1].dummy = true;
-    fighters[1].damage = Math.max(0, Math.min(999, opts.trainingDamage ?? 0));
+  // O-NEW109: 1v1 経路のプレイヤー別操作設定 (p1Ctl / p2Ctl) を写す。
+  // players 経路では各要素から写し済みのため、ここでは触らない。
+  if (!(opts.players && opts.players.length >= 3)) {
+    // V-2911-NEW232: 1v1 経路でも f.isCpu を立てる (表示色・群衆除外の真実)。
+    if (fighters[0]) fighters[0].isCpu = opts.p1Cpu ?? false;
+    if (fighters[1]) fighters[1].isCpu = opts.p2Cpu ?? training;
+    const ctls = [opts.p1Ctl, opts.p2Ctl];
+    fighters.forEach((f, i) => {
+      const ctl = ctls[i];
+      if (!ctl) return;
+      if (typeof ctl.tapJump === "boolean") f.tapJump = ctl.tapJump;
+      if (typeof ctl.stickSensitivity === "number") f.stickSensitivity = ctl.stickSensitivity;
+      if (typeof ctl.abSmash === "boolean") f.abSmash = ctl.abSmash;
+    });
+  }
+  // S-2911-NEW85: スーパーサドンデスは全員 300% 開始 (R-NEW552 で確定。
+  // 旧「開始時 0%・出典未確認」は誤り)。ハンデは読まない (300% が勝つ)。
+  if (superSudden) {
+    for (const f of fighters) f.damage = 300;
   }
   // R-1906-NEW3: ダメージハンデ (スロット順の開始時ダメージ 0〜300%)。
-  // R-1906-NEW11: スーパーサドンデスは開始時 0% で通常の試合から始まる
-  // (旧は開始時全員 300%。本家 Rules「Super Sudden Death」: 縮小は全員
-  // 1 ストック到達で始まる。開始時ダメージが 0% かどうかの直接出典は未確認)。
-  // ハンデは練習モードのダミー設定より先に適用する (ダミーは trainingDamage が勝つ)。
-  if (opts.handicaps) {
+  // S-2911-NEW221: ハンデは練習モードのダミー／P1 設定より先に適用する
+  // (従来はコメントと逆で、固定 OFF では開始時のダミー%がハンデ値に
+  // 上書きされていた)。ダミーは trainingDamage が勝ち、P1 は
+  // trainingP1Damage が設定されていればそちらが勝つ (未設定 0 なら
+  // ハンデ値を残す)。
+  if (!superSudden && opts.handicaps) {
     fighters.forEach((f, i) => {
       const h = opts.handicaps?.[i];
       if (typeof h === "number") f.damage = Math.max(0, Math.min(300, Math.floor(h)));
     });
+  }
+  // S-NEW25: 練習モードは P2 がダミー (ダメージ固定・無限ストックの対象)。
+  // 開始時のダメージも設定値にしておく (固定でなくてもその値から始める)。
+  // S-2911-NEW221: 自分 (P1) の開始時ダメージも設定値にする (0 = 未設定で
+  // ハンデ値を残す)。体力制では%でなく HP の話になるため、P1 設定は
+  // staminaHp === 0 のときだけ適用する (ダミーは従来通り無条件)。
+  if (training && fighters[1]) {
+    fighters[1].dummy = true;
+    fighters[1].damage = Math.max(0, Math.min(999, opts.trainingDamage ?? 0));
+  }
+  if (training && fighters[0] && staminaHp === 0) {
+    const p1Damage = Math.max(0, Math.min(999, opts.trainingP1Damage ?? 0));
+    if (p1Damage > 0) fighters[0].damage = p1Damage;
   }
   // カウントダウン中の空中待機 (本家: 3・2・1 の間、ファイターは地上に立つ。
   // 旧はスポーンが主足場より ~80px 上にあり grounded=false のため、3.2 秒間
@@ -3617,6 +3925,8 @@ export function createMatch(opts: {
     crownItems: [],
     gyroItems: [],
     bombItems: [],
+    arrowItems: [],
+    explosions: [],
     steveBlocks: [],
     steveTnts: [],
     steveCarts: [],
@@ -3636,7 +3946,7 @@ export function createMatch(opts: {
     startFighterCount: fighters.length, // S-2911-NEW126: 1v1倍率は開始時人数で判定する。
     staminaHp,
     // N-QP-FSITEM / N-QP-TEAM: FSメーター・アイテム・チーム戦のルール。
-    fsMeterOn: opts.fsMeterOn ?? false,
+    fsMeterOn: superSudden ? false : (opts.fsMeterOn ?? false), // S-2911-NEW216: 併用不可
     itemsOn: opts.itemsOn ?? false,
     teamMode: opts.teamMode ?? false,
     // S-2211-02: ふっとび率 (0.5〜2.0 にクランプ。既定 1.0)。
@@ -3654,18 +3964,27 @@ export function createMatch(opts: {
     training,
     trainingFixedDamage: opts.trainingFixedDamage ?? false,
     trainingDamage: Math.max(0, Math.min(999, opts.trainingDamage ?? 0)),
+    trainingP1Damage: Math.max(0, Math.min(999, opts.trainingP1Damage ?? 0)),
     matchSpawns,
     suddenDeath: false,
     blastScale: 1,
     blastLineScale: 1,
     suddenDeathT: 0,
-    superSudden: opts.superSudden ?? false,
-    superSuddenShrink: opts.superSuddenShrink ?? true,
-    superSuddenBobombs: opts.superSuddenBobombs ?? true,
+    superSudden,
+    superSuddenShrink,
+    superSuddenBobombs,
     suddenDeathParticipants: null,
     superSuddenActive: false,
-    underdogBoost: opts.underdogBoost ?? false,
-    handicaps: (opts.handicaps ?? []).map((h) => Math.max(0, Math.min(300, Math.floor(h || 0)))),
+    underdogBoost: superSudden ? false : (opts.underdogBoost ?? false), // S-2911-NEW216: 併用不可
+    handicaps: superSudden ? [] : (opts.handicaps ?? []).map((h) => Math.max(0, Math.min(300, Math.floor(h || 0)))),
+    customSmash,
+    // S-2911-NEW211: 値は -3〜+3 の整数へクランプし、0 は落として保持する。
+    customBalanceOn: opts.customBalanceOn ?? false,
+    customBalance: Object.fromEntries(
+      Object.entries(opts.customBalance ?? {})
+        .map(([k, v]) => [k, Math.max(-3, Math.min(3, Math.round(v ?? 0)))])
+        .filter(([, v]) => v !== 0),
+    ) as Partial<Record<CharacterId, number>>,
     bobOmb: null,
     bobOmbSpawned: false,
     bobOmbNextT: SUDDEN_DEATH_BOBOMB_FIRST_S, // サドンデス開始から 25 秒 (ズーム完了 11 秒 + 14 秒) で初落下、以後 5 秒ごと。
@@ -4550,13 +4869,13 @@ function stateHeightFactor(f: FighterState): number {
   }
   // ダッシュ中の姿勢 (P1-6: 0.95。クルールは四つん這いのため P1-7 で 0.65)。
   if (f.dashing) {
-    const c = CHARACTERS[f.charId];
+    const c = Object.hasOwn(CHARACTERS, f.charId) ? CHARACTERS[f.charId] : undefined;
     return c?.dashHeightFactor ?? 0.95;
   }
   if (f.shielding) return 0.88;
   // しゃがみ (P1-5: キャラ別。未指定は 0.6 = 描画 POSE_HEIGHT_FACTOR と統一)。
   if (f.crouchT > 0) {
-    const c = CHARACTERS[f.charId];
+    const c = Object.hasOwn(CHARACTERS, f.charId) ? CHARACTERS[f.charId] : undefined;
     return c?.crouchHeightFactor ?? 0.6;
   }
   return 1;
@@ -4740,10 +5059,10 @@ export function hitboxCenter(f: FighterState, def: AttackDef): Vec2 {
     上書きで秒数が変わった場合はフレーム数も秒数から再計算する。 */
 export function getMoveDef(charId: CharacterId, kind: AttackKind): AttackDef {
   const base = ATTACKS[kind];
-  const over = CHARACTERS[charId]?.moves?.[kind];
+  const over = (Object.hasOwn(CHARACTERS, charId) ? CHARACTERS[charId] : undefined)?.moves?.[kind];
   // 技ごとのヒットラグ倍率 h が未指定の場合、キャラ既定 (カズヤ 0.4 倍など) を使う。
   // 上書きがないキャラは base をそのまま返す (hitlagMult は未指定 = 1.0)。
-  const charH = CHARACTERS[charId]?.hitlagMult;
+  const charH = (Object.hasOwn(CHARACTERS, charId) ? CHARACTERS[charId] : undefined)?.hitlagMult;
   if (!over && charH == null) return base;
   const merged: AttackDef = { ...base, ...over };
   if (merged.hitlagMult == null) merged.hitlagMult = charH ?? 1;
@@ -5061,12 +5380,16 @@ function resolveZoneHit(
 
 /** ダンシングブレイドの現在の段の移行受付窓 [開始F, 終了F] (NEW_CHARS N3)。
     4 段目は移行なしのため null。 */
-function danceChainWindow(f: FighterState): [number, number] | null {
+function danceChainWindow(f: FighterState, input?: { up?: boolean; down?: boolean }): [number, number] | null {
   const spec = getCharacter(f.charId).specials.side;
   if (spec.behavior !== "dancingBlade") return null;
   if (f.danceStage === 1) return spec.chainWindow ?? null;
   const stage = spec.danceStages?.[f.danceStage - 2];
-  return stage?.chainWindow ?? null;
+  if (!stage) return null;
+  // NEW450: 分岐別窓 (クロム3段目 上・下は8F〜)。未指定は共通窓 (マルス不変)。
+  if (input?.up && stage.chainWindowUp) return stage.chainWindowUp;
+  if (input?.down && stage.chainWindowDown) return stage.chainWindowDown;
+  return stage.chainWindow ?? null;
 }
 
 /** ファイターの攻撃定義 (必殺ワザはキャラの SpecialDef から組み立てる)。 */
@@ -5220,7 +5543,7 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
       // 部位別ダメージ (NEW_CHARS N1): チップ・減衰・メテオ窓・セミスパイク・
       // シールド削りも SpecialDef から伝播させる。
       tip: spec.tip, tipFrom: spec.tipFrom, tipTo: spec.tipTo, tipFrames: spec.tipFrames, tipBaseKb: spec.tipBaseKb, tipGrowthKb: spec.tipGrowthKb,
-      damageFalloff: spec.damageFalloff,
+      damageFalloff: spec.damageFalloff, angleFalloff: spec.angleFalloff, // C-2906-NEW447: 角度減衰も伝播 (落とすとファルコンキック late 46° が出ない)
       meteorFrames: spec.meteorFrames, meteorDamage: spec.meteorDamage,
       // C-2906-NEW7: メテオ角度・部位 intangible を SpecialDef から伝播させる
       // (通常技は getMoveDef のスプレッドで伝播済み。必殺ワザはここで写す)。
@@ -5276,14 +5599,20 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
       d.baseKb = 5.65 * (18 * (kbg / 100) + bkb) - 1.05 * d.damage * d.growthKb;
     }
     if (spec.behavior === "dashHit" && f.charId === "pikachu") {
-      // ロケットずつき (P-13。SW「Pikachu (SSBU)/Side special」): ため量でダメージ・発生が変わる。
-      // タップ 6.2%・発生 18F / フルため 21.4%・発生 10F (解除時)。BKB 40/KBG 78 はため量によらず一定。
-      // C-2706-NEW9: 式は SW の 6.2 + 15.2×(ためF/80)。UFD の下限 10.0% はスマッシュ入力時
-      // (20F 分ため: 6.2+15.2×20/80=10.0) の値で、SW 式と矛盾しない。xcord のため量 c は
-      // 0〜1 = ため 0〜80F でスマッシュ入力の前倒しが無いため、下限は通常入力の 6.2%。
+      // ロケットずつき (C-2906-NEW439/440): ダメージ 6.2 + 15.2×(ためF/80)
+      // (スマッシュ入力の初期ため20Fで 10.0%・フルため 21.4%)。BKB 40/KBG 78 は一定。
+      // 発生は解放遅延 floor(12×手動ためF/80) (最大12F) だけ遅れる:
+      // 無ため・スマッシュ即離しは発生18F、手動フルためは発生30F。
+      // 旧 c>0 一律発生10F は逆向きのため廃止。判定窓は F(18+遅延)〜F(52+遅延)。
+      // Clean (発生〜発生+7F) 半径40 / Late (発生+8F〜) 半径30 (本家 4.0→3.0 の0.75倍)。
+      // attackDefOf は毎ティック解決されるため atk.t から境界を決める。
+      // SYS-1: frame=(atk.t)*60 は実F−1 基準のため、Late 開始 (実F 26+遅延) は
+      // frame >= 25+遅延。
       const c = f.attack?.charge ?? 0;
+      const delayF = Math.floor(12 * (f.attack?.skullManualChargeF ?? 0) / 80);
       d.damage = 6.2 + 15.2 * c;
-      if (c > 0) { d.startup = 10 / 60; d.startupF = 10; }
+      d.startup = (18 + delayF) / 60; d.startupF = 18 + delayF;
+      if ((f.attack?.t ?? 0) * 60 >= 25 + delayF) d.radius = 30;
       d.growthKb = 7.555 * (0.1 + d.damage / 20) * (78 / 100);
       d.baseKb = 5.65 * (18 * (78 / 100) + 40) - 1.05 * d.damage * d.growthKb;
     }
@@ -5296,7 +5625,8 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
         d.startup = 16 / 60; d.startupF = 16;
         d.active = 1 / 60; d.activeF = 1;
         // C-N4: 空中フルチャージは総 46F (本家: 空中 46F・地上 61F。
-        // SmashWiki Samus/Neutral special + UFD。xcord は両方 60F)。
+        // SmashWiki Samus/Neutral special + UFD。旧「xcord は両方 60F」は誤り。
+        // コードは空中 46F／地上 60F に分岐済み)。
         // 地上は UFD 総 60F (発生 16 + 判定 1 + 後隙 43)。空中は後隙 29F。
         d.recovery = (air ? 29 : 43) / 60; d.recoveryF = air ? 29 : 43;
       } else {
@@ -5405,8 +5735,9 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
       // 割り込み可 F40)。旧「アニメーション 60F」は行動可能フレームとは別物で、
       // 総 60F は 21F 長すぎた (2026-11-18 調査)。
       d.startup = 12 / 60; d.startupF = 12;
-      d.active = 1 / 60; d.activeF = 1;
-      d.recovery = 26 / 60; d.recoveryF = 26; // 総 39F
+      // C-2906-NEW423: 爆発判定は F12-13 の 2F (持続判定は state.explosions)。
+      d.active = 2 / 60; d.activeF = 2;
+      d.recovery = 25 / 60; d.recoveryF = 25; // 総 39F
     }
     if (spec.behavior === "shieldBreaker") {
       // シールドブレイカー (N9): ため量でダメージ・チップ・シールド削りが上がる。
@@ -5610,6 +5941,10 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
         d.active = 14 / 60; d.activeF = 14;
         d.recovery = 28 / 60; d.recoveryF = 28;
         d.damageFalloff = [{ damage: 12, fromF: 18 }, { damage: 9, fromF: 24 }];
+        // C-2906-NEW447: 空中 late は実F25〜 (damageFalloff fromF24) のため角度段も
+        // fromF24 に揃える (地上 fromF23 のままだと実F24=mid最終Fだけ 46° になる)。
+        // 空中角度自体は出典未確認で地上値 (52°/46°) の暫定継承。
+        d.angleFalloff = [{ angleDeg: 46, fromF: 24 }];
       }
     }
     if (spec.behavior === "spinAttack" && air) {
@@ -5627,13 +5962,13 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
       // ヒットラグ 2.0 倍。各段の角度は本家値 (C-NEW-5: 前 367°/367°/83°/69°・
       // 後 145°/145°/150°/160°)。S-2203 のゲートにより具体角度 (83°/69°/145°/150°/
       // 160°/361°) は carry を上書きして吹っ飛びに反映される。367° の段だけ carry
-      // (オートリンク相当) のまま。〆の BK30/KS200 → 比率法 354/4.53 は未適用
-      // (現状は top-level 320/3.6 のフォールバック。要フォローアップ)。
+      // (オートリンク相当) のまま。〆の BK30/KS200 → 比率法 354/4.53 を適用
+      // (C-2906-NEW415。旧は top-level 320/3.6 のフォールバックだった)。
       d.startup = 8 / 60; d.startupF = 8;
       d.active = 42 / 60; d.activeF = 42;
       d.recovery = 41 / 60; d.recoveryF = 41; // 総 91F
       d.damage = 4.0;
-      d.hits = [{ damage: 4.0, startupF: 8, activeF: 2, angleDeg: 367, fixedKb: 107 }, { damage: 2.0, startupF: 12, activeF: 2, hitDir: "back", angleDeg: 145, fixedKb: 95 }, { damage: 2.0, startupF: 16, activeF: 2, angleDeg: 367, fixedKb: 107 }, { damage: 2.0, startupF: 19, activeF: 2, hitDir: "back", angleDeg: 145, fixedKb: 95 }, { damage: 2.0, startupF: 22, activeF: 2, angleDeg: 83, fixedKb: 71 }, { damage: 2.0, startupF: 26, activeF: 2, hitDir: "back", angleDeg: 150, fixedKb: 95 }, { damage: 2.0, startupF: 31, activeF: 2, angleDeg: 69, fixedKb: 62 }, { damage: 2.0, startupF: 38, activeF: 2, hitDir: "back", angleDeg: 160, fixedKb: 95 }, { damage: 4.0, startupF: 47, activeF: 3, angleDeg: 361, hitlagMult: 2.0 }];
+      d.hits = [{ damage: 4.0, startupF: 8, activeF: 2, angleDeg: 367, fixedKb: 107 }, { damage: 2.0, startupF: 12, activeF: 2, hitDir: "back", angleDeg: 145, fixedKb: 95 }, { damage: 2.0, startupF: 16, activeF: 2, angleDeg: 367, fixedKb: 107 }, { damage: 2.0, startupF: 19, activeF: 2, hitDir: "back", angleDeg: 145, fixedKb: 95 }, { damage: 2.0, startupF: 22, activeF: 2, angleDeg: 83, fixedKb: 71 }, { damage: 2.0, startupF: 26, activeF: 2, hitDir: "back", angleDeg: 150, fixedKb: 95 }, { damage: 2.0, startupF: 31, activeF: 2, angleDeg: 69, fixedKb: 62 }, { damage: 2.0, startupF: 38, activeF: 2, hitDir: "back", angleDeg: 160, fixedKb: 95 }, { damage: 4.0, startupF: 47, activeF: 3, angleDeg: 361, hitlagMult: 2.0, baseKb: 354, growthKb: 4.53 }];
     }
     if (spec.behavior === "spinningKong" && f.charId === "donkeyKong" && air) {
       // DK スピニングコング空中版 (S-M9。UFD): 初段 5.0% F4-6 / 多段 1.0% F10-12・
@@ -5746,11 +6081,13 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
       d.landingLagF = 29;
     }
     if (spec.behavior === "raptorBoost") {
-      // ラプターブースト (本家): 地上版は発生 10F / 判定 16F / 総 71F、
-      // 空中版は発生 19F / 判定 16F / 総 44F・着地隙 22F。
+      // ラプターブースト (本家): 地上版は発生 10F / 判定 16F / 総 72F (NEW448)、
+      // 空中版は発生 19F / 判定 17F (接触窓 F19-35・NEW448) / 総 44F・着地隙 22F。
+      // 空中総Fの本家値は出典なしのため総 44F は現行値の保存 (active+1/recovery-1)。
       if (air) {
         d.startup = 19 / 60; d.startupF = 19;
-        d.recovery = 9 / 60; d.recoveryF = 9;
+        d.active = 17 / 60; d.activeF = 17;
+        d.recovery = 8 / 60; d.recoveryF = 8;
         // B4 (2026-11-18 調査): 空中版の着地隙 22F。旧は landingLagF 未指定で
         // 0.07 秒 (~4F) にフォールバックしていた。
         d.landingLagF = 22;
@@ -5769,33 +6106,49 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
     }
     if (spec.behavior === "hammer" && f.charId === "kirby" && air) {
       // カービィ ハンマー空中版 (K-1。UFD・Kurogane Hammer): 無ため 16.0%・50°・BKB 60/KBG 78
-      // → 比率法 329/5.30。H1 F28-29・H2 F42-43・総 71F (UFD)。SmashWiki技術ページの
-      // F26-27/40-41 は 2F 早いため不採用 (K-HAM-NEW-1)。中断可は出典間で 70-72F と
-      // 1F ずつずれ、数え方の違いの可能性が高いため総 71F を採用。
-      // 地上版は 19% (最大 35%)、空中版は 16% (最大 28%)。
+      // → 比率法 329/5.30。判定は離し基準 H1 F13-14・H2 F27-28・合計 56F
+      // (C-2906-NEW461。ため入り 15F を足すと入力基準 H1 F28-29・H2 F42-43・
+      // 総 71F で UFD と一致)。SmashWiki技術ページの入力基準 F26-27/40-41 は
+      // 2F 早いため不採用 (K-HAM-NEW-1 維持)。フルため時は下の分岐で 1 段
+      // (F13-14・28%) に差し替える。地上版は 19% (最大 35%)、空中版は 16% (最大 28%)。
       d.damage = 16;
       d.baseKb = 329; d.growthKb = 5.30; d.angleDeg = 50;
-      d.startup = 28 / 60; d.startupF = 28;
-      d.active = 16 / 60; d.activeF = 16; // F28-43
-      d.recovery = 27 / 60; d.recoveryF = 27; // 総 71F
+      d.startup = 13 / 60; d.startupF = 13;
+      d.active = 16 / 60; d.activeF = 16; // F13-28
+      d.recovery = 27 / 60; d.recoveryF = 27; // 合計 56F
       d.hits = [
-        { damage: 16, startupF: 28, activeF: 2, baseKb: 329, growthKb: 5.30, angleDeg: 50 },
-        { damage: 16, startupF: 42, activeF: 2, baseKb: 329, growthKb: 5.30, angleDeg: 50 },
+        { damage: 16, startupF: 13, activeF: 2, baseKb: 329, growthKb: 5.30, angleDeg: 50 },
+        { damage: 16, startupF: 27, activeF: 2, baseKb: 329, growthKb: 5.30, angleDeg: 50 },
       ];
     }
     if (spec.behavior === "hammer" && f.charId === "kirby") {
-      // ハンマーフリップ (K-33。UFD): ため量でダメージが変わる。地上 19→35%・
-      // 空中 16→28%。フルチャージは 135F。発生・総Fはため量で変わらない
-      // (xcord は 26F/70F のまま。UFD の 11F/54F はため状態からの値で、
-      // xcord の 26F はため入り 15F を含むため一致)。ため量は attack.charge に
-      // 入る (attackDefOf は f.attack が null の fix-check 呼び出しでも
-      // 未ため 19%/16% を返す)。ヒット適用部の chargeScale とは二重計算に
-      // なるため、下の chargeOf・chargeScale からハンマーを外してある。
+      // ハンマーフリップ (K-33。UFD): 判定・全体Fは離し基準 (C-2906-NEW461)。
+      // 地上は発生 F11-12・合計 54F (def)、フルため時のみ後隙が伸びて合計 60F。
+      // 空中は上の分岐 (F13-14/F27-28・合計 56F)。ため入り 15F はため進行側で
+      // 数えるため、無ためタップでも判定は入力から F26-27 になる。
+      // ダメージ (C-2906-NEW464): ため入り後の 120F で +0.085%/F (地上・空中
+      // 共通)。c = clamp((保持F−15)/120, 0, 1) として c<1 は地上 19+10.2c・
+      // 空中 16+10.2c (保持 134F で地上 29.115%・空中 26.115%)、フル (c>=1) で
+      // 地上 35%・空中 28% へ跳ぶ。KB はため量で変わらない (全段階 BK60/KS78)。
+      // 地上フルための角度は桜井角 361° (R-NEW717)。空中フルためは 1 段のみ
+      // (F13-14・28%。旧は 2 段のまま各段 28% で最大 56% 相当だった)。
+      // ため量は attack.charge に入る (attackDefOf は f.attack が null の
+      // fix-check 呼び出しでも未ため 19%/16% を返す)。ヒット適用部の
+      // chargeScale とは二重計算になるため、chargeOf・chargeScale・
+      // mhChargeScale からハンマーを外してある (NEW460)。
       const c = f.attack?.charge ?? 0;
       const hammerAir = !(f.attack?.grounded ?? f.grounded);
-      const hammerDmg = hammerAir ? 16 + 12 * c : 19 + 16 * c;
+      const hammerFull = c >= 1;
+      const hammerDmg = hammerFull ? (hammerAir ? 28 : 35) : (hammerAir ? 16 : 19) + 10.2 * c;
       d.damage = hammerDmg;
-      if (d.hits) d.hits = d.hits.map((h) => ({ ...h, damage: hammerDmg }));
+      if (hammerFull && !hammerAir) {
+        d.recovery = 47 / 60; d.recoveryF = 47; // 合計 60F
+        d.angleDeg = 361;
+      }
+      if (d.hits) {
+        d.hits = d.hits.map((h) => ({ ...h, damage: hammerDmg }));
+        if (hammerFull && hammerAir) d.hits = d.hits.slice(0, 1);
+      }
     }
     if (spec.behavior === "screwAttack") {
       // スクリューアタック (本家): 地上版は発生 4F / 判定 23F / 総 40F、
@@ -5931,6 +6284,11 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
       // 段別ヒットストゥン補正 (S-HM1: サムス弱1 +4F・ファルコン弱2 +3F・
       // クルール弱1-2 +4F など。未指定の段は弱定義の hitstunMod のまま)。
       if (st.hitstunMod != null) d.hitstunMod = st.hitstunMod;
+      // 段別シールドストゥン倍率 (S-2911-NEW185。未指定時は技定義の shieldstunMult)
+      if (st.shieldstunMult != null) d.shieldstunMult = st.shieldstunMult;
+      // 段別ヒットラグ倍率 (C-2906-NEW443: ファルコン連打 0.5・〆 3.0。
+      // NEW437/438 の段別対応を本件分だけ先行。未指定段は技定義のまま)。
+      if (st.hitlagMult != null) d.hitlagMult = st.hitlagMult;
       // 段別ガード不能 (K-NEW-6: カズヤ弱10段目。未指定の段はガード可のまま)。
       if (st.unblockable != null) d.unblockable = st.unblockable;
       // 段別オートシフト効果 (S-2506-NEW2: カズヤの10連コンボ専用。
@@ -5997,10 +6355,10 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
       d.shieldstunMult = 1.1;
     } else if (kind === "fsmash") {
       // +8.0 (413/5.71/361°、合計 22.0%)・判定 F16-19 に延長・
-      // シールドストゥン倍率 0.90625。
+      // シールドストゥン倍率 1.25 (S-2911-NEW197)。
       d.damage += 8.0; d.baseKb = 413; d.growthKb = 5.71; d.angleDeg = 361;
       d.active = 4 / 60; d.activeF = 4;
-      d.shieldstunMult = 0.90625;
+      d.shieldstunMult = 1.25;
     } else if (kind === "usmash") {
       // +5.0 (490/4.79/83°、合計 17.0%)。6% ダメージ制アーマー F7-11 は
       // armorFor で実装済み (C-2906-NEW254(a))。腕 intangible F12-17 は
@@ -6059,7 +6417,7 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
   // 空中つかみで出す汎用 "air" 攻撃をサムス専用の Zエア定義で上書きする。
   // (hits があるため hasMelee は false になり、多段ヒット経路で 2 段が出る)。
   // C-2906-NEW336: 両段に shieldBonus +1 (本家 Shield damage 表: つかみ空中 +1)。
-  // 多段経路は h.shieldBonus ?? d.shieldBonus (20994行目) のため段別に付ける。
+  // 多段経路は h.shieldBonus ?? d.shieldBonus のため段別に付ける。
   if (f.charId === "samus" && kind === "air") {
     d.damage = 2.5;
     d.startup = 8 / 60; d.startupF = 8;
@@ -6478,10 +6836,11 @@ const TECH_SPEED_LIMIT = 1935;
 const FALCON_DIVE_CARRY_F = 17;
 
 /** その場回避の全行動用FAF (フレーム。S-SP1。本家 UFD「攻撃FAF / 標準FAF」。
-    攻撃用FAF はキャラデータ dodges.spot[0]、全行動用はちょうど +5F (全15キャラで確認済み:
+    攻撃用FAF はキャラデータ dodges.spot[0]、全行動用はちょうど +5F (全20キャラで確認済み:
     マリオ 20/25、リンク 21/26、ピカチュウ 19/24、カービィ 21/26、DK 21/26、
     フォックス 18/23、クルール 23/28、スティーブ 20/25、カズヤ 20/25、クッパ 23/28、
-    ガノン 23/28、ファルコン 21/26、サムス 21/26、ヨッシー 21/26、マルス 20/25)。
+    ガノン 23/28、ファルコン 21/26、サムス 21/26、ヨッシー 21/26、マルス 20/25、
+    セフィロス 20/25、R.O.B. 20/25、クロム 20/25、リトル・マック 18/23、ジョーカー 20/25)。
     fighterCharacters.ts には触れないためエンジン側の表にする。 */
 const SPOT_DODGE_FULL_FAF: Record<CharacterId, number> = {
   mario: 25, link: 26, pikachu: 24, kirby: 26, donkeyKong: 26, fox: 23, krool: 28,
@@ -6666,18 +7025,6 @@ function ledgeInvulnSeconds(airT: number, damage: number): number {
     回帰テスト (105px 届く／120px 届かない) は中心間 112px を固定しており、
     この変更で 120px が届くようになるため期待値の更新が必要 (別ラウンド)。 */
 function tryGrabConnect(f: FighterState, state: MatchState): boolean {
-  const victim = state.fighters.find(
-    // S-LG1: 崖ぶら下がりの相手もつかめる (本家 SmashWiki「Grab」。崖つかみ直後の
-    // 無敵中は invuln チェックで弾かれる)。
-    // N-TEAM-ATK: 味方攻撃オフのチーム戦では味方をつかめない (本家: 味方攻撃オフ
-    // のとき味方への攻撃は当たらない。つかみも攻撃のため対象外)。
-    (o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && o.grabImmune <= 0 && o.grabbedBy == null && o.swallowed == null && (o.grounded || o.ledge) && o.downed <= 0 && o.buried <= 0 && o.crumple <= 0 && !(state.teamMode && !state.teamAttack && f.team >= 0 && o.team === f.team),
-  );
-  if (!victim) return false;
-  // つかみが繋がったら壁張り付きは消える (C-2106-NEW8)。
-  f.wallClingT = null;
-  const dx = victim.x + victim.w / 2 - (f.x + f.w / 2);
-  const inFront = Math.sign(dx) === f.facing || Math.abs(dx) < 40;
   // スティーブの釣り竿つかみ (CHAR_SIZES_GRABS §3-3): テザーつかみで射程が
   // 長い。最遠端 31.9u → 298px (grabReach.stand)。ダッシュ／ピボットは
   // 近接枠 12.6u → 118px。
@@ -6687,35 +7034,49 @@ function tryGrabConnect(f: FighterState, state: MatchState): boolean {
   const gr = getCharacter(f.charId).grabReach;
   const gkind = f.grabKind ?? (f.dashing ? "dash" : "stand");
   const range = gr != null ? (gkind === "pivot" ? gr.pivot : gkind === "dash" ? gr.dash : gr.stand) : 112;
-  // 相手の体半径を足す (196Z3 1-1。本家は判定先端が相手のハートボックスに
-  // 触れれば成立する)。dy は実効ハートボックス (しゃがみ・ダウン等) で見る。
-  const effH = victim.h * stateHeightFactor(victim);
-  const victimTop = victim.y + victim.h - effH;
-  const dyEff = victimTop - f.y;
-  // S-LG1: ぶら下がり相手の頭は崖際・つかみ手の足元付近にあるため、垂直判定は
-  // 頭とつかみ手の足元 (f.y + f.h) の距離で見る (通常の dyEff では届かない)。
-  const dyOk = victim.ledge
-    ? Math.abs(victimTop - (f.y + f.h)) < 60
-    : Math.abs(dyEff) < 60;
-  if (Math.abs(dx) < range + victim.w / 2 && dyOk && inFront) {
-    f.grabbing = victim.id;
-    victim.grabbedBy = f.id;
-    // S-DJ1: つかまれることで二段ジャンプが回復する (本家 SmashWiki「double jump」)。
-    victim.jumpsLeft = maxAirJumps(victim);
-    victim.grabTimer = grabHoldTime(victim.damage);
-    victim.grabElapsed = 0;
-    victim.attack = null;
-    victim.smashCharge = null;
-    victim.grabStartup = 0;
-    victim.tumble = false;
-    victim.tumbleT = 0;
-    victim.vx = 0;
-    victim.vy = 0;
-    // ヨッシーの二段ジャンプアーマーは攻撃 (つかみも含む) を出すと消える (NEW_CHARS N4)。
-    f.djArmorT = 0;
-    return true;
-  }
-  return false;
+  // C-2906-NEW458: 条件適合かつ射程内の最初の相手を選ぶ (配列順)。旧実装は
+  // 条件適合の先頭1人だけ射程判定していたため、先頭が射程外だと射程内の
+  // 別の相手をつかめなかった (多人数戦のみ)。
+  const victim = state.fighters.find((o) => {
+    // S-LG1: 崖ぶら下がりの相手もつかめる (本家 SmashWiki「Grab」。崖つかみ直後の
+    // 無敵中は invuln チェックで弾かれる)。
+    // N-TEAM-ATK: 味方攻撃オフのチーム戦では味方をつかめない (本家: 味方攻撃オフ
+    // のとき味方への攻撃は当たらない。つかみも攻撃のため対象外)。
+    if (!(o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && o.grabImmune <= 0 && o.grabbedBy == null && o.swallowed == null && (o.grounded || o.ledge) && o.downed <= 0 && o.buried <= 0 && o.crumple <= 0 && !(state.teamMode && !state.teamAttack && f.team >= 0 && o.team === f.team))) return false;
+    const dx = o.x + o.w / 2 - (f.x + f.w / 2);
+    const inFront = Math.sign(dx) === f.facing || Math.abs(dx) < 40;
+    // 相手の体半径を足す (196Z3 1-1。本家は判定先端が相手のハートボックスに
+    // 触れれば成立する)。dy は実効ハートボックス (しゃがみ・ダウン等) で見る。
+    const effH = o.h * stateHeightFactor(o);
+    const victimTop = o.y + o.h - effH;
+    const dyEff = victimTop - f.y;
+    // S-LG1: ぶら下がり相手の頭は崖際・つかみ手の足元付近にあるため、垂直判定は
+    // 頭とつかみ手の足元 (f.y + f.h) の距離で見る (通常の dyEff では届かない)。
+    const dyOk = o.ledge
+      ? Math.abs(victimTop - (f.y + f.h)) < 60
+      : Math.abs(dyEff) < 60;
+    return Math.abs(dx) < range + o.w / 2 && dyOk && inFront;
+  });
+  if (!victim) return false;
+  // つかみが繋がったら壁張り付きは消える (C-2106-NEW8)。C-2906-NEW458:
+  // 空振りでは消えないよう成功確定後に移した (旧: 射程判定前に消えていた)。
+  f.wallClingT = null;
+  f.grabbing = victim.id;
+  victim.grabbedBy = f.id;
+  // S-DJ1: つかまれることで二段ジャンプが回復する (本家 SmashWiki「double jump」)。
+  victim.jumpsLeft = maxAirJumps(victim);
+  victim.grabTimer = grabHoldTime(victim.damage);
+  victim.grabElapsed = 0;
+  victim.attack = null;
+  victim.smashCharge = null;
+  victim.grabStartup = 0;
+  victim.tumble = false;
+  victim.tumbleT = 0;
+  victim.vx = 0;
+  victim.vy = 0;
+  // ヨッシーの二段ジャンプアーマーは攻撃 (つかみも含む) を出すと消える (NEW_CHARS N4)。
+  f.djArmorT = 0;
+  return true;
 }
 
 /** スーパーアーマー (本家 §14-3)。技ごとにアーマー窓 (攻撃開始からのフレーム) と
@@ -6738,14 +7099,17 @@ function armorFor(f: FighterState, kind: AttackKind, def: AttackDef, grounded: b
   if (c === "kirby") {
     // ストーン (SSBU: 25% ダメージアーマー。変身中は 25% 超の一撃で割れ、
     // 割りの一撃はダメージ半分・ノックバックフル。FEEL_COMPLAINTS §3)。
-    // K-20/K-21/K-22: 地上・空中とも閾値 25%。地上 F11-28・空中 F19-46
-    // (2.0.0 で空中の F19 以降もダメージ式アーマーに変更。F19-28 の破壊不可 SA は廃止)。
-    if (kind === "downB") return grounded ? { damageThreshold: 25, activeF: 11, endF: 29 } : { damageThreshold: 25, activeF: 19, endF: 47 };
-    // ハンマー (K-8/C-NEW-14): 本家はフルチャージ時のみ SA F11-17・無敵 F2-10。
-    // ためは実装済み (hammerCharge 135F で 0→1。攻撃開始時に charge として渡す)。
+    // K-20/K-21/K-22 + C-2906-NEW433: 地上 F11-28・空中 F19-28 が閾値 25% の
+    // ダメージアーマー。空中 F29-46 は Stone protection (石 HP 25) で、
+    // ダメージ式アーマーではない (applyHit 側で別途処理。本家 SmashWiki
+    // Down special。R-NEW264/R-NEW338。旧 F19-46 への延長は過剰だった)。
+    if (kind === "downB") return grounded ? { damageThreshold: 25, activeF: 11, endF: 29 } : { damageThreshold: 25, activeF: 19, endF: 29 };
+    // ハンマー (K-8/C-NEW-14): 本家は地上フルチャージ時のみ SA F11-17・無敵 F2-10
+    // (離し基準。C-2906-NEW461 で空中フルためには付かなくなった。grounded は
+    // 呼び出し側が攻撃開始時の地上/空中 (f.attack.grounded) を渡す)。
     // endF は排他規約のため F11-17 は { activeF: 11, endF: 18 }。
     // (旧コメントの { activeF: 11, endF: 17 } は排他規約と合わず F11-16 になるため誤り)。
-    if (kind === "sideB" && (f.attack?.charge ?? 0) >= 1) return { activeF: 11, endF: 18 };
+    if (kind === "sideB" && grounded && (f.attack?.charge ?? 0) >= 1) return { activeF: 11, endF: 18 };
   }
   if (c === "sephiroth" && f.winged) {
     // 片翼の天使のスマッシュアーマー (本家): 発動中のセフィロスの
@@ -6814,8 +7178,10 @@ function armorFor(f: FighterState, kind: AttackKind, def: AttackDef, grounded: b
     if (kind === "rageDrive") return f.attack?.command ? { activeF: 4, endF: 11 } : { activeF: 5, endF: 14 };
   }
   if (c === "falcon") {
-    // ラプターブースト (本家: 10% 以下の攻撃に耐えるアーマー。開始 10F・終了 14F。
-    // 窓のフレームは仕様書にないため近似値（未確認）)。
+    // ラプターブースト (本家: 10% 以下の攻撃に耐えるアーマー。SmashWiki では
+    // 相手に到達してから F1-5 の相対窓 (UFD は F1-4)。xcord の開始 10F・終了 14F は
+    // 技開始からの絶対指定の近似（未確認）。本家の窓と xcord の窓は数え方が
+    // 違うため、単なる数値の比較はできない。NEW224)。
     if (kind === "sideB") return { damageThreshold: 10, activeF: 10, endF: 14 };
   }
   return null;
@@ -6825,7 +7191,8 @@ function armorFor(f: FighterState, kind: AttackKind, def: AttackDef, grounded: b
 function armorAt(f: FighterState, frame: number): ArmorSpec | null {
   if (!f.attack) return null;
   // K-21: 空中 F19-28 の破壊不可 SA は廃止 (2.0.0 でダメージ式アーマーに変更)。
-  // 以後は armorFor のしきい値 25%・F19-46 がそのまま適用される。
+  // 以後は armorFor のしきい値 25%・F19-28 がそのまま適用される。空中 F29-46 は
+  // Stone protection (石 HP 25。applyHit 側で別途処理。C-2906-NEW433)。
   const def = attackDefOf(f, f.attack.kind);
   const spec = armorFor(f, f.attack.kind, def, f.attack.grounded ?? f.grounded);
   if (!spec) return null;
@@ -7024,9 +7391,9 @@ function executeCommandGrabThrow(state: MatchState, f: FighterState): void {
   // 片翼の天使 (本家): 発動中のセフィロスの投げも ×1.3 (指令投げも含む)。
   const rageMult = (f.charId === "kazuya" && f.rage ? 1.1 : 1) * (f.winged ? 1.3 : 1);
   // S-NEW12: スタミナ制ではコマンド投げの KB 入力%も 20% として扱う (本家 Stamina)。
-  const throwKd = (dmg: number) => (state.staminaHp > 0 ? 20 : victim.damage + dmg * rageMult);
+  const throwKd = (dmg: number) => (state.staminaHp > 0 ? 20 : victim.damage + dmg * rageMult * customBalanceMult(state, f)); // S-2911-NEW211
   const throwHit = (dmg: number, vx: number, vy: number, stun: number, meteorSlam = false, effect?: HitEffect, skipKbMult = false) => {
-    const total = dmg * rageMult * v1DamageMult(state);
+    const total = dmg * rageMult * v1DamageMult(state) * customBalanceMult(state, f); // S-2911-NEW211
     victim.damage = Math.min(999, victim.damage + total);
     f.dealt += total;
     f.dealtRaw += dmg;
@@ -7138,6 +7505,9 @@ function executeCommandGrabThrow(state: MatchState, f: FighterState): void {
     if (!f.grounded) f.vy = -450;
     f.upBUsed = false;
     f.sideBLocked = false;
+    // C-2906-NEW445: 成功フラグ (技終了時の無力化免除用。投げ経路3つとも
+    // ここを通るため、終了間際のフォールバック投げでも間に合う)。
+    if (f.attack) f.attack.fdGrabbed = true;
   } else if (beh === "grapplingHook") {
     // ジョーカー グラップリングフック (本家): 地上投げ 11% (78°・BKB 75/KBG 40
     // → 439/1.97)。投げの速度は KB 式で計算する (固定速度だと高%で弱すぎる)。
@@ -7231,16 +7601,18 @@ function mashActionOf(mashId: string): "stick" | "attack" | "jump" | "special" |
     grabTimer: もがきで抜けられるまでの時間 (秒)。999 = もがき不可。
     空中フレイムチョークだけ 0.8 秒 (もがき可能)。 */
 function tryCommandGrabConnect(f: FighterState, state: MatchState, range: number, carryT: number, grabTimer = 999): FighterState | null {
+  const def = f.attack ? attackDefOf(f, f.attack.kind) : getMoveDef(f.charId, "sideB");
+  const center = hitboxCenter(f, def);
+  // C-2906-NEW446: 条件適合かつ判定円内の最初の相手を選ぶ (配列順)。旧実装は
+  // 条件適合の先頭1人だけ円判定していたため、先頭が円外だと円内の別の相手を
+  // 掴めなかった (全コマンドつかみ共通)。
   const victim = state.fighters.find(
     // S-LG1: 崖ぶら下がりの相手もコマンドつかみの対象にする (本家 SmashWiki「Grab」。
     // 高さは circleHitsBox の円判定が自然に扱う。無敵中は invuln チェックで弾かれる)。
     // N-TEAM-ATK: 味方攻撃オフのチーム戦では味方をコマンドつかみできない (tryGrabConnect と同型)。
-    (o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && o.grabImmune <= 0 && o.grabbedBy == null && o.swallowed == null && o.buried <= 0 && o.crumple <= 0 && !(state.teamMode && !state.teamAttack && f.team >= 0 && o.team === f.team),
+    (o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && o.grabImmune <= 0 && o.grabbedBy == null && o.swallowed == null && o.buried <= 0 && o.crumple <= 0 && !(state.teamMode && !state.teamAttack && f.team >= 0 && o.team === f.team) && circleHitsBox(center.x, center.y, range, o),
   );
   if (!victim) return null;
-  const def = f.attack ? attackDefOf(f, f.attack.kind) : getMoveDef(f.charId, "sideB");
-  const center = hitboxCenter(f, def);
-  if (!circleHitsBox(center.x, center.y, range, victim)) return null;
   victim.grabbedBy = f.id;
   // S-DJ1: つかまれることで二段ジャンプが回復する (本家 SmashWiki「double jump」)。
   victim.jumpsLeft = maxAirJumps(victim);
@@ -7453,6 +7825,8 @@ function triggerShieldBreak(state: MatchState, victim: FighterState) {
   victim.punchCharging = false;
   victim.hammerCharging = false;
   victim.hammerCharge = 0;
+  victim.hammerChargeF = 0;
+  victim.hammerReleased = false;
   victim.hammerRecoilT = 0;
   // シールドブレイクでためが消える (本家: 被弾でためは完全消失)。
   victim.punchCharge = 0;
@@ -7470,7 +7844,7 @@ function triggerShieldBreak(state: MatchState, victim: FighterState) {
   // シールドジャンプの無敵とは別のため、このルールの対象か出典で確認できず
   // 変更しない (未確認として残す)。
   if (!(state.timeLimit > 0 && state.timeLimit - state.fightTime <= 5)) {
-    victim.invuln = Math.max(victim.invuln, (2 * 1156) / (GRAVITY * getCharacter(victim.charId).gravity));
+    victim.invuln = Math.max(victim.invuln, (2 * 1156) / (GRAVITY * getCharacter(victim.charId).gravity * customGravityMult(state)));
   }
   victim.grounded = false;
   victim.groundPlatform = -1;
@@ -7678,7 +8052,7 @@ function addRebelGauge(attacker: FighterState, victim: FighterState, dmg: number
     0506 NEW7: ヨッシーの卵シールドは本家通り縮まない (残量が減っても
     半径は最大のまま。暗くなるだけ＝描画側で実装済み)・チルトしない。 */
 function shieldBubble(f: FighterState): { x: number; y: number; r: number } {
-  const char = CHARACTERS[f.charId];
+  const char = Object.hasOwn(CHARACTERS, f.charId) ? CHARACTERS[f.charId] : undefined;
   const maxR = char?.shieldR ?? f.w * 0.96;
   if (f.charId === "yoshi") {
     return { x: f.x + f.w / 2, y: f.y + f.h / 2, r: maxR };
@@ -7704,7 +8078,7 @@ function isShieldPoke(victim: FighterState, o: { x: number; y: number; radius?: 
     半径はシールド残量を無視した最大値 (shieldR ?? w*0.96)。 */
 function fullShieldBubble(f: FighterState): { x: number; y: number; r: number } {
   const b = shieldBubble(f);
-  const char = CHARACTERS[f.charId];
+  const char = Object.hasOwn(CHARACTERS, f.charId) ? CHARACTERS[f.charId] : undefined;
   return { x: b.x, y: b.y, r: char?.shieldR ?? f.w * 0.96 };
 }
 
@@ -7735,7 +8109,7 @@ function predictKoBeforeAct(state: MatchState, victim: FighterState): boolean {
   const bt = bcy + (st.blast.top - bcy) * bs;
   const bb = bcy + (st.blast.bottom - bcy) * bs;
   const vchar = wingedChar(victim);
-  const grav = GRAVITY * vchar.gravity;
+  const grav = GRAVITY * vchar.gravity * customGravityMult(state);
   const maxFall = MAX_FALL * vchar.fallSpeed;
   let px = victim.x + victim.w / 2, py = victim.y + victim.h / 2;
   let pvx = victim.vx, pvy = victim.vy;
@@ -8028,6 +8402,9 @@ function fsTick(state: MatchState, f: FighterState): void {
     f.fsSlowT = Math.max(0, f.fsSlowT - STEP);
     f.vx *= 0.6;
   }
+  // V-2911-NEW236: 睡眠表示タイマーは睡眠本体 sleepT に追随させる
+  // (連打短縮・着地開始・被弾起床で sleepT が変わっても表示がずれない)。
+  if (f.fsSleepT > 0) f.fsSleepT = Math.max(0, f.sleepT);
   if (!f.fsActive) return;
   f.fsT += STEP;
   // 発動者と被害者をフリーズ (ヒットストゥン保持で行動不能にし、無敵を維持し、
@@ -8088,7 +8465,23 @@ function fsTick(state: MatchState, f: FighterState): void {
         const kb = effect === "launch" ? 650 : 480;
         const kg = effect === "launch" ? 5.0 : 4.2;
         fsHit(state, f, v, 15, kb, kg, 45);
-        if (effect === "sleep") v.hitstun = Math.max(v.hitstun, 4);
+        if (effect === "sleep") {
+          // NEW263: 眠り状態を付与する (旧: hitstun 4 秒の代用)。
+          // 持続は本家式 70+p+25k+ストック差補正 F (SmashWiki「Asleep」)。
+          // k はエンジン KB 換算 (埋め時間と同じ engKb/5.4) を反応値スケールへ
+          // 較正し、Supernova 表の 500〜1320F (8.67〜22 秒) にクランプする。
+          // 既に眠っている相手には再付与しない (本家 Brawl 以降)。
+          if (v.sleepT <= 0 && v.sleepEndT <= 0) {
+            const engKb = 480 / 1.05 + 4.2 * 15 + v.damage * 4.2;
+            const stockDiff = v.stocks - f.stocks;
+            const stockAdjF = stockDiff >= 2 ? 14 : stockDiff === 1 ? 7 : stockDiff === -1 ? -18 : stockDiff <= -2 ? -26 : 0;
+            const durF = Math.min(1320, Math.max(500, Math.ceil(70 + v.damage + 25 * (engKb / 5.4 / 6.8) + stockAdjF)));
+            v.sleepT = durF / 60;
+            v.fsSleepT = v.sleepT; // V-2911-NEW236: 睡眠表示タイマー
+            v.sleepTotalT = v.sleepT;
+            v.sleepStarted = false;
+          }
+        }
         else if (effect === "flower") { v.fsFlowerT = 6; v.fsFlowerAcc = 0; }
         else if (effect === "slow") v.fsSlowT = 6;
         else if (effect === "shieldbreak") { v.shield = 0; v.shieldBreak = 3; }
@@ -8546,7 +8939,10 @@ export function shareStock(state: MatchState, borrowerId: number): boolean {
   borrower.y = spawn.y - borrower.h;
   borrower.vx = 0;
   borrower.vy = 0;
-  borrower.damage = 0;
+  // S-2911-NEW208: シェアストック復活も「各ストック開始%」の原則で自分の
+  // ハンデ値から始まる (本家のシェアストック復活時%は未確認 R-NEW462。
+  // スーパーサドンデスは全ストック300%のためそちらが勝つ)。
+  borrower.damage = state.superSudden ? 300 : (state.handicaps[state.fighters.indexOf(borrower)] ?? 0);
   borrower.hitstun = 0;
   borrower.tumble = false;
   borrower.attack = null;
@@ -8688,6 +9084,18 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
   // (id 0 の仮ファイター) は対象外。投げ・つかみ側は releaseThrow・
   // tryGrabConnect に同じ判定がある。
   if (state.teamMode && !state.teamAttack && attacker.id !== victim.id && attacker.team >= 0 && attacker.team === victim.team) return;
+  // S-2911-NEW211: カスタムバランスは o.damage 自体をスケールする単一箇所で
+  // 主経路・ひるみなし・アーマー吸収・シールド削り・ヒットラグ・KB入力の
+  // 全てに一貫して効かせる (変更後のダメージがふっとび計算にも入る本家仕様)。
+  // shieldBonus はスケール対象外、アイテム落下率 (o.damage 由来) は対象。
+  // シールド削り・ヒットラグ・落下率への適用可否は本家未確認のため、
+  // ダメージ由来の量として一貫させる。isItem は除外 (親判断)。
+  // 呼び出し側の opts を書き換えないようコピーに差し替える (多段・複数被害者で
+  // 同じ opts が再利用されても二重に掛からない)。
+  if (!o.isItem) {
+    const cbMult = customBalanceMult(state, attacker);
+    if (cbMult !== 1) o = { ...o, damage: o.damage * cbMult };
+  }
   // V-2911-NEW186: チーム攻撃の集計。味方攻撃オンのチーム戦で味方に当てた
   // 場合に数える (オフの場合は上の早期 return で弾かれるためここには来ない)。
   if (state.teamMode && attacker.id !== victim.id && attacker.team >= 0 && attacker.team === victim.team) {
@@ -8700,7 +9108,20 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
   // 切れた後は崖にぶら下がっていても攻撃が当たる。無敵中は上の invuln チェックで
   // 弾かれるため、無敵切れ後のみ当たる。つかみ直後の 2F (無敵遅れ) も当たる
   // (2 フレーム狩り)。被弾時は下のふっとび処理で崖から落とす。
-  if (victim.respawn > 0 || victim.invuln > 0 || victim.stocks <= 0) return;
+  if (victim.respawn > 0 || victim.stocks <= 0) return;
+  if (victim.invuln > 0) {
+    // NEW452: 構え無敵と受付窓の重なりでもカウンターは発動する (本家 UFD:
+    // クロム無敵F7-9/受付F8-29、マルス無敵F5-6/受付F6-27、クルール無敵F4-15/
+    // 受付F5-28。重なりは仕様)。受付窓内のカウンター/テトラカーンへの近接
+    // ヒットだけ無敵を素通りさせ、下のカウンター判定に渡す。それ以外
+    // (崖・回避無敵、窓外、飛び道具、反撃自体) は従来通り弾く。
+    const cBeh = victim.attack ? (victim.attack.behavior ?? behaviorOf(victim, victim.attack.kind)) : null;
+    const cDef = (cBeh === "counter" || cBeh === "tetrakarn") && victim.attack ? attackDefOf(victim, victim.attack.kind) : null;
+    const cFrame = victim.attack ? (victim.attack.t + 1e-9) * 60 : -1;
+    const counterEligible = !o.noCounter && !o.fromProjectile && cDef != null &&
+      cFrame >= cDef.startupF && cFrame <= cDef.startupF + cDef.activeF - 1;
+    if (!counterEligible) return;
+  }
   // 被弾で短ジャンプの印と壁張り付きは消える (C-2106-NEW13 / NEW8)。
   victim.shortHopAir = false;
   victim.wallClingT = null;
@@ -8716,6 +9137,7 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
   if (victim.heldCrownOf != null && Math.random() < itemDropChance) dropHeldCrown(state, victim);
   if (victim.heldGyroOf != null && Math.random() < itemDropChance) dropHeldGyro(state, victim);
   if (victim.heldBombOf != null && Math.random() < itemDropChance) dropHeldBomb(state, victim);
+  if (victim.heldArrowOf != null && Math.random() < itemDropChance) dropHeldArrow(state, victim);
   // カービィ被弾時の飲み込み解除 (K-31。本家「Inhale」: 被弾で飲み込みが解け、
   // 相手は Grab release by knockback の Break 5.0% を受ける)。
   if (victim.charId === "kirby" && victim.swallowing != null && o.damage > 0) {
@@ -8723,14 +9145,15 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     victim.swallowing = null;
     if (swallowed && swallowed.swallowed != null) {
       swallowed.swallowed = null;
-      swallowed.damage = Math.min(999, swallowed.damage + 5 * v1DamageMult(state));
-      swallowed.taken += 5 * v1DamageMult(state);
+      swallowed.damage = Math.min(999, swallowed.damage + 5 * v1DamageMult(state) * customBalanceMult(state, attacker)); // S-2911-NEW211
+      swallowed.taken += 5 * v1DamageMult(state) * customBalanceMult(state, attacker);
       // もがき解放と同型の放出 (fighterEngine.ts:7728-7735)。
       swallowed.vx = victim.facing * 300;
       swallowed.vy = -240;
       swallowed.hitstun = 0.3;
       swallowed.flashing = 0.1;
       swallowed.lastHitBy = attacker.id;
+      swallowed.lastHitAt = state.time; // S-2911-NEW210: クレジット期限の起点
     }
   }
   // マルスのカウンター / クルールのガットチェック / ジョーカーのテトラカーン
@@ -8783,6 +9206,8 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
         // S-2911-NEW138: カウンター反撃のシールド削りは技定義から (クルール ガットチェック +1。
         // Shield damage 表: Gut Check 1 (counterattack)。他キャラは定義なしのため 0)。
         shieldBonus: vDef.shieldBonus ?? 0,
+        // NEW453: 反撃判定円 (def reach/radius)。消費時に再チェックし外れれば空振り。
+        reach: vDef.reach, radius: vDef.radius,
       };
       victim.counterPendingT = 21 / 60;
       return;
@@ -8994,7 +9419,33 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
   // カウンターの反撃 (ignoreArmor) はアーマーを無視する (C-M12。ヨッシーの
   // 二段ジャンプアーマーだけは後の DJ アーマー判定で別途処理される)。
   if (victim.attack && !o.ignoreArmor) {
-    const spec = armorAt(victim, (victim.attack.t + 1e-9) * 60);
+    // C-2906-NEW433: カービィ ストーン空中 F29-46 の Stone protection
+    // (本家 SmashWiki Down special。R-NEW264/R-NEW338)。石 HP 25 の間は
+    // ダメージ・ノックバック・ヒットストゥンなしで攻撃を無効化し、累計
+    // ダメージで石 HP が尽きた一撃は 0.5 倍ダメージ・ノックバックフルで
+    // 変身が解ける。つかみ系は tryGrabConnect 側で変身が解け、カウンター
+    // 反撃 (ignoreArmor) はこの分岐自体の外。zoneFrame [28,45]=実F29-46。
+    // 攻撃側ヒットラグは汎用アーマー吸収と同じく立てない (本家未確認)。
+    if (victim.charId === "kirby" && victim.attack.kind === "downB" && !(victim.attack.grounded ?? victim.grounded)) {
+      const stoneFrame = Math.floor((victim.attack.t + 1e-9) * 60);
+      if (stoneFrame >= 28 && stoneFrame <= 45) {
+        const stoneDmg = o.damage * staleMult * rageMult * v1Mult;
+        victim.stoneHp -= stoneDmg;
+        if (victim.stoneHp > 0) {
+          if (o.staleKind) pushStaleOnce(attacker, o.staleKind, state.frame);
+          state.hitEvents.push({
+            attacker: attacker.id, victim: victim.id, damage: 0, x: o.x, y: o.y, kb: 0, heavy: false,
+            effect: o.effect,
+          });
+          return;
+        }
+        // 石が割れた: 0.5 倍ダメージで通常ヒット経路へ (ノックバックはフル)。
+        o.damage = o.damage * 0.5;
+        victim.attack = null;
+        victim.stoneHp = 0;
+      }
+    }
+    const spec = victim.attack ? armorAt(victim, (victim.attack.t + 1e-9) * 60) : null;
     if (spec && (spec.damageThreshold == null || o.damage <= spec.damageThreshold)) {
       // KR-1: クルールのベリーアーマー (閾値なしの 7 技) は HP 制。腹へのヒット
       // のみ吸収し、腹ヒットでない・HP 0 の場合はアーマー自体が発動せず、
@@ -9266,6 +9717,8 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     const stockDiff = victim.stocks - attacker.stocks;
     const stockAdjF = stockDiff <= -2 ? 12 : stockDiff === -1 ? 8 : stockDiff === 1 ? -18 : stockDiff >= 2 ? -22 : 0;
     victim.buried = Math.max(1 / 60, (55 + 1.5 * smashKb + 0.5 * victim.damage + stockAdjF) / 60);
+    victim.buriedMax = victim.buried; // V-2911-NEW241: 表示専用メタデータ
+    victim.buriedFromThrow = false;
     victim.vx = 0;
     victim.vy = 0;
     victim.hitstun = 0.15;
@@ -9274,6 +9727,8 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     victim.punchCharging = false;
     victim.hammerCharging = false;
     victim.hammerCharge = 0;
+    victim.hammerChargeF = 0;
+    victim.hammerReleased = false;
     victim.hammerRecoilT = 0;
     // 埋められてもためは消える (本家: 被弾でためは完全消失)。
     victim.punchCharge = 0;
@@ -9313,6 +9768,8 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
       victim.punchCharging = false;
       victim.hammerCharging = false;
       victim.hammerCharge = 0;
+      victim.hammerChargeF = 0;
+      victim.hammerReleased = false;
       victim.hammerRecoilT = 0;
       victim.punchCharge = 0;
       victim.skullCharging = false;
@@ -9413,6 +9870,12 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
   if (victim.shieldBreakerCharging) victim.shieldBreakerCharging = false;
   // クロムのフレアブレード: ため中に被弾するとためは失われる (本家。ためは蓄積しない)。
   if (victim.chromFlareCharging) { victim.chromFlareCharging = false; victim.chromFlareChargeF = 0; victim.chromFlarePreChargeT = 0; victim.chromFlareTurnT = 0; victim.chromFlareTurnCd = 0; }
+  // S-2911-NEW456: 被弾が成立したら保留中のカウンター反撃は消える (21F
+  // フリーズ中に第三者の攻撃が当たった場合など)。カウンター成立時は
+  // applyHit 冒頭で早期 return するため、成立した本人の pending は消えない
+  // (成立と被弾は排他)。反逆の守り/シンツィラも共通適用 (親判断 2026-12-14。
+  // 本家の被弾時扱いは未確認)。
+  victim.counterPending = null; victim.counterPendingT = 0;
   // リトル・マックのストレートラッシュ: ため中に被弾するとためは失われる (クロムと同型)。
   if (victim.macLungeCharging) { victim.macLungeCharging = false; victim.macLungeChargeF = 0; victim.macLungeFireAtMin = false; }
   if (victim.skullCharging) { victim.skullCharging = false; victim.skullCharge = 0; }
@@ -9704,10 +10167,21 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
   // 埋めからの吹っ飛び出し (本家): KB 90 以上のヒットで埋めが解けてそのまま
   // 吹っ飛ぶ。KB 90 未満のヒットは KB が蓄積され (storedKb)、抜けた瞬間に
   // 適用される。蓄積は最後のヒットで上書きされる。発射はせず埋まったまま。
+  // NEW263: ふっとび被弾で起床する (本家: knockback を受けると眠り終了。
+  // 起床アニメ中も同様に中断される)。
+  if (victim.sleepT > 0 || victim.sleepEndT > 0) {
+    victim.fsSleepT = 0; // V-2911-NEW236: 睡眠表示も消す
+    victim.sleepT = 0;
+    victim.sleepTotalT = 0;
+    victim.sleepEndT = 0;
+    victim.sleepStarted = false;
+  }
   if (victim.buried > 0) {
     const kbReal = kb / 5.4;
     if (kbReal >= 90) {
       victim.buried = 0;
+      victim.buriedMax = 0; // V-2911-NEW241
+      victim.buriedFromThrow = false;
       victim.storedKb = null;
     } else {
       victim.storedKb = {
@@ -9813,6 +10287,8 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     victim.punchCharging = false;
     victim.hammerCharging = false;
     victim.hammerCharge = 0;
+    victim.hammerChargeF = 0;
+    victim.hammerReleased = false;
     victim.hammerRecoilT = 0;
     // ためパンチのためは被弾で完全消失 (本家。旧: ため量が残り再開できた)。
     victim.punchCharge = 0;
@@ -9827,7 +10303,7 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     if (victim.grabbing != null) {
       const held = state.fighters.find((o) => o.id === victim.grabbing);
       if (held) {
-        const relDmg = 4 * v1DamageMult(state);
+        const relDmg = 4 * v1DamageMult(state) * customBalanceMult(state, attacker); // S-2911-NEW211
         held.damage = Math.min(999, held.damage + relDmg);
         held.taken += relDmg;
       }
@@ -9895,6 +10371,7 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
   const fromBehind = o.dir === victim.facing;
   victim.reeling = state.staminaHp <= 0 && victim.damage >= 100 && victim.tumble && !fromBehind && Math.random() < 0.30;
   victim.lastHitBy = attacker.id;
+  victim.lastHitAt = state.time; // S-2911-NEW210: クレジット期限 (3分) の起点。早期return経路の先行書き込みで旧クレジットが延びないよう主経路でも書く
   victim.flashing = 0.1;
   // ヒットラグ (本家式)。攻撃側と被弾側で同じフレーム数だけ凍結する。
   // 電気属性は 1.5 倍 (hitlagSeconds 内で計算済み。本家 B-2)。
@@ -9959,7 +10436,7 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     // v²/2a と不変になるのは、減速が速度 0 まで続く場合のみ。)
     // 横はタンブル中の減速 LAUNCH_DECAY (987)、縦 (上昇) は重力で減速するため、長い方を取る。
     const tX = Math.abs(victim.vx) / (LAUNCH_DECAY * boost * boost);
-    const tY = victim.vy < 0 ? Math.abs(victim.vy) / (GRAVITY * char.gravity * boost * boost) : 0;
+    const tY = victim.vy < 0 ? Math.abs(victim.vy) / (GRAVITY * char.gravity * customGravityMult(state) * boost * boost) : 0;
     victim.balloonT = Math.max(tX, tY);
     victim.balloonBoost = boost;
   } else {
@@ -9988,7 +10465,7 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     const bt = bcy + (st.blast.top - bcy) * bs;
     const bb = bcy + (st.blast.bottom - bcy) * bs;
     const vchar = char;
-    const grav = GRAVITY * vchar.gravity;
+    const grav = GRAVITY * vchar.gravity * customGravityMult(state);
     const maxFall = MAX_FALL * vchar.fallSpeed;
     let px = victim.x + victim.w / 2, py = victim.y + victim.h / 2;
     let pvx = victim.vx, pvy = victim.vy;
@@ -10118,13 +10595,14 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
 }
 
 /** 飛び道具の数制限 (本家 §7)。マリオのファイアボールは画面に最大 2 つまで。
+    サムスボムは同時最大 3個 (C-2906-NEW429。本家 SmashWiki Down special)。
     他の飛び道具は本家に数の指定がないため制限しない。 */
-const PROJECTILE_CAPS: Partial<Record<ProjectileKind, number>> = { fireball: 2, boomerang: 1, cannonball: 1 };
+const PROJECTILE_CAPS: Partial<Record<ProjectileKind, number>> = { fireball: 2, boomerang: 1, cannonball: 1, bomb: 3 };
 function spawnProjectile(
   state: MatchState,
   owner: FighterState,
   kind: ProjectileKind,
-  spec: { damage: number; baseKb: number; growthKb: number; lift: number; vx: number; vy?: number; radius: number; life?: number; gravity?: number; fuse?: number; blastRadius?: number; smashThrow?: boolean; hitsOwner?: boolean; electric?: boolean; effect?: HitEffect; staleKind?: AttackKind; crownOwner?: number; shieldBonus?: number; homeT?: number; direct?: boolean; flinchless?: boolean; hitlagMult?: number; angleDeg?: number; shieldstunMult?: number; reshoot?: boolean; pierce?: boolean; pierceDecay?: number[]; bombOwnerId?: number; airFired?: boolean; reflectable?: boolean; devil?: boolean; explodeStages?: { delayF: number; damage: number; baseKb?: number; growthKb?: number; fixedKb?: number; angleDeg?: number; carry?: boolean; shieldBonus?: number }[]; sphereCount?: number; gyroCharge?: number; gyroThrown?: boolean; dmgMid?: number; dmgFar?: number; shieldBonusMid?: number; shieldBonusFar?: number },
+  spec: { damage: number; baseKb: number; growthKb: number; lift: number; vx: number; vy?: number; radius: number; life?: number; gravity?: number; fuse?: number; blastRadius?: number; smashThrow?: boolean; hitsOwner?: boolean; electric?: boolean; effect?: HitEffect; staleKind?: AttackKind; crownOwner?: number; shieldBonus?: number; homeT?: number; direct?: boolean; flinchless?: boolean; hitlagMult?: number; angleDeg?: number; shieldstunMult?: number; reshoot?: boolean; pierce?: boolean; pierceDecay?: number[]; bombOwnerId?: number; airFired?: boolean; reflectable?: boolean; devil?: boolean; explodeStages?: { delayF: number; damage: number; baseKb?: number; growthKb?: number; fixedKb?: number; angleDeg?: number; carry?: boolean; shieldBonus?: number }[]; sphereCount?: number; gyroCharge?: number; gyroThrown?: boolean; dmgMid?: number; dmgFar?: number; shieldBonusMid?: number; shieldBonusFar?: number; hitRadius?: number; hp?: number },
 ) {
   const cap = PROJECTILE_CAPS[kind];
   if (cap != null) {
@@ -10160,6 +10638,8 @@ function spawnProjectile(
     sphereCount: spec.sphereCount,
     gyroCharge: spec.gyroCharge,
     gyroThrown: spec.gyroThrown,
+    hitRadius: spec.hitRadius,
+    hp: spec.hp,
     dmgMid: spec.dmgMid,
     dmgFar: spec.dmgFar,
     shieldBonusMid: spec.shieldBonusMid,
@@ -10170,8 +10650,10 @@ function spawnProjectile(
 function explodeBomb(state: MatchState, p: Projectile) {
   const owner = state.fighters.find((o) => o.id === p.owner);
   if (!owner) return;
-  // 爆風半径 (C-L2: リンクのリモートボムは本家約 82px。未指定 = 110)。
+  // 爆風半径 (C-2906-NEW419: リンクのリモートボムは 75px を明示指定。
+  // 未指定 = 110 はサムスのボム用フォールバックのため変えない)。
   const blastR = p.blastRadius ?? 110;
+  const explosionHitIds: number[] = [];
   for (const f of state.fighters) {
     // リモートボムは持ち主にも当たる (C-L2。本家: 自爆復帰可)。サムスのボムは
     // hitsOwner が無いため従来通り持ち主を避ける。
@@ -10180,6 +10662,7 @@ function explodeBomb(state: MatchState, p: Projectile) {
     // 爆風の判定は円 vs 判定ボックス。中心間距離だと爆風半径 110px に体の半幅が
     // 届かず、届くはずの端が当たらなかった。
     if (circleHitsBox(p.x, p.y, blastR, f)) {
+      explosionHitIds.push(f.id);
       applyHit(state, owner, f, {
         damage: p.damage, baseKb: p.baseKb, growthKb: p.growthKb, lift: p.lift,
         dir: dx >= 0 ? 1 : -1, x: p.x, y: p.y, heavy: true, staleKind: p.staleKind,
@@ -10193,30 +10676,119 @@ function explodeBomb(state: MatchState, p: Projectile) {
     }
   }
   // サムスのボムジャンプ (NEW_CHARS N12): ボムが爆発したとき、爆風から
-  // 約 140px 以内にいるサムスは上に弾かれて (vy -520) 復帰に使える。
-  // 上昇量は仕様書に数値がないため近似値（未確認）。
+  // 約 140px 以内にいるサムスは上に弾かれて復帰に使える。
+  // C-2906-NEW407: 弾かれる角度は爆風中心→サムス中心の相対位置から付け、
+  // 最低角度 44.7° (SmashWiki Samus/Down special。R-NEW265) でクランプする。
+  // 真上 (odx=0) は 90°。速度 520px/s は近似値のまま (初速 1.9 との換算・
+  // 検知サイズ 7.4 と 140px の対応は未確認のため変えない)。
   if (owner.charId === "samus") {
     const odx = owner.x + owner.w / 2 - p.x;
     const ody = owner.y + owner.h / 2 - p.y;
     if (Math.hypot(odx, ody) < 140) {
-      owner.vy = -520;
+      const angDeg = odx === 0 ? 90
+        : Math.min(90, Math.max(44.7, Math.atan2(-ody, Math.abs(odx)) * 180 / Math.PI));
+      const rad = angDeg * Math.PI / 180;
+      owner.vx = 520 * Math.cos(rad) * Math.sign(odx);
+      owner.vy = -520 * Math.sin(rad);
       owner.grounded = false;
       owner.groundPlatform = -1;
     }
+  }
+  // C-2906-NEW423: リンクのリモートボム (bombOwnerId 付き) の爆発判定は
+  // 本家 F12-13 の 2F 持続する。即時判定 (1F 目) の後に持続判定を登録し、
+  // 次の 1F (2 サブティック) の間に半径内へ入った相手にも当てる。
+  // サムスのボム (bombOwnerId なし) は従来通り単一ティック。
+  if (p.bombOwnerId != null) {
+    state.explosions.push({
+      x: p.x, y: p.y, ownerId: p.owner, blastRadius: blastR,
+      damage: p.damage, baseKb: p.baseKb, growthKb: p.growthKb, lift: p.lift,
+      angleDeg: p.angleDeg, hitIds: explosionHitIds, framesLeft: 2,
+      bornFrame: state.frame,
+    });
   }
   state.shake = Math.min(1, state.shake + 0.4);
   state.shakeKind = "medium"; // ボムの爆発
 }
 
+/** C-2906-NEW423: 爆発の持続判定を進める (updateProjectiles の冒頭)。
+    生成サブティックでは処理せず、続く 2 サブティック (1F) だけ判定する。 */
+function updateExplosions(state: MatchState): void {
+  if (!state.explosions || state.explosions.length === 0) return;
+  for (const ex of state.explosions) {
+    if (state.frame <= ex.bornFrame) continue;
+    const owner = state.fighters.find((o) => o.id === ex.ownerId);
+    if (owner) {
+      for (const f of state.fighters) {
+        if (f.respawn > 0 || f.invuln > 0 || f.stocks <= 0) continue;
+        if (ex.hitIds.includes(f.id)) continue;
+        const dx = f.x + f.w / 2 - ex.x;
+        if (circleHitsBox(ex.x, ex.y, ex.blastRadius, f)) {
+          ex.hitIds.push(f.id);
+          applyHit(state, owner, f, {
+            damage: ex.damage, baseKb: ex.baseKb, growthKb: ex.growthKb, lift: ex.lift,
+            dir: dx >= 0 ? 1 : -1, x: ex.x, y: ex.y, heavy: true, staleKind: "downB",
+            fromProjectile: true, angleDeg: ex.angleDeg,
+          });
+        }
+      }
+    }
+    ex.framesLeft -= 1;
+  }
+  state.explosions = state.explosions.filter((ex) => ex.framesLeft > 0);
+}
+
+/** C-2906-NEW421: リンクのリモートボムへの攻撃ヒット (ボムだけの特例。
+    汎用化しない)。飛び道具・地面アイテム・持たれ状態のボムに、攻撃の
+    ダメージ分だけ HP (本家 50) を削る。HP が尽きたらボムは消える
+    (爆発するかは未確認のため「ただ消える」を仮採用。爆発すると攻撃側が
+    自爆ダメージを受ける設計になり本家と食い違う可能性が高いため)。
+    攻撃側へのヒットストゥン・ヒットラグは付けない (未確認のため設計通り)。
+    サムスのボム (hp なし) は対象外。exclude は攻撃側の飛び道具自身。
+    当たったら true。 */
+function damageLinkBomb(state: MatchState, cx: number, cy: number, radius: number, dmg: number, exclude?: Projectile): boolean {
+  let hit = false;
+  const circleHit = (x: number, y: number, r: number): boolean => {
+    const dx = cx - x; const dy = cy - y;
+    return dx * dx + dy * dy <= (radius + r) * (radius + r);
+  };
+  for (const p of state.projectiles) {
+    if (p === exclude || p.kind !== "bomb" || p.hp == null || p.life <= 0) continue;
+    if ((p.bombHitCd ?? 0) > 0) continue;
+    if (!circleHit(p.x, p.y, p.hitRadius ?? p.radius)) continue;
+    p.hp -= dmg;
+    p.bombHitCd = 0.3;
+    if (p.hp <= 0) p.life = 0;
+    hit = true;
+  }
+  for (const item of state.bombItems) {
+    if (item.fuseT <= 0 || (item.hitCd ?? 0) > 0) continue;
+    if (!circleHit(item.x, item.y, 11)) continue;
+    item.hp = (item.hp ?? 50) - dmg;
+    item.hitCd = 0.3;
+    if (item.hp <= 0) item.fuseT = -1;
+    hit = true;
+  }
+  state.bombItems = state.bombItems.filter((it) => it.fuseT > 0);
+  for (const f of state.fighters) {
+    if (f.heldBombOf == null || f.heldBombHitCd > 0) continue;
+    if (!circleHit(f.x + f.w / 2, f.y + f.h / 2, 11)) continue;
+    f.heldBombHp -= dmg;
+    f.heldBombHitCd = 0.3;
+    if (f.heldBombHp <= 0) { f.heldBombOf = null; f.heldBombFuseT = 0; f.heldBombHp = 50; }
+    hit = true;
+  }
+  return hit;
+}
+
 /** リモートボムの爆発を座標指定で起こす (L-NEW-2。地面アイテム・持たれている
-    爆弾の信管切れ用)。飛び道具でない爆弾の爆発に使う。爆発 7%・爆風半径 82px・
-    持ち主にも当たる (下Bの爆弾と同値)。 */
+    爆弾の信管切れ用)。飛び道具でない爆弾の爆発に使う。爆発 7%・爆風半径 75px・
+    持ち主にも当たる (下Bの爆弾と同値。C-2906-NEW418/419/420/423)。 */
 function explodeBombAt(state: MatchState, ownerId: number, x: number, y: number): void {
   explodeBomb(state, {
     id: -1, owner: ownerId, kind: "bomb", x, y, vx: 0, vy: 0,
-    damage: 7, baseKb: 300, growthKb: 3.2, lift: 200,
-    radius: 30, life: 0, gravity: 0, reflectable: true,
-    blastRadius: 82, hitsOwner: true, staleKind: "downB",
+    damage: 7, baseKb: 427, growthKb: 3.91, lift: 200,
+    radius: 30, hitRadius: 11, hp: 50, life: 0, gravity: 0, reflectable: true,
+    blastRadius: 75, hitsOwner: true, staleKind: "downB", bombOwnerId: ownerId,
   });
 }
 
@@ -10365,23 +10937,29 @@ function itemThrowVector(f: FighterState, input: FighterInput, fightTime: number
   // はじき入力 (flickDir は前ティックまでに立っている。投げブロックは
   // はじき処理より前で走るため、ここでは残っている flick を読む)。
   const smash = fightTime <= f.flickReadyUntil && f.flickDir != null;
-  // ダッシュ投げ: 初速ダッシュ中か走行中。
-  const dash = f.dashing || f.runT > 0.1;
+  // ダッシュ投げ: 既にダッシュ/走行している状態からの前投げのみ。立ちから
+  // 方向+攻撃を同時押ししたティックは移動処理で dashing が立ってしまうため、
+  // dashT が 1 ティック分より進んでいるか runT で判定する (S-2911-NEW226)。
+  const dash = f.dashT > STEP || f.runT > 0.1;
   const mult = (smash ? 1.5 : 1) * (dash ? 1.25 : 1);
-  const back = (input.left && f.facing === 1) || (input.right && f.facing === -1);
+  // 後ろ投げ判定は反転前の向きで見る (移動処理が投げブロックより先に走り、
+  // 後ろ入力で向きが反転してしまうため。チルト判定の preTurnFacing と同型)。
+  const turnFresh = (f.preTurnFacingAt ?? -1) >= 0 && fightTime - (f.preTurnFacingAt ?? -1) <= 0.1;
+  const baseFacing = turnFresh ? (f.preTurnFacing ?? f.facing) : f.facing;
+  const back = (input.left && baseFacing === 1) || (input.right && baseFacing === -1);
   let vx: number;
   let vy: number;
   if (input.up) {
-    vx = f.facing * baseVx * 0.3 * mult;
+    vx = baseFacing * baseVx * 0.3 * mult;
     vy = -baseVx * mult;
   } else if (input.down) {
-    vx = f.facing * baseVx * 0.3 * mult;
+    vx = baseFacing * baseVx * 0.3 * mult;
     vy = baseVx * 0.6 * mult;
   } else if (back) {
-    vx = -f.facing * baseVx * mult;
+    vx = -baseFacing * baseVx * mult;
     vy = baseVy * mult;
   } else {
-    vx = f.facing * baseVx * mult;
+    vx = baseFacing * baseVx * mult;
     vy = baseVy * mult;
   }
   return { vx, vy, speed: Math.hypot(vx, vy), smash };
@@ -10423,11 +11001,14 @@ function throwHeldCrown(state: MatchState, f: FighterState, tv?: ItemThrowVector
   if (owner && owner.charId === "krool") owner.crown = "away";
 }
 
-/** S-ITEM-NEW7: 拾い窓 (SmashWiki「Item」)。空中回避・ダッシュ攻撃・空中攻撃の
-    出始め 5F、チルトの出始め 2F、空中つかみボタン押下中は、近くの落とし物を
-    拾える窓が開く。xcord は「触れたら自動で拾う」が土台のため、窓の間は
-    拾い範囲を広げる形で追加する (ボタン必須化への切り替えは既存挙動を壊す
-    ため今回はやらない。残課題として SUMMARY.md に記録)。 */
+/** S-ITEM-NEW7 / S-2911-NEW224: 拾い窓 (SmashWiki「Item」)。空中回避・
+    ダッシュ攻撃・空中攻撃の出始め 5F、チルトの出始め 2F、空中つかみボタン
+    押下中は、近くの落とし物を拾える窓が開く。NEW224 でボタン／窓必須化:
+    通常の拾いは攻撃ボタン (空中はつかみボタンも) の立ち拾い経路
+    (tryItemPickup) か、この窓が開いている間だけ成立する。無入力で触れた
+    だけでは拾わない (自分の王冠・ジャイロの自動回収だけは従来通り接触で
+    戻る。ただし itemPickupGuardOk の状態ガードは掛かる)。弱攻撃の出始め
+    2F 窓は出典が検索結果のみのため追加しない (親決定 2026-12-14)。 */
 function itemPickupWindowActive(f: FighterState): boolean {
   // 空中回避の出始め 5F。
   if (f.dodge != null && f.dodge.kind === "air" && f.dodge.t < 5 / 60) return true;
@@ -10466,6 +11047,226 @@ function consumeGrabPickup(f: FighterState): void {
   }
 }
 
+/** S-2911-NEW225: 手持ちアイテム数 (王冠・ジャイロ・爆弾・矢の非 null 数。
+    矢は C-2906-NEW424 で追加)。
+    本家は同時に 1 個までしか持てない (SmashWiki「Item」)。 */
+function heldItemCount(f: FighterState): number {
+  return (f.heldCrownOf != null ? 1 : 0) + (f.heldGyroOf != null ? 1 : 0) + (f.heldBombOf != null ? 1 : 0) + (f.heldArrowOf != null ? 1 : 0);
+}
+
+/** S-2911-NEW225: もう 1 個持てるか (1 個所持制限)。自分の王冠の頭戻し・
+    自分のジャイロのドック戻しは「手持ち」ではないため対象外。 */
+function canHoldAnotherItem(f: FighterState): boolean {
+  return heldItemCount(f) === 0;
+}
+
+/** S-2911-NEW224: 拾い可否の状態ガード。被弾中・シールド中・つかまれ中・
+    つかみ中・回避中 (空中回避の出始め 5F 窓だけ例外)・スマッシュため中・
+    ダウン中・埋まり中・シールドブレイク中・睡眠中・投げモーション中・
+    コマンドつかみ中・飲み込まれ中・helpless (復帰硬直) 中は拾えない。
+    自分の王冠・ジャイロの自動回収にもこのガードを適用する (親決定)。
+    攻撃中そのものはガードしない (拾い窓経路は攻撃継続のまま拾うため)。 */
+function itemPickupGuardOk(f: FighterState): boolean {
+  if (f.respawn > 0 || f.stocks <= 0 || f.ledge) return false;
+  if (f.hitstun > 0 || f.shielding || f.grabbedBy != null || f.grabbing != null) return false;
+  if (f.smashCharge || f.downed > 0 || f.buried > 0 || f.shieldBreak > 0 || f.sleepT > 0) return false;
+  if (f.throwAnim || f.commandGrab?.target != null || f.swallowed != null || f.helpless) return false;
+  if (f.dodge != null && !(f.dodge.kind === "air" && f.dodge.t < 5 / 60)) return false;
+  return true;
+}
+
+/** S-2911-NEW224/225: 立ち拾い経路。拾い判定範囲内 (itemPickupBox) の
+    落とし物から最寄り 1 個を拾う (複数重なり時は最寄り優先。親決定)。
+    自分の王冠は頭へ、自分のジャイロはドックへ戻す (手持ち制限の対象外)。
+    他人のアイテムは canHoldAnotherItem のときだけ拾える。拾えたら true
+    (呼び出し側が入力バッファを消費する)。拾えなければ false で、バッファは
+    消費されず通常攻撃に化ける (2 個目拾い試行の空振り仕様。親決定)。
+    拾いラグ 28F は攻撃中でなければ付ける (従来通り。移動ロックは付けず
+    attackCooldown のみ。親決定)。 */
+function tryItemPickup(state: MatchState, f: FighterState): boolean {
+  if (!itemPickupGuardOk(f)) return false;
+  const cx = f.x + f.w / 2;
+  const cy = f.y + f.h / 2;
+  const pb = itemPickupBox(f);
+  const canHold = canHoldAnotherItem(f);
+  let bestKind: "crown" | "gyro" | "bomb" | "arrow" | null = null;
+  let bestDist = Infinity;
+  let bestCrown: CrownItem | null = null;
+  let bestGyro: GyroItem | null = null;
+  let bestBomb: BombItem | null = null;
+  let bestArrow: ArrowItem | null = null;
+  for (const item of state.crownItems) {
+    if (item.armT > 0 || item.life <= 0) continue;
+    const own = f.charId === "krool" && f.id === item.ownerId;
+    if (!own && !canHold) continue;
+    if (Math.abs(item.x - cx) >= pb.rx || Math.abs(item.y - cy) >= pb.ry) continue;
+    const d = Math.hypot(item.x - cx, item.y - cy);
+    if (d < bestDist) { bestDist = d; bestKind = "crown"; bestCrown = item; bestGyro = null; bestBomb = null; bestArrow = null; }
+  }
+  for (const item of state.gyroItems) {
+    if (item.armT > 0 || item.life <= 0) continue;
+    const own = item.ownerId === f.id;
+    if (!own && !canHold) continue;
+    if (Math.abs(item.x - cx) >= pb.rx || Math.abs(item.y - cy) >= pb.ry) continue;
+    const d = Math.hypot(item.x - cx, item.y - cy);
+    if (d < bestDist) { bestDist = d; bestKind = "gyro"; bestGyro = item; bestCrown = null; bestBomb = null; bestArrow = null; }
+  }
+  for (const item of state.bombItems) {
+    if (item.armT > 0 || item.fuseT <= 0) continue;
+    if (!canHold) continue;
+    if (Math.abs(item.x - cx) >= pb.rx || Math.abs(item.y - cy) >= pb.ry) continue;
+    const d = Math.hypot(item.x - cx, item.y - cy);
+    if (d < bestDist) { bestDist = d; bestKind = "bomb"; bestBomb = item; bestCrown = null; bestGyro = null; bestArrow = null; }
+  }
+  for (const item of state.arrowItems ?? []) {
+    if (item.armT > 0 || item.life <= 0) continue;
+    if (!canHold) continue;
+    if (Math.abs(item.x - cx) >= pb.rx || Math.abs(item.y - cy) >= pb.ry) continue;
+    const d = Math.hypot(item.x - cx, item.y - cy);
+    if (d < bestDist) { bestDist = d; bestKind = "arrow"; bestArrow = item; bestCrown = null; bestGyro = null; bestBomb = null; }
+  }
+  if (bestKind === "crown" && bestCrown) {
+    if (f.charId === "krool" && f.id === bestCrown.ownerId) f.crown = "head";
+    else f.heldCrownOf = bestCrown.ownerId;
+    if (!f.attack) f.attackCooldown = Math.max(f.attackCooldown, 28 / 60);
+    consumeGrabPickup(f);
+    state.crownItems = state.crownItems.filter((it) => it !== bestCrown);
+    return true;
+  }
+  if (bestKind === "gyro" && bestGyro) {
+    if (bestGyro.ownerId === f.id) {
+      // 自分のジャイロはドックに戻して再チャージ (拾いラグ・集計なし。従来通り)。
+      if (!f.gyroCharging) f.gyroChargeF = bestGyro.charge * 92;
+      state.gyroItems = state.gyroItems.filter((it) => it !== bestGyro);
+      return true;
+    }
+    f.heldGyroOf = bestGyro.ownerId;
+    f.heldGyroCharge = bestGyro.charge;
+    if (!f.attack) f.attackCooldown = Math.max(f.attackCooldown, 28 / 60);
+    consumeGrabPickup(f);
+    state.gyroItems = state.gyroItems.filter((it) => it !== bestGyro);
+    return true;
+  }
+  if (bestKind === "bomb" && bestBomb) {
+    f.heldBombOf = bestBomb.ownerId;
+    f.heldBombFuseT = bestBomb.fuseT;
+    f.heldBombHp = bestBomb.hp ?? 50;
+    if (!f.attack) f.attackCooldown = Math.max(f.attackCooldown, 28 / 60);
+    consumeGrabPickup(f);
+    state.bombItems = state.bombItems.filter((it) => it !== bestBomb);
+    return true;
+  }
+  if (bestKind === "arrow" && bestArrow) {
+    f.heldArrowOf = bestArrow.ownerId;
+    if (!f.attack) f.attackCooldown = Math.max(f.attackCooldown, 28 / 60);
+    consumeGrabPickup(f);
+    state.arrowItems = state.arrowItems.filter((it) => it !== bestArrow);
+    return true;
+  }
+  return false;
+}
+
+/** S-2911-NEW227 用の共通土台: 持っているアイテムを全部落とす。
+    撃墜経路で使用する。崖つかみで落とすかは本家出典が取れていないため
+    未実装 (2026-12-14 調査: SmashWiki「Edge」「Item」・日本語 Wiki の
+    ガケつかまり頁に所持アイテムの記述なし)。 */
+function dropAllHeldItems(state: MatchState, f: FighterState): void {
+  dropHeldCrown(state, f);
+  dropHeldGyro(state, f);
+  dropHeldBomb(state, f);
+  dropHeldArrow(state, f);
+}
+
+/** S-2911-NEW228: 接地中アイテムの足場実在検証。記録した足場インデックスは
+    変形フォーム切替で意味が変わるため、インデックス一致ではなく幾何
+    (アイテムが足場上面に乗っているか) で検証する。乗っていれば
+    groundPlatform を現在のインデックスに更新し、無ければ落下を再開する
+    (足場消失・フォーム切替で空中浮遊しない)。 */
+function verifyGroundedItem(state: MatchState, item: { x: number; y: number; vy: number; grounded: boolean; groundPlatform?: number }): void {
+  if (!item.grounded) return;
+  for (let i = 0; i < state.platforms.length; i++) {
+    const pl = state.platforms[i];
+    if (item.x > pl.x && item.x < pl.x + pl.w && Math.abs(item.y - pl.y) <= 2) {
+      item.y = pl.y;
+      item.groundPlatform = i;
+      return;
+    }
+  }
+  item.grounded = false;
+  item.vy = 0;
+  item.groundPlatform = undefined;
+}
+
+/** S-2911-NEW226: アイテム投げの発生F (キャラ別・方向別)。
+    出典: SmashWiki「Item throw」Frame data 表 (Smash 4 / Ultimate)。
+    Ultimate は地上投げの発生Fを引き継ぎ、総Fは全キャラ共通で
+    前/後 24F・上 23F・下 19F・ダッシュ 29F に統一される (同頁本文)。
+    空中投げの発生Fは同頁では Smash 4 の値のみのため、地上の発生Fを
+    空中にも使う (未確認の近似として明記)。前/後投げの発生Fは日本語
+    検証 Wiki のランキング頁とも一致を確認済み (2026-12-14)。 */
+const ITEM_THROW_RELEASE_F: Record<CharacterId, { f: number; b: number; u: number; d: number; dash: number }> = {
+  mario: { f: 8, b: 11, u: 12, d: 7, dash: 5 },
+  link: { f: 7, b: 9, u: 11, d: 6, dash: 4 },
+  pikachu: { f: 12, b: 14, u: 15, d: 8, dash: 5 },
+  kirby: { f: 8, b: 11, u: 12, d: 7, dash: 5 },
+  donkeyKong: { f: 10, b: 14, u: 15, d: 8, dash: 6 },
+  fox: { f: 8, b: 11, u: 12, d: 7, dash: 5 },
+  krool: { f: 10, b: 13, u: 17, d: 8, dash: 7 },
+  steve: { f: 8, b: 11, u: 12, d: 7, dash: 5 },
+  kazuya: { f: 8, b: 11, u: 12, d: 7, dash: 5 },
+  bowser: { f: 10, b: 13, u: 17, d: 8, dash: 7 },
+  ganondorf: { f: 9, b: 8, u: 8, d: 8, dash: 5 },
+  samus: { f: 8, b: 11, u: 12, d: 7, dash: 5 },
+  falcon: { f: 8, b: 11, u: 12, d: 7, dash: 5 },
+  yoshi: { f: 8, b: 7, u: 8, d: 7, dash: 7 },
+  marth: { f: 10, b: 14, u: 15, d: 8, dash: 6 },
+  sephiroth: { f: 8, b: 11, u: 12, d: 7, dash: 5 },
+  rob: { f: 7, b: 9, u: 11, d: 6, dash: 4 },
+  chrom: { f: 10, b: 14, u: 15, d: 8, dash: 6 },
+  littlemac: { f: 10, b: 11, u: 10, d: 10, dash: 5 },
+  joker: { f: 8, b: 11, u: 12, d: 7, dash: 5 },
+};
+
+/** S-2911-NEW226: 入力から投げ方向を決め、発生F・総Fを返す。
+    ダッシュ投げはダッシュ/走行中の前投げのみ (上・下・後ろ入力は
+    それぞれの方向投げ)。総Fは Ultimate 共通値 (上記表の注記)。 */
+function itemThrowFrameData(f: FighterState, input: FighterInput, fightTime: number): { releaseF: number; totalF: number } {
+  const turnFresh = (f.preTurnFacingAt ?? -1) >= 0 && fightTime - (f.preTurnFacingAt ?? -1) <= 0.1;
+  const baseFacing = turnFresh ? (f.preTurnFacing ?? f.facing) : f.facing;
+  const back = (input.left && baseFacing === 1) || (input.right && baseFacing === -1);
+  const dir = input.up ? "u" : input.down ? "d" : back ? "b" : (f.dashT > STEP || f.runT > 0.1) ? "dash" : "f";
+  const totalF = dir === "dash" ? 29 : dir === "u" ? 23 : dir === "d" ? 19 : 24;
+  return { releaseF: ITEM_THROW_RELEASE_F[f.charId][dir], totalF };
+}
+
+/** S-2911-NEW226: 保留投げの進行 (canActBase 判定の前に毎ティック呼ぶ)。
+    発生Fで投げを 1 回だけ実行し、総Fで硬直を解く。発生前に被弾・
+    つかまれ・崖つかみ・撃墜したら保留を破棄する (アイテムは手に残り、
+    被弾ドロップ確率は applyHit 側で通常通り判定される)。発生後に
+    被弾した場合も残り硬直は破棄する (投げ自体は成立済み)。 */
+function updateItemThrowPending(state: MatchState, f: FighterState): void {
+  const p = f.itemThrowPending;
+  if (!p) return;
+  if (f.hitstun > 0 || f.grabbedBy != null || f.ledge || f.stocks <= 0 || f.respawn > 0) {
+    f.itemThrowPending = null;
+    return;
+  }
+  if (!p.released) {
+    const held = p.kind === "crown" ? f.heldCrownOf : p.kind === "gyro" ? f.heldGyroOf : p.kind === "arrow" ? f.heldArrowOf : f.heldBombOf;
+    if (held == null) { f.itemThrowPending = null; return; }
+  }
+  p.t += STEP;
+  const frame = (p.t + 1e-9) * 60;
+  if (!p.released && frame >= p.releaseF) {
+    p.released = true;
+    if (p.kind === "crown") throwHeldCrown(state, f, p.tv);
+    else if (p.kind === "gyro") throwHeldGyro(state, f, p.tv);
+    else if (p.kind === "arrow") throwHeldArrow(state, f, p.tv);
+    else throwHeldBomb(state, f, p.tv);
+  }
+  if (frame >= p.totalF) f.itemThrowPending = null;
+}
+
 /** 王冠の落とし物を進める (毎ティック): 落下・着地・12 秒で頭に戻る・
     崖外で消滅して 12 秒後に頭に戻る・拾う。 */
 function updateCrownItems(state: MatchState): void {
@@ -10481,20 +11282,26 @@ function updateCrownItems(state: MatchState): void {
     }
   }
   for (const item of state.crownItems) {
+    if (item.life <= 0) continue;
     item.life -= STEP;
     if (item.armT > 0) item.armT -= STEP;
+    // S-2911-NEW228: 足場が消えていたら落下を再開する (浮遊防止)。
+    verifyGroundedItem(state, item);
     if (!item.grounded) {
       item.vy = Math.min(item.vy + GRAVITY * STEP, 1400);
       item.x += item.vx * STEP;
       item.y += item.vy * STEP;
       // 足場に着地する (すり抜け足場にも乗る)。着地したら止まる。
-      for (const pl of state.platforms) {
+      // S-2911-NEW228: 乗った足場のインデックスを記録する (追従用)。
+      for (let pli = 0; pli < state.platforms.length; pli++) {
+        const pl = state.platforms[pli];
         if (item.vy < 0) break;
         if (item.x > pl.x && item.x < pl.x + pl.w && item.y >= pl.y - 4 && item.y <= pl.y + pl.h + 8) {
           item.y = pl.y;
           item.vy = 0;
           item.vx = 0;
           item.grounded = true;
+          item.groundPlatform = pli;
           break;
         }
       }
@@ -10517,21 +11324,23 @@ function updateCrownItems(state: MatchState): void {
     }
     // 拾う。拾い猶予 (armT) が残っている間は拾えない (被弾で落とした本人が
     // その場で拾い直すのを防ぐ)。クルール本人が触れたら即頭に戻る (本家:
-    // 自分の王冠はアイテムとして持てない)。他のファイター (別クルールの王冠を
-    // 持つクルール含む) は拾って持つ。
+    // 自分の王冠はアイテムとして持てない。S-2911-NEW224: 状態ガードは適用)。
+    // 他のファイターは拾い窓が開いている間だけ拾える (NEW224: 無入力接触では
+    // 拾わない。通常の拾いは入力処理の立ち拾い経路 tryItemPickup)。
+    // S-2911-NEW225: 手持ちは 1 個まで (canHoldAnotherItem)。
     if (item.armT > 0) continue;
     for (const f of state.fighters) {
-      if (f.respawn > 0 || f.stocks <= 0 || f.ledge) continue;
+      if (!itemPickupGuardOk(f)) continue;
+      const own = f.charId === "krool" && f.id === item.ownerId;
+      if (!own && (!itemPickupWindowActive(f) || !canHoldAnotherItem(f))) continue;
       const cx = f.x + f.w / 2;
       const cy = f.y + f.h / 2;
       const pb = itemPickupBox(f);
       if (Math.abs(item.x - cx) < pb.rx && Math.abs(item.y - cy) < pb.ry) {
-        if (f.charId === "krool" && f.id === item.ownerId) {
+        if (own) {
           f.crown = "head";
-        } else if (f.heldCrownOf == null) {
-          f.heldCrownOf = item.ownerId;
         } else {
-          continue;
+          f.heldCrownOf = item.ownerId;
         }
         // 王冠の拾いラグ (C-KR1b。本家: アイテムとして拾うと 28F の硬直。
         // 攻撃中でなければ 28F の硬直を付ける (攻撃中はそのまま拾う))。
@@ -10592,20 +11401,26 @@ function updateGyroItems(state: MatchState): void {
   const stage = getStage(state.stageId);
   const b = stage.blast;
   for (const item of state.gyroItems) {
+    if (item.life <= 0) continue;
     item.life -= STEP;
     if (item.armT > 0) item.armT -= STEP;
+    // S-2911-NEW228: 足場が消えていたら落下を再開する (浮遊防止)。
+    verifyGroundedItem(state, item);
     if (!item.grounded) {
       item.vy = Math.min(item.vy + GRAVITY * STEP, 1400);
       item.x += item.vx * STEP;
       item.y += item.vy * STEP;
       // 足場に着地する (すり抜け足場にも乗る)。着地したら止まる。
-      for (const pl of state.platforms) {
+      // S-2911-NEW228: 乗った足場のインデックスを記録する (追従用)。
+      for (let pli = 0; pli < state.platforms.length; pli++) {
+        const pl = state.platforms[pli];
         if (item.vy < 0) break;
         if (item.x > pl.x && item.x < pl.x + pl.w && item.y >= pl.y - 4 && item.y <= pl.y + pl.h + 8) {
           item.y = pl.y;
           item.vy = 0;
           item.vx = 0;
           item.grounded = true;
+          item.groundPlatform = pli;
           break;
         }
       }
@@ -10618,11 +11433,14 @@ function updateGyroItems(state: MatchState): void {
     // 12 秒たった: 消える。
     if (item.life <= 0) continue;
     // 拾う。拾い猶予 (armT) が残っている間は拾えない (被弾で落とした本人が
-    // その場で拾い直すのを防ぐ)。誰でも拾える (本家と同じ)。
-    // 自分のジャイロを拾った場合はドックに戻して再チャージする (C-2906-NEW302)。
+    // その場で拾い直すのを防ぐ)。自分のジャイロは接触でドックに戻る
+    // (C-2906-NEW302。S-2911-NEW224: 状態ガードは適用)。他人のジャイロは
+    // 拾い窓が開いている間だけ拾える (NEW224)。手持ちは 1 個まで (NEW225)。
     if (item.armT > 0) continue;
     for (const f of state.fighters) {
-      if (f.respawn > 0 || f.stocks <= 0 || f.ledge) continue;
+      if (!itemPickupGuardOk(f)) continue;
+      const own = item.ownerId === f.id;
+      if (!own && (!itemPickupWindowActive(f) || !canHoldAnotherItem(f))) continue;
       const cx = f.x + f.w / 2;
       const cy = f.y + f.h / 2;
       const pb = itemPickupBox(f);
@@ -10640,12 +11458,8 @@ function updateGyroItems(state: MatchState): void {
           item.life = 0;
           break;
         }
-        if (f.heldGyroOf == null) {
-          f.heldGyroOf = item.ownerId;
-          f.heldGyroCharge = item.charge;
-        } else {
-          continue;
-        }
+        f.heldGyroOf = item.ownerId;
+        f.heldGyroCharge = item.charge;
         // ジャイロの拾いラグ (王冠と同型: 攻撃中でなければ 28F の硬直)。
         if (!f.attack) f.attackCooldown = Math.max(f.attackCooldown, 28 / 60);
         consumeGrabPickup(f);
@@ -10679,17 +11493,18 @@ function updateGyroItems(state: MatchState): void {
 
 /** リモートボムを落とし物として置く (L-NEW-2。本家: 投げた爆弾は地面に落ちて
     誰でも拾える投げアイテムになる)。fuseT は信管の残り時間 (秒)。 */
-function spawnBombItem(state: MatchState, ownerId: number, x: number, y: number, vx: number, vy: number, fuseT: number, armT = 0): void {
-  state.bombItems.push({ x, y, vx, vy, ownerId, fuseT, grounded: false, armT });
+function spawnBombItem(state: MatchState, ownerId: number, x: number, y: number, vx: number, vy: number, fuseT: number, armT = 0, hp = 50): void {
+  state.bombItems.push({ x, y, vx, vy, ownerId, fuseT, grounded: false, armT, hp });
 }
 
 /** 持っていた爆弾を落とす (被弾・撃墜時)。少し弾き飛ばし、0.6 秒は拾えない。 */
 function dropHeldBomb(state: MatchState, f: FighterState): void {
   if (f.heldBombOf == null) return;
   const fuseT = f.heldBombFuseT;
-  spawnBombItem(state, f.heldBombOf, f.x + f.w / 2, f.y, f.facing * 200, -380, fuseT, 0.6);
+  spawnBombItem(state, f.heldBombOf, f.x + f.w / 2, f.y, f.facing * 200, -380, fuseT, 0.6, f.heldBombHp);
   f.heldBombOf = null;
   f.heldBombFuseT = 0;
+  f.heldBombHp = 50;
 }
 
 /** 拾った爆弾を投げる (L-NEW-2。本家: 投げアイテム。投げた爆弾は投げヒット 1%
@@ -10704,14 +11519,17 @@ function throwHeldBomb(state: MatchState, f: FighterState, tv?: ItemThrowVector)
   if (f.heldBombOf == null) return;
   const fuseT = f.heldBombFuseT;
   const ownerId = f.heldBombOf; // 元の Link (投げた人とは別。起爆権・壁判定はこの Link)。
+  const hp = f.heldBombHp;
   f.heldBombOf = null;
   f.heldBombFuseT = 0;
+  f.heldBombHp = 50;
   const v = tv ?? { vx: f.facing * 420, vy: -260, speed: Math.hypot(420, 260), smash: false };
   spawnProjectile(state, f, "bomb", {
-    damage: 7, baseKb: 300, growthKb: 3.2, lift: 200,
-    vx: v.vx, vy: v.vy, radius: 30,
+    // C-2906-NEW418/419/420/421: 爆発 KB 427/3.91・爆風 75px・接触判定 11px・HP 引き継ぎ。
+    damage: 7, baseKb: 427, growthKb: 3.91, lift: 200,
+    vx: v.vx, vy: v.vy, radius: 30, hitRadius: 11, hp,
     life: Math.max(fuseT, 0.5), gravity: 900, fuse: fuseT,
-    blastRadius: 82, hitsOwner: true, staleKind: "downB",
+    blastRadius: 75, hitsOwner: true, staleKind: "downB", angleDeg: 52,
     bombOwnerId: ownerId, smashThrow: v.smash,
   });
 }
@@ -10723,6 +11541,7 @@ function updateBombItems(state: MatchState): void {
   const b = stage.blast;
   // 持たれている爆弾の信管を進める (本家: 持たれていても 30 秒で爆発する)。
   for (const f of state.fighters) {
+    if (f.heldBombHitCd > 0) f.heldBombHitCd = Math.max(0, f.heldBombHitCd - STEP);
     if (f.heldBombOf == null) continue;
     f.heldBombFuseT -= STEP;
     if (f.heldBombFuseT <= 0) {
@@ -10733,20 +11552,27 @@ function updateBombItems(state: MatchState): void {
     }
   }
   for (const item of state.bombItems) {
+    if (item.fuseT <= 0) continue;
     item.fuseT -= STEP;
+    if ((item.hitCd ?? 0) > 0) item.hitCd = Math.max(0, (item.hitCd ?? 0) - STEP);
     if (item.armT > 0) item.armT -= STEP;
+    // S-2911-NEW228: 足場が消えていたら落下を再開する (浮遊防止)。
+    verifyGroundedItem(state, item);
     if (!item.grounded) {
       item.vy = Math.min(item.vy + GRAVITY * STEP, 1400);
       item.x += item.vx * STEP;
       item.y += item.vy * STEP;
       // 足場に着地する (すり抜け足場にも乗る)。着地したら止まる。
-      for (const pl of state.platforms) {
+      // S-2911-NEW228: 乗った足場のインデックスを記録する (追従用)。
+      for (let pli = 0; pli < state.platforms.length; pli++) {
+        const pl = state.platforms[pli];
         if (item.vy < 0) break;
         if (item.x > pl.x && item.x < pl.x + pl.w && item.y >= pl.y - 4 && item.y <= pl.y + pl.h + 8) {
           item.y = pl.y;
           item.vy = 0;
           item.vx = 0;
           item.grounded = true;
+          item.groundPlatform = pli;
           break;
         }
       }
@@ -10762,20 +11588,20 @@ function updateBombItems(state: MatchState): void {
       item.fuseT = -1;
       continue;
     }
-    // 拾う。拾い猶予 (armT) が残っている間は拾えない。誰でも拾える (本家と同じ)。
+    // 拾う。拾い猶予 (armT) が残っている間は拾えない。拾い窓が開いて
+    // いる間だけ拾える (S-2911-NEW224。通常の拾いは立ち拾い経路)。
+    // 手持ちは 1 個まで (S-2911-NEW225)。
     if (item.armT > 0) continue;
     for (const f of state.fighters) {
-      if (f.respawn > 0 || f.stocks <= 0 || f.ledge) continue;
+      if (!itemPickupGuardOk(f)) continue;
+      if (!itemPickupWindowActive(f) || !canHoldAnotherItem(f)) continue;
       const cx = f.x + f.w / 2;
       const cy = f.y + f.h / 2;
       const pb = itemPickupBox(f);
       if (Math.abs(item.x - cx) < pb.rx && Math.abs(item.y - cy) < pb.ry) {
-        if (f.heldBombOf == null) {
-          f.heldBombOf = item.ownerId;
-          f.heldBombFuseT = item.fuseT;
-        } else {
-          continue;
-        }
+        f.heldBombOf = item.ownerId;
+        f.heldBombFuseT = item.fuseT;
+        f.heldBombHp = item.hp ?? 50;
         // 爆弾の拾いラグ (王冠・ジャイロと同型: 攻撃中でなければ 28F の硬直)。
         if (!f.attack) f.attackCooldown = Math.max(f.attackCooldown, 28 / 60);
         consumeGrabPickup(f);
@@ -10785,6 +11611,87 @@ function updateBombItems(state: MatchState): void {
     }
   }
   state.bombItems = state.bombItems.filter((it) => it.fuseT > 0);
+}
+
+/** 矢を落とし物として置く (C-2906-NEW424。本家: 壁・床に刺さった矢は
+    アイテム化して拾って投げられる)。寿命は本家値未確認のため王冠・
+    ジャイロと同じ 12 秒を仮採用する。 */
+function spawnArrowItem(state: MatchState, ownerId: number, x: number, y: number, vx: number, vy: number, armT = 0): void {
+  (state.arrowItems ??= []).push({ x, y, vx, vy, ownerId, life: 12, grounded: false, armT });
+}
+
+/** 持っていた矢を落とす (被弾・撃墜・Z ドロップ時)。少し弾き飛ばし、
+    0.6 秒は拾えない (王冠・ジャイロ・爆弾と同型)。 */
+function dropHeldArrow(state: MatchState, f: FighterState): void {
+  if (f.heldArrowOf == null) return;
+  spawnArrowItem(state, f.heldArrowOf, f.x + f.w / 2, f.y, f.facing * 200, -380, 0.6);
+  f.heldArrowOf = null;
+}
+
+/** 拾った矢を投げる (C-2906-NEW424)。投げた矢のダメージ・KB の本家値は
+    未確認のため、矢自体の値 (無ため 4%・BK10/KS71 相当の def 220/2.4・
+    桜井角) を流用し、ダメージだけアイテム投げ式 itemThrowDamage で
+    速度補正する仮採用とする。方向・強さは itemThrowVector で決める。 */
+function throwHeldArrow(state: MatchState, f: FighterState, tv?: ItemThrowVector): void {
+  if (f.heldArrowOf == null) return;
+  f.heldArrowOf = null;
+  const v = tv ?? { vx: f.facing * 660, vy: 0, speed: 660, smash: false };
+  spawnProjectile(state, f, "arrow", {
+    damage: itemThrowDamage(4, v.speed, 1.5), baseKb: 220, growthKb: 2.4, lift: 80,
+    vx: v.vx, vy: v.vy, radius: 8, life: 46 / 60, gravity: 60,
+    angleDeg: 361, staleKind: "neutralB", smashThrow: v.smash,
+  });
+}
+
+/** 矢の落とし物を進める (毎ティック。C-2906-NEW424): 落下・着地・
+    12 秒で消滅 (仮採用)・崖外で消滅・拾う。爆弾の updateBombItems と同型。 */
+function updateArrowItems(state: MatchState): void {
+  const stage = getStage(state.stageId);
+  const b = stage.blast;
+  for (const item of state.arrowItems ?? []) {
+    if (item.life <= 0) continue;
+    item.life -= STEP;
+    if (item.armT > 0) item.armT -= STEP;
+    verifyGroundedItem(state, item);
+    if (!item.grounded) {
+      item.vy = Math.min(item.vy + GRAVITY * STEP, 1400);
+      item.x += item.vx * STEP;
+      item.y += item.vy * STEP;
+      for (let pli = 0; pli < state.platforms.length; pli++) {
+        const pl = state.platforms[pli];
+        if (item.vy < 0) break;
+        if (item.x > pl.x && item.x < pl.x + pl.w && item.y >= pl.y - 4 && item.y <= pl.y + pl.h + 8) {
+          item.y = pl.y;
+          item.vy = 0;
+          item.vx = 0;
+          item.grounded = true;
+          item.groundPlatform = pli;
+          break;
+        }
+      }
+    }
+    if (item.x < b.left - 40 || item.x > b.right + 40 || item.y > b.bottom + 40 || item.y + 8 < b.top - 40) {
+      item.life = 0;
+      continue;
+    }
+    if (item.life <= 0) continue;
+    if (item.armT > 0) continue;
+    for (const f of state.fighters) {
+      if (!itemPickupGuardOk(f)) continue;
+      if (!itemPickupWindowActive(f) || !canHoldAnotherItem(f)) continue;
+      const cx = f.x + f.w / 2;
+      const cy = f.y + f.h / 2;
+      const pb = itemPickupBox(f);
+      if (Math.abs(item.x - cx) < pb.rx && Math.abs(item.y - cy) < pb.ry) {
+        f.heldArrowOf = item.ownerId;
+        if (!f.attack) f.attackCooldown = Math.max(f.attackCooldown, 28 / 60);
+        consumeGrabPickup(f);
+        item.life = 0;
+        break;
+      }
+    }
+  }
+  state.arrowItems = (state.arrowItems ?? []).filter((it) => it.life > 0);
 }
 
 /** ブーメランの段 (C-L1。本家: クリーン F27-36 / 後半 F37-71 (スマッシュ投げは
@@ -10809,8 +11716,11 @@ function boomerangDamage(p: Projectile): number {
 function updateProjectiles(state: MatchState) {
   const stage = getStage(state.stageId);
   const b = stage.blast;
+  // C-2906-NEW423: 爆発の持続判定 (2F 目) を先に進める。
+  updateExplosions(state);
   for (const p of state.projectiles) {
     p.life -= STEP;
+    if ((p.bombHitCd ?? 0) > 0) p.bombHitCd = Math.max(0, (p.bombHitCd ?? 0) - STEP);
     // フレアの爆発 (本家): 火の玉の接触後に段階的に爆発する。
     // 爆発中は弾が止まり (vx/vy 0・判定半径 0・反射不可)、段が進むごとに爆風を出す。
     // 爆発は直接の applyHit のため反射・吸収をすり抜ける (ギガフレアも同様)。
@@ -11100,7 +12010,7 @@ function updateProjectiles(state: MatchState) {
       // ボムの接触分岐より前に置く (ボムも盾で防げる。本家通り)。
       if (f.charId === "link" && f.id !== p.owner && !f.attack && f.grounded && !f.dashing && f.hitstun <= 0 && !f.shielding && p.kind !== "bullet") {
         const cx = f.x + f.w / 2;
-        if (Math.sign(p.x - cx) === f.facing && f.y + 20 <= p.y && p.y <= f.y + f.h - 20 && circleHitsBox(p.x, p.y, p.radius, f)) {
+        if (Math.sign(p.x - cx) === f.facing && f.y + 20 <= p.y && p.y <= f.y + f.h - 20 && circleHitsBox(p.x, p.y, p.hitRadius ?? p.radius, f)) {
           p.life = 0;
           break;
         }
@@ -11111,16 +12021,19 @@ function updateProjectiles(state: MatchState) {
         // リンクのリモートボム (C-L2。本家): 接触では爆発せず、投げヒット 1% で
         // 跳ね返る。持ち主への接触ヒットはない (爆発だけが持ち主に当たる)。
         // サムスのボムは従来通り接触で爆発する。
-        if (circleHitsBody(p.x, p.y, p.radius, f)) {
+        // C-2906-NEW420: 接触判定は hitRadius (リンク 11px。描画半径 30px と分離)。
+        // サムスのボムは hitRadius 未指定のため従来通り radius 18px。
+        if (circleHitsBody(p.x, p.y, p.hitRadius ?? p.radius, f)) {
           const ownerF = state.fighters.find((o) => o.id === p.owner);
           if (ownerF?.charId === "link" && f.id !== p.owner) {
             p.hitIds = p.hitIds ?? [];
             if (!p.hitIds.includes(f.id)) {
               p.hitIds.push(f.id);
-              // 投げヒット 1.0%・ヒットラグ 0.6倍。BKB 10 / KBG 100 を
-              // 換算 (ftilt 換算式: baseKb 224 / growthKb 0.75)。
+              // 投げヒット 1.0%・ヒットラグ 0.6倍。BKB 10 / KBG 100 →
+              // 比率法 157/1.13 (C-2906-NEW426。旧「ftilt 換算式」224/0.75 は
+              // 用例がこの 1 件のみで根拠がないため誤記として置き換えた)。
               applyHit(state, ownerF, f, {
-                damage: 1, baseKb: 224, growthKb: 0.75, lift: 60,
+                damage: 1, baseKb: 157, growthKb: 1.13, lift: 60,
                 dir: p.vx >= 0 ? 1 : -1, x: p.x, y: p.y, heavy: false,
                 hitlagMult: 0.6, angleDeg: 361, staleKind: p.staleKind,
                 fromProjectile: true,
@@ -11376,6 +12289,11 @@ function updateProjectiles(state: MatchState) {
         if (p.kind === "bomb") explodeBomb(state, p);
         else if (p.kind !== "crown") p.life = 0;
       }
+      // C-2906-NEW421: 飛び道具がリンクのリモートボムに当たると HP を削る。
+      // 当たった弾は消える (王冠・ブーメランは飛び続けるため消さない)。
+      if (p.life > 0 && p.kind !== "bomb" && damageLinkBomb(state, p.x, p.y, p.hitRadius ?? p.radius, p.damage, p)) {
+        if (p.kind !== "crown" && p.kind !== "boomerang") p.life = 0;
+      }
     }
     if (p.life <= 0) continue;
     // 壁に当たる (サンダーボルトはすり抜ける)
@@ -11390,13 +12308,16 @@ function updateProjectiles(state: MatchState) {
             // bombOwnerId が付いている爆弾 = リンクのリモートボム (誰が投げても
             // Link の爆弾のまま)。サムスのボムには付かないため従来通り爆発する。
             if (p.bombOwnerId != null) {
-              spawnBombItem(state, p.bombOwnerId, p.x, Math.max(p.y, pl.y - 4), 0, 0, p.fuse ?? 30);
+              spawnBombItem(state, p.bombOwnerId, p.x, Math.max(p.y, pl.y - 4), 0, 0, p.fuse ?? 30, 0, p.hp ?? 50);
             } else {
               explodeBomb(state, p);
             }
           }
           // 王冠が固い足場に当たった: 落ちて拾えるアイテムになる (本家と同じ)。
           else if (p.kind === "crown") spawnCrownItem(state, p.crownOwner ?? p.owner, p.x, Math.max(p.y, pl.y - 4), 0, 0);
+          // C-2906-NEW424: 矢が壁・床 (固い足場) に刺さるとアイテム化する
+          // (本家。拾って投げられる。すり抜け足場は対象外)。
+          else if (p.kind === "arrow") spawnArrowItem(state, p.owner, p.x, Math.max(p.y, pl.y - 4), 0, 0);
           // ヨッシーのタマゴは固い足場に当たると爆発する (NEW_CHARS N6)。
           else if (p.kind === "egg") explodeEgg(state, p);
           // 砲弾は壁・足場に当たると落下モードへ (196Z3 2-3。本家: 当たると落ちる)。
@@ -11521,6 +12442,20 @@ function updateMovingPlatforms(state: MatchState) {
         f.y += dy;
       }
     }
+    // S-2911-NEW228: 接地中の落とし物 (王冠・ジャイロ・爆弾) も足場と
+    // 一緒に運ぶ (置きアイテムが足場から取り残されて浮遊しない)。
+    for (const item of state.crownItems) {
+      if (item.grounded && item.groundPlatform === i) { item.x += dx; item.y += dy; }
+    }
+    for (const item of state.gyroItems) {
+      if (item.grounded && item.groundPlatform === i) { item.x += dx; item.y += dy; }
+    }
+    for (const item of state.bombItems) {
+      if (item.grounded && item.groundPlatform === i) { item.x += dx; item.y += dy; }
+    }
+    for (const item of state.arrowItems ?? []) {
+      if (item.grounded && item.groundPlatform === i) { item.x += dx; item.y += dy; }
+    }
     // G-STAGE-NEW1: 沈み切った足場 (上面が主足場上面より下) に乗っていた
     // ファイターは主足場へ移す。沈んだ足場に残すと主足場の固体に埋まり、
     // 壁押し出しで横へ弾かれてしまうため。主足場の上面は mainPlatform().y。
@@ -11533,6 +12468,20 @@ function updateMovingPlatforms(state: MatchState) {
           f.vy = 0;
           f.groundPlatform = mainIdx;
         }
+      }
+      // S-2911-NEW228: アイテムも主足場へ移す (沈んだ足場と一緒に主足場へ
+      // 埋まらない。主足場の範囲外なら次ティックの幾何検証で落下再開)。
+      for (const item of state.crownItems) {
+        if (item.grounded && item.groundPlatform === i) { item.y = main.y; item.groundPlatform = mainIdx; }
+      }
+      for (const item of state.gyroItems) {
+        if (item.grounded && item.groundPlatform === i) { item.y = main.y; item.groundPlatform = mainIdx; }
+      }
+      for (const item of state.bombItems) {
+        if (item.grounded && item.groundPlatform === i) { item.y = main.y; item.groundPlatform = mainIdx; }
+      }
+      for (const item of state.arrowItems ?? []) {
+        if (item.grounded && item.groundPlatform === i) { item.y = main.y; item.groundPlatform = mainIdx; }
       }
     }
   }
@@ -11880,6 +12829,22 @@ function applyStageEffects(state: MatchState) {
       }
     }
   }
+  // S-2911-NEW228: コンベアは主足場接地中の落とし物も外向きに運ぶ
+  // (ファイターと同じ edge/speed 条件。崖外へ出たら次ティックの幾何検証
+  // verifyGroundedItem で落下を再開する)。風・酸のアイテム挙動は本家
+  // 未確認のため実装しない (フックはこのブロック)。
+  const cvItems = form?.conveyor;
+  if (cvItems) {
+    const carry = (item: { x: number; grounded: boolean; groundPlatform?: number }) => {
+      if (!item.grounded || item.groundPlatform !== mainIdx) return;
+      if (item.x < main.x + cvItems.edge) item.x -= cvItems.speed * STEP;
+      else if (item.x > main.x + main.w - cvItems.edge) item.x += cvItems.speed * STEP;
+    };
+    for (const item of state.crownItems) carry(item);
+    for (const item of state.gyroItems) carry(item);
+    for (const item of state.bombItems) carry(item);
+    for (const item of state.arrowItems ?? []) carry(item);
+  }
 }
 
 /** がけからステージ上へ上がる (無敵付き)。invulnMult は崖上がり技の無敵倍率
@@ -11933,8 +12898,8 @@ function climbFromLedge(f: FighterState, state: MatchState, invulnMult = 1, regr
     弾道で登る。S-2911-NEW109: 本家はフルホップのみにブーストがかかるため、
     小ジャンプ・二段ジャンプからは呼ばない。vy はフルホップのジャンプ速度。
     高さ H = vy²/(2g) はブーストの有無にかかわらず変わらない。 */
-function startJumpBoost(f: FighterState, char: CharacterDef, vy: number) {
-  const g = GRAVITY * char.gravity;
+function startJumpBoost(f: FighterState, char: CharacterDef, vy: number, gravMult = 1) {
+  const g = GRAVITY * char.gravity * gravMult; // S-2911-NEW212: いろいろ乱闘の重力 (初速は不変、高さが変わる)
   const h = (vy * vy) / (2 * g);
   f.jumpBoostT = 4 / 60;
   f.jumpBoostVy = (0.55 * h) / (4 / 60);
@@ -11943,31 +12908,35 @@ function startJumpBoost(f: FighterState, char: CharacterDef, vy: number) {
 
 /** 崖上がりのキャラ別データ (UFD stats「Ledge Stats」表。2026-11-18 調査)。
     通常上がり: 無敵F / 総F。ロール上がり: 無敵F / 総F (UFD GIF 測定値。S-2806-NEW2。
-    0706 §1.4。カズヤは UFD GIF 404 で未確認のため rollTotalF を省略＝既定 45F)。
-    ジャンプ上がり: 無敵F / 行動可能F。崖攻撃: 無敵F (総 55F。マルスだけ 56F。C-N7)。
+    0706 §1.4。カズヤは UFD GIF 404 で未確認のため rollTotalF を省略＝既定 45F。S-2911-NEW203: DrakRoar「Getup option data」頁で全キャラ 45F と確認し統一。旧 UFD GIF 測定値は総Fより長く出る。クロム 54F は DrakRoar 頁にエコーファイター行なしのため対象外)。
+    ジャンプ上がり: 無敵F / 行動可能F。崖攻撃: 無敵F (総 55F。C-N7)。
+    本家は全キャラ拘束 55F (SmashWiki 技別頁 Timing 表: Interruptible 56)。
+    Animation length はキャラ別 (ガノン 55・マリオ 59・マルス 59・マック 63) だが、
+    xcord の attackTotalF は拘束基準の 55F で統一する。
+    ガノンの旧 56F は UFD GIF 枚数基準の誤り (S-2911-NEW178・R-NEW299)。
     崖攻撃の判定窓は無敵の最後 3F (UFD 注記: "All Ledge Attacks hit on the
     last three frames of intangibility")。 */
 const LEDGE_DATA: Record<CharacterId, { normalInvuln: number; normalTotal: number; rollInvuln: number; jumpInvuln: number; jumpActionF: number; attackInvuln: number; attackTotalF?: number; rollTotalF?: number }> = {
-  mario:      { normalInvuln: 33, normalTotal: 34, rollInvuln: 25, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 26, rollTotalF: 49 },
+  mario:      { normalInvuln: 33, normalTotal: 34, rollInvuln: 25, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 26, rollTotalF: 45 },
   link:       { normalInvuln: 33, normalTotal: 34, rollInvuln: 26, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 22, rollTotalF: 45 },
-  pikachu:    { normalInvuln: 31, normalTotal: 32, rollInvuln: 24, jumpInvuln: 11, jumpActionF: 13, attackInvuln: 25, rollTotalF: 57 },
+  pikachu:    { normalInvuln: 31, normalTotal: 32, rollInvuln: 24, jumpInvuln: 11, jumpActionF: 13, attackInvuln: 25, rollTotalF: 45 },
   kirby:      { normalInvuln: 32, normalTotal: 33, rollInvuln: 22, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 22, rollTotalF: 45 },
-  donkeyKong: { normalInvuln: 33, normalTotal: 34, rollInvuln: 28, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 25, rollTotalF: 54 },
-  fox:        { normalInvuln: 33, normalTotal: 34, rollInvuln: 25, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 21, rollTotalF: 61 },
-  krool:      { normalInvuln: 33, normalTotal: 34, rollInvuln: 26, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 26, attackTotalF: 55, rollTotalF: 56 }, // S-2706-NEW10: UFD GIF 55F (旧 56 は Dragdown Total の FAF 基準値を総Fとした誤り)。
+  donkeyKong: { normalInvuln: 33, normalTotal: 34, rollInvuln: 28, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 25, rollTotalF: 45 },
+  fox:        { normalInvuln: 33, normalTotal: 34, rollInvuln: 25, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 21, rollTotalF: 45 },
+  krool:      { normalInvuln: 33, normalTotal: 34, rollInvuln: 26, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 26, attackTotalF: 55, rollTotalF: 45 }, // S-2706-NEW10: UFD GIF 55F (旧 56 は Dragdown Total の FAF 基準値を総Fとした誤り)。
   steve:      { normalInvuln: 33, normalTotal: 34, rollInvuln: 30, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 26, rollTotalF: 45 },
   kazuya:     { normalInvuln: 33, normalTotal: 34, rollInvuln: 30, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 26 }, // S-2806-NEW2: rollTotalF は未確認 (UFD GIF 404) のため省略。既定 45F。
   bowser:     { normalInvuln: 33, normalTotal: 34, rollInvuln: 24, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 24, attackTotalF: 55, rollTotalF: 45 }, // S-2706-NEW10: UFD GIF 55F (旧 56 は Dragdown Total の FAF 基準値を総Fとした誤り)。
-  ganondorf:  { normalInvuln: 32, normalTotal: 33, rollInvuln: 24, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 26, attackTotalF: 56, rollTotalF: 45 }, // S-2706-NEW10: UFD GIF 56F (旧 57 は Dragdown Total の FAF 基準値を総Fとした誤り)。
-  samus:      { normalInvuln: 31, normalTotal: 32, rollInvuln: 22, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 27, rollTotalF: 54 },
-  falcon:     { normalInvuln: 33, normalTotal: 34, rollInvuln: 23, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 24, rollTotalF: 54 },
+  ganondorf:  { normalInvuln: 32, normalTotal: 33, rollInvuln: 24, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 26, attackTotalF: 55, rollTotalF: 45 }, // S-2911-NEW178: 本家 55F (SmashWiki 技別頁 Timing 表: Interruptible 56＝拘束 55F。UFD GIF 56F は行動可能後の待機フレームを含む不整合な基準。R-NEW299。旧 S-2706-NEW10 の 56F を訂正)。
+  samus:      { normalInvuln: 31, normalTotal: 32, rollInvuln: 22, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 27, rollTotalF: 45 },
+  falcon:     { normalInvuln: 33, normalTotal: 34, rollInvuln: 23, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 24, rollTotalF: 45 },
   yoshi:      { normalInvuln: 32, normalTotal: 33, rollInvuln: 22, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 22, rollTotalF: 45 },
-  marth:      { normalInvuln: 33, normalTotal: 34, rollInvuln: 27, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 25, attackTotalF: 55, rollTotalF: 54 }, // S-2706-NEW10: UFD GIF 55F (旧 56 は Dragdown Total の FAF 基準値を総Fとした誤り)。
-  sephiroth:  { normalInvuln: 33, normalTotal: 34, rollInvuln: 27, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 26, rollTotalF: 63 }, // 崖攻撃 9%・F24-26・総 55F・無敵 F1-26 (UFD GIF 55F)。通常 1-33/34・ロール 1-27・ジャンプ 1-12/14 も既定値と同値。
+  marth:      { normalInvuln: 33, normalTotal: 34, rollInvuln: 27, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 25, attackTotalF: 55, rollTotalF: 45 }, // S-2706-NEW10: UFD GIF 55F (旧 56 は Dragdown Total の FAF 基準値を総Fとした誤り)。
+  sephiroth:  { normalInvuln: 33, normalTotal: 34, rollInvuln: 27, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 26, rollTotalF: 45 }, // 崖攻撃 9%・F24-26・総 55F・無敵 F1-26 (UFD GIF 55F)。通常 1-33/34・ロール 1-27・ジャンプ 1-12/14 も既定値と同値。
   rob:        { normalInvuln: 33, normalTotal: 34, rollInvuln: 27, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 22, rollTotalF: 45 }, // 崖攻撃 9%・F20-22・総 55F・無敵 F1-22 (UFD GIF 55F)。通常 1-33/34・ロール 1-27・ジャンプ 1-12/14 も既定値と同値。旧 attackInvuln 26 は既定値の誤り。
   chrom:      { normalInvuln: 33, normalTotal: 34, rollInvuln: 27, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 25, attackTotalF: 55, rollTotalF: 54 }, // 崖攻撃 10%・F23-25・総 55F・無敵 F1-25 (UFD GIF 55F。Dragdown の Total 56 は FAF 基準のため総Fは 55。S-2706-NEW10。旧 S-2706-NEW3 の判断は誤り)。DrakRoar 表にクロム行なしのため通常・ロール・ジャンプは既定値のまま (未確認。ロイの同表値は 33/34・27・12/14 と一致するがクロム固有の出典ではない)。
-  littlemac:  { normalInvuln: 33, normalTotal: 34, rollInvuln: 25, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 25, rollTotalF: 65 }, // 崖攻撃 9%・F23-25・総 55F・無敵 F1-25 (UFD GIF 55F・SmashWiki Interruptible 56 = FAF)。通常 1-33/34・ジャンプ 1-12/14 も既定値と同値。ロール無敵は既定値 27 ではなく 25 (出典未確認)。
-  joker:  { normalInvuln: 33, normalTotal: 34, rollInvuln: 24, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 26, attackTotalF: 55, rollTotalF: 49 }, // 崖攻撃 9%・F24-26・総 55F・無敵 F1-26 (UFD GIF 55F。Dragdown の Total 56 は FAF 基準のため総Fは 55。S-2706-NEW10。旧 S-2706-NEW3 の判断は誤り)。通常 1-33/34・ジャンプ 1-12/14 も既定値と同値。ロール無敵は既定値 27 ではなく 24 (出典未確認)。
+  littlemac:  { normalInvuln: 33, normalTotal: 34, rollInvuln: 25, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 25, rollTotalF: 45 }, // 崖攻撃 9%・F23-25・総 55F・無敵 F1-25 (UFD GIF 55F・SmashWiki Interruptible 56 = FAF)。通常 1-33/34・ジャンプ 1-12/14 も既定値と同値。ロール無敵は既定値 27 ではなく 25 (出典未確認)。
+  joker:  { normalInvuln: 33, normalTotal: 34, rollInvuln: 24, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 26, attackTotalF: 55, rollTotalF: 45 }, // 崖攻撃 9%・F24-26・総 55F・無敵 F1-26 (UFD GIF 55F。Dragdown の Total 56 は FAF 基準のため総Fは 55。S-2706-NEW10。旧 S-2706-NEW3 の判断は誤り)。通常 1-33/34・ジャンプ 1-12/14 も既定値と同値。ロール無敵は既定値 27 ではなく 24 (出典未確認)。
 };
 
 /** 崖上がり攻撃のキャラ別ダメージ・ふっとび (D-2 / 本家: 全キャラ共通で 45°・
@@ -12437,7 +13406,7 @@ const CARGO_THROW_DEFS: Partial<Record<CharacterId, Partial<Record<ThrowDir, Thr
     同値にしておく (throwAnim.totalF は現在どこからも読まれない)。 */
 const THROW_FRAMES: Partial<Record<CharacterId, Partial<Record<ThrowDir, { releaseF: number; actF: number; totalF: number }>>>> = {
   mario: { f: { releaseF: 13, actF: 28, totalF: 28 }, b: { releaseF: 44, actF: 60, totalF: 60 }, u: { releaseF: 18, actF: 40, totalF: 40 }, d: { releaseF: 18, actF: 40, totalF: 40 } },
-  link: { f: { releaseF: 13, actF: 38, totalF: 38 }, b: { releaseF: 14, actF: 39, totalF: 39 }, u: { releaseF: 28, actF: 50, totalF: 50 }, d: { releaseF: 24, actF: 49, totalF: 49 } },
+  link: { f: { releaseF: 13, actF: 38, totalF: 38 }, b: { releaseF: 14, actF: 35, totalF: 35 }, u: { releaseF: 28, actF: 50, totalF: 50 }, d: { releaseF: 24, actF: 49, totalF: 49 } }, // C-2906-NEW413: 後投げ UFD 総 34F・FAF 規約で actF/totalF 35 (旧 39 は 4F 長かった。解放 F14 は不変)
   pikachu: { f: { releaseF: 30, actF: 44, totalF: 44 }, b: { releaseF: 26, actF: 50, totalF: 50 }, u: { releaseF: 16, actF: 36, totalF: 36 }, d: { releaseF: 29, actF: 52, totalF: 52 } }, // 下投げ解放F 21→29 (C-2606-NEW1。UFD 下投げ Hitbox Active 29・総 51・5.0%。旧 21 は DrakRoar 投げ表のスマブラ4値 (21*—44。Ultimate は FAF 52) の流用で陳腐化。21F は第1ヒット (置く叩きつけ) で Ultimate では 0%・発生同Fで消滅 (SmashWiki「Pikachu (SSBU)」)。ふっとばしは 29F のため releaseF=29。actF/totalF 52 は変更なし (UFD 総 51 の FAF 規約))
   kirby: { f: { releaseF: 45, actF: 59, totalF: 59 }, b: { releaseF: 41, actF: 50, totalF: 50 }, u: { releaseF: 58, actF: 87, totalF: 87 }, d: { releaseF: 58, actF: 88, totalF: 88 } }, // 上投げ解放F 51→58 (S-2606-NEW。UFD 上投げ 解放 58・総 86。旧 51 は DrakRoar 値の流用。actF/totalF 87 は UFD 総 86 の FAF 規約 (総+1) のため変更なし)
   fox: { f: { releaseF: 11, actF: 34, totalF: 34 }, b: { releaseF: 10, actF: 50, totalF: 50 }, u: { releaseF: 7, actF: 50, totalF: 50 }, d: { releaseF: 34, actF: 55, totalF: 55 } },
@@ -12513,10 +13482,12 @@ function throwKbVelocity(state: MatchState, grabber: FighterState, victim: Fight
   if (t.bkb == null || t.kbg == null || t.angleDeg == null) return null;
   const staleMult = staleKind ? staleDamageMult(grabber, staleKind) : 1;
   const staleKb = staleKind ? staleKbMult(grabber, staleKind) : 1;
-  const total = t.damage * staleMult * (grabber.charId === "kazuya" && grabber.rage ? 1.1 : 1) * (grabber.winged ? 1.3 : 1) * v1DamageMult(state);
+  const total = t.damage * staleMult * (grabber.charId === "kazuya" && grabber.rage ? 1.1 : 1) * (grabber.winged ? 1.3 : 1) * v1DamageMult(state) * customBalanceMult(state, grabber); // S-2911-NEW211
   // S-NEW12: スタミナ制では投げ後%も 20% として扱う (本家 Stamina)。
   const p = state.staminaHp > 0 ? 20 : victim.damage + total;
-  const d = t.kbDamage ?? t.damage;
+  // S-2911-NEW211: 変更後のダメージはふっとび計算にも入るため d もスケール
+  // する (1v1倍率は KB 対象外のため d に含めない現行のまま)。
+  const d = (t.kbDamage ?? t.damage) * customBalanceMult(state, grabber);
   const w = getCharacter(victim.charId)?.weight ?? 100;
   const base = 18 * (t.kbg / 100) + t.bkb;
   const growth = (p / 10 + (p * d) / 20) * (200 / (w + 100)) * 1.4 * (t.kbg / 100);
@@ -12542,6 +13513,9 @@ function throwKbVelocity(state: MatchState, grabber: FighterState, victim: Fight
 // 埋めからの抜け (本家): 蓄積 KB があればその KB で吹っ飛ぶ。なければ 12F ラグ +
 // 自動ジャンプ (抜けジャンプはキャラの通常ジャンプ速度とする。推測)。
 function buryEscape(f: FighterState) {
+  // V-2911-NEW241: 埋まり終了 (自然・もがき) で表示専用メタデータを初期化する。
+  f.buriedMax = 0;
+  f.buriedFromThrow = false;
   f.buryEscapeT = 12 / 60;
   if (f.storedKb) {
     const s = f.storedKb;
@@ -12580,7 +13554,7 @@ function releaseThrow(state: MatchState, grabber: FighterState, victim: FighterS
   // カズヤの怒り (本家 §14-9): 怒り中は投げのダメージも ×1.1。
   // 1v1 ダメージ倍率 (本家 §1-1): 投げのダメージも ×1.2。投げの吹っ飛びは
   // 呼び出し側が投げ前の蓄積%から計算済みのため、撃墜%は変わらない。
-  const total = dmg * throwStaleMult * (grabber.charId === "kazuya" && grabber.rage ? 1.1 : 1) * (grabber.winged ? 1.3 : 1) * v1DamageMult(state);
+  const total = dmg * throwStaleMult * (grabber.charId === "kazuya" && grabber.rage ? 1.1 : 1) * (grabber.winged ? 1.3 : 1) * v1DamageMult(state) * customBalanceMult(state, grabber); // S-2911-NEW211
   const damageBeforeThrow = victim.damage;
   victim.damage = Math.min(999, victim.damage + total);
   grabber.dealt += total;
@@ -12600,6 +13574,8 @@ function releaseThrow(state: MatchState, grabber: FighterState, victim: FighterS
     victim.buried = grabber.charId === "rob"
       ? (30 + 0.4 * damageBeforeThrow) / 60
       : (60 + 0.75 * damageBeforeThrow) / 60;
+    victim.buriedMax = victim.buried; // V-2911-NEW241: 表示専用メタデータ
+    victim.buriedFromThrow = true;
     victim.vx = 0;
     victim.vy = 0;
     victim.grounded = true;
@@ -12668,7 +13644,7 @@ function syncEdges(f: FighterState, input: FighterInput) {
     ほぼ不可能になってしまう)。 */
 function timeToSurface(f: FighterState, state: MatchState): number {
   let best = Infinity;
-  const g = GRAVITY * wingedChar(f).gravity;
+  const g = GRAVITY * wingedChar(f).gravity * customGravityMult(state);
   for (const p of state.platforms) {
     // 一方通行の足場は上から乗る (着地・受け身の対象) が、壁・天井は素通りする。
     // 旧仕様は oneWay を丸ごと無視したため、足場へ落ちる直前のシールドが
@@ -12772,14 +13748,26 @@ function startSuddenDeathFromSimultaneousKO(state: MatchState, second: FighterSt
     // 脱落していた者は脱落を解く (下のスポーン初期化ループに含まれる)。
     o.eliminated = false;
     o.eliminatedFrame = -1;
-    // 撃墜数も戻す (P1)。最初の KO で加算された killer の kos を 1 戻す。
-    if (o.lastHitBy != null && o.lastHitBy !== o.id) {
-      const killer = state.fighters.find((k) => k.id === o.lastHitBy);
-      if (killer) killer.kos = Math.max(0, killer.kos - 1);
-    } else {
-      // 自滅数も戻す (138)。最初の KO が自滅だった場合、sds を 1 戻す。
-      const li = state.fighters.indexOf(o);
+    // 撃墜数・自滅数も戻す (P1/138)。S-2911-NEW210 の分類をそのまま反転する:
+    // 敵KOは killer kos -1、味方KOは killer kos +1 と被害者 sds -1、
+    // 自滅・期限切れは sds -1 (タイム制1on1は相手 kos も -1)。
+    // kos は味方KOで負になりうるため下限クランプは付けない。
+    const creditValid = o.lastHitBy != null && o.lastHitBy !== o.id && state.time - o.lastHitAt <= 180;
+    const killer = creditValid ? state.fighters.find((k) => k.id === o.lastHitBy) : undefined;
+    const li = state.fighters.indexOf(o);
+    if (killer && state.teamMode && killer.team >= 0 && killer.team === o.team) {
+      killer.kos += 1;
       state.sds[li] = Math.max(0, state.sds[li] - 1);
+    } else if (killer) {
+      killer.kos -= 1;
+    } else if (creditValid) {
+      // 中立攻撃者 (ボブ-omb) は加算自体がなかったため戻すものもない。
+    } else {
+      state.sds[li] = Math.max(0, state.sds[li] - 1);
+      if (state.timeBattle && state.fighters.length === 2) {
+        const opponent = state.fighters.find((k) => k.id !== o.id);
+        if (opponent) opponent.kos -= 1;
+      }
     }
     for (let i = state.koEvents.length - 1; i >= 0; i--) {
       if (state.koEvents[i].fighter === o.id) { state.koEvents.splice(i, 1); break; }
@@ -12822,6 +13810,8 @@ function startSuddenDeathFromSimultaneousKO(state: MatchState, second: FighterSt
     f.punchCharging = false;
     f.hammerCharging = false;
     f.hammerCharge = 0;
+    f.hammerChargeF = 0;
+    f.hammerReleased = false;
     f.hammerRecoilT = 0;
     f.punchCharge = 0;
     f.helpless = false;
@@ -14483,6 +15473,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
     f.techLockout = Math.max(0, f.techLockout - STEP);
     f.tripDisableT = Math.max(0, (f.tripDisableT ?? 0) - STEP);
     f.techFlash = Math.max(0, f.techFlash - STEP);
+    f.untechFlash = Math.max(0, (f.untechFlash ?? 0) - STEP);
     f.techLockT = Math.max(0, f.techLockT - STEP);
     f.ledgeClimbLockT = Math.max(0, f.ledgeClimbLockT - STEP);
     f.attackBuffer = Math.max(0, f.attackBuffer - STEP);
@@ -14512,6 +15503,9 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
     f.samusBallT = Math.max(0, f.samusBallT - STEP);
     // サムスのチャージショットのため前ラグ (C-SA8: ため状態に入るまで 13F)。
     f.samusPreChargeT = Math.max(0, f.samusPreChargeT - STEP);
+    // ピカチュウ ロケットずつきのため前ラグ (C-2906-NEW439: 13F。サムスと同型)。
+    f.skullPreChargeT = Math.max(0, (f.skullPreChargeT ?? 0) - STEP);
+    if (f.skullPreChargeT < 1e-9) f.skullPreChargeT = 0; // 26ティック減算の浮動小数点残りでため開始が1ティック遅れるのを防ぐ
     // DK ジャイアントパンチのキャンセル後隙 (シールド 4F / 空中ジャンプ 5F)。
     f.punchCancelT = Math.max(0, f.punchCancelT - STEP);
     // リンクの弓矢のため前ラグ (C-L3: ため状態に入るまで 15F)。
@@ -14554,7 +15548,10 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         const cp = f.counterPending;
         f.counterPending = null;
         const victim = state.fighters.find((o) => o.id === cp.victimId);
-        if (victim && victim.stocks > 0 && victim.respawn <= 0) {
+        // S-2911-NEW456: 使用者自身が死亡中 (KO/リスポーン待ち) なら反撃を
+        // 発射せず破棄する (counterPending は上で null 化済み)。シンツィラの
+        // 再 pending 化もこの内側のため同時に守られる。
+        if (victim && victim.stocks > 0 && victim.respawn <= 0 && f.stocks > 0 && f.respawn <= 0) {
           if (cp.scintillaFinal) {
             // シンツィラ (本家): まず多段ヒット (2-4%)。セフィロスは
             // ヒットラグを受けない (noAttackerHitlag)。15F 後に〆を打つ。
@@ -14572,10 +15569,17 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
               shieldBonus: cp.scintillaFinal.shieldBonus ?? 0,
             };
             f.counterPendingT = 15 / 60; // F22 - F7
-          } else {
+          } else if (cp.reach == null || cp.radius == null ||
+              Math.hypot((victim.x + victim.w / 2) - (cp.x + cp.dir * cp.reach),
+                         (victim.y + victim.h * 0.5) - cp.y) <= cp.radius) {
+            // NEW453: 反撃は判定円 (成立時点の中心+dir*reach、半径radius) 内の
+            // 相手にだけ当たる。円外 (背後遠距離・先端成立) は空振り
+            // (cooldown・無敵は成立時点で消費済み)。reach/radius 未保持の
+            // 反逆の守り等は従来通り必中。x/y/radius を渡しパリィ距離も整合。
             applyHit(state, f, victim, {
               damage: cp.damage, baseKb: cp.baseKb, growthKb: cp.growthKb, lift: cp.lift,
-              dir: cp.dir, x: cp.x, y: cp.y, heavy: true, noCounter: true, staleKind: "downB",
+              dir: cp.dir, x: cp.reach != null ? cp.x + cp.dir * cp.reach : cp.x, y: cp.y,
+              radius: cp.radius, heavy: true, noCounter: true, staleKind: "downB",
               ignoreArmor: true,
               // ジョーカー 反逆の守りの反撃は固定ふっとび (82・50°)。applyHit 側で
               // fixedKb != null / angleDeg ?? 361 のガードがあるため、未指定の
@@ -14676,12 +15680,25 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
     // ホールドバッファ: 押しっぱなしの入力も 9F 窓で発火する。押している間は
     // 「まだ発火していない」限りバッファを立て直す。発火した入力 (holdUsed*) は
     // ボタンを離すまで立て直さない (本家と同じく 1 回だけ。連打・連続回避にならない)。
+    // 弱の選択式分岐の押し/離し計数 (C-2906-NEW443/NEW122): 弱連段中
+    // (jabCountActive は弱1開始で立つ) の攻撃ボタンのエッジを数える。
+    // 弱1の押し自体は開始側で 1 と数えるため、ここでは弱1開始ティック
+    // (まだ計数前) の押しを二重に数えない。段移行に使われた押しも数える
+    // (本家条件: 弱1・弱2・連打移行の3回押し)。ヒットラグ中も入力バッファ
+    // 欄は走るため、ヒットラグ中の押し/離しも数える。
+    if (f.jabCountActive && f.attack?.kind === "jab") {
+      if (input.attack && !f.prevAttack) f.jabPressCount += 1;
+      else if (!input.attack && f.prevAttack) f.jabReleaseCount += 1;
+    } else if (f.jabCountActive) {
+      // 弱が中断・終了したら計数を終える (次の弱1開始で数え直す)。
+      f.jabCountActive = false;
+    }
     if (input.attack && !f.prevAttack) {
       f.attackBuffer = 0.15; f.attackEdgeAt = state.fightTime; f.holdUsedAttack = false;
       // S-0306-NEW10: A+B スマッシュの検出 (1)。B を押したまま A を押したとき
       // (同ティックの同時押しを含む) はスマッシュ攻撃を予約する。方向は押下時の
       // 入力方向。abSmash OFF (既定。 本家も既定 OFF) のときは従来通り A だけの攻撃。
-      if (state.abSmash && input.special) {
+      if ((f.abSmash ?? state.abSmash) && input.special) {
         f.abSmashQueued = true;
         f.abSmashDir = input.up ? "up" : input.down ? "down" : input.left || input.right ? "side" : "neutral";
       }
@@ -14703,7 +15720,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       // S-0306-NEW10: A+B スマッシュの検出 (2)。A を押したまま (攻撃バッファが
       // 生きている間) B を押したときも予約する。A だけの攻撃が既に出ていた場合は
       // 攻撃ブロックで attackBuffer が消費済みのため、ここには来ない。
-      if (state.abSmash && input.attack && f.attackBuffer > 0) {
+      if ((f.abSmash ?? state.abSmash) && input.attack && f.attackBuffer > 0) {
         f.abSmashQueued = true;
         f.abSmashDir = input.up ? "up" : input.down ? "down" : input.left || input.right ? "side" : "neutral";
       }
@@ -15219,7 +16236,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         if (mashDir) sw.eggT = Math.max(0, sw.eggT - 7 / 60);
         if (mashBtn) sw.eggT = Math.max(0, sw.eggT - 12.6 / 60);
         // タマゴの落下と主足場での着地。
-        f.vy = Math.min(MAX_FALL, f.vy + GRAVITY * STEP);
+        f.vy = Math.min(MAX_FALL, f.vy + GRAVITY * customGravityMult(state) * STEP); // S-2911-NEW212: タマゴ内ファイターの落下も重力倍率
         f.y += f.vy * STEP;
         const main = mainPlatform(state);
         if (f.y + f.h >= main.y && f.x + f.w > main.x && f.x < main.x + main.w && f.vy >= 0) {
@@ -15293,6 +16310,45 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       // タイマーで自然に解けた場合はタイマー減衰側で同じ処理をする。
       // 蓄積 KB があれば抜けた瞬間に適用される。
       if (f.buried <= 0) buryEscape(f);
+      f.vx = 0;
+      syncEdges(f, input);
+      continue;
+    }
+
+    // ---- 眠っている (NEW263。連打で短縮、起床アニメ 59F は中断不可) ----
+    if (f.sleepT > 0 && f.grounded) f.sleepStarted = true;
+    if (f.sleepStarted && !f.grounded && f.hitstun <= 0 && f.sleepT > 0) {
+      // 地面が消えたら起床する (本家)。空中で開始していない眠りは着地まで待つ。
+      f.sleepT = 0;
+      f.sleepTotalT = 0;
+      f.sleepStarted = false;
+      f.sleepEndT = 59 / 60;
+    }
+    if ((f.sleepT > 0 && f.grounded) || f.sleepEndT > 0) {
+      if (f.sleepT > 0) {
+        // 連打短縮 (本家: スティック -8F・ボタン -14.4F。埋まりと同じ
+        // クールダウン流儀 mashCdT/mashInputId を共有する)。
+        f.mashCdT = Math.max(0, f.mashCdT - STEP);
+        const mashIdS = mashInputId(input, f); // shield もボタン連打に含める
+        if (mashIdS != null) {
+          const mashActS = mashActionOf(mashIdS);
+          if (f.mashCdT <= 1e-9) {
+            const isStickS = mashIdS === "left" || mashIdS === "right" || mashIdS === "up" || mashIdS === "down";
+            f.sleepT = Math.max(0, f.sleepT - (isStickS ? 8 / 60 : 14.4 / 60));
+            f.mashCdT = (f.mashLastInput === mashIdS ? 1 : (f.mashLastAction != null && f.mashLastAction !== mashActS ? 3 : 2)) / 60;
+          }
+          f.mashLastInput = mashIdS;
+          f.mashLastAction = mashActS;
+        }
+        f.sleepT = Math.max(0, f.sleepT - STEP);
+        if (f.sleepT <= 0) {
+          f.sleepTotalT = 0;
+          f.sleepStarted = false;
+          f.sleepEndT = 59 / 60; // FuraSleepEnd (本家 Ultimate 59F)
+        }
+      } else {
+        f.sleepEndT = Math.max(0, f.sleepEndT - STEP);
+      }
       f.vx = 0;
       syncEdges(f, input);
       continue;
@@ -15399,7 +16455,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         f.invuln = (ld.attackInvuln / 60) * ledgeActMult;
       } else if (wantRoll) {
         const ld = LEDGE_DATA[f.charId] ?? LEDGE_DATA.mario;
-        // S-2806-NEW2: 崖ロールの総Fはキャラ別 (UFD GIF 測定値。45〜65F)。
+        // S-2806-NEW2: 崖ロールの総Fは全キャラ 45F (DrakRoar。S-2911-NEW203)。
         // カズヤは未確認のため rollTotalF なし＝既定 45F。
         // L-1906-NEW1: ロール上がり後の再つかみ不可は総F＋44F (本家 DK 表の式。45F 固定時代は 45+44=89F)。
         const rollTotalF = ld.rollTotalF ?? 45;
@@ -15511,7 +16567,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
               // 旧は新鮮さ倍率なしで、前投げが 7.7% (3.5 + 4.0×1.05) になっていた。
               // 本家は 7.875% (7.5×1.05)。releaseThrow と同じ throwKind で計算する
               // (キューへの push は解放時なので、ここでは解放前と同じ値になる)。
-              const tDmg = tHits[hi].damage * staleDamageMult(f, throwKind) * (f.charId === "kazuya" && f.rage ? 1.1 : 1) * (f.winged ? 1.3 : 1) * v1DamageMult(state);
+              const tDmg = tHits[hi].damage * staleDamageMult(f, throwKind) * (f.charId === "kazuya" && f.rage ? 1.1 : 1) * (f.winged ? 1.3 : 1) * v1DamageMult(state) * customBalanceMult(state, f); // S-2911-NEW211
               victim.damage = Math.min(999, victim.damage + tDmg);
               f.dealt += tDmg;
               f.dealtRaw += tHits[hi].damage;
@@ -15671,13 +16727,18 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
             damage: 10, baseKb: 514, growthKb: 2.81, lift: 200, devil: true,
             vx: (dx / len) * spd, vy: (dy / len) * spd,
             radius: 24, life: 1.0, gravity: 0,
-            angleDeg: 55, shieldBonus: 5, hitlagMult: 0.25, effect: "electric",
+            angleDeg: 55, shieldBonus: 5, hitlagMult: 0.25, shieldstunMult: 1.1, effect: "electric",
           });
         }
         if ((ta.t + 1e-9) * 60 >= ta.actF) f.throwAnim = null;
       }
     }
-    let canActBase = f.hitstun <= 0 && !dizzy && tauntFree && !grabbing && !f.punchCharging && !f.skullCharging && f.punchCancelT <= 0 && !f.samusCharging && !f.fluddCharging && !f.linkBowCharging && !f.shieldBreakerCharging && !f.flareCharging && !f.shadowFlareCharging && !f.gyroCharging && !f.chromFlareCharging && !f.macLungeCharging && !f.helpless && f.landingLag <= 0 && f.jumpSquat <= 0 && f.grabStartup <= 0 && f.grabWhiff <= 0 && f.downed <= 0 && f.tripT <= 0 && f.crumple <= 0 && f.getupAttackT <= 0 && f.crouchDashT <= 0 && !f.steveFreefall && f.techLockT <= 0 && !f.throwAnim && f.buryEscapeT <= 0 && f.ledgeClimbLockT <= 0 && !f.passDropPending && f.passLagT <= 1e-9;
+    // S-2911-NEW226: アイテム投げの保留を進める (発生Fで投げ、総Fまで硬直)。
+    // 硬直中は canActBase が落ち、攻撃・回避・ジャンプ・つかみ・シールドが
+    // 出せない。地上投げ中は moveScale で移動も止める (空中はドリフト維持。
+    // 移動可否は本家未確認のため設計の初期案)。
+    updateItemThrowPending(state, f);
+    let canActBase = f.hitstun <= 0 && !dizzy && tauntFree && !grabbing && !f.itemThrowPending && !f.punchCharging && !f.skullCharging && f.punchCancelT <= 0 && !f.samusCharging && !f.fluddCharging && !f.linkBowCharging && !f.shieldBreakerCharging && !f.flareCharging && !f.shadowFlareCharging && !f.gyroCharging && !f.chromFlareCharging && !f.macLungeCharging && !f.helpless && f.landingLag <= 0 && f.jumpSquat <= 0 && f.grabStartup <= 0 && f.grabWhiff <= 0 && f.downed <= 0 && f.tripT <= 0 && f.crumple <= 0 && f.getupAttackT <= 0 && f.crouchDashT <= 0 && !f.steveFreefall && f.techLockT <= 0 && !f.throwAnim && f.buryEscapeT <= 0 && f.ledgeClimbLockT <= 0 && !f.passDropPending && f.passLagT <= 1e-9;
     let canAct = canActBase && f.shieldDrop <= 0;
     const attacking = !!f.attack;
     const def = f.attack ? attackDefOf(f, f.attack.kind) : null;
@@ -15688,7 +16749,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
     // ファイアフォックス) は攻撃ブロックで vx/vy を直接設定するため、このロックの
     // 影響を受けない (移動ブロックは攻撃ブロックより先に走る)。
     const upBStartupLock = def != null && f.attack != null && f.attack.kind === "upB" && f.attack.t < def.startup;
-    const moveScale = f.punchCharging || f.skullCharging || f.samusCharging || f.fluddCharging || f.linkBowCharging || f.shieldBreakerCharging || f.flareCharging || f.shadowFlareCharging || f.gyroCharging || f.chromFlareCharging || f.macLungeCharging || f.smashCharge || upBStartupLock ? 0 : def && f.attack ? def.moveScale : 1;
+    const moveScale = f.punchCharging || f.skullCharging || f.samusCharging || f.fluddCharging || f.linkBowCharging || f.shieldBreakerCharging || f.flareCharging || f.shadowFlareCharging || f.gyroCharging || f.chromFlareCharging || f.macLungeCharging || f.smashCharge || upBStartupLock || (f.itemThrowPending != null && f.grounded) ? 0 : def && f.attack ? def.moveScale : 1;
 
     // ---- 回避 (シールドを押した瞬間の入力で決まる) ----
     // フレームデータはキャラ別 (本家準拠)。無敵は開始数F後から付くため、
@@ -16168,7 +17229,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           else if (f.pummelCd <= 0) {
             f.pummelCd = (PUMMEL_INTERVAL_F[f.charId] ?? 19) / 60;
             // S-D9b: パンメルも陳腐化対象 (本家: パンメルも陳腐化する)。
-            const pummelDmg = (PUMMEL_DMG[f.charId] ?? 1.3) * staleDamageMult(f, "pummel") * (f.winged ? 1.3 : 1) * v1DamageMult(state);
+            const pummelDmg = (PUMMEL_DMG[f.charId] ?? 1.3) * staleDamageMult(f, "pummel") * (f.winged ? 1.3 : 1) * v1DamageMult(state) * customBalanceMult(state, f); // S-2911-NEW211
             pushStaleOnce(f, "pummel", state.frame);
             victim.damage = Math.min(999, victim.damage + pummelDmg);
             f.dealt += pummelDmg;
@@ -16227,7 +17288,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           // フォックス 1.0%、DK・クッパ・ガノン 1.6%)。未指定は 1.3%。
           // カズヤの怒り (本家 §14-9): 怒り中はパンメルも ×1.1。
           // S-D9b: パンメルも陳腐化対象 (本家: パンメルも陳腐化する)。
-          const pummelDmg = (PUMMEL_DMG[f.charId] ?? 1.3) * staleDamageMult(f, "pummel") * (f.charId === "kazuya" && f.rage ? 1.1 : 1) * (f.winged ? 1.3 : 1) * v1DamageMult(state);
+          const pummelDmg = (PUMMEL_DMG[f.charId] ?? 1.3) * staleDamageMult(f, "pummel") * (f.charId === "kazuya" && f.rage ? 1.1 : 1) * (f.winged ? 1.3 : 1) * v1DamageMult(state) * customBalanceMult(state, f); // S-2911-NEW211
           pushStaleOnce(f, "pummel", state.frame);
           victim.damage = Math.min(999, victim.damage + pummelDmg);
           f.dealt += pummelDmg;
@@ -16303,12 +17364,13 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         victim.vx = f.facing * 760;
         victim.vy = -320;
         victim.grounded = false;
-        victim.damage = Math.min(999, victim.damage + 6 * v1DamageMult(state));
-        f.dealt += 6 * v1DamageMult(state);
+        victim.damage = Math.min(999, victim.damage + 6 * v1DamageMult(state) * customBalanceMult(state, f)); // S-2911-NEW211
+        f.dealt += 6 * v1DamageMult(state) * customBalanceMult(state, f);
         f.dealtRaw += 6;
-        victim.taken += 6 * v1DamageMult(state);
+        victim.taken += 6 * v1DamageMult(state) * customBalanceMult(state, f);
         victim.hitstun = 0.7;
         victim.lastHitBy = f.id;
+        victim.lastHitAt = state.time; // S-2911-NEW210: クレジット期限の起点
         victim.flashing = 0.1;
         // K-3: スターのダメージは体重依存 (SmashWiki「Inhale」体重別表。
         // 10-21%。旧は 8% 固定)。持続は最大 60F (本家 25-60F。旧 72F)。
@@ -16329,17 +17391,18 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         f.swallowing = null;
         // K-4: 飲み込み 10% (本家。旧 8%)。吐き出し時のふっとびなし
         // (vy=-620・vx=120 を除去。被害者はその場に残る)。
-        victim.damage = Math.min(999, victim.damage + 10 * v1DamageMult(state));
-        f.dealt += 10 * v1DamageMult(state);
+        victim.damage = Math.min(999, victim.damage + 10 * v1DamageMult(state) * customBalanceMult(state, f)); // S-2911-NEW211
+        f.dealt += 10 * v1DamageMult(state) * customBalanceMult(state, f);
         f.dealtRaw += 10;
-        victim.taken += 10 * v1DamageMult(state);
+        victim.taken += 10 * v1DamageMult(state) * customBalanceMult(state, f);
         // N-FS-ROUTES: 飲み込み吐き出しのダメージも FSメーターに溜まる。
-        addFsMeterGain(state, f, victim, 10 * v1DamageMult(state));
+        addFsMeterGain(state, f, victim, 10 * v1DamageMult(state) * customBalanceMult(state, f));
         victim.vx = 0;
         victim.vy = 0;
         victim.grounded = false;
         victim.hitstun = 0.5;
         victim.lastHitBy = f.id;
+        victim.lastHitAt = state.time; // S-2911-NEW210: クレジット期限の起点
       }
     }
 
@@ -16647,7 +17710,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
     // 従来通り空中攻撃の予約 = ショートホップ空上になる)。
     const jumpCancelUpAttack = f.attackBuffer > 0 &&
       (f.flickDir === "up" ||
-        (f.flickPressDir === "up" && state.fightTime - f.flickPressAt <= (4 * (state.stickSensitivity ?? 1)) / 60) ||
+        (f.flickPressDir === "up" && state.fightTime - f.flickPressAt <= (4 * (f.stickSensitivity ?? state.stickSensitivity ?? 1)) / 60) ||
         (input.up && f.jumpFromTap));
     // tempo P1-6: タップジャンプ由来のジャンプは必殺技でキャンセルする
     // (地上のみ)。上はじき→B の離散入力でジャンプ＋空中必殺技になる
@@ -16704,7 +17767,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         f.shortHopAir = short;
         // ジャンプ初速ブースト (S-M2): 最初の 4F で 0.55×高度まで一気に上昇する。
         // S-2911-NEW109: 本家はフルホップのみ (小ジャンプ・二段ジャンプにはかからない)。
-        if (!short) startJumpBoost(f, char, f.vy);
+        if (!short) startJumpBoost(f, char, f.vy, customGravityMult(state));
         f.grounded = false;
         f.groundPlatform = -1;
         // 担ぎ中のジャンプは 1 回のみ (本家: 担ぎジャンプは二段ジャンプを
@@ -16916,7 +17979,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
     // ロールになる (本家通り。下だけ押してもキャンセルにならない)。
     if (f.punchCharging) {
       // S-CTL1: タップジャンプ OFF のとき、上入力だけではジャンプキャンセルしない。
-      const jumpEdge = (input.jump && !f.prevJump) || (state.tapJump !== false && input.up && !f.prevUp);
+      const jumpEdge = (input.jump && !f.prevJump) || ((f.tapJump ?? state.tapJump) !== false && input.up && !f.prevUp);
       const shieldEdge = (input.shield && !f.prevShield) || (input.grab && !f.prevGrab);
       const dirEdge = (input.left && !f.prevLeft) || (input.right && !f.prevRight);
       const dir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
@@ -16970,64 +18033,88 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
     }
 
     // ---- カービィのハンマーフリップのため (K-33。本家: B 長押しでため、離すと振る。
-    // フルチャージ 135F (UFD「Reaches full charge on frame 135」)。ため中は移動・
-    // ジャンプ可 (本家。DK のためパンチと違い canActBase・moveScale を止めない)。
-    // ため量は保持できない (離すと発射)。フルチャージでハンマーが発火し、振りは
-    // 上向きになる。反動ダメージは C-0506-NEW2 で実装 (フルチャージ保持で 26F
-    // ごとに 1.2% 自傷)。無敵 F2-10・SA F11-17 は実装済み。)
+    // 入力から 15F でため状態に入り (ため区間 F15-16)、ため最大 120F・フル到達は
+    // 入力から 135F (UFD「Reaches full charge on frame 135」。C-2906-NEW461)。
+    // ため中は移動・ジャンプ可 (本家。DK のためパンチと違い canActBase・
+    // moveScale を止めない)。ため量は保持できない (離すと発射)。フルチャージで
+    // ハンマーが発火し、振りは上向きになる。反動ダメージは C-0506-NEW2 で実装
+    // (フルチャージ保持で 26F ごとに 1.2% 自傷)。無敵 F2-10・SA F11-17 は
+    // 地上フルためのみ (離し基準)。
+    // 保持F数 hammerChargeF は入力ティックを 0.5F として数える (STEP = 1/120
+    // のため 1 ティック = 0.5F)。ため量 c = clamp((保持F−15)/120, 0, 1) を
+    // hammerCharge に入れる。ため入り 15F 前に離した場合は即発射せず
+    // hammerReleased を立て、保持F数が 15 に達した時点で自動発射する
+    // (無ためタップでも判定が入力から F26-27 になる)。ため入り前の被弾・
+    // 他行動は現行維持でため消滅 (本家未確認)。)
     if (f.charId === "kirby" && f.hammerCharging) {
       if (f.attack != null || f.shielding || f.dodge != null || f.grabStartup > 0) {
         // 他の行動が始まったらためを解く (ため量は消える)。
         f.hammerCharging = false;
         f.hammerCharge = 0;
+        f.hammerChargeF = 0;
+        f.hammerReleased = false;
         f.hammerRecoilT = 0;
-      } else if (!input.special) {
-        // 離すと発射する。ため量を charge として攻撃に渡す (attackDefOf で解決)。
-        f.hammerCharging = false;
-        f.attack = { kind: "sideB", t: 0, hits: false, behavior: "hammer", charge: f.hammerCharge, grounded: f.grounded };
-        f.hammerCharge = 0;
-        f.hammerRecoilT = 0;
-        f.fastFall = false;
       } else {
-        f.hammerCharge = Math.min(1, f.hammerCharge + STEP / (135 / 60));
-        // 浮動小数点の累積誤差で 1.0 ちょうどにならないと `>= 1` が永遠に
-        // 真にならないので、誤差範囲で 1 に丸める (DK のためパンチと同じ)。
-        if (f.hammerCharge > 1 - 1e-9) f.hammerCharge = 1;
-        // フルチャージ保持中の反動ダメージ (C-0506-NEW2。本家: フルチャージ
-        // 到達後に保持し続けると 26F ごとに 1.2% の自傷。100% まで。100% 以上
-        // では受けない。ふっとび・ヒットストゥンはない。フレアブレードの自傷
-        // と同型でダメージだけ加算する)。
-        if (f.hammerCharge >= 1) {
-          f.hammerRecoilT += 1;
-          if (f.hammerRecoilT >= 52) { // 26F = 52ティック (STEP = 1/120)
-            f.hammerRecoilT = 0;
-            if (f.damage < 100) f.damage = Math.min(999, f.damage + 1.2);
-          }
-        } else {
+        if (!input.special) f.hammerReleased = true;
+        if (f.hammerReleased && f.hammerChargeF >= 15) {
+          // 離すと発射する (ため入り前なら 15F 到達時点で自動発射)。
+          // ため量を charge として攻撃に渡す (attackDefOf で解決)。
+          f.hammerCharging = false;
+          f.attack = { kind: "sideB", t: 0, hits: false, behavior: "hammer", charge: f.hammerCharge, grounded: f.grounded };
+          f.hammerCharge = 0;
+          f.hammerChargeF = 0;
+          f.hammerReleased = false;
           f.hammerRecoilT = 0;
+          f.fastFall = false;
+        } else {
+          f.hammerChargeF = Math.min(135, f.hammerChargeF + STEP * 60);
+          f.hammerCharge = Math.max(0, Math.min(1, (f.hammerChargeF - 15) / 120));
+          // フルチャージ保持中の反動ダメージ (C-0506-NEW2。本家: フルチャージ
+          // 到達後に保持し続けると 26F ごとに 1.2% の自傷。100% まで。100% 以上
+          // では受けない。ふっとび・ヒットストゥンはない。フレアブレードの自傷
+          // と同型でダメージだけ加算する)。
+          if (f.hammerCharge >= 1) {
+            f.hammerRecoilT += 1;
+            if (f.hammerRecoilT >= 52) { // 26F = 52ティック (STEP = 1/120)
+              f.hammerRecoilT = 0;
+              if (f.damage < 100) f.damage = Math.min(999, f.damage + 1.2);
+            }
+          } else {
+            f.hammerRecoilT = 0;
+          }
         }
       }
     }
 
-    // ---- ピカチュウのロケットずつきのため (P-13) ----
-    // 本家: B 長押しでため (最大 80F。SmashWiki「Pikachu (SSBU)/Side special」)、離すと突進する。
+    // ---- ピカチュウのロケットずつきのため (P-13 / C-2906-NEW439) ----
+    // 本家: B 長押しでため (ため開始まで前ラグ13F・最大 80F)、離すと突進する。
+    // スマッシュ入力は初期ため20F (10.0%) からで前ラグなし。解放遅延は
+    // floor(12×手動ためF/80) (スマッシュ初期分には付かない)。
     // ため中は移動不可 (canActBase / moveScale で制御)。シールド・つかみ・ジャンプ・
-    // 方向転換ではためをキャンセルし、ためは消失する (リンク弓型。サムスの保持型ではない。要確認)。
-    // ため前ラグなし (出典なしのため 0F。UFD でため前ラグが確認されれば DK 型の preChargeT を追加)。
+    // 方向転換ではためをキャンセルし、ためは消失する (現行維持。本家照合は未了)。
+    // 前ラグ中に離した場合は無ため発射 (発生18F・6.2%)。
     if (f.charId === "pikachu" && f.skullCharging) {
       const dirChanged = (input.left && !f.prevLeft) || (input.right && !f.prevRight) || (input.up && !f.prevUp) || (input.down && !f.prevDown);
-      f.skullCharge = Math.min(1, f.skullCharge + STEP / (SKULL_CHARGE_FRAMES / 60));
       if (!input.special) {
-        // 離すと発射する。ため量を charge として攻撃に渡す (attackDefOf で解決)。
+        // 離すと発射する。ため量と手動ためFを攻撃に渡す (attackDefOf で解決)。
+        const manualF = Math.round(Math.max(0, Math.min(80, f.skullCharge * SKULL_CHARGE_FRAMES - (f.skullInitialChargeF ?? 0))) * 2) / 2; // 0.5F刻みに丸める (浮動小数点で39.999…になり遅延が1F減るのを防ぐ)
         f.skullCharging = false;
-        f.attack = { kind: "sideB", t: 0, hits: false, behavior: "dashHit", charge: f.skullCharge, grounded: f.grounded };
+        f.skullPreChargeT = 0;
+        f.attack = { kind: "sideB", t: 0, hits: false, behavior: "dashHit", charge: f.skullCharge, grounded: f.grounded, skullManualChargeF: manualF, skullDelayF: Math.floor(12 * manualF / 80) };
         f.skullCharge = 0;
+        f.skullInitialChargeF = 0;
         f.fastFall = false;
       } else if (input.shield || input.grab || input.jump || dirChanged) {
-        // キャンセル (リンク弓のためブロック :8996-9010 の条件と同一とする。
-        // 方向転換の検出方法は同ブロックの実装に合わせること)。ためは消失する。
+        // キャンセル。ためは消失する。
         f.skullCharging = false;
         f.skullCharge = 0;
+        f.skullPreChargeT = 0;
+        f.skullInitialChargeF = 0;
+      } else if (f.skullPreChargeT <= 0) {
+        // ため前ラグ中はため量が増えない (サムスのチャージショットと同型。
+        // 前ラグの減算はタイマー欄で行う)。
+        f.skullCharge = Math.min(1, f.skullCharge + STEP / (SKULL_CHARGE_FRAMES / 60));
+        if (f.skullCharge > 1 - 1e-9) f.skullCharge = 1;
       }
     }
 
@@ -17036,6 +18123,8 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
     // 入力でキャンセルでき、ため量は保持される。再度 B で途中から再開できる。
     // フルチャージは 125F (約 2.08 秒)。ため中は移動できない。
     // ため状態に入るまで 13F の前ラグがある (C-SA8。本家: 13F かかる)。
+    // C-2906-NEW404: 前ラグ 13F + ため 112F = フルまで 125F (SmashWiki
+    // Samus/Neutral special。R-NEW263。旧分母 125 は 138F だった)。
     if (f.charId === "samus" && f.samusCharging) {
       const cancel =
         (input.shield && !f.prevShield) || (input.grab && !f.prevGrab) || (input.jump && !f.prevJump) ||
@@ -17047,7 +18136,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       } else if (input.special) {
         // ため前ラグ中はため量が増えない (DK のためパンチと同型)。
         if (f.samusPreChargeT <= 0) {
-          f.samusCharge = Math.min(1, f.samusCharge + STEP / (125 / 60));
+          f.samusCharge = Math.min(1, f.samusCharge + STEP / (112 / 60));
         }
       } else {
         f.samusCharging = false;
@@ -17246,7 +18335,16 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
     // チャージが始まり、240F でフルチャージ・自動発射。ため中は向きを変えられる
     // (19F かけて振り向き、連続ターンは 5F 間隔)。ため量は発射で 0 に戻る
     // (シールドブレイカーと違い蓄積しない)。
-    if (f.charId === "chrom" && f.chromFlareCharging) {
+    // C-2906-NEW457: 崖ぶら下がり・崖攻撃中はためを進めない (防御ゲート。
+    // 通常経路は崖つかみ確定時の消去で塞がる)。
+    if (f.charId === "chrom" && f.chromFlareCharging && !f.ledge && f.getupAttackT <= 0) {
+      // S-2911-NEW454: 空中ため中は空気抵抗で vx が 0 へ寄る (本家パラメータ
+      // 0.02)。抵抗値は加算型 387px/s^2 の暫定値・較正待ち (0.02x322.5x60。
+      // 乗算型 x0.98/F との判別は未決着。親判断 2026-12-14)。preCharge 11F 中
+      // も掛かる。着地後は grounded のため抵抗も止まる (着地でためは解除されない)。
+      // 注意: 汎用空中摩擦 (AIR_FRICTION 380) も同時に掛かるため実効減衰は
+      // 約 767px/s^2 (プローブ実測: vx320 から約25Fで停止)。較正時は合計で見ること。
+      if (!f.grounded) f.vx = approach(f.vx, 0, 387 * STEP);
       if (f.chromFlarePreChargeT > 0) {
         f.chromFlarePreChargeT = Math.max(0, f.chromFlarePreChargeT - STEP);
       } else if (input.special) {
@@ -17380,14 +18478,15 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
     // つかみボタンだけ押すと持っているアイテムを落とす。空中は Z ドロップ、
     // 地上もドロップ。後隙なし。つかみは出ない。王冠・ジャイロ・爆弾の 3 系統。
     // 旧: 爆弾の空中 Z ドロップだけが後段にあったため、ここに 3 系統統一で移した)。
-    if ((f.heldCrownOf != null || f.heldGyroOf != null || f.heldBombOf != null) &&
+    if ((f.heldCrownOf != null || f.heldGyroOf != null || f.heldBombOf != null || f.heldArrowOf != null) &&
       (f.grabBuffer > 0 || (f.attackBuffer > 0 && f.shielding)) &&
-      !attacking && !f.dodge && f.hitstun <= 0 && !f.smashCharge) {
+      !attacking && !f.dodge && f.hitstun <= 0 && !f.smashCharge && !f.itemThrowPending) {
       f.grabBuffer = 0;
       f.attackBuffer = 0;
       f.holdUsedGrab = true;
       if (f.heldCrownOf != null) dropHeldCrown(state, f);
       else if (f.heldGyroOf != null) dropHeldGyro(state, f);
+      else if (f.heldArrowOf != null) dropHeldArrow(state, f);
       else dropHeldBomb(state, f);
     }
 
@@ -17410,7 +18509,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       ((input.up && !f.prevUp) ||
         (input.up && f.flickPressAt >= 0 && f.flickPressDir === "up" &&
           state.fightTime >= f.flickPressAt &&
-          state.fightTime - f.flickPressAt <= (4 + ((state.stickSensitivity ?? 1) - 1) * 2) / 60) ||
+          state.fightTime - f.flickPressAt <= (4 + ((f.stickSensitivity ?? state.stickSensitivity ?? 1) - 1) * 2) / 60) ||
         (state.fightTime <= f.flickReadyUntil && f.flickDir === "up") ||
         (f.abSmashQueued && (f.abSmashDir ?? "neutral") === "up")) &&
       !(f.charId === "kazuya" && (matchCmdSubsequence(f, 12 / 60, state.fightTime) ||
@@ -17664,17 +18763,38 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       }
     }
 
+    // ---- アイテムの立ち拾い (S-2911-NEW224。本家 SmashWiki「Item」:
+    // 近くで攻撃ボタンを押すと拾い、空中ではつかみボタンでもキャッチできる。
+    // 無入力で触れただけでは拾わない)。投げブロック・通常攻撃開始より前に
+    // 試し、成功したらバッファを消費して弱攻撃等に化けないようにする。
+    // 失敗したらバッファは残り、通常攻撃が出る (2 個目拾い試行の空振り。
+    // 親決定)。手持ちがある間は試さない (攻撃は投げ、空中つかみは
+    // Z ドロップが優先。自分の王冠・ジャイロ回収は接触経路が担う)。
+    if (heldItemCount(f) === 0 && canAct && !busyAttack && !attacking && !shielding && !f.smashCharge &&
+      (f.attackBuffer > 0 || (!f.grounded && f.grabBuffer > 0))) {
+      if (tryItemPickup(state, f)) {
+        f.attackBuffer = 0;
+        f.holdUsedAttack = true;
+        // 空中キャッチのつかみ入力消費 (翌ティックの Z ドロップ防止。
+        // consumeGrabPickup は tryItemPickup 内で済んでいる場合がある)。
+        if (f.grabBuffer > 0) { f.grabBuffer = 0; f.holdUsedGrab = true; }
+      }
+    }
+
     // ---- 拾った王冠を投げる (S-ITEM-NEW2/NEW4。本家: 投げアイテム。攻撃を
     // 押すと投げる。地上でも空中でも投げられる。方向入力で前・後・上・下に
     // 投げ分け、はじき入力はスマッシュ投げ (強さアップ+フラッシュ)、
     // ダッシュ中はダッシュ投げ) ----
     // S-SP1: 投げアイテムも攻撃のため、その場回避の攻撃用FAFから出せる。
+    // S-2911-NEW226: 即生成ではなく保留登録し、発生Fで投げて総Fまで硬直する
+    // (itemThrowFrameData / updateItemThrowPending)。方向・速度は入力時点で確定。
     if (f.heldCrownOf != null && canAct && !busyAttack && f.attackBuffer > 0 && !attacking && !shielding && !f.smashCharge) {
       f.attackBuffer = 0;
       f.holdUsedAttack = true;
       const tvCrown = itemThrowVector(f, input, state.fightTime, 660, 0);
       if (tvCrown.smash) { f.flashing = Math.max(f.flashing, 0.15); f.flickDir = null; f.flickReadyUntil = -1; }
-      throwHeldCrown(state, f, tvCrown);
+      const fdCrown = itemThrowFrameData(f, input, state.fightTime);
+      f.itemThrowPending = { kind: "crown", t: 0, releaseF: fdCrown.releaseF, totalF: fdCrown.totalF, tv: tvCrown, released: false };
     }
 
     // ---- 拾ったジャイロを投げる (S-ITEM-NEW2。本家: 投げアイテム。攻撃を押すと
@@ -17684,7 +18804,8 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       f.holdUsedAttack = true;
       const tvGyro = itemThrowVector(f, input, state.fightTime, 900, -100);
       if (tvGyro.smash) { f.flashing = Math.max(f.flashing, 0.15); f.flickDir = null; f.flickReadyUntil = -1; }
-      throwHeldGyro(state, f, tvGyro);
+      const fdGyro = itemThrowFrameData(f, input, state.fightTime);
+      f.itemThrowPending = { kind: "gyro", t: 0, releaseF: fdGyro.releaseF, totalF: fdGyro.totalF, tv: tvGyro, released: false };
     }
 
     // ---- 拾った爆弾を投げる (S-ITEM-NEW2 / L-NEW-2。本家: 投げアイテム。攻撃を
@@ -17694,7 +18815,19 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       f.holdUsedAttack = true;
       const tvBomb = itemThrowVector(f, input, state.fightTime, 420, -260);
       if (tvBomb.smash) { f.flashing = Math.max(f.flashing, 0.15); f.flickDir = null; f.flickReadyUntil = -1; }
-      throwHeldBomb(state, f, tvBomb);
+      const fdBomb = itemThrowFrameData(f, input, state.fightTime);
+      f.itemThrowPending = { kind: "bomb", t: 0, releaseF: fdBomb.releaseF, totalF: fdBomb.totalF, tv: tvBomb, released: false };
+    }
+
+    // ---- 拾った矢を投げる (C-2906-NEW424。王冠・ジャイロ・爆弾と同型。
+    // リンクが NB を使えば 2 本同時発射になるため、投げは攻撃ボタンのみ) ----
+    if (f.heldArrowOf != null && canAct && !busyAttack && f.attackBuffer > 0 && !attacking && !shielding && !f.smashCharge) {
+      f.attackBuffer = 0;
+      f.holdUsedAttack = true;
+      const tvArrow = itemThrowVector(f, input, state.fightTime, 660, 0);
+      if (tvArrow.smash) { f.flashing = Math.max(f.flashing, 0.15); f.flickDir = null; f.flickReadyUntil = -1; }
+      const fdArrow = itemThrowFrameData(f, input, state.fightTime);
+      f.itemThrowPending = { kind: "arrow", t: 0, releaseF: fdArrow.releaseF, totalF: fdArrow.totalF, tv: tvArrow, released: false };
     }
 
     // ---- 通常攻撃の開始 ----
@@ -17728,7 +18861,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       // 「Control stick」) は感度による加算: 横スマ 5/6/7F、上・下スマ 3/4/5F、
       // はじき横必殺 7/8/9F。旧式の倍率 (低 3F/高 9F) は本家と違うため加算式にする。
       // C-CTL-NEW1: (sens - 1) * 2 の加算で低 -1F / 中 ±0 / 高 +1F。
-      const sens = state.stickSensitivity ?? 1;
+      const sens = f.stickSensitivity ?? state.stickSensitivity ?? 1;
       const FLICK_WINDOW_SIDE = (6 + (sens - 1) * 2) / 60; // 低 5F・中 6F・高 7F
       const FLICK_WINDOW_VERT = (4 + (sens - 1) * 2) / 60; // 低 3F・中 4F・高 5F
       const SPECIAL_FLICK_WINDOW = (8 + (sens - 1) * 2) / 60; // 低 7F・中 8F・高 9F
@@ -17754,7 +18887,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           f.specialFlickUntil = state.fightTime + SPECIAL_FLICK_WINDOW;
           // S-CTL1: タップジャンプは上はじきの完了で発動する (上記参照)。
           // 攻撃・必殺を押している離脱は上強・上必殺を優先してジャンプにしない。
-          if (f.flickPressDir === "up" && state.tapJump !== false && !input.attack && !input.special) { f.jumpBuffer = 0.15; f.jumpFromTap = true; }
+          if (f.flickPressDir === "up" && (f.tapJump ?? state.tapJump) !== false && !input.attack && !input.special) { f.jumpBuffer = 0.15; f.jumpFromTap = true; }
         }
         f.flickPressAt = -1;
         f.flickPressDir = null;
@@ -17901,7 +19034,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         state.fightTime >= f.flickPressAt &&
         // S-CTL1: 方向保持スマッシュの窓もスティック感度で加算する
         // (低 5F/3F・中 6F/4F・高 7F/5F)。離してから攻撃する側の窓と同じ値。
-        state.fightTime - f.flickPressAt <= (f.flickPressDir === "side" ? (6 + ((state.stickSensitivity ?? 1) - 1) * 2) / 60 : (4 + ((state.stickSensitivity ?? 1) - 1) * 2) / 60) &&
+        state.fightTime - f.flickPressAt <= (f.flickPressDir === "side" ? (6 + ((f.stickSensitivity ?? state.stickSensitivity ?? 1) - 1) * 2) / 60 : (4 + ((f.stickSensitivity ?? state.stickSensitivity ?? 1) - 1) * 2) / 60) &&
         ((f.flickPressDir === "side" && (input.left || input.right)) ||
           (f.flickPressDir === "up" && input.up) ||
           (f.flickPressDir === "down" && input.down))
@@ -17992,6 +19125,10 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           // 弱の連段 (C-MA11): 地上の弱は 1 段目から始める。
           f.attack = { kind: "jab", t: 0, hits: false };
           f.jabStage = 1;
+          // 選択式分岐の計数開始 (C-2906-NEW443): 弱1の押し自体を1回と数える。
+          f.jabPressCount = 1;
+          f.jabReleaseCount = 0;
+          f.jabCountActive = true;
         } else {
           // カズヤの斜めチルト・しゃがみ攻撃 (本家 §14-9 / UFD・Dragdown)。
           // しゃがみ攻撃は 6F 以上しゃがんでから。着地隙のあいだに 3F しゃがめば
@@ -18081,8 +19218,6 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
     // N-FS-TRIGGER (FS-A 2026-11-26 正式実装): 待機中 (f.fsStandby) の必殺は
     // 下の分岐で finalSmashStart へつなげる。finalSmashStart が false
     // (未実装キャラ) を返したときだけ通常の必殺に進む。
-    // FS-A (N-FS-TRIGGER 正式実装): 待機中 (f.fsStandby) の必殺は切りふだへ。
-    // finalSmashStart が false (未実装キャラ) のときだけ通常必殺に進む。
     // S-2911-NEW157: シールドからの上B直接発動 (上スマと同じ本家根拠)。方向はブロック内の決定と
     // 同じ式 (現在入力 → はじき → 必殺ラッチ) で先読みし、上になるときだけ許可する。
     // FS待機中は切りふだが必殺より優先されるため除外する (本家での OoS 切りふだの
@@ -18115,6 +19250,9 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         // 必殺技ラッチ (10F) の順で決める。ラッチを使ったら消費する。
         const liveFlick = state.fightTime <= f.flickReadyUntil && f.flickDir !== null ? f.flickDir : null;
         const flickDir = liveFlick ?? (state.fightTime <= f.specialFlickUntil && f.specialFlickDir !== null ? f.specialFlickDir : null);
+        // C-2906-NEW439: はじき由来の横入力か (スマッシュ入力)。現在入力が
+        // 同時にある場合もはじき由来として扱うため、消費前に保存する。
+        const smashSide = flickDir === "side";
         const dir = input.down ? "down" : input.up ? "up" : input.left || input.right ? "side" : flickDir ?? "neutral";
         if (flickDir !== null && dir === flickDir) {
           f.flickDir = null;
@@ -18143,8 +19281,13 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
             f.punchPreChargeT = 7 / 60;
           }
         } else if (spec.behavior === "dashHit" && f.charId === "pikachu" && kind === "sideB") {
-          // ロケットずつき (P-13。本家: B 長押しでため、離すと突進)。
+          // ロケットずつき (P-13 / C-2906-NEW439。本家: B 長押しでため、離すと突進)。
+          // スマッシュ入力は初期ため20F (10.0%)・前ラグなし。通常入力は
+          // ため0・前ラグ13F (ため開始まで13F)。
           f.skullCharging = true;
+          f.skullInitialChargeF = smashSide ? 20 : 0;
+          f.skullCharge = smashSide ? 20 / SKULL_CHARGE_FRAMES : 0;
+          f.skullPreChargeT = smashSide ? 0 : 13 / 60;
         } else if (spec.behavior === "chargeShot") {
           // チャージショット (NEW_CHARS N10): フルチャージ時は即発射する。
           // ためが足りなければため状態に入る (離すと発射)。
@@ -18181,6 +19324,9 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         } else if (spec.behavior === "flareBlade") {
           // フレアブレード (本家): B 長押しでため、離すと発射。ためは蓄積しない
           // (毎回 0 から)。11F の前ラグの後にチャージが始まる (ティック側)。
+          // S-2911-NEW454: 空中開始時は横速度 x0.8 (本家。B反転で空中開始した
+          // 場合もこの開始分岐を通るため自動で効く。地上開始は不変)。
+          if (!f.grounded) f.vx *= 0.8;
           f.chromFlareCharging = true;
           f.chromFlareChargeF = 0;
           f.chromFlarePreChargeT = 11 / 60;
@@ -18238,10 +19384,13 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         } else if (spec.behavior === "hammer" && f.charId === "kirby") {
           // ハンマーフリップ (K-33。本家: 横Bでために入る。離すと振る。ため量は
           // 保持できないため、再押しで即発射する分岐は要らない)。ため中の再押し
-          // (バッファ経由) ではため量をリセットしない。
+          // (バッファ経由) ではため量をリセットしない。保持F数は入力ティックを
+          // 0.5F として数え始める (C-2906-NEW461)。
           if (!f.hammerCharging) {
             f.hammerCharging = true;
             f.hammerCharge = 0;
+            f.hammerChargeF = STEP * 60;
+            f.hammerReleased = false;
             f.hammerRecoilT = 0;
           }
         } else if (kind === "sideB" && f.charId === "krool" && f.crown !== "head") {
@@ -18335,6 +19484,9 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           // デビルウィングス後は着地まで横B不可 (K-NEW-7。本家)。着地・崖つかみ・
           // つかみ・復帰時に解除する (upBUsed を消す場所と同じ)。
           if (kind === "upB" && spec.behavior === "devilWings") f.sideBLocked = true;
+          // カービィ ストーン (C-2906-NEW433): 変身開始で石 HP を 25 に戻す
+          // (空中 F29-46 の Stone protection 用。地上版では消費しない)。
+          if (spec.behavior === "stone" && f.charId === "kirby") f.stoneHp = 25;
           // マルス ダンシングブレイド (NEW_CHARS N3): 段を 1 段目にリセットする。
           if (spec.behavior === "dancingBlade") {
             f.danceStage = 1;
@@ -18428,6 +19580,15 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           ? specialDefOf(f, atk.kind)
           : null;
       atk.t += STEP;
+      // C-2906-NEW430: サムスボムのしゃがみキャンセル (本家 SmashWiki Down
+      // special。R-NEW265)。地上版は F45 から下入力で中断可 (下を押し続ける
+      // と総F 44F。UFD。R-NEW355。NEW401 はこれで解決)。SYS-1: atk.t >= 44/60
+      // は実F F45 で初めて真になる。空中版は対象外 (空中ではしゃがめない)。
+      // ボム自体は F11 に生成済みのため残る。しゃがみは crouchT の通常処理が拾う。
+      if (f.charId === "samus" && beh === "samusBomb" && (atk.grounded ?? f.grounded) && atk.t >= 44 / 60 && input.down) {
+        f.attack = null;
+        f.samusBallT = 0;
+      }
       // FS-TEAMC: 切りふだの進行 (攻撃タイマーと連動。f.attack.kind が
       // "finalSmash" のティックだけ走る)。
       if (atk.kind === "finalSmash") updateFinalSmashTeamC(state, f, input);
@@ -18525,7 +19686,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       // デビルフィスト (S-M10。本家 §14-9): 無敵 F6-9。
       if (beh === "devilFist" && frame >= 5 && frame < 9) f.invuln = Math.max(f.invuln, 0.05);
       // カウンター構えの無敵 (MOVE_ASSIGN P1-2・UFD): マルス F5-6、クルール F4-15。
-      // 無敵中は被弾自体が通らないため、カウンターは無敵明けから発動する (本家と同じ)。
+      // NEW452訂正: 構え無敵と受付窓の重なりでも発動する (applyHit の例外条件)。
       // 0.05 固定だと短い窓 (マルス 2F) が 3F 伸びてしまうため、窓の残り時間ちょうどを入れる。
       if (beh === "counter" && f.charId === "marth" && frame >= 4 && frame < 6) f.invuln = Math.max(f.invuln, (6 - frame) / 60);
       if (beh === "counter" && f.charId === "krool" && frame >= 3 && frame < 15) f.invuln = Math.max(f.invuln, (15 - frame) / 60);
@@ -18557,7 +19718,8 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       // C-NEW-14: カービィ ハンマーのフルチャージ無敵 F2-10 (本家。UFD と Dragdown で一致)。
       // SA F11-17 は armorFor 側。frame は SYS-1 規約で、実F [2,10] は code [1,10)。
       // 残り時間はマルスカウンター式 (10-frame)/60。ガノンの魔王拳 (同じ behavior) には付かない。
-      if (beh === "hammer" && f.charId === "kirby" && (atk.charge ?? 0) >= 1 && frame >= 1 && frame < 10) f.invuln = Math.max(f.invuln, (10 - frame) / 60);
+      // C-2906-NEW461: 無敵・SA は地上フルためのみ (空中フルためには付かない)。
+      if (beh === "hammer" && f.charId === "kirby" && (atk.grounded ?? f.grounded) && (atk.charge ?? 0) >= 1 && frame >= 1 && frame < 10) f.invuln = Math.max(f.invuln, (10 - frame) / 60);
       // ジャイアントパンチ (無ため): 本家は腕 intangible F4–20 (部位 intangible)。
       // xcord は胴体ひとつの判定しかないため、全身無敵にすると体への攻撃まで
       // 通らなくなり、無ためパンチがジャブで中断されなくなる (誤り)。部位 intangible は
@@ -18593,7 +19755,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       // 分岐は入力方向で決める (上 / 下 / 無方向 = 中立)。2 段目に下段はなく、
       // 下入力時は中立段になる (attackDefOf でフォールバックする)。
       if (beh === "dancingBlade" && f.danceStage < 4 && f.specialBuffer > 0) {
-        const cw = danceChainWindow(f);
+        const cw = danceChainWindow(f, input); // NEW450: 移行ティックの入力方向で窓を選ぶ
         if (cw && frame >= cw[0] - 1 && frame <= cw[1]) {
           // 必殺バッファ (P1) で拾う。窓が開く前に押した入力も、窓が開けば進む。
           // 進むときだけバッファを消費する (窓外の入力は次の段では使わない)。
@@ -18608,6 +19770,9 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           if (atk.grounded) f.x += f.facing * 40;
           atk.t = 0;
           atk.hits = false;
+          // C-2906-NEW459: 段移行は新しいヒットのため相手別レジストリも消す。
+          atk.hitVictimKeys = undefined;
+          atk.hitGroups = undefined;
           atk.hitIdx = 0;
           atk.spawned = false;
         }
@@ -18646,6 +19811,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           if (frame >= cancelFromF && (downEdge || shieldEdge)) {
             f.attack = null;
             f.jabStage = 0;
+            f.jabCountActive = false;
           }
         }
         // loop 段 (ピカチュウの単発ループ型ジャブ): 最終段でも自分自身へ繋がる。
@@ -18653,8 +19819,17 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         const canChain = !!jabStages && f.jabStage >= 1 && (f.jabStage < jabStages.length || cur?.loop === true) && !(f.charId === "kazuya" && f.jabStage === 10);
         if (canChain && f.attackBuffer > 0) {
           const fromF = cur.chainFromF ?? 5;
+          // 選択式分岐 (C-2906-NEW443/NEW122): 連打窓が通常の移行窓より
+          // 早い段 (ファルコン弱2: 連打F7-9 / 弱3はF8〜) では移行窓の下限を
+          // 連打窓の下限まで早める。ただし分岐条件を満たさない押しは
+          // 通常窓 (chainFromF) まで待ってジェントルマンへ進む (バッファ保持)。
+          // SYS-1: 実F rapidFromF〜rapidToF は frame [rapidFromF-1, rapidToF)。
+          const branch = cur.branch;
+          const branchEligible = !!branch && frame >= branch.rapidFromF - 1 && frame < branch.rapidToF &&
+            f.jabPressCount >= 3 && f.jabReleaseCount >= 2;
+          const effFromF = branch ? Math.min(fromF, branch.rapidFromF) : fromF;
           const totalF = cur.startupF + cur.activeF + cur.recoveryF;
-          if (frame >= fromF - 1 && frame <= totalF) {
+          if (frame >= effFromF - 1 && frame <= totalF && (frame >= fromF - 1 || branchEligible)) {
             f.attackBuffer = 0;
             f.holdUsedAttack = true;
             // 段移行したティックは旧段の判定が再発火しないよう抑止する (NEW3)。
@@ -18663,7 +19838,10 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
             // 弱2段目の F9 の A 押しは通常の 3段目へ、F10 以降の押しは 11段目
             // (遅延〆 9.0%・総 36F) へ分岐する)。
             if (f.charId === "kazuya" && f.jabStage === 2 && frame >= 9) f.jabStage = 11;
+            else if (branchEligible && branch) f.jabStage = branch.rapidStage;
             else if (!cur.loop) f.jabStage += 1;
+            // 分岐が確定したら計数を終える (連打・ジェントルマンとも)。
+            if (branch) f.jabCountActive = false;
             // F9: 弱の連段移行時に前に踏み込む (本家は各段で前に出る)。F9 の本家換算
             // 初速で被害者が各段で前に滑るため、踏み込み無しだと 3 段目が届かない
             // (マリオ弱: 被害者が 58px 滑り、3 段目が約 7px 届かない)。地上のみ各段 +25px。
@@ -18672,15 +19850,19 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
             if (f.grounded && !cur.loop) f.x += f.facing * 25;
             atk.t = 0;
             atk.hits = false;
+            // C-2906-NEW459: 段移行は新しいヒットのため相手別レジストリも消す。
+            atk.hitVictimKeys = undefined;
+            atk.hitGroups = undefined;
             atk.hitIdx = 0;
             atk.spawned = false;
             atk.windboxFired = false;
           }
         }
       }
-      // 百裂の自動〆 (NEW3): ループ段は総Fを過ぎたら自動で次段 (〆) へ進む。
-      // 連打中は上の canChain が atk.t を 0 に戻すためループが続き、離すと
-      // バッファ切れでここが発火して〆が出る。
+      // 百裂の自動〆 (NEW3 / C-2906-NEW134): ループ段は総Fを過ぎたら、
+      // 攻撃ボタンを保持中はループ段を自動で繰り返し、離していれば
+      // 次段 (〆) へ進む (本家: ラピッド保持でループ継続、離すと
+      // フィニッシャー)。連打でも上の canChain で従来通り回る。
       // frame はティック開始時の値のため、上の canChain が atk.t を 0 に
       // 戻した直後の同ティックでは古い frame (段3の F4 等) が残り、
       // ループ段に入った瞬間に〆へ二重に進んでしまう (旧バグ: 同ティックで
@@ -18693,9 +19875,12 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           const totalF2 = cur2.startupF + cur2.activeF + cur2.recoveryF;
           const frameNow = (atk.t + 1e-9) * 60;
           if (frameNow >= totalF2) {
-            f.jabStage += 1;
+            if (!input.attack) f.jabStage += 1;
             atk.t = 0;
             atk.hits = false;
+            // C-2906-NEW459: 段移行は新しいヒットのため相手別レジストリも消す。
+            atk.hitVictimKeys = undefined;
+            atk.hitGroups = undefined;
             // 段移行したティックは旧段の判定が再発火しないよう抑止する (NEW3)。
             atk.skipHitThisTick = true;
             atk.hitIdx = 0;
@@ -18947,9 +20132,12 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       }
       // フレアブレードの自傷 (本家): フルチャージ時のみ、離して 10F 目に 10% の
       // 自傷ダメージ (ふっとび・ヒットストゥンはない)。1 回だけ。
+      // S-2911-NEW455: 1on1 補正が乗る (本家 12%。共通判定 v1DamageMult を使う)。
+      // 999% クランプ付き。スタミナ制の除外は付けないため、スタミナ 1on1 でも
+      // 12% になる (本家未確認の帰結。親判断 2026-12-14)。taken/dealt には数えない。
       if (beh === "flareBlade" && (atk.charge ?? 0) >= 240 && frame >= 9 && !atk.flareRecoilDone) {
         atk.flareRecoilDone = true;
-        f.damage += 10;
+        f.damage = Math.min(999, f.damage + 10 * v1DamageMult(state));
       }
       // ブレードダッシュ (本家): 方向転換は F19 まで。判定中 (F25-28) から
       // エイム方向へ突進する。地上版は端で止まる。空中版は下を押すと台をすり抜ける。
@@ -19117,14 +20305,16 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       if (beh === "raptorBoost" && inActive && !atk.raptorHit && !atk.hits) {
         f.vx = f.facing * (atk.grounded ? 850 : 700);
         if (!atk.grounded) f.vy = 400;
-        const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0);
+        // C-2906-NEW446: 条件適合かつ判定円内の最初の相手を選ぶ (配列順)。
+        // 除外条件は tryCommandGrabConnect と同型に揃えた (味方攻撃オフの味方・
+        // つかまれ中・飲み込まれ中・埋まり・膝崩れ・つかみ無敵。シールド中・
+        // 崖つかみ中は現行通り対象に残す)。
+        const center = hitboxCenter(f, d);
+        const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && o.grabbedBy == null && o.swallowed == null && o.buried <= 0 && o.crumple <= 0 && o.grabImmune <= 0 && !(state.teamMode && !state.teamAttack && f.team >= 0 && o.team === f.team) && circleHitsBox(center.x, center.y, d.radius, o));
         if (victim) {
-          const center = hitboxCenter(f, d);
-          if (circleHitsBox(center.x, center.y, d.radius, victim)) {
-            atk.raptorHit = true;
-            atk.raptorHitAt = atk.t + 6 / 60;
-            atk.raptorVictim = victim.id;
-          }
+          atk.raptorHit = true;
+          atk.raptorHitAt = atk.t + 6 / 60;
+          atk.raptorVictim = victim.id;
         }
       }
       if (beh === "raptorBoost" && atk.raptorHit && atk.t >= (atk.raptorHitAt ?? 0)) {
@@ -19143,15 +20333,24 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         if (victim) {
           const center = hitboxCenter(f, d);
           const vInput = inputs[victim.id - 1] ?? EMPTY_INPUT;
+          // C-2906-NEW444: KB・角度は接地で3分岐 (本家 BKB/KBG → 比率法)。
+          // 地上: def 479/1.36 (82/30)・361° 維持 (85° と出典競合、未決着)。
+          // 空中・空中相手: 377/3.17 (60/70)・270° メテオ。
+          // 空中・地上相手: 382/3.63 (60/80)・60° 打ち上げ (旧は地上バウンドする
+          // メテオで核の乖離)。被害者の接地は def で表現できないため engine リテラル。
+          const raptorAirGround = !atk.grounded && victim.grounded;
           applyHit(state, f, victim, {
-            damage: d.damage, baseKb: d.baseKb, growthKb: d.growthKb, lift: d.lift,
+            damage: d.damage,
+            baseKb: atk.grounded ? d.baseKb : raptorAirGround ? 382 : 377,
+            growthKb: atk.grounded ? d.growthKb : raptorAirGround ? 3.63 : 3.17,
+            lift: d.lift,
             dir: f.facing, x: center.x, y: center.y, heavy: true,
             crouch: victim.grounded && !!vInput.down,
             hitlagMult: d.hitlagMult ?? 1,
             // 地上版は桜井角度 361° (FightCore 確認。F9: 旧 vyMult 2.0 の代わり。
-            // 低 KB は 0° で滑走し、高 KB は 38° で打ち上がる)。空中版はメテオ。
-            angleDeg: atk.grounded ? 361 : undefined,
-            spike: !atk.grounded,
+            // 低 KB は 0° で滑走し、高 KB は 38° で打ち上がる)。
+            angleDeg: atk.grounded ? 361 : raptorAirGround ? 60 : undefined,
+            spike: !atk.grounded && !victim.grounded,
             effect: d.effect ?? (d.electric ? "electric" : undefined),
             // ラプターブースト (地上) のヒットストゥン補正 +3F (S-HM1。本家 Hitstun 表)。
             // 空中版 (メテオ) には補正なし。
@@ -19254,10 +20453,10 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           if (Math.abs(dx) < 70 && Math.abs(dy) < 60 && Math.sign(dx) === f.facing) {
             // 飲み込みダメージ 7% (本家と同じ)。タマゴ化タイマーは
             // 100+%×1.8F (被害者の蓄積%は 7% を加えた後の値)。
-            victim.damage = Math.min(999, victim.damage + 7 * v1DamageMult(state));
-            f.dealt += 7 * v1DamageMult(state);
+            victim.damage = Math.min(999, victim.damage + 7 * v1DamageMult(state) * customBalanceMult(state, f)); // S-2911-NEW211
+            f.dealt += 7 * v1DamageMult(state) * customBalanceMult(state, f);
             f.dealtRaw += 7;
-            victim.taken += 7 * v1DamageMult(state);
+            victim.taken += 7 * v1DamageMult(state) * customBalanceMult(state, f);
             state.hitEvents.push({
               attacker: f.id, victim: victim.id, damage: 7, x: victim.x + victim.w / 2, y: victim.y, kb: 0, heavy: false,
             });
@@ -19361,7 +20560,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       // (戦場の最高足元 -431・余裕 49px)」は 2026-11-27 の再測定では再現せず
       // (修正前は最悪タイミングで全ステージ越境)、数値として陳腐化していた。
       // 運搬で被害者をさらに高く上げるには吸引の位置制御の変更が必要 (別途)。
-      // 吸着は本家にないものとして削除済みのため fix-check §62 は FAIL のまま。
+      // 吸着は本家にないものとして削除済み。fix-check §62 は期待値更新 #57 (2026-12-14) で本家仕様の期待値に更新済み。
       // 上昇速度はワザ別 (P1: upBRiseSpeed に集約。DK −550・クルール −430 は
       // 上記の実測調整値、その他は −800)。
       const riseSpeed = upBRiseSpeed(f, beh);
@@ -19375,7 +20574,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       // (ファイアフォックスのため中と同じく、物理ブロックの重力加算を差し引く)。
       if (beh === "spinningKong" && f.charId === "krool" && atk.t < d.startup) {
         if (f.vy < riseSpeed) f.vy = riseSpeed;
-        f.vy -= GRAVITY * char.gravity * STEP;
+        f.vy -= GRAVITY * char.gravity * customGravityMult(state) * STEP; // S-2911-NEW212: 物理側の重力と相殺させる
       }
       // C-KAZ3: デビルウィングは本家では上昇中に左右へ動ける (SmashWiki: "he can
       // move left or right while flying")。上昇中のみ水平入力で空中速度まで寄せる。
@@ -19572,7 +20771,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       if (beh === "firefox" && atk.t < d.startup) {
         if (atk.chargeStartVx == null) atk.chargeStartVx = f.vx * 0.8;
         f.vx = atk.chargeStartVx;
-        const gFull = GRAVITY * char.gravity;
+        const gFull = GRAVITY * char.gravity * customGravityMult(state); // S-2911-NEW212: 物理側の重力と相殺させる
         if (atk.t * 60 < 12) {
           f.vy = -gFull * STEP;
         } else {
@@ -19628,6 +20827,9 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           if (circleHitsBox(center.x, center.y, d.radius, victim)) {
             if (!atk.hits) f.attacksHit += 1;
             atk.hits = true;
+            // C-2906-NEW459: d.hits はこの専用分岐のダメージ表であり、多段ブロックでも
+            // 同じ相手に当てると二重ヒットになるため全段分を登録する (他者には多段が当たる)。
+            if (d.hits) { const reg = (atk.hitVictimKeys ??= {}); d.hits.forEach((_, segIdx) => { reg["mh" + segIdx + ":" + victim.id] = true; }); }
             // 空中ウィザードフット (S-M9/§7c): 早いヒット F16-18 は 15%・メテオ、
             // 遅いヒット F19-29 は 14%・通常吹っ飛び。d.hits があればその窓の
             // ダメージを使う (無ければ def の damage)。
@@ -19739,7 +20941,8 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         }
       }
       // カービィのストーン (MOVE_ASSIGN P1-18・UFD): 空中版の落下ヒット 18%
-      // (BKB 69・KBG 76・角度 70°、F29-46)。落下中に 1 回だけ当たる (stoneFallHit)。
+      // (BKB 69・KBG 76・角度 70°、F29-46)。落下中に相手ごとに 1 回だけ当たる
+      // (C-2906-NEW462: hitVictimKeys の "stone:" キー)。
       // KB は比率法で換算した直値 (baseKb 359 / growthKb 5.75。K-26。旧 442 は未較正)。
       // 地上版は着地時の衝撃波 14% (fireStoneShockwave) のみで、落下ヒットはない。
       // C-NEW-16: カービィ ストーン落下ヒットは UFD F29-47。進行側 frame >= 29 は
@@ -19747,18 +20950,25 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       // (frame <= 47。frame は (atk.t+1e-9)*60 のため境界ティックで B+6e-8 となり
       // <= B は表示FBまでで止まる。旧 <= 46 は F46 までで UFD より 1F 短かった)。
       // def の activeF 19 (F29-47) とも一致する。
-      if (beh === "stone" && f.charId === "kirby" && frame >= 28 && frame <= 47 && !f.grounded && !atk.stoneFallHit) {
-        const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0);
-        if (victim) {
-          const center = hitboxCenter(f, d);
-          if (circleHitsBox(center.x, center.y, d.radius, victim)) {
-            atk.stoneFallHit = true;
-            applyHit(state, f, victim, {
-              damage: 18, baseKb: 359, growthKb: 5.75, lift: d.lift,
-              dir: f.facing, x: center.x, y: center.y, heavy: true,
-              angleDeg: 70, staleKind: atk.kind,
-            });
-          }
+      if (beh === "stone" && f.charId === "kirby" && frame >= 28 && frame <= 47 && !f.grounded) {
+        // C-2906-NEW462: 判定円内の全員に当てる (相手別レジストリ hitVictimKeys
+        // で落下中の二重当てを防ぐ。NEW459 と同型)。旧実装は配列先頭の1人だけ＋
+        // stoneFallHit の全体1回ゲートだった。stoneFallHit フィールド自体は
+        // クッパボム落下が共有するため残し、カービィ分岐だけ参照をやめる。
+        // 味方攻撃オフの味方は述語で除外する (applyHit 側にも同じガードがあるが、
+        // レジストリ汚染を防ぐためここでも弾く。二重に当たることはない)。
+        const center = hitboxCenter(f, d);
+        for (const victim of state.fighters) {
+          if (victim === f || victim.respawn > 0 || victim.stocks <= 0 || victim.invuln > 0) continue;
+          if (state.teamMode && !state.teamAttack && f.team >= 0 && victim.team === f.team) continue;
+          if (atk.hitVictimKeys?.["stone:" + victim.id]) continue;
+          if (!circleHitsBox(center.x, center.y, d.radius, victim)) continue;
+          (atk.hitVictimKeys ??= {})["stone:" + victim.id] = true;
+          applyHit(state, f, victim, {
+            damage: 18, baseKb: 359, growthKb: 5.75, lift: d.lift,
+            dir: f.facing, x: center.x, y: center.y, heavy: true,
+            angleDeg: 70, staleKind: atk.kind,
+          });
         }
       }
       // ストーンの B キャンセル (K-24。本家: 空中で必殺ボタンを再入力すると解除できる。
@@ -19827,6 +21037,11 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
                 // S-2911-NEW132: ハンドスラップのシールド削り +1 (Shield damage 表:
                 // Hand Slap 1 (ground)。空中版は表に記載なしのため 0)。
                 shieldBonus: isAirHs ? 0 : 1,
+                // S-2911-NEW179: シールドストゥン倍率 0.58 (def 側)。地上版は
+                // indirect のため現行は p=0.29 が掛かって 5F。m=0.58 を渡すと
+                // 本家規則 (m≠1 なら p 不適用。Shieldstun 頁 Ultimate 節) で
+                // p が 1 になり 8F (本家 8F と一致)。空中版は 6F→4F。
+                shieldstunMult: d.shieldstunMult,
               });
             }
           }
@@ -19885,7 +21100,15 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           if (!atk.grounded) f.vy = Math.min(f.vy, 300);
         }
       } else if (beh === "dashHit" && inActive) {
-        f.vx = f.facing * (f.charId === "pikachu" ? 880 : 780);
+        if (f.charId === "pikachu") {
+          // ロケットずつき (C-2906-NEW439): 突進初速はため依存 横1.6〜3.2u/F
+          // → 516+516c px/s (無ため516・フルため1032。換算係数5.375)。
+          // 縦初速・専用重力は入れない (横速度のみ)。
+          // C-2906-NEW442: ヒット後は反動速度を上書きしない (ピカチュウ限定)。
+          if (!atk.hits) f.vx = f.facing * (516 + 516 * (atk.charge ?? 0));
+        } else {
+          f.vx = f.facing * 780;
+        }
       } else if (beh === "joltHaymaker" && frame >= 0 && frame < 31) {
         // ジョルトブロー (本家): 突進パンチ。F1-31 の間前方へ突進する。
         // 速度の数値なし (「fair distance」) のためラプターブースト相当の 780px/s を仮置き (TODO)。
@@ -20067,7 +21290,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           const stage1 = atk.hitIdx ?? 0;
           if (stage1 === 0 && gFrame >= 15) {
             atk.hitIdx = 1;
-            const dmg = 10 * rageMultG * v1DamageMult(state);
+            const dmg = 10 * rageMultG * v1DamageMult(state) * customBalanceMult(state, f); // S-2911-NEW211
             victim.damage = Math.min(999, victim.damage + dmg);
             f.dealt += dmg;
             f.dealtRaw += 10;
@@ -20075,7 +21298,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
             state.hitEvents.push({ attacker: f.id, victim: victim.id, damage: Math.round(dmg), x: f.x + f.w / 2, y: f.y, kb: 0, heavy: false });
           } else if (stage1 === 1 && gFrame >= 25) {
             atk.hitIdx = 2;
-            const dmg = 13 * rageMultG * v1DamageMult(state);
+            const dmg = 13 * rageMultG * v1DamageMult(state) * customBalanceMult(state, f); // S-2911-NEW211
             victim.damage = Math.min(999, victim.damage + dmg);
             f.dealt += dmg;
             f.dealtRaw += 13;
@@ -20105,6 +21328,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
             hitlagMult: d.hitlagMult ?? 1,
             // 龍の昇り蹴りは本家で電気属性 (UFD「electrified jumping uppercut」)。
             electric: true,
+            shieldstunMult: duDmg === 14 ? 1 : 0.5, // S-2911-NEW194: 龍上は後半 (late 14%) 以外 m=0.5
             staleKind: atk.kind,
           });
         }
@@ -20326,12 +21550,23 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
             // 矢の寿命 46F・判定半径 8px (def)・ヒットラグ 0.8倍。
             atk.spawned = true;
             const c = atk.charge ?? 0;
-            spawnProjectile(state, f, "arrow", {
+            const arrowSpec = {
               damage: Math.floor(4 + 8 * c), baseKb: spec.baseKb, growthKb: spec.growthKb, lift: spec.lift,
               vx: f.facing * (950 + 2550 * c), radius: spec.radius, life: 46 / 60, gravity: spec.projGravity ?? 60,
-              staleKind: "neutralB", hitlagMult: 0.8,
+              staleKind: "neutralB" as const, hitlagMult: 0.8,
               angleDeg: spec.angleDeg, // C-2706-NEW6: 桜井角度 361° (def から渡す。旧は未指定で既定 33.7° になっていた)
-            });
+            };
+            spawnProjectile(state, f, "arrow", arrowSpec);
+            // C-2906-NEW425: 矢を持った状態で NB を使うと 2 本同時発射
+            // (本家)。持っていた矢は消費する。2 本目のずれ量は本家値
+            // 未確認のため縦 14px 平行を仮採用する。ため量・総Fは通常通り
+            // (本家で変わるかは未確認)。
+            if (f.heldArrowOf != null) {
+              f.heldArrowOf = null;
+              spawnProjectile(state, f, "arrow", arrowSpec);
+              const second = state.projectiles[state.projectiles.length - 1];
+              if (second && second.kind === "arrow" && second.owner === f.id) second.y += 14;
+            }
           } else if (spec.behavior === "eiha") {
             // ジョーカー エイハ/エイガオン (本家): 呪いの弾。接触 1.0% の後、
             // 1F 後に爆発 (エイハ 2.0%・エイガオンは多段 0.5%×3 + 〆 2.5%)。
@@ -20461,7 +21696,11 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
               // damage 表: 未ため -2.5、フルため -7)。
               // C-N5: 弾の寿命は本家 60F (1.0 秒)。旧 2.5 秒 (150F) は 2.5 倍。
               // シールド削りは線形 -2.5 - 4.5×c (本家 Shield damage 表)。
+              // C-2906-NEW404: フルチャージ時のみ角度 40° (SmashWiki
+              // Samus/Neutral special。R-NEW263。中間チャージの角度補間は
+              // 未確認のため付けず、従来通り桜井角 361° のまま)。
               life: 1.0, gravity: 0, staleKind: "neutralB", shieldBonus: -2.5 - 4.5 * c,
+              angleDeg: c >= 1 ? 40 : undefined,
             });
             f.samusCharge = 0;
             f.samusCharging = false;
@@ -20523,10 +21762,13 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
               // リモートボム (C-L2。本家): 30秒残る。
               life: spec.projectile === "fireball" ? 71 / 60 : spec.projectile === "thunderJolt" ? 95 / 60 : spec.projectile === "boomerang" ? (atk.smashThrow ? 165 / 60 : 124 / 60) : spec.projectile === "crown" ? 2.2 : spec.projectile === "bomb" ? 30 : spec.projectile === "cannonball" ? 2.0 : 2.5,
               gravity: spec.projGravity ?? 0,
-              // リモートボム (C-L2。本家): 自動爆発は 30秒後。爆風半径 約82px。
-              // 持ち主にも当たる (hitsOwner)。
+              // リモートボム (C-L2。本家): 自動爆発は 30秒後。爆風半径 75px
+              // (C-2906-NEW419)。持ち主にも当たる (hitsOwner)。接触判定
+              // 11px (NEW420)・HP 50 (NEW421) は def / ここで付ける。
               fuse: spec.projectile === "bomb" ? 30 : undefined,
-              blastRadius: spec.projectile === "bomb" ? 82 : undefined,
+              blastRadius: spec.projectile === "bomb" ? 75 : undefined,
+              hitRadius: spec.hitRadius,
+              hp: spec.projectile === "bomb" ? 50 : undefined,
               smashThrow: spec.projectile === "boomerang" ? !!atk.smashThrow : undefined,
               hitsOwner: spec.projectile === "bomb" ? true : undefined,
               electric: spec.projectile === "thunderJolt",
@@ -20837,13 +22079,18 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       }
       // すいこみ: 前方の相手を吸い込む
       if (beh === "inhale" && inActive && f.swallowing == null) {
-        const victim = state.fighters.find(
-          (o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !o.ledge && o.grabbedBy == null && o.swallowed == null && o.buried <= 0,
-        );
+        // C-2906-NEW462: 条件適合かつ箱内の最初の相手を選ぶ (NEW458 と同形)。
+        // 旧実装は条件適合の先頭1人だけ箱判定していたため、先頭が箱外だと
+        // 箱内の別の相手を吸えなかった (多人数戦のみ)。吸えるのは1人だけ。
+        // 味方攻撃オフ時の味方除外は足さない (本家未確認・現行維持)。
+        const victim = state.fighters.find((o) => {
+          if (!(o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !o.ledge && o.grabbedBy == null && o.swallowed == null && o.buried <= 0)) return false;
+          const dx = o.x + o.w / 2 - (f.x + f.w / 2);
+          const dy = o.y - f.y;
+          return Math.abs(dx) < 90 && Math.abs(dy) < 60 && Math.sign(dx) === f.facing;
+        });
         if (victim) {
-          const dx = victim.x + victim.w / 2 - (f.x + f.w / 2);
-          const dy = victim.y - f.y;
-          if (Math.abs(dx) < 90 && Math.abs(dy) < 60 && Math.sign(dx) === f.facing) {
+          {
             // K-2: 吸い込み持続は本家 %-依存 (SmashWiki「Inhale」:
             // 180 + 1.1t - k [F]、t = 吸われた側の%、k = カービィの%。
             // 最大 290F、最低 14F。旧は固定 96F (1.6s))。
@@ -21047,7 +22294,9 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       // 各段は自分の窓 [startupF, startupF+activeF) の中で一度だけ当たる。
       // 最終段以外は noInterrupt (相手の攻撃を中断せず、判定に留める)。
       // 運び系 (上昇系) の小ダメージは相手を運ぶ (carry)。陳腐化は最終段だけ。
-      if (multiHits && !atk.hits && !atk.skipHitThisTick) {
+      // C-2906-NEW459: atk.hits ゲートを外し、相手別レジストリで二重当てを防ぐ
+      // (最終段の窓内に後入りした相手にも当たる。非最終段は現行通り当たったら次段へ)。
+      if (multiHits && !atk.skipHitThisTick) {
         const mhFrame = (atk.t + 1e-9) * 60; // +1e-9: atk.t の float 誤差で境界 tick が半フレーム遅れるのを防ぐ (28×(1/120)×60=13.999...→14。inActive/zoneFrame と同じ慣習。2026-11-19)
         let idx = atk.hitIdx ?? 0;
         if (idx < multiHits.length) {
@@ -21066,43 +22315,47 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           } else if (mhFrame >= h.startupF - 1 && (atk.hitRearmAt ?? 0) <= mhFrame) {
             // 段ごとの判定方向 (138): h.hitDir があればそれを優先する (スティーブ
             // 下スマの後ろ多段)。未指定時は技の hitDir。
-            let segDir = h.hitDir ?? d.hitDir;
-            let center = hitboxCenter(f, segDir != null ? { ...d, hitDir: segDir } : d);
-            // C-NEW-15: 同一ヒット ID (group) の段は、同じ相手には 2 回当たらない
-            // (本家: ファイナルカッター上昇 1・2 段目は同一ヒット ID)。group に当たった
-            // 相手はこの段の判定対象から外す。窓が過ぎれば次段へ進む。別の相手には当たる。
-            // C-2906-NEW360: groundOnly の段は地上の相手にしか当たらない
-            // (空中の相手は選出から外す。窓の後半で着地した相手には当たる)。
-            let victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !(h.groundOnly && !o.grounded) && !(h.group != null && atk.hitGroups?.[h.group] === o.id) && (attackHitboxHits(f, segDir != null ? { ...d, hitDir: segDir } : d, o) || parryBubbleHit(o, center.x, center.y, d.radius)));
-            // C-NEW-38: 同窓ペア段 (ピカチュウ・カービィ下スマの回転多段)。前段が
-            // 外したとき、同じ窓・逆方向の次段も同じティックで試す。逐次ループの
-            // ままでは前段が窓いっぱいまで残り、後ろ段の窓が同時に終わって当たら
-            // ない。既存データに同窓・逆方向の隣接段はないため既存技の挙動は不変。
-            // 後ろ段が当たれば両段を消費する (前段の窓は同じため、前段は終了)。
-            if (!victim) {
-              const h2 = multiHits[idx + 1];
-              if (h2 != null && h2.startupF === h.startupF && h2.activeF === h.activeF && (h2.hitDir ?? d.hitDir) !== segDir) {
-                const segDir2 = h2.hitDir ?? d.hitDir;
-                const center2 = hitboxCenter(f, segDir2 != null ? { ...d, hitDir: segDir2 } : d);
-                const victim2 = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !(h2.groundOnly && !o.grounded) && !(h2.group != null && atk.hitGroups?.[h2.group] === o.id) && (attackHitboxHits(f, segDir2 != null ? { ...d, hitDir: segDir2 } : d, o) || parryBubbleHit(o, center2.x, center2.y, d.radius)));
-                if (victim2) { h = h2; idx = idx + 1; segDir = segDir2; center = center2; victim = victim2; }
+            const segDir = h.hitDir ?? d.hitDir;
+            // C-NEW-38 / C-2806-NEW13 / C-2906-NEW459: 同窓ペア・トリプル段
+            // (ピカチュウ・カービィ下スマの回転多段) は同じティックで全段評価し、
+            // 前・後ろ・中央の各方向で別々に全員へ当てる。当たればまとめて消費する。
+            // 旧実装は前段が外したときだけ次段を試し、1人だけに当てていた。
+            const mhGroupIdx = [idx];
+            const mhH2 = multiHits[idx + 1];
+            if (mhH2 != null && mhH2.startupF === h.startupF && mhH2.activeF === h.activeF && (mhH2.hitDir ?? d.hitDir) !== segDir) {
+              mhGroupIdx.push(idx + 1);
+              const mhH3 = multiHits[idx + 2];
+              if (mhH3 != null && mhH3.startupF === h.startupF && mhH3.activeF === h.activeF && (mhH3.hitDir ?? d.hitDir) !== segDir && (mhH3.hitDir ?? d.hitDir) !== (mhH2.hitDir ?? d.hitDir)) {
+                mhGroupIdx.push(idx + 2);
               }
             }
-            // C-2806-NEW13: 同窓3段目 (ピカチュウ下スマの中央 90°)。前段・後ろ段が
-            // 外したとき、同じ窓・別方向の第3段も同じティックで試す。中央段が当たれば
-            // 前・後ろ・中央の3段を消費する (同じ窓のため、前・後ろ段は終了)。
-            // 既存データに同窓3段目はないため既存技の挙動は不変。
-            if (!victim) {
-              const h3 = multiHits[idx + 2];
-              if (h3 != null && h3.startupF === h.startupF && h3.activeF === h.activeF && (h3.hitDir ?? d.hitDir) !== segDir && (h3.hitDir ?? d.hitDir) !== ((multiHits[idx + 1]?.hitDir) ?? d.hitDir)) {
-                const segDir3 = h3.hitDir ?? d.hitDir;
-                const center3 = hitboxCenter(f, segDir3 != null ? { ...d, hitDir: segDir3 } : d);
-                const victim3 = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !(h3.groundOnly && !o.grounded) && !(h3.group != null && atk.hitGroups?.[h3.group] === o.id) && (attackHitboxHits(f, segDir3 != null ? { ...d, hitDir: segDir3 } : d, o) || parryBubbleHit(o, center3.x, center3.y, d.radius)));
-                if (victim3) { h = h3; idx = idx + 2; segDir = segDir3; center = center3; victim = victim3; }
+            const mhGroupSize = mhGroupIdx.length;
+            // C-2906-NEW459: 各段で条件適合かつ未登録の全員を選ぶ (配列順)。
+            // 同じ相手が同窓の複数段に重なってもこのティックは1回だけ当てる
+            // (mhHitIds。group 共有段の二重ヒット防止と同趣旨)。
+            // C-NEW-15: 同一ヒット ID (group) の段は同じ相手に2回当たらない。
+            // C-2906-NEW360: groundOnly の段は地上の相手にしか当たらない。
+            // 味方攻撃オフの味方は除外する (数え・レジストリ汚染防止)。
+            const mhHits: { h: (typeof multiHits)[number]; segIdx: number; segDir: typeof segDir; center: { x: number; y: number }; victim: FighterState }[] = [];
+            const mhHitIds = new Set<number>();
+            for (const segIdx of mhGroupIdx) {
+              const segH = multiHits[segIdx];
+              const segDir2 = segH.hitDir ?? d.hitDir;
+              const segCenter = hitboxCenter(f, segDir2 != null ? { ...d, hitDir: segDir2 } : d);
+              const segVictims = state.fighters.filter((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !mhHitIds.has(o.id) && !(atk.hitVictimKeys?.["mh" + segIdx + ":" + o.id]) && !(segH.groundOnly && !o.grounded) && !(segH.group != null && atk.hitGroups?.[segH.group]?.includes(o.id)) && !(state.teamMode && !state.teamAttack && f.team >= 0 && o.team === f.team) && (attackHitboxHits(f, segDir2 != null ? { ...d, hitDir: segDir2 } : d, o) || parryBubbleHit(o, segCenter.x, segCenter.y, d.radius)));
+              for (const segVictim of segVictims) {
+                mhHitIds.add(segVictim.id);
+                mhHits.push({ h: segH, segIdx, segDir: segDir2, center: segCenter, victim: segVictim });
               }
             }
             // S-2106-20(a): パリィ窓中はフルシールドバブル越しのヒットも検出する。
-            if (victim) {
+            // C-2906-NEW459: 選出された全員へ順に当てる (配列順)。
+            for (const mhHit of mhHits) {
+              const victim = mhHit.victim;
+              const h = mhHit.h;
+              const idx = mhHit.segIdx;
+              const segDir = mhHit.segDir;
+              const center = mhHit.center;
               const last = idx === multiHits.length - 1;
               const vInput = inputs[victim.id - 1] ?? EMPTY_INPUT;
               // 部位別ダメージ (NEW_CHARS N1): 多段の各段もチップ・セミスパイクを
@@ -21116,7 +22369,9 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
               // 地上回転斬りのためは spinCharge→dmgScale 経路のため atk.charge は
               // 立たず、二重計算にならない。
               // C-2906-NEW318: straightLunge は attackDefOf でダメージにため量を織り込み済みのため掛けない (二重計算になる。フル 30% が 42% になっていた)。
-              const mhChargeScale = (beh === "chargePunch" || beh === "flareBlade" || beh === "straightLunge" || (beh === "dashHit" && f.charId === "pikachu")) ? 1 : 1 + 0.4 * (atk.charge ?? 0);
+              // C-2906-NEW460: カービィ空中ハンマーも attackDefOf でため量を hits[] に織り込み済みのため掛けない
+              // (旧: 多段経路だけ除外が漏れ、フル 28% が 28×1.4=39.2% になっていた。他3か所と同形)。
+              const mhChargeScale = (beh === "chargePunch" || beh === "flareBlade" || beh === "straightLunge" || (beh === "dashHit" && f.charId === "pikachu") || (beh === "hammer" && f.charId === "kirby")) ? 1 : 1 + 0.4 * (atk.charge ?? 0);
               const mhTip = mhIsTip ? h.tip * mhChargeScale * (atk.dmgScale ?? 1) : h.damage * mhChargeScale * (atk.dmgScale ?? 1);
               // チップ (C-M1): 多段のチップ段も baseKb/growthKb が上がる。
               const mhMult = mhIsTip ? tipperKbMult(f, atk.kind) : null;
@@ -21228,13 +22483,33 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
               });
               // C-NEW-15: この段が group を持つ場合、当たった相手を記録する。
               // 同じ group の後続段はこの相手に当たらない (上の find で除外)。
-              if (h.group != null) { (atk.hitGroups ??= {})[h.group] = victim.id; }
-              if (hSustain) { atk.hitRearmAt = mhFrame + 10; } else { atk.hitIdx = idx + 1; if (last) { if (!atk.hits) f.attacksHit += 1; atk.hits = true; } }
+              if (h.group != null) { ((atk.hitGroups ??= {})[h.group] ??= []).push(victim.id); }
+              (atk.hitVictimKeys ??= {})["mh" + idx + ":" + victim.id] = true;
+            }
+            // C-2906-NEW459: 段の消費は被害者ループの外で1回だけ行う。
+            if (mhHits.length > 0) {
+              const groupLast = idx + mhGroupSize - 1 === multiHits.length - 1;
+              if (hSustain) {
+                atk.hitRearmAt = mhFrame + 10;
+                // 再武装のたびに同じ相手へ再度当たる現行仕様のため、この段の
+                // レジストリキーを消す (消し忘れると持続ヒットが1回で止まる)。
+                if (atk.hitVictimKeys) {
+                  for (const key of Object.keys(atk.hitVictimKeys)) {
+                    if (mhGroupIdx.some((segIdx) => key.startsWith("mh" + segIdx + ":"))) delete atk.hitVictimKeys[key];
+                  }
+                }
+              } else if (mhGroupSize === 1 && idx === multiHits.length - 1) {
+                // 最終段は窓が終わるまで留まる (窓内後入りの相手にも当てる。
+                // 窓終了判定で次へ進む)。
+              } else {
+                atk.hitIdx = idx + mhGroupSize;
+              }
+              if (groupLast && !hSustain) { if (!atk.hits) f.attacksHit += 1; atk.hits = true; }
               // C-2706-NEW5: リンク空下のポゴ予約 (本家: ヒット時 (急降下なし) に
               // 垂直速度 1.33 (= 465px/s 上向き) に設定され、30F後に判定が再出現し、
-              // 最大 3ヒット)。初撃・ポゴ再ヒットともここで数える (再ヒット自体は
-              // 上の専用ブロックで行うため、ここでは数えない)。3ヒット目なら予約
-              // しない。急降下中・地上では跳ね返らず予約もしない。
+              // 最大 3ヒット)。初撃が複数人に当たっても予約は1回だけ
+              // (C-2906-NEW459 でループ外へ移動)。3ヒット目なら予約しない。
+              // 急降下中・地上では跳ね返らず予約もしない。
               if (f.charId === "link" && atk.kind === "dair") {
                 atk.pogoHits = (atk.pogoHits ?? 0) + 1;
                 if ((atk.pogoHits ?? 0) < 3 && !f.fastFall && !f.grounded) {
@@ -21249,58 +22524,83 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         }
       }
       // 通常の近接ヒット判定
-      // 下スマッシュ・セフィロス上スマの後ろ判定は専用のフレーム (backFrame /
+      // 下スマッシュ・セフィロス上スマ・R.O.B. 横強の後ろ判定は専用のフレーム (backFrame /
       // backFrames) でのみ当たる (C-MA9・C-2106-NEW5)。
       // 前判定は active 窓内のみ。backFrame/backFrames が未指定のキャラは従来通り (active 窓内)。
       // backFrames は zoneFrame [実F-1, 実F-1] (実F [Fa,Fb] → [Fa-1,Fb-1])、単発 backFrame は
       // [F-1,F-1] に変換済みの値と比較する (138。2026-11-19 backFrames 修正)。
       // bf の +1e-9 は atk.t の float 誤差対策 (inActive/zoneFrame/mhFrame と同じ慣習)。
       const bf = Math.floor((atk.t + 1e-9) * 60);
-      // 後ろ判定 (C-MA9 下スマ + C-2106-NEW5 セフィロス上スマ + 0506 NEW10 サムス空N):
-      // backFrames / backFrame を持つ技は、指定フレームで後方にも判定が出る。
-      const backHitF = (d.kind === "dsmash" || d.kind === "usmash" || d.kind === "nair") && (d.backFrames != null
+      // 後ろ判定 (C-MA9 下スマ + C-2106-NEW5 セフィロス上スマ + 0506 NEW10 サムス空N
+      // + C-2906-NEW432 R.O.B. 横強): backFrames / backFrame を持つ技は、指定
+      // フレームで後方にも判定が出る。ftilt をゲートに足しても backFrames を
+      // 持たない他キャラの横強には何も起きない (全 ftilt def 確認済み)。
+      const backHitF = (d.kind === "dsmash" || d.kind === "usmash" || d.kind === "nair" || d.kind === "ftilt") && (d.backFrames != null
         ? (bf >= d.backFrames[0] && bf <= d.backFrames[1])
         : (d.backFrame != null && bf === d.backFrame));
-      if (hasMelee && !atk.hits && !atk.skipHitThisTick && (inActive || backHitF)) {
+      // C-2906-NEW459: atk.hits ゲートを外し、相手別レジストリで二重当てを防ぐ。
+      // 前・後ろ・肘の各判定で条件適合かつ未登録の全員に当てる (配列順)。
+      // 前判定が当たっても後ろ判定・肘判定を試す (下スマ前ヒットで後ろ窓が
+      // 死なない)。同じ相手が複数の判定円に重なってもこのティックは1回だけ
+      // (meleeHitIds。前判定優先・拳優先の現行優先順を保存)。
+      if (hasMelee && !atk.skipHitThisTick && (inActive || backHitF)) {
         const center = hitboxCenter(f, d);
-        // N-FFA-HIT: 判定に当たる相手を全員から探す (旧: 先頭の1人だけを判定し、
-        // その人が範囲外だと他の相手にも当たらなかった。3〜4人乱闘で技が空振りする)。
-        // 前・後ろ・肘の順に探す (従来の優先順と同じ)。
-        const frontVictim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && (attackHitboxHits(f, d, o) || parryBubbleHit(o, center.x, center.y, d.radius)));
+        // 味方攻撃オフの味方は除外する (旧: 味方が先頭だと applyHit が早期
+        // return するのに atk.hits が立ち、敵にも当たらなかった)。
+        const frontVictims = inActive
+          ? state.fighters.filter((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !(atk.hitVictimKeys?.["front:" + o.id]) && !(state.teamMode && !state.teamAttack && f.team >= 0 && o.team === f.team) && (attackHitboxHits(f, d, o) || parryBubbleHit(o, center.x, center.y, d.radius)))
+          : [];
         // S-CLANK: 相殺チェック (本家 SmashWiki「Priority」)。両者の判定円が重なれば
         // 相殺し、このティックのヒットは発生しない (強い方の技は継続する)。
-        const clanked = inActive && !!frontVictim
-          ? resolveClank(f, d, center, frontVictim, state.fighters.length)
+        // C-2906-NEW459: 相殺は最初の前判定相手にだけ評価し、成立時はその
+        // ティックの単発ヒット全体を止める (保守的維持。相手別相殺は本家未確認)。
+        const clanked = inActive && frontVictims.length > 0
+          ? resolveClank(f, d, center, frontVictims[0], state.fighters.length)
           : false;
-        // 下スマッシュは本家と同じく後方にも判定がある (前方円だけだと後ろの相手に空振りする)。
-        let hitCenter = center;
-        let hitBack = false;
-        // S-2106-20(a): パリィ窓中はフルシールドバブル越しのヒットも検出する
-        // (ハートボックスに届かなくてもパリィになる)。bubbleOnly は applyHit 側で
-        // パリィしなければ無効化するための目印。
-        let victim = frontVictim ?? null;
-        let hit = !clanked && inActive && !!frontVictim;
-        if (!clanked && !hit && backHitF) {
-          // 上スマ・空Nの後ろ円は前判定の鏡像 (体中心線で反転)。下スマは従来通り足元レベルの円。
-          const back = (d.kind === "usmash" || d.kind === "nair") ? { x: 2 * (f.x + f.w / 2) - center.x, y: center.y } : { x: f.x + f.w / 2 - f.facing * d.reach, y: f.y + f.h - 6 };
-          const backVictim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && (circleHitsBody(back.x, back.y, d.radius, o) || parryBubbleHit(o, back.x, back.y, d.radius)));
-          if (backVictim) { hit = true; hitBack = true; hitCenter = back; victim = backVictim; }
+        const meleeHits: { victim: FighterState; hitBack: boolean; hitElbow: boolean; hitCenter: { x: number; y: number }; stageKey: string }[] = [];
+        const meleeHitIds = new Set<number>();
+        if (!clanked) {
+          for (const frontVictim of frontVictims) {
+            meleeHitIds.add(frontVictim.id);
+            meleeHits.push({ victim: frontVictim, hitBack: false, hitElbow: false, hitCenter: center, stageKey: "front" });
+          }
+          if (backHitF) {
+            // 上スマ・空N・R.O.B. 横強の後ろ円は前判定の鏡像 (体中心線で反転)。
+            // 下スマは従来通り足元レベルの円。横強の鏡像円は本家の後方到達
+            // (Z -1.6) より届きすぎる可能性があるが、px/u 換算未確立のため
+            // 較正はフォローアップ (C-2906-NEW432)。
+            // S-2106-20(a): パリィ窓中はフルシールドバブル越しのヒットも検出する。
+            const back = (d.kind === "usmash" || d.kind === "nair" || d.kind === "ftilt") ? { x: 2 * (f.x + f.w / 2) - center.x, y: center.y } : { x: f.x + f.w / 2 - f.facing * d.reach, y: f.y + f.h - 6 };
+            const backVictims = state.fighters.filter((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !meleeHitIds.has(o.id) && !(atk.hitVictimKeys?.["back:" + o.id]) && !(state.teamMode && !state.teamAttack && f.team >= 0 && o.team === f.team) && (circleHitsBody(back.x, back.y, d.radius, o) || parryBubbleHit(o, back.x, back.y, d.radius)));
+            for (const backVictim of backVictims) {
+              meleeHitIds.add(backVictim.id);
+              meleeHits.push({ victim: backVictim, hitBack: true, hitElbow: false, hitCenter: back, stageKey: "back" });
+            }
+          }
+          // ジャイアントパンチの肘判定 (本家: フルチャージは拳 28% / 肘 18% (地上)、
+          // 拳 25% / 肘 15% (空中) の 2 種。P1)。拳の円に当たらなくても、腕 (肘)
+          // の円に当たれば肘のダメージでヒットする。両方重なる場合は拳が優先する。
+          // 肘の円は体中心から後方へ reach の 55% の位置、半径 30 (196Z3 §46D)。
+          if (beh === "chargePunch") {
+            const elbow = { x: (f.x + f.w / 2) - f.facing * d.reach * 0.55, y: center.y };
+            const elbowVictims = state.fighters.filter((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !meleeHitIds.has(o.id) && !(atk.hitVictimKeys?.["elbow:" + o.id]) && !(state.teamMode && !state.teamAttack && f.team >= 0 && o.team === f.team) && (circleHitsBody(elbow.x, elbow.y, 30, o) || parryBubbleHit(o, elbow.x, elbow.y, 30)));
+            for (const elbowVictim of elbowVictims) {
+              meleeHitIds.add(elbowVictim.id);
+              meleeHits.push({ victim: elbowVictim, hitBack: false, hitElbow: true, hitCenter: elbow, stageKey: "elbow" });
+            }
+          }
         }
-        // ジャイアントパンチの肘判定 (本家: フルチャージは拳 28% / 肘 18% (地上)、
-        // 拳 25% / 肘 15% (空中) の 2 種。P1)。拳の円に当たらなくても、腕 (肘)
-        // の円に当たれば肘のダメージでヒットする。両方重なる場合は拳が優先する。
-        // 肘の円は体中心から後方へ reach の 55% の位置、半径 30 (196Z3 §46D)。
-        // 旧「拳の円の中心から後方 55%」は体中心から前方 23.4px にしかならず、
-        // 196K の押し出しで体中心から 32px 以上離れた地上の被害者に幾何学的に
-        // 届かなかった (肘は体中心から後方 6.6px まで)。体中心の後方に置くことで
-        // 体中心から後方 58.6px まで届く。
-        let hitElbow = false;
-        if (!clanked && !hit && beh === "chargePunch") {
-          const elbow = { x: (f.x + f.w / 2) - f.facing * d.reach * 0.55, y: center.y };
-          const elbowVictim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && (circleHitsBody(elbow.x, elbow.y, 30, o) || parryBubbleHit(o, elbow.x, elbow.y, 30)));
-          if (elbowVictim) { hit = true; hitElbow = true; hitCenter = elbow; victim = elbowVictim; }
-        }
-        if (hit && victim) {
+        // hit = このティック新規ヒット候補あり (爆発/壁/張り付きの !hit 条件用)。
+        const hit = meleeHits.length > 0;
+        // Special Zoom はこの攻撃で最初に当たった1人分だけ (C-2906-NEW459)。
+        const firstMeleeHit = !atk.hits;
+        for (const meleeHit of meleeHits) {
+          const victim = meleeHit.victim;
+          const hitBack = meleeHit.hitBack;
+          const hitElbow = meleeHit.hitElbow;
+          const hitCenter = meleeHit.hitCenter;
+          const hitStageKey = meleeHit.stageKey;
+
           // スマッシュのためは 1.4 倍までダメージが上がる (本家 SmashWiki「Smash attack」。S-SM1: 旧 1.5 倍は誤り)。
           // ジャイアントパンチは attackDefOf ですでにチャージ量がダメージに
           // 織り込まれている (地上 10 + 18c / 空中 10 + 15c) ため、ここでは掛けない (二重計算になる)。
@@ -21345,7 +22645,11 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           const zoneFrame = Math.floor((atk.t + 1e-9) * 60);
           // 後ろ判定のチップ (138): マルス下スマ後ろは先端 17%。backTip があれば
           // 後ろ判定のときだけ tip を置き換えた def で解決する。
-          const zoneDef = hitBack && d.backTip != null ? { ...d, tip: d.backTip } : d;
+          // C-2906-NEW432: R.O.B. 横強の後ろ判定は前方の 3ゾーン (根元/中間/先端)
+          // の対象外。zoneDist は中心間距離の絶対値のため、後ろ遠方の相手が
+          // 先端 10% に化ける。後ろ判定では tip/rootDamage を外し backDamage
+          // 7% のまま解決する。
+          const zoneDef = hitBack && d.kind === "ftilt" ? { ...d, tip: undefined, rootDamage: undefined } : hitBack && d.backTip != null ? { ...d, tip: d.backTip } : d;
           const zone = resolveZoneHit(f, victim, zoneDef, dmg, zoneFrame, baseDmg > 0 ? dmg / baseDmg : 1);
           // C-2906-NEW253: スティーブ空前 F9 (zoneFrame 8) の根元ヒットは本家にない
           // 近似 (F9 はスパイク ID2 のみ。def コメント C-2806-NEW3 自認)。スパイク
@@ -21399,10 +22703,9 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           // C-2906-NEW363: スティーブ弱・横強・空Nの対地/対空分割。弱＝横強＝空N は
           // 同一技 (UFD 空N「Identical to Jab」、SmashWiki 横強「Same as neutral
           // attack and neutral aerial」。R-NEW160 で 2 出典確認)。
-          // ただし分割自体の本家出典は未確認: Dragdown Steve 頁は 404 で、UFD は
-          // 弱／横強／空Nを単一の判定としてしか載せておらず 2つ目のバリアントが
-          // ない (R-NEW160)。旧コメントの「Dragdown 4表で確認」は 404 と矛盾する
-          // ため訂正 (C-2906-NEW364〜368 ラウンド)。
+          // 分割は Dragdown Steve キャラ頁で確認済み (R-NEW268。404 だったのは
+          // Frame_Data サブ頁のみ)。UFD は弱／横強／空Nを単一の判定としてしか
+          // 載せていない (R-NEW160)。
           // 対地: 57°・BKB 20 相当 (弱 240・横強 236・空N 240)、対空: 45°・BKB 27 相当
           // (3 技とも 279)。成長率は対地/対空とも同じ (KBG 134 → 2.73・横強 2.74)。
           // BKB 20/27・KBG 134 は STEVE_SPEC 2026-11-15 由来の未確認値。def の既存値が
@@ -21421,6 +22724,13 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
               zone.growthKb = atk.kind === "ftilt" ? 2.74 : 2.73;
               zone.angleDeg = 45;
             }
+          }
+          // C-2906-NEW428: スティーブ空下アンビルの対地/対空分割 (Dragdown
+          // Steve。R-NEW274)。On/Off Anvil とも地上 70°・空中 58°。KB は
+          // 出典がないため def 値 (316/6.35) のまま両方に使う (推測値禁止)。
+          // landingHit の 58° は着地判定の角度であって本体の対空 58° ではない。
+          if (f.charId === "steve" && atk.kind === "dair" && !victim.grounded) {
+            zone.angleDeg = 58;
           }
           // 0506 NEW10: サムス空Nの後ろ遅れ KB (実F16〜・zoneFrame 15〜:
           // 8%・BKB 10/KBG 98 → 125/3.70)。後ろ判定のときだけ適用する。
@@ -21508,7 +22818,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           // カービィは免疫 (本家と同じ)。
           if (f.charId === "marth" && beh === "shieldBreaker" && victim.charId !== "kirby" &&
               hitCenter.y < victim.y + victim.h * 0.3) {
-            const extra = zone.damage * 0.15 * v1DamageMult(state);
+            const extra = zone.damage * 0.15 * v1DamageMult(state) * customBalanceMult(state, f); // S-2911-NEW211 (本体は applyHit でスケール済み)
             victim.damage = Math.min(999, victim.damage + extra);
             f.dealt += extra;
             f.dealtRaw += zone.damage * 0.15;
@@ -21554,7 +22864,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           // ない (頁の表で Always=Yes はリドリーの串刺し・ヒーローのメタル斬り/
           // ワック・アイテム・アシスト・ステージハザードのみで、いずれも xcord に
           // いない/ない) ため、3人以上ではズーム自体はこのリスト全体で出さない。
-          const noZoom = (state.timeLimit > 0 && state.timeLimit - state.fightTime < 5) || fsZoomBlocked;
+          const noZoom = !firstMeleeHit || (state.timeLimit > 0 && state.timeLimit - state.fightTime < 5) || fsZoomBlocked;
           const multiZoom = state.fighters.length > 2; // V-2911-NEW193: 3人以上ではズームなし・短いスローのみ。
           if (!noZoom && beh === "falconPunch") {
             if (!multiZoom) state.specialZoom = { x: victim.x + victim.w / 2, y: victim.y + victim.h / 2, t: 0.35 };
@@ -21595,22 +22905,31 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
             state.slowmoT = Math.max(state.slowmoT, multiZoom ? ZOOM_SLOWMO_3P : 0.35);
           }
           if (isCape) victim.facing = (f.facing * -1) as 1 | -1;
-          // C-NEW-13: ロケットずつき (ピカチュウ横B) はヒット時に後隙 21F。
-          // ヒットした実フレーム + 21F で行動可能になる (本家 SmashWiki「ヒット時 総 45F」は
-          // 遅いヒット F24+21 と読めば整合)。シールドヒットも含む (hit が真なら適用)。
+          // C-2906-NEW442: ロケットずつきはヒット時に後隙 23F (本家 On hit表
+          // Interruptible 23。旧21Fは2F短かった) と反動速度 横-0.3/縦1.3u/F
+          // → 後ろ向き97px/s・上向き419px/s (換算係数5.375)。
+          // シールドヒットへの適用は未確認のため現行 (適用) を維持。
           // 空振り・相殺では totalOverride を立てない。
           if (beh === "dashHit" && f.charId === "pikachu" && atk.totalOverride == null) {
-            atk.totalOverride = atk.t + 21 / 60;
+            atk.totalOverride = atk.t + 23 / 60;
+            f.vx = f.facing * -97;
+            f.vy = -419;
           }
           if (!atk.hits) f.attacksHit += 1;
           atk.hits = true;
+          (atk.hitVictimKeys ??= {})[hitStageKey + ":" + victim.id] = true;
           }
-        } else {
+        }
+        // スティーブの設置物は誰にも当たっていない場合だけ殴る (C-2906-NEW459:
+        // 現行の atk.hits 条件を維持。被害者に当てた後の窓では壊せない)。
+        if (meleeHits.length === 0 && !atk.hits) {
           // スティーブの設置物に当たる (本家: ブロック・TNT・トロッコ・作業台は攻撃で壊せる)。
           // 設置物には 0.3 秒のヒット間隔があるため、1 振りで 1 回だけ当たる。
           // C-2906-NEW318: straightLunge は attackDefOf でダメージにため量を織り込み済みのため掛けない (二重計算になる)。
           const chargeScale = (beh === "chargePunch" || beh === "flareBlade" || beh === "straightLunge" || (beh === "dashHit" && f.charId === "pikachu") || (beh === "hammer" && f.charId === "kirby")) ? 1 : 1 + 0.4 * (atk.charge ?? 0);
-          damageSteveEntity(state, f, hitCenter.x, hitCenter.y, d.radius, d.damage * chargeScale * (atk.dmgScale ?? 1));
+          damageSteveEntity(state, f, center.x, center.y, d.radius, d.damage * chargeScale * (atk.dmgScale ?? 1));
+          // C-2906-NEW421: 近接攻撃がリンクのリモートボムに当たると HP を削る。
+          damageLinkBomb(state, center.x, center.y, d.radius, d.damage * chargeScale * (atk.dmgScale ?? 1));
         }
         // セフィロス下スマの地面爆発 (b) (C-2106-NEW7): 剣が誰にも当たらなくても、
         // 爆発円内に地上の相手がいれば爆発だけ当てる (1 振りで 1 回)。
@@ -21619,6 +22938,9 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           let boomHit = false;
           for (const o of state.fighters) {
             if (o === f || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0 || !o.grounded) continue;
+            // C-2906-NEW459: 爆発も相手別レジストリで二重当て防止・味方除外。
+            if (atk.hitVictimKeys?.["boom:" + o.id]) continue;
+            if (state.teamMode && !state.teamAttack && f.team >= 0 && o.team === f.team) continue;
             if (!circleHitsBox(boom.x, boom.y, 50, o)) continue;
             const sweet = circleHitsBox(boom.x, boom.y, 30, o);
             const vInput = inputs[o.id - 1] ?? EMPTY_INPUT;
@@ -21629,6 +22951,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
               crouch: o.grounded && !!vInput.down,
               angleDeg: 63, shieldBonus: sweet ? 15 : 10, staleKind: atk.kind,
             });
+            (atk.hitVictimKeys ??= {})["boom:" + o.id] = true;
             boomHit = true;
           }
           if (boomHit) {
@@ -21640,7 +22963,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         // 体ではなく壁に当たったときに発動する)。近接攻撃が体に当たらず、判定円が
         // 壁の円に重なればカウンターが発動し、攻撃は消費される (多段技の 2 段目
         // 以降・飛び道具の壁ヒットは未対応)。
-        if (!hit && !clanked && inActive && !d.directProjectile) {
+        if (!hit && !clanked && inActive && !atk.hits && !d.directProjectile) {
           // C-2906-NEW318: straightLunge は attackDefOf でダメージにため量を織り込み済みのため掛けない (二重計算になる)。
           const wallDmg = d.damage * (beh === "straightLunge" ? 1 : 1 + 0.4 * (atk.charge ?? 0)) * (atk.dmgScale ?? 1);
           for (const o of state.fighters) {
@@ -21663,7 +22986,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         // 張り付く (張り付き総 17F・F18 から行動可・F120 で自動解除・着地まで最大 3 回)。
         // 窓は bf 11-17 (実F12-18。F12 は発生前で inActive が偽のため、
         // 実効は F13-18 の持続窓)。
-        if (!hit && !clanked && inActive && f.charId === "sephiroth" && atk.kind === "fair" &&
+        if (!hit && !clanked && inActive && !atk.hits && f.charId === "sephiroth" && atk.kind === "fair" &&
             !f.grounded && f.wallClings < 3 && (f.wallClingT == null || f.wallClingT <= 0) &&
             bf >= 11 && bf < 18) {
           const cling = findFairWallCling(f, d, center, state);
@@ -21762,7 +23085,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
             f.helpless = false;
             f.kroolFlutter = true;
             f.fastFall = false;
-          } else if (upBeh !== "eggThrow" && upBeh !== "elytra" && upBeh !== "devilWings" && upBeh !== "grapplingHook" && !(upBeh === "darkDive" && f.attack.ddGrabFrame != null)) {
+          } else if (upBeh !== "eggThrow" && upBeh !== "elytra" && upBeh !== "devilWings" && upBeh !== "grapplingHook" && !(upBeh === "darkDive" && f.attack.ddGrabFrame != null) && !(upBeh === "falconDive" && f.attack.fdGrabbed)) { // C-2906-NEW445: ファルコンダイブ成功時も無力化しない (ダークダイブ同型)
             f.helpless = true;
           }
         }
@@ -21772,6 +23095,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         if ((f.charId === "marth" || f.charId === "chrom") && f.attack.kind === "bair") f.facing = (f.facing * -1) as 1 | -1;
         // 弱の連段をリセットする (C-MA11)。次の弱は 1 段目から。
         f.jabStage = 0;
+        f.jabCountActive = false;
         // 反転フラグをクリアする (196N: 次の使用に残らないように。開始時にも初期化する)。
         f.punchReversed = false;
         f.warlockReversed = false;
@@ -21885,7 +23209,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       // (クロム F10→F39) で被害者が置いていかれる。着地したら解除する。
       if (f.grounded) f.carryFloatT = 0;
       if (f.carryFloatT > 0) {
-        f.vy -= GRAVITY * char.gravity * STEP;
+        f.vy -= GRAVITY * char.gravity * customGravityMult(state) * STEP; // S-2911-NEW212: 物理側の重力と相殺させる
         f.carryFloatT -= STEP;
       }
       if (f.jumpBoostT > 0 && !f.grounded && f.hitstun <= 0 && !f.ledge && !f.tumble &&
@@ -21925,9 +23249,9 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           // 落下中 (vy >= 0) は重力をかけず 1.8 に固定し、重力による追加ふっとび
           // 速度は付かない。上昇中は従来通り重力をかける。
           if (f.launchAngleDeg >= 70 && f.launchAngleDeg <= 110 && f.vy >= 0) f.vy = LAUNCH_FALL_SPEED;
-          else f.vy = Math.min(Math.max(maxFall, f.launchVy), f.vy + GRAVITY * char.gravity * STEP);
+          else f.vy = Math.min(Math.max(maxFall, f.launchVy), f.vy + GRAVITY * char.gravity * customGravityMult(state) * STEP);
         } else {
-          f.vy = Math.min(f.fastFall ? ffVy : maxFall, f.vy + GRAVITY * char.gravity * STEP);
+          f.vy = Math.min(f.fastFall ? ffVy : maxFall, f.vy + GRAVITY * char.gravity * customGravityMult(state) * STEP);
           if (f.charId === "samus" && f.samusBallT > 0) f.vy = Math.min(f.vy, 280);
         }
       } else if (f.hitstun > 0 && f.tumble) {
@@ -21943,7 +23267,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         // 1.8 (LAUNCH_FALL_SPEED) に均一化される (本家 SmashWiki「Knockback」)。
         // 落下中 (vy >= 0) は重力をかけず 1.8 に固定する。上昇中は従来通り。
         if (f.launchAngleDeg >= 70 && f.launchAngleDeg <= 110 && f.vy >= 0) f.vy = LAUNCH_FALL_SPEED;
-        else f.vy = Math.min(Math.max(maxFall, f.launchVy), f.vy + GRAVITY * char.gravity * STEP);
+        else f.vy = Math.min(Math.max(maxFall, f.launchVy), f.vy + GRAVITY * char.gravity * customGravityMult(state) * STEP);
       } else {
         // ストーン急降下中 (K-25): 攻撃進行側で GRAVITY*2*STEP の加速が付いているが、
         // ここの maxFall クランプで潰れていた。ストーンの落下中は上限を 1500px/s
@@ -21953,7 +23277,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           // +1e-9: F48 は下回りのため、無しだと窓が F48 第2サブまで 1 ティック残る。
           (f.attack.t + 1e-9) * 60 >= 29 && (f.attack.t + 1e-9) * 60 < 48;
         const fallCap = stonePlunge ? 1500 : maxFall;
-        f.vy = Math.min(f.fastFall ? ffVy : fallCap, f.vy + GRAVITY * char.gravity * STEP);
+        f.vy = Math.min(f.fastFall ? ffVy : fallCap, f.vy + GRAVITY * char.gravity * customGravityMult(state) * STEP);
         // サムスのボム (C-SA12。本家: 空中ボムでモーフボール化し落下が遅くなる)。
         // モーフボール中 (samusBallT > 0) は落下速度を 280px/s に抑える (近似値)。
         if (f.charId === "samus" && f.samusBallT > 0) f.vy = Math.min(f.vy, 280);
@@ -22012,7 +23336,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
     if (!f.grounded && f.balloonT > 0) {
       const extra = f.balloonBoost * f.balloonBoost - 1;
       f.vx = approach(f.vx, 0, LAUNCH_DECAY * extra * STEP);
-      if (f.vy < 0) f.vy = approach(f.vy, 0, GRAVITY * char.gravity * extra * STEP);
+      if (f.vy < 0) f.vy = approach(f.vy, 0, GRAVITY * char.gravity * customGravityMult(state) * extra * STEP);
     }
     // 壁スプラット中 (本家 §1 / P1): 壁・天井に張り付いて静止する。
     // 重力・空中回避・バルーンの速度もここで消し、位置を動かさない。
@@ -22216,6 +23540,11 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         const penB = p.y + p.h - f.y;
         const minPen = Math.min(penL, penR, penT, penB);
         f.wallSplatT = splatF / 60;
+        // V-2911-NEW245: 受け身不能 (速度超過) の壁・天井叩きつけだけ
+        // 赤衝撃波を出す。単なる受け身ミス (バッファなし・速度は制限
+        // 未満) では出さない。受け身成立時は上のブロックで処理され
+        // ここに来ないため、成功時に赤が出ることはない。地面は保留。
+        if (launchSpeedNow(f) * 0.95 >= TECH_SPEED_LIMIT) f.untechFlash = 0.4;
         if (minPen === penB && f.vy < 0) {
           // 天井 (下から当たった): 下向きに反射。
           f.bounceVx = f.vx * 0.95;
@@ -22696,41 +24025,51 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
     const specialBlocksLedge = (() => {
       // リトル・マック ストレートラッシュのため中は崖をつかめない (本家: 技終了まで崖つかみ不可)。
       if (f.charId === "littlemac" && f.macLungeCharging) return true;
+      // ピカチュウ ロケットずつきのため中は崖をつかめない (C-2906-NEW441)。
+      if (f.charId === "pikachu" && f.skullCharging) return true;
       if (!f.attack) return false;
       const atk = f.attack;
       if (atk.kind === "upB" && f.charId === "marth") {
+        // C-2906-NEW463: 前方 = 近い方の崖に対し向いているか (クロム式)。旧の
+        // 「ステージ中央から見た側」式は崖の外側で意味が反転し、ステージ向きの
+        // 通常復帰が後方扱いになっていた。解禁F (前F8/後F41) は不変。
         const main = mainPlatform(state);
         const cx = f.x + f.w / 2;
-        const side = (cx - main.x) <= ((main.x + main.w) - cx) ? -1 : 1;
-        const front = f.facing === side;
+        const dLeft = Math.abs(cx - main.x);
+        const dRight = Math.abs(cx - (main.x + main.w));
+        const front = dRight <= dLeft ? f.facing === -1 : f.facing === 1;
         // SYS-1: 崖つかみ不可は「F8/F41 からつかめる」の意図。atk.t < 8/60 は実F F8
         // まで真になるため、不可の窓は実F F1-7/F1-40 に合わせ < 7/60・< 40/60 にする。
         return front ? atk.t < 7 / 60 : atk.t < 40 / 60;
       }
       if (atk.kind === "upB" && f.charId === "link") {
         // リンク回転斬り (C-L5(d)。本家 UFD): 向いている側の崖は F15 まで /
-        // 逆側の崖は F34 までつかめない。マルスと同じ向き判定。
+        // 逆側の崖は F34 までつかめない。向き判定はクロム式 (C-2906-NEW463。
+        // 近い方の崖に対し向いているか。解禁Fは不変)。
         const main = mainPlatform(state);
         const cx = f.x + f.w / 2;
-        const side = (cx - main.x) <= ((main.x + main.w) - cx) ? -1 : 1;
-        const front = f.facing === side;
+        const dLeft = Math.abs(cx - main.x);
+        const dRight = Math.abs(cx - (main.x + main.w));
+        const front = dRight <= dLeft ? f.facing === -1 : f.facing === 1;
         return front ? atk.t < 14 / 60 : atk.t < 33 / 60;
       }
       if (atk.kind === "upB" && f.charId === "kirby") {
         // ファイナルカッター (K-15。本家: 前方からのみ F33 以降に崖つかみ可、後方からは不可。
-        // 3.0.0 で F36 → F33 に緩和)。向き判定はマルス・リンクと同型。
+        // 3.0.0 で F36 → F33 に緩和)。向き判定はクロム式 (C-2906-NEW463: 近い方の
+        // 崖に対し向いているか。旧式は崖の外側で反転し通常復帰が後方扱いだった)。
         const main = mainPlatform(state);
         const cx = f.x + f.w / 2;
-        const side = (cx - main.x) <= ((main.x + main.w) - cx) ? -1 : 1;
-        const front = f.facing === side;
+        const dLeft = Math.abs(cx - main.x);
+        const dRight = Math.abs(cx - (main.x + main.w));
+        const front = dRight <= dLeft ? f.facing === -1 : f.facing === 1;
         return atk.t < 32 / 60 || !front;
       }
       if (atk.kind === "upB" && f.charId === "chrom") {
         // ソアリングスラッシュ (本家 SmashWiki Up special Timing):
         // 前方の崖は F51 からつかめる。後方の崖は技中つかめない。
         // 前方/後方は崖つかみ判定と同じ定義 (近い方の崖に対し向いているか)。
-        // 注意: 同関数のリンク/カービィ式の front 計算 (向いている側 = ステージ
-        // 中央から見た側) は足場の外側では意味が反転するため、ここでは使わない。
+        // C-2906-NEW463 でマルス・リンク・カービィもこの方式に統一済み (旧式は
+        // 足場の外側では意味が反転していた)。
         const main = mainPlatform(state);
         const cx = f.x + f.w / 2;
         const dLeft = Math.abs(cx - main.x);
@@ -22738,8 +24077,35 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         const front = dRight <= dLeft ? f.facing === -1 : f.facing === 1;
         return atk.t < 50 / 60 || !front;
       }
+      if (atk.kind === "upB" && f.charId === "samus") {
+        // スクリューアタック (C-2906-NEW431。本家 SmashWiki Up special。
+        // R-NEW266)。崖つかみ窓は地上版 前 F8〜／後ろ F28〜、空中版 前 F6〜／
+        // 後ろ F30〜。SYS-1: 「F8 からつかめる」は不可の窓が実F F1-7 のため
+        // < 7/60 にする。前後判定はクロム式 (近い方の崖に対し向いているか)。
+        const main = mainPlatform(state);
+        const cx = f.x + f.w / 2;
+        const dLeft = Math.abs(cx - main.x);
+        const dRight = Math.abs(cx - (main.x + main.w));
+        const front = dRight <= dLeft ? f.facing === -1 : f.facing === 1;
+        const air = !(atk.grounded ?? f.grounded);
+        if (air) return front ? atk.t < 5 / 60 : atk.t < 29 / 60;
+        return front ? atk.t < 7 / 60 : atk.t < 27 / 60;
+      }
       if (atk.kind === "sideB" && f.charId === "fox") {
         return atk.t < 24 / 60;
+      }
+      if (atk.kind === "sideB" && f.charId === "pikachu") {
+        // ロケットずつき (C-2906-NEW441。本家): 前方の崖は F27 から、
+        // 後方の崖は F54 からつかめる。向き判定はクロム式 (近い方の崖に
+        // 対し向いているか。足場外でも意味が反転しない)。
+        // SYS-1: 「F27からつかめる」= 不可窓は実F F1-26 のため atk.t < 26/60。
+        // 解放遅延で解禁Fがずれるかは未確認のため遅延なし基準。
+        const main = mainPlatform(state);
+        const cx = f.x + f.w / 2;
+        const dLeft = Math.abs(cx - main.x);
+        const dRight = Math.abs(cx - (main.x + main.w));
+        const front = dRight <= dLeft ? f.facing === -1 : f.facing === 1;
+        return front ? atk.t < 26 / 60 : atk.t < 53 / 60;
       }
       if (atk.kind === "neutralB" && f.charId === "littlemac") {
         // ストレートラッシュ発射後も崖つかみ不可 (技終了まで。本家)。
@@ -22884,7 +24250,13 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           f.steveBlockLock = 0.6;
           f.punchCharging = false;
           f.hammerCharging = false;
+          // C-2906-NEW457: クロムのフレアブレードのためは崖つかみで消える
+          // (蓄積型でないため。attack・smashCharge・パンチ/ハンマーためと同規約。
+          // 旧: 凍結保持され崖上がり直後に発射しえた)。
+          f.chromFlareCharging = false; f.chromFlareChargeF = 0; f.chromFlarePreChargeT = 0; f.chromFlareTurnT = 0; f.chromFlareTurnCd = 0;
           f.hammerCharge = 0;
+          f.hammerChargeF = 0;
+          f.hammerReleased = false;
           f.hammerRecoilT = 0;
           f.jumpSquat = 0;
           f.pendingAerial = null;
@@ -22955,36 +24327,55 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       // たびに上書きし、試合終了時の値が最終撃墜のものになる)。
       state.lastKoDamage = f.damage;
       state.lastKoSlot = state.fighters.indexOf(f);
-      // 撃墜数 (KO 数。結果画面用。P1): 最後に当てた相手に 1 加算する。
-      // 自滅 (lastHitBy が自分 or null) は誰にも加算しない。
-      if (f.lastHitBy != null && f.lastHitBy !== f.id) {
-        const killer = state.fighters.find((o) => o.id === f.lastHitBy);
-        if (killer) {
-          killer.kos += 1;
-          // S-2911-NEW150: サドンデス中の KO 数を別途記録する (同点時の勝者決定の
-          // 第1基準。本家: KO数 → 与ダメージ → ランダム)。スタミナ制の KO も
-          // 場外 KO 経路に回るため、この 1 箇所で全経路を拾える。
-          if (state.suddenDeath) killer.sdKos += 1;
-          // 片翼の天使 (本家 SmashWiki「Winged Form」): 翼つきセフィロスが
-          // 撃墜するとポイントが 50 減り、ストック差の帯で付与量が変わる
-          // (C-2106-NEW1。例: 90pt で 1 本リード → 40pt → 帯 65pt で 15pt)。
-          // 練習モードでは発動ポイントが固定 (110) のため対象外。
-          if (killer.charId === "sephiroth" && killer.winged && !state.training) {
-            const leaderAfter = Math.max(0, ...state.fighters.filter((o) => o.id !== killer.id && o.stocks > 0).map((o) => o.stocks));
-            const newDiff = Math.max(-2, Math.min(2, killer.stocks - leaderAfter));
-            const newGrant = WING_POINTS_BY_STOCK_DIFF[newDiff + 2];
-            killer.wingPoints = Math.max(0, killer.wingPoints - 50 - (killer.wingGrantedPts - newGrant));
-            killer.wingGrantedPts = newGrant;
-          }
-        }
-      } else {
-        // 自滅数 (SD 数。結果画面の SDs 表示用。138): 自滅は自分のスロットに加算する。
+      // 撃墜数 (KO 数。結果画面用。P1) と自滅数 (SD 数。138) の分類
+      // (S-2911-NEW210。本家 R-NEW469):
+      // - クレジットは最後に触られてから3分以内だけ有効 (着地しても
+      //   リセットされない)。期限切れ・自滅 (lastHitBy が自分 or null) は
+      //   自滅扱いで自分のスロットに sds +1。
+      // - 味方KOは攻撃側 kos -1 と被KO側 sds +1 (チーム合計 -2)。sdKos は
+      //   加算せず、片翼ポイント減算も「撃墜した」処理のため行わない。
+      // - タイム制1on1では自滅でも相手にKOポイント +1 (SP固有。sds は
+      //   従来通り加算し結果画面のSD集計を維持する)。
+      // ギミックKO (酸・ボブ-omb) の功績/SD扱いは必須範囲外で保留
+      // (期限導入で古いクレジットの大半は解消する)。
+      const creditValid = f.lastHitBy != null && f.lastHitBy !== f.id && state.time - f.lastHitAt <= 180;
+      const killer = creditValid ? state.fighters.find((o) => o.id === f.lastHitBy) : undefined;
+      const friendlyKo = !!killer && state.teamMode && killer.team >= 0 && killer.team === f.team;
+      if (killer && friendlyKo) {
+        killer.kos -= 1;
         state.sds[state.fighters.indexOf(f)] += 1;
+      } else if (killer) {
+        killer.kos += 1;
+        // S-2911-NEW150: サドンデス中の KO 数を別途記録する (同点時の勝者決定の
+        // 第1基準。本家: KO数 → 与ダメージ → ランダム)。スタミナ制の KO も
+        // 場外 KO 経路に回るため、この 1 箇所で全経路を拾える。
+        if (state.suddenDeath) killer.sdKos += 1;
+        // 片翼の天使 (本家 SmashWiki「Winged Form」): 翼つきセフィロスが
+        // 撃墜するとポイントが 50 減り、ストック差の帯で付与量が変わる
+        // (C-2106-NEW1。例: 90pt で 1 本リード → 40pt → 帯 65pt で 15pt)。
+        // 練習モードでは発動ポイントが固定 (110) のため対象外。
+        if (killer.charId === "sephiroth" && killer.winged && !state.training) {
+          const leaderAfter = Math.max(0, ...state.fighters.filter((o) => o.id !== killer.id && o.stocks > 0).map((o) => o.stocks));
+          const newDiff = Math.max(-2, Math.min(2, killer.stocks - leaderAfter));
+          const newGrant = WING_POINTS_BY_STOCK_DIFF[newDiff + 2];
+          killer.wingPoints = Math.max(0, killer.wingPoints - 50 - (killer.wingGrantedPts - newGrant));
+          killer.wingGrantedPts = newGrant;
+        }
+      } else if (creditValid) {
+        // 中立攻撃者 (サドンデスのボブ-omb id 0) は現行通り kos/sds とも
+        // 加算しない (ギミックKOのSD化は保留。上のコメント参照)。
+      } else {
+        state.sds[state.fighters.indexOf(f)] += 1;
+        if (state.timeBattle && state.fighters.length === 2) {
+          const opponent = state.fighters.find((o) => o.id !== f.id);
+          if (opponent) opponent.kos += 1;
+        }
       }
       // コマンドつかみ (本家 §14-4): 撃墜された掴み手は相手を解放する。
       if (f.commandGrab) releaseCommandGrab(state, f);
-      // KO の種類 (CAMERA §33 / C10): 上ブラスト越えは Star / Screen をランダムで
-      // (本家はほぼランダム。frame ハッシュで決める)、横・下はブラスト KO。
+      // KO の種類 (CAMERA §33 / C10): 上ブラスト越えは Star / Screen / Blast の
+      // 3択をランダムで (V-2911-NEW248。本家は3種が概ねランダム。frame ハッシュで
+      // 決める)、横・下はブラスト KO。
       // サドンデス中・残り 5 秒は Star / Screen KO なし (本家 §1.6)。
       // 極速ふっとびの例外 (仕様編 S-A4: SmashWiki「Star KO」): ブラスト通過時の
       // 速度が FAST_KO_SPEED を超えると Star / Screen にはならず常にブラスト KO。
@@ -22996,7 +24387,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       // star/screen がランダムに決まるが、画面KOは本家で確定の演出のため)。
       // フラグはここで消す (立てたティックの次の場外判定で必ず消費される)。
       const koKind: "star" | "screen" | "blast" = crossedTop && !noStarScreen && !tooFast
-        ? (f.fsScreenKo ? "screen" : ((state.frame * 2654435761) >>> 0) % 2 === 0 ? "star" : "screen")
+        ? (f.fsScreenKo ? "screen" : TOP_KO_KINDS[((state.frame * 2654435761) >>> 0) % TOP_KO_KINDS.length])
         : "blast";
       f.koKind = koKind;
       f.fsScreenKo = false;
@@ -23012,7 +24403,9 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         f.launchStartX = null;
         f.launchStartY = null;
       }
-      state.koEvents.push({ fighter: f.id, by: f.lastHitBy, x: f.x, y: f.y, kind: koKind });
+      // S-2911-NEW210: 期限切れクレジットは by = null (観客反応・撃墜炎・
+      // タグ集計で「KOした」扱いにしない)。味方KOは事実として killer を残す。
+      state.koEvents.push({ fighter: f.id, by: creditValid ? f.lastHitBy : null, x: f.x, y: f.y, kind: koKind });
       // N-FS-LOSE90: 撃墜時のメーター減少 (本家 SmashWiki「Final Smash Meter」:
       // 待機中 (満タン) に撃墜されると約60%まで減る。負けているときは90%まで)。
       // 「負けている」の定義は出典に記述がないため、KO 直後のストック数で判定する
@@ -23112,12 +24505,35 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         f.y = spawn.y - f.h;
         f.vx = 0;
         f.vy = 0;
-        // R-1906-NEW11: スーパーサドンデスの復活時ダメージ。縮小開始前
-        // (通常相) は 0%、縮小開始後はサドンデスと同じ 300% (体力制は HP 1)。
-        f.damage = state.superSuddenActive ? (state.staminaHp > 0 ? state.staminaHp - 1 : 300) : 0;
+        // 復活時ダメージの優先順位: superSudden > training > ハンデ > 0。
+        // S-2911-NEW85: スーパーサドンデスは本格化前後を問わず復活時も 300%
+        // (全ストック 300%。体力制は NEW216 の正規化で到達不能)。
+        // S-2911-NEW221: 練習モードはダミーが trainingDamage、自分 (P1) が
+        // trainingP1Damage に戻る (本家: CPU ダメージは Reset／復活で
+        // 設定値に戻る)。体力制の練習では%でなく HP の話になるため
+        // training 分岐は staminaHp === 0 のときだけ適用し、体力制では
+        // 現行の復活 HP 処理 (damage = 0 → HP 全快) に任せる。
+        // S-2911-NEW208: ハンデは各ストック開始% (本家 R-NEW463) のため
+        // 復活のたびにスロットのハンデ値へ戻る。練習ダミーは trainingDamage、
+        // P1 は trainingP1Damage 設定時そちらが勝ち、未設定 (0) なら開始時と
+        // 同じくハンデ値を残す。体力制でも生成時と同じくハンデが damage に
+        // 入る (本家の体力制+ハンデ併用は未確認)。
+        f.damage = state.superSudden
+          ? 300
+          : state.training && state.staminaHp === 0
+            ? (f.dummy
+              ? (state.trainingDamage ?? 0)
+              : ((state.trainingP1Damage ?? 0) > 0 ? (state.trainingP1Damage ?? 0) : (state.handicaps[state.fighters.indexOf(f)] ?? 0)))
+            : (state.handicaps[state.fighters.indexOf(f)] ?? 0);
         // 復活までの時間 (CAMERA §33 / C10): Star KO は約 2 秒 (最長)、Screen KO はそれより速く、
         // ブラスト KO は 1.0 秒 (従来通り)。本家: Screen KO は Star KO より速い。
         f.respawn = koKind === "star" ? 2.0 : koKind === "screen" ? 1.2 : 1.0;
+        // NEW263: KO で眠り状態は消える。
+        f.sleepT = 0; f.sleepTotalT = 0; f.sleepEndT = 0; f.sleepStarted = false;
+        // V-2911-NEW236/241: KO・復活で状態異常表示と埋まりメタデータを初期化する
+        // (花・スローも古い表示/効果が新しいストックに残らないよう同じく消す)。
+        f.fsSleepT = 0; f.fsFlowerT = 0; f.fsFlowerAcc = 0; f.fsSlowT = 0;
+        f.buriedMax = 0; f.buriedFromThrow = false;
         // 復活無敵はここではセットしない (S-C4 修正): 復活待ちの間に減り続けると
         // Star KO では復活時点で 0F になる。復活完了時 (下の respawn 処理) でセットする。
         f.grounded = false;
@@ -23144,6 +24560,9 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         f.chromFlareChargeF = 0;
         f.chromFlareCharging = false; f.chromFlarePreChargeT = 0;
         f.chromFlareTurnT = 0; f.chromFlareTurnCd = 0;
+        // S-2911-NEW456: カウンター反撃の残留を消す (全カウンターキャラ共通。
+        // マルス/クルール/リトルマック/テトラカーン/反逆の守り/シンツィラ含む)。
+        f.counterPending = null; f.counterPendingT = 0;
         // リトル・マック: KOゲージ・ストレートラッシュのため・ジョルト使用回数をリセットする。
         f.koGauge = 0; f.koGaugeMaxT = 0;
         // ジョーカー: KO でアルセーヌ・反逆ゲージ・呪いをリセットする (本家)。
@@ -23164,6 +24583,8 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         f.punchCharging = false;
         f.hammerCharging = false;
         f.hammerCharge = 0;
+        f.hammerChargeF = 0;
+        f.hammerReleased = false;
         f.hammerRecoilT = 0;
         f.punchCharge = 0;
         f.skullCharging = false;
@@ -23199,6 +24620,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         f.techBuffer = 0;
         f.techLockout = 0;
         f.techFlash = 0;
+        f.untechFlash = 0;
         f.techLockT = 0;
         f.techKind = null;
         // C-A2/C-A3/C-A4/T-7: テザー・滞空・つかみ種別・ジャブ・ロック回数をリセット。
@@ -23273,9 +24695,8 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           if (o.commandGrab?.target === f.id) o.commandGrab = null;
         }
         // 王冠を持って撃墜されたら落とす (復活地点に落ちる。簡略化)。
-        if (f.heldCrownOf != null) dropHeldCrown(state, f);
-        if (f.heldGyroOf != null) dropHeldGyro(state, f);
-        if (f.heldBombOf != null) dropHeldBomb(state, f);
+        f.itemThrowPending = null;
+        dropAllHeldItems(state, f);
         // クルールの新しいストックでは王冠は頭に戻る。場にあった自分の王冠
         // (飛び道具・落とし物・他人の手持ち) は消える。
         if (f.charId === "krool") {
@@ -23319,7 +24740,13 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         f.stocks > 0 && f.respawn <= 0 && f.grounded && !f.ledge &&
         f.grabbedBy == null && f.swallowed == null && f.grabbing == null &&
         f.throwAnim == null && !f.cargo && f.commandGrab?.target == null &&
-        f.downed <= 0 && f.buried <= 0 && f.crumple <= 0;
+        f.downed <= 0 && f.buried <= 0 && f.crumple <= 0 &&
+        // ロケットずつき (C-2906-NEW441。本家): 判定窓 F18-52 (+解放遅延) は
+        // 押し合い (Jostling) 無効。SYS-1: 実F F18-52 は atk.t が
+        // [(17+遅延)/60, (52+遅延)/60)。
+        !(f.charId === "pikachu" && f.attack?.kind === "sideB" &&
+          f.attack.t >= (17 + (f.attack.skullDelayF ?? 0)) / 60 &&
+          f.attack.t < (52 + (f.attack.skullDelayF ?? 0)) / 60);
       if (solid(pa) && solid(pb)) {
         const ox = Math.min(pa.x + pa.w, pb.x + pb.w) - Math.max(pa.x, pb.x);
         const oy = Math.min(pa.y + pa.h, pb.y + pb.h) - Math.max(pa.y, pb.y);
@@ -23338,6 +24765,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
   updateCrownItems(state);
   updateGyroItems(state);
   updateBombItems(state);
+  updateArrowItems(state);
   // スティーブの設置物 (本家 §1-§4): トロッコ・TNT・ブロック・作業台の更新。
   updateSteveEntities(state, inputs);
 
@@ -23385,27 +24813,29 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
   }
 
   // ---- サドンデス (制限時間切れ) ----
-  // 時間切れの勝敗判定 (S-1106-NEW15。本家 SmashWiki「Timeout」: ストックが多い方が
-  // 勝ち。ストックが同じなら蓄積%が少ない方が勝ち。%まで同じときだけサドンデス。
-  // 旧 S-SD6 の「ストック数のみで決まり、ダメージ差は大会の慣例」という理解は
-  // 誤りだったため、%判定を追加する。fix-check の S-SD6 期待値 (同ストックは
-  // ダメージ差があってもサドンデス) は旧理解のもので、#28候補として記録する)。
+  // 時間切れの勝敗判定 (S-2911-NEW206。本家 R-NEW461・470: ストックが多い方が
+  // 勝ち。残ストックが同じなら蓄積%によらず即サドンデス。低%勝利は大会ルール。
+  // S-1106-NEW15 の「%判定が本家通り」は前提訂正で無効。fix-check §36 の
+  // S-SD6 期待値 (同ストックはダメージ差があってもサドンデス) が本家通り)。
   // 勝者が決まれば決着 KO と同じ 1 秒の間 (finishing + slowmo) を置いて "GAME!" になる。
   // timeoutWin は UI の「時間切れ」表示用。
-  // S-2106-15: スーパーサドンデス中は時間切れでサドンデスへ移行しない (試合を続ける。
-  // 勝敗は通常のストック切れで決まる)。
-  if (!state.over && state.finishing <= 0 && state.timeLimit > 0 && !state.suddenDeath && !state.superSudden && state.fightTime >= state.timeLimit) {
-    // S-NEW24: 3〜4人乱闘でも同じ (最多ストックが 1 人だけならその人の勝ち。
-    // 並んだら%で決め、%まで並んだらサドンデス。本家は同点 1 位の人だけが
-    // サドンデスに参加する (SmashWiki「Sudden Death」)。N-2606-NEW4 で
-    // FFA の参加者を同点 1 位 (dmgWinners) に絞る。チーム戦は切り分けが
-    // 別途必要なため現状維持 (全員参加))。
-    // N-TEAM-END: チーム戦ではチームのストック合計で決める (本家 SmashWiki
-    // 「Stock」: 制限時間付きは残りストック最多のチームの勝ち。同点なら合計
-    // ダメージの少ないチームの勝ち。勝者は最多チームの中で最多ストックのメンバー
-    // (同点なら%の少ない方))。
+  // S-2911-NEW216: スーパーサドンデスはストック制のため、制限時間付きなら
+  // 時間切れ判定は通常通り働く (全面免除はタイム戦併用への対症だったが、
+  // 正規化でタイム戦が消えたため理由がなくなった)。縮小フェーズ
+  // (superSuddenActive) 中だけ免除を残す (サドンデスへの二重移行防止。
+  // 本家の縮小中時間切れは未確認。親判断 2026-12-14)。
+  if (!state.over && state.finishing <= 0 && state.timeLimit > 0 && !state.suddenDeath && !state.superSuddenActive && state.fightTime >= state.timeLimit) {
+    // S-NEW24 / S-2911-NEW206: 3〜8人乱闘でも同じ (最多ストックが 1 人だけなら
+    // その人の勝ち。並んだら%によらずサドンデス。本家は同点 1 位の人だけが
+    // サドンデスに参加する (R-NEW460)。N-2606-NEW4 で FFA の参加者を同点 1 位に
+    // 絞り、S-2911-NEW207 でチーム戦も同点チーム全員に絞る (敗者チームは不参加))。
+    // N-TEAM-END / S-2911-NEW206: チーム戦ではチームのストック合計で決める
+    // (残りストック最多のチームの勝ち。合計が並んだら合計ダメージによらず
+    // サドンデス。勝チームが1つに決まった場合の代表は最多ストックのメンバー
+    // (同点なら%の少ない方) で、これは表示用)。
     let leader: FighterState | null = null;
-    // N-2606-NEW4: FFA でサドンデスになるときの同点 1 位一覧。チーム戦では null のまま。
+    // N-2606-NEW4 / S-2911-NEW207: サドンデスになるときの同点 1 位一覧
+    // (FFA は最多ストック同数者、チーム戦は同点チーム全員)。
     let sdTied: FighterState[] | null = null;
     if (state.timeBattle) {
       // S-2911-NEW125: タイム戦の時間切れはポイント (KO数 − 自滅数) の
@@ -23440,27 +24870,21 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       }
     } else if (state.teamMode) {
       const teamTotals = new Map<number, number>();
-      const teamDamage = new Map<number, number>();
       for (const o of state.fighters) {
         if (o.team < 0) continue;
         teamTotals.set(o.team, (teamTotals.get(o.team) ?? 0) + o.stocks);
-        teamDamage.set(o.team, (teamDamage.get(o.team) ?? 0) + o.damage);
       }
       if (teamTotals.size > 0) {
         const maxTotal = Math.max(...teamTotals.values());
         const topTeams = [...teamTotals.entries()].filter(([, t]) => t === maxTotal).map(([team]) => team);
-        // S-1106-NEW15: ストック合計が並んだチームは合計ダメージの少ない方が勝ち。
-        // 合計ダメージまで同じならサドンデス (leader = null のまま)。
-        let winTeam: number | null = null;
-        if (topTeams.length === 1) winTeam = topTeams[0];
-        else {
-          const minDmg = Math.min(...topTeams.map((t) => teamDamage.get(t) ?? 0));
-          const dmgWinners = topTeams.filter((t) => (teamDamage.get(t) ?? 0) === minDmg);
-          if (dmgWinners.length === 1) winTeam = dmgWinners[0];
-        }
-        if (winTeam != null) {
-          const members = state.fighters.filter((o) => o.team === winTeam);
+        // S-2911-NEW206: ストック合計が並んだら合計ダメージによらずサドンデス
+        // (leader = null のまま)。S-2911-NEW207: 参加者は同点チーム全員のみで、
+        // 合計で負けたチームの生存者は参加しない (本家 R-NEW460)。
+        if (topTeams.length === 1) {
+          const members = state.fighters.filter((o) => o.team === topTeams[0]);
           if (members.length > 0) leader = members.reduce((best, o) => (o.stocks > best.stocks || (o.stocks === best.stocks && o.damage < best.damage) ? o : best), members[0]);
+        } else {
+          sdTied = state.fighters.filter((o) => topTeams.includes(o.team));
         }
       }
     } else {
@@ -23468,14 +24892,10 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       const leaders = state.fighters.filter((o) => o.stocks === maxStocks);
       if (leaders.length === 1) leader = leaders[0];
       else {
-        // S-1106-NEW15: ストック同数なら蓄積%の少ない方が勝ち (本家 SmashWiki
-        // 「Timeout」)。%まで同じときだけサドンデス (leader = null のまま)。
-        const minDmg = Math.min(...leaders.map((o) => o.damage));
-        const dmgWinners = leaders.filter((o) => o.damage === minDmg);
-        leader = dmgWinners.length === 1 ? dmgWinners[0] : null;
-        // N-2606-NEW4: サドンデスになるとき (leader = null) の参加者は
-        // この同点 1 位だけ。dmgWinners が 2 人以上いる場合に限る。
-        if (leader == null) sdTied = dmgWinners;
+        // S-2911-NEW206: ストック同数なら蓄積%によらずサドンデス
+        // (leader = null のまま。低%勝利は大会ルールで本家ではない)。
+        // N-2606-NEW4: 参加者は最多ストック同数の同点 1 位だけ。
+        sdTied = leaders;
       }
     }
     if (leader) {
@@ -23487,8 +24907,9 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
     } else {
       state.suddenDeath = true;
       // R-1906-NEW1: サドンデス参加者を記録する。
-      // N-2606-NEW4: FFA では同点 1 位 (sdTied) だけ。チーム戦 (sdTied = null)
-      // は従来通りストックが残っている者全員。
+      // N-2606-NEW4 / S-2911-NEW207: 参加者は同点 1 位 (sdTied) だけ
+      // (チーム戦は同点チーム全員)。sdTied = null のフォールバックは
+      // teamTotals が空等の退化ケース専用。
       const sdParticipants = sdTied != null
         ? sdTied.map((f) => f.id)
         : state.fighters.filter((f) => f.stocks > 0).map((f) => f.id);
@@ -23529,9 +24950,10 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
     }
   }
   // R-1906-NEW11: スーパーサドンデスの本格化 (本家 Rules「Super Sudden Death」)。
-  // 開始時は通常の試合として始まり、生き残り全員のストックが 1 になった
-  // ときに縮小が始まる (全員 300%・1 ストックにし、縮小タイマーを開始)。
-  // 開始時ダメージが 0% かどうかの直接出典は未確認。
+  // 生き残り全員のストックが 1 になったときに縮小が始まる。
+  // S-2911-NEW85: 開始%・復活%が 300% 化済みのため、ここでの damage/stocks
+  // 上書きはしない (蓄積%を 300% へ巻き戻さない。ストックは全員 1 到達が
+  // 条件そのもの)。
   if (state.superSudden && !state.superSuddenActive && !state.over && state.finishing <= 0 && state.countdown <= 0) {
     const alive = state.fighters.filter((f) => !f.eliminated && f.stocks > 0);
     if (alive.length > 0 && alive.every((f) => f.stocks === 1)) {
@@ -23540,10 +24962,6 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       state.blastScale = 1;
       state.blastLineScale = 1;
       state.bobOmbNextT = SUDDEN_DEATH_BOBOMB_FIRST_S;
-      for (const f of alive) {
-        f.damage = state.staminaHp > 0 ? state.staminaHp - 1 : 300;
-        f.stocks = 1;
-      }
       state.shake = 1;
       state.shakeKind = "large";
     }
@@ -23656,7 +25074,11 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
 export function stepMatch(state: MatchState, dtMs: number, inputs: FighterInput[], maxSteps = 6): number {
   if (state.over) return 0;
   if (state.slowmoT > 0) state.slowmoT = Math.max(0, state.slowmoT - dtMs / 1000);
-  const scale = state.slowmoT > 0 ? 0.35 : 1;
+  // S-2911-NEW212: いろいろ乱闘の速度 (slow=0.5・fast=1.5) を dt 換算に
+  // 掛ける。決着ズーム slowmo (0.35) とは乗算で合成する。リプレイ再生は
+  // 記録済みティック数で進めるため、再生側 (stepReplayFrame) でこの倍率を
+  // 割り戻して二重に掛けない。
+  const scale = (state.slowmoT > 0 ? 0.35 : 1) * customSpeedMult(state);
   // tempo P0-2: dt クランプを 120ms → 250ms に緩める。可変 cap だけでは
   // 2FPS 時の決着が 5.00 秒止まりになる (1 呼び出し 500ms のうち 120ms しか
   // 進まないため)。250ms でも 1 呼び出しの進行は cap 24 ティック (200ms) で
@@ -23912,6 +25334,12 @@ type CpuBrain = {
   rarSeq: { step: 0 | 1 } | null;
   /** RAR をこのモードで試したか (S-2106-14)。モードが変わるとリセット。 */
   rarTried: boolean;
+  /** S-2911-NEW229: 次にアイテム投げを判断してよい時刻 (クールダウン)。 */
+  itemThrowAt: number;
+  /** S-2911-NEW229: アイテムを拾いに行く目標の期限 (この間は寄り続ける)。 */
+  itemGoalUntil: number;
+  /** S-2911-NEW229: 次に拾いに行くか判断してよい時刻 (見送りのクールダウン)。 */
+  itemDecideAt: number;
 };
 
 /** 試合ごとの CPU の思考状態。MatchState をキーにするので試合が終われば破棄される。 */
@@ -23921,7 +25349,7 @@ function getCpuBrain(state: MatchState, self: FighterState): CpuBrain {
   if (!per) { per = new Map(); cpuBrains.set(state, per); }
   let b = per.get(self.id);
   if (!b) {
-    b = { mode: "wait", modeUntil: 0, lastAction: "none", sameStreak: 0, shieldUntil: 0, shuffleDir: 1, defendRoll: false, defendSpot: false, defendAirDodge: false, parryAttempt: false, parryFor: null, edgeguard: false, edgeguardAir: false, grabAt: -10, grabThrowDir: null, grabPummels: 0, crouchUntil: 0, lastAttackAt: -10, modeKey: null, modeMistake: false, decisionDelayUntil: 0, prevFoeAttack: false, ledgeChoice: null, ledgeActAt: 0, smashSeq: null, techDir: null, specialCooldownUntil: 0, breverseAt: undefined, rarSeq: null, rarTried: false, mashAt: -10, mashIdx: 0 };
+    b = { mode: "wait", modeUntil: 0, lastAction: "none", sameStreak: 0, shieldUntil: 0, shuffleDir: 1, defendRoll: false, defendSpot: false, defendAirDodge: false, parryAttempt: false, parryFor: null, edgeguard: false, edgeguardAir: false, grabAt: -10, grabThrowDir: null, grabPummels: 0, crouchUntil: 0, lastAttackAt: -10, modeKey: null, modeMistake: false, decisionDelayUntil: 0, prevFoeAttack: false, ledgeChoice: null, ledgeActAt: 0, smashSeq: null, techDir: null, specialCooldownUntil: 0, breverseAt: undefined, rarSeq: null, rarTried: false, mashAt: -10, mashIdx: 0, itemThrowAt: 0, itemGoalUntil: 0, itemDecideAt: 0 };
     per.set(self.id, b);
   }
   return b;
@@ -23934,7 +25362,7 @@ function predictLanding(state: MatchState, self: FighterState): { x: number; t: 
   const stage = getStage(state.stageId);
   const plat = stage.platforms.find((p) => !p.oneWay) ?? stage.platforms[0];
   const ch = getCharacter(self.charId);
-  const grav = GRAVITY * ch.gravity;
+  const grav = GRAVITY * ch.gravity * customGravityMult(state);
   const maxFall = MAX_FALL * ch.fallSpeed;
   let vy = self.vy, y = self.y + self.h, x = self.x + self.w / 2;
   let t = 0;
@@ -23978,8 +25406,8 @@ function cpuInputWithProfile(state: MatchState, self: FighterState, p: CpuProfil
   // のため同じブロックで暴れる。Lv1-2 はシールドブレイク時も暴れない。
   // Lv1-2 は暴れない: 通常 AI に落とさず空入力で返す (通常 AI の出力が暴れ入力として
   // 流し込まれ、Lv1-2 が実質もがいてしまうのを防ぐ)。
-  if ((self.grabbedBy != null || self.buried > 0 || self.shieldBreak > 0 || self.furaEnd > 0) && levelNum < 3) return input;
-  if ((self.grabbedBy != null || self.buried > 0 || self.shieldBreak > 0 || self.furaEnd > 0) && levelNum >= 3) {
+  if ((self.grabbedBy != null || self.buried > 0 || self.shieldBreak > 0 || self.furaEnd > 0 || self.sleepT > 0 || self.sleepEndT > 0) && levelNum < 3) return input;
+  if ((self.grabbedBy != null || self.buried > 0 || self.shieldBreak > 0 || self.furaEnd > 0 || self.sleepT > 0 || self.sleepEndT > 0) && levelNum >= 3) {
     const intervalF = Math.max(2, Math.round(12.5 - (levelNum - 3) * 10 / 6));
     if (t - brain.mashAt >= intervalF / 60) {
       const cycle = ["attack", "jump", "special", "left", "right"] as const;
@@ -24286,6 +25714,80 @@ function cpuInputWithProfile(state: MatchState, self: FighterState, p: CpuProfil
     return input;
   }
   brain.ledgeChoice = null; // 崖を離れたら択を消す
+
+  // ---- アイテム意識 (S-2911-NEW229。本家 CPU のアイテム行動は未確認の
+  // ため、射程・クールダウン・レベル差は暫定値)。NEW224 で無入力接触
+  // 拾いが消えたため、CPU が拾い・投げを自分で判断しないと一切使わない。
+  // もがき・復帰・崖の各分岐の後、通常モード判断の前に置く。相手の攻撃が
+  // 近いときは守り割り込みを優先する (信管の短い爆弾の緊急処理だけ例外)。
+  if (!self.grabbing && self.hitstun <= 0 && !self.attack && !self.dodge && !self.ledge && !self.itemThrowPending) {
+    const foeThreat = !!foe.attack && dist < 170;
+    if (heldItemCount(self) > 0) {
+      // 所持中: 信管の短い爆弾は相手が遠ければ手放し、近ければ即投げる。
+      const fuseShort = self.heldBombOf != null && self.heldBombFuseT < 2.5;
+      if (fuseShort && dist > 520) {
+        input.grab = true; // Z ドロップで手放す (自爆回避)
+        brain.itemThrowAt = t + 1.8 - 1.3 * k;
+        return input;
+      }
+      const inRange = dist >= 70 && dist <= 430 && Math.abs(dy) < 190;
+      if ((inRange && t >= brain.itemThrowAt && !foeThreat) || (fuseShort && dist <= 520)) {
+        if (self.facing !== dir) {
+          // まず相手を向く (向きが合う前に攻撃すると後ろ投げになる)。
+          input.left = dir < 0;
+          input.right = dir > 0;
+          return input;
+        }
+        input.attack = true;
+        input.left = dir < 0;
+        input.right = dir > 0;
+        brain.itemThrowAt = t + 1.8 - 1.3 * k; // Lv1: 1.8 秒 / Lv9: 0.5 秒
+        brain.lastAttackAt = t;
+        return input;
+      }
+      // 射程外は通常モードに任せる (接近・様子見。近距離の通常攻撃入力は
+      // そのままアイテム投げになる)。
+    } else if (self.grounded && !foeThreat) {
+      // 未所持: 近くの接地した落とし物へ寄って拾う。相手が近いときは
+      // 行かない (安全条件はレベルで緩む)。自分の王冠・ジャイロ回収も含む。
+      const searchR = 140 + 260 * k; // Lv1: 140px / Lv9: 400px
+      const foeSafe = dist > 300 - 160 * k || foe.hitstun > 0 || foe.downed > 0 || foe.respawn > 0;
+      let goalX: number | null = null;
+      let goalDist = Infinity;
+      const consider = (ix: number, iy: number) => {
+        if (Math.abs(iy - (self.y + self.h)) >= 90) return; // 別フロアは追わない
+        const d = Math.abs(ix - cx);
+        if (d < searchR && d < goalDist) { goalDist = d; goalX = ix; }
+      };
+      if (foeSafe) {
+        for (const it of state.crownItems) if (it.grounded && it.armT <= 0 && it.life > 0) consider(it.x, it.y);
+        for (const it of state.gyroItems) if (it.grounded && it.armT <= 0 && it.life > 0) consider(it.x, it.y);
+        // 信管の短い爆弾は拾いに行かない (自爆回避)。
+        for (const it of state.bombItems) if (it.grounded && it.armT <= 0 && it.fuseT >= 3) consider(it.x, it.y);
+      }
+      if (goalX != null && t >= brain.itemDecideAt) {
+        if (t >= brain.itemGoalUntil) {
+          // 新規判断: レベルが高いほど拾いに行く (Lv1: 20% / Lv9: 95%)。
+          if (Math.random() < 0.2 + 0.75 * k) {
+            brain.itemGoalUntil = t + 1.6;
+          } else {
+            brain.itemDecideAt = t + 2.2 - 1.6 * k; // Lv1: 2.2 秒 / Lv9: 0.6 秒見送り
+          }
+        }
+        if (t < brain.itemGoalUntil) {
+          const gdx = goalX - cx;
+          if (Math.abs(gdx) < 40) {
+            input.attack = true; // 立ち拾い経路 (NEW224) に乗る
+            brain.itemGoalUntil = 0;
+          } else {
+            input.left = gdx < 0;
+            input.right = gdx > 0;
+          }
+          return input;
+        }
+      }
+    }
+  }
 
   // ---- 反応遅延: 新しい脅威にはレベル依存で遅れて反応する (§37) ----
   // 旧仕様は sin 波 (noise = sin(t*3.1 + id*1.7)) で周期約 2.03 秒の決定論的な波を
