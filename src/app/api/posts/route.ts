@@ -27,6 +27,7 @@ import { hasActiveTimeout } from "@/lib/timeout";
 import { requireAdminSession } from "@/lib/requireAdmin";
 import { verifyAiAnswerToken } from "@/lib/aiAnswerToken";
 import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
+import { escapeLikePattern } from "@/lib/likeEscape";
 
 const authorSelect = {
   id: true,
@@ -341,6 +342,24 @@ export async function GET(req: Request) {
   const includeWithMe = {
     ...postInclude,
     reposts: meId ? { where: { userId: meId }, select: { id: true } } : false,
+    // 2026-12-14 連続スイープ 1941 #24: 引用枠の投票にも自分の票だけ
+    // 含める。postInclude の引用投票は votes: false のため、通常
+    // フィードでは引用枠の myVotes が常に空になり、リスト TL
+    // (lists/[id]/timeline) やライブ挿入 (POST 応答) と表示が
+    // 食い違っていた。本体投票と同じく自分の行だけ取る。
+    quotePost: {
+      select: {
+        ...postInclude.quotePost.select,
+        poll: {
+          include: {
+            options: { include: { _count: { select: { votes: true } } } },
+            votes: meId
+              ? { where: { userId: meId }, select: { optionId: true, userId: true } }
+              : false,
+          },
+        },
+      },
+    },
     poll: {
       include: {
         options: { include: { _count: { select: { votes: true } } } },
@@ -476,7 +495,15 @@ export async function GET(req: Request) {
   // (repostId / 投稿 id) が変わるため、排他的に当てると境界ミリ秒の行が
   // どちらかのテーブルで漏れる。境界行の再取得分はクライアントがキー
   // (repostId || id) で重複除去する)。
-  const cursorWhereFor = (cursor: { createdAt: Date; id: string } | null, inclusive = false) => {
+  const cursorWhereFor = (
+    cursor: { createdAt: Date; id: string } | null,
+    inclusive = false,
+    // 2026-12-14 連続スイープ 1941 #23: 分離カーソルでその種別の
+    // 境界行が表示されていない (id が空) ときは、境界時刻のその種別を
+    // まだ1件も表示していないため lte で含める (リスト TL と同じ)。
+    // 従来の単一 id カーソルでは id 無しは lt のまま (他スコープ不変)。
+    emptyIdInclusive = false
+  ) => {
     if (!cursor) return {};
     if (inclusive) return { createdAt: { lte: cursor.createdAt } };
     if (cursor.id) {
@@ -487,7 +514,46 @@ export async function GET(req: Request) {
         ],
       };
     }
-    return { createdAt: { lt: cursor.createdAt } };
+    return emptyIdInclusive
+      ? { createdAt: { lte: cursor.createdAt } }
+      : { createdAt: { lt: cursor.createdAt } };
+  };
+  // 2026-12-14 連続スイープ 1941 #23: おすすめ/フォロー中のページ
+  // カーソルを投稿 id とリポスト id に分離する (リスト TL
+  // lists/[id]/timeline の方式)。従来は末尾行の単一 id しか返せず、
+  // 次ページ初回バッチを両テーブルに inclusive (createdAt <= T) で
+  // 当てていたため、境界ミリ秒に 51 件以上あると次ページが前ページと
+  // 同じ 50 件 (全て重複) になり、カーソルが進まずページングが止まった。
+  // nextCursorId に "p:<投稿id>|r:<リポストid>" と符号化し (クライアントは
+  // 不透明な文字列として往復させるだけ)、各クエリは自分の種別の id で
+  // 排他的に辿る。その種別の境界行が表示されていない場合は id を空に
+  // して lte で含める (cursorWhereFor の emptyIdInclusive)。
+  // 旧形式の素の id が来た場合 (符号化前のクライアント状態) は
+  // encoded=false とし、従来の inclusive 初回バッチにフォールバックする。
+  const parseFeedCursorIds = (s: string | null): { postId: string; repostId: string; encoded: boolean } => {
+    const m = (s || "").match(/^p:([^|]*)\|r:(.*)$/);
+    if (m) return { postId: m[1], repostId: m[2], encoded: true };
+    return { postId: s || "", repostId: s || "", encoded: false };
+  };
+  const encodeFeedCursorId = (ids: { postId: string; repostId: string }): string =>
+    `p:${ids.postId}|r:${ids.repostId}`;
+  // 表示ページの境界時刻に表示された投稿・リポストのうち、それぞれ
+  // 最も小さい id (次ページはその id より小さい行から排他的に辿る)。
+  // ページ内の並びは _sortAt 降順だが同一ミリ秒内は id 順とは限らない
+  // ため、末尾ではなく最小値を取る (大きい方を取ると未表示行を飛ばす)。
+  const feedCursorIdsAt = (items: any[], at: Date | string): { postId: string; repostId: string } => {
+    const atMs = new Date(at).getTime();
+    let postId = "";
+    let repostId = "";
+    for (const x of items) {
+      if (new Date(x._sortAt || x.createdAt).getTime() !== atMs) continue;
+      if (x.repostId) {
+        if (!repostId || x.repostId < repostId) repostId = x.repostId;
+      } else if (!postId || x.id < postId) {
+        postId = x.id;
+      }
+    }
+    return { postId, repostId };
   };
   // 19:41 #2: 補充ループ用のカーソル進行。生の取得物のうち最も古い
   // _sortAt から次のカーソルを作る (クライアントがページをまたぐときと
@@ -521,7 +587,10 @@ export async function GET(req: Request) {
     extraPostAnd: any[] = [],
     // 2026-11-24 19:41 #5: ページ境界の初回バッチだけ inclusive
     // (createdAt <= T) で当てる。cursorWhereFor の注記を参照。
-    inclusive = false
+    inclusive = false,
+    // 2026-12-14 連続スイープ 1941 #23: 分離カーソルでリポスト側の
+    // 境界 id が空のときは lte で含める。
+    emptyIdInclusive = false
   ) => {
     const repostPostAnd: any[] = [...extraPostAnd];
     // 2026-11-21: ゴミ箱の投稿のリポストはフィードに出さない。
@@ -532,7 +601,7 @@ export async function GET(req: Request) {
     }
     const excludeIds = await getExcludeIds();
     if (excludeIds.size > 0) repostPostAnd.push({ authorId: { notIn: Array.from(excludeIds) } });
-    const cursorWhere: any = cursorWhereFor(cursor, inclusive);
+    const cursorWhere: any = cursorWhereFor(cursor, inclusive, emptyIdInclusive);
     // 2026-11-20 11:41 #4: リポスター側にも投稿側と同じ除外を当てる。
     // 従来は投稿の作者にしか除外が当たらず、ミュート/ブロック/
     // 「興味なし」したユーザーのリポスト行が残っていた。自分自身は
@@ -631,7 +700,12 @@ export async function GET(req: Request) {
     const fromQuoted = raw.match(/from:"([^"]+)"/i) || raw.match(/from:'([^']+)'/i);
     if (fromQuoted) {
       // 2026-11-28 0741 #11: 先頭の @ は除去する (from:@"alice" でも同じ)。
-      from = fromQuoted[1].trim().replace(/^@/, "") || null;
+      // 2026-12-14 連続スイープ 2341 #22: from:@" / from:"  " のような
+      // 空の from は無言で条件なし (通常フィード返却) にせず 400。
+      from = fromQuoted[1].trim().replace(/^@/, "").trim() || null;
+      if (!from) {
+        return NextResponse.json({ error: "from: の後にユーザー名を入力してください（例: from:名前）" }, { status: 400 });
+      }
       searchText = raw.replace(fromQuoted[0], " ");
     }
     // 2026-11-28 日次 #9: "..." の引用符フレーズは 1 トークンとして抜き出す。
@@ -680,7 +754,12 @@ export async function GET(req: Request) {
           return NextResponse.json({ error: `from: は1つまで指定できます: ${t}` }, { status: 400 });
         }
         // 2026-11-28 0741 #11: 先頭の @ は除去する (from:@alice でも同じ)。
+        // 2026-12-14 連続スイープ 2341 #22: from:@ だけの空 from は
+        // 無言で条件なしにせず 400 (メッセージ検索・サーバー検索と同じ)。
         from = fm[1].replace(/^@/, "");
+        if (!from) {
+          return NextResponse.json({ error: "from: の後にユーザー名を入力してください（例: from:名前）" }, { status: 400 });
+        }
         continue;
       }
       const hm = t.match(/^has:(image|video|link|poll|media)$/i);
@@ -732,6 +811,12 @@ export async function GET(req: Request) {
     if (since && until && since > until) {
       return NextResponse.json({ error: "since: が until: より後の日付になっています" }, { status: 400 });
     }
+    // 2026-12-14 連続スイープ 2341 #22: 有効な検索条件が1つも残らない
+    // クエリ (空白だけの引用符フレーズ等) は通常フィード (最新50件) を
+    // 無言で返さず 400 で知らせる。
+    if (text.length === 0 && tags.length === 0 && hasSet.size === 0 && !from && !since && !until) {
+      return NextResponse.json({ error: "検索条件を入力してください（キーワード / from:名前 / #タグ / has:image など）" }, { status: 400 });
+    }
     // 2026-12-07 連続スイープ 2341 #19: from: に存在しないユーザーを
     // 指定したら 400 で知らせる。従来は無言で空になり、タイプミスが
     // 「該当投稿ゼロ」に見えていた。
@@ -760,7 +845,7 @@ export async function GET(req: Request) {
         const partialUser = await prisma.user.findFirst({
           where: {
             ...(excludeIds.length > 0 ? { id: { notIn: excludeIds } } : {}),
-            OR: [{ username: { contains: from, mode: "insensitive" } }, { displayName: { contains: from, mode: "insensitive" } }],
+            OR: [{ username: { contains: escapeLikePattern(from), mode: "insensitive" } }, { displayName: { contains: escapeLikePattern(from), mode: "insensitive" } }],
           },
           select: { id: true },
         });
@@ -779,15 +864,15 @@ export async function GET(req: Request) {
     // (ミュートワード判定と同じ 3 箇所を見る)。
     const textCond = (t: string) => ({
       OR: [
-        { content: { contains: t, mode: "insensitive" } },
-        quoteMatchWhere({ content: { contains: t, mode: "insensitive" } }),
-        { poll: { question: { contains: t, mode: "insensitive" } } },
-        { poll: { options: { some: { label: { contains: t, mode: "insensitive" } } } } },
+        { content: { contains: escapeLikePattern(t), mode: "insensitive" } },
+        quoteMatchWhere({ content: { contains: escapeLikePattern(t), mode: "insensitive" } }),
+        { poll: { question: { contains: escapeLikePattern(t), mode: "insensitive" } } },
+        { poll: { options: { some: { label: { contains: escapeLikePattern(t), mode: "insensitive" } } } } },
       ],
     });
     // 2026-11-22 0741 #27: タグ条件は半角 # と全角 ＃ の両方にヒットさせる
     // （＃IVE で書いた投稿も #IVE の検索で拾う）。
-    const and: any[] = [...rootAnd, ...tags.map((tag) => ({ OR: [{ content: { contains: `#${tag}`, mode: "insensitive" } }, { content: { contains: `＃${tag}`, mode: "insensitive" } }, quoteMatchWhere({ content: { contains: `#${tag}`, mode: "insensitive" } }), quoteMatchWhere({ content: { contains: `＃${tag}`, mode: "insensitive" } })] })), ...text.map(textCond)];
+    const and: any[] = [...rootAnd, ...tags.map((tag) => ({ OR: [{ content: { contains: `#${escapeLikePattern(tag)}`, mode: "insensitive" } }, { content: { contains: `＃${escapeLikePattern(tag)}`, mode: "insensitive" } }, quoteMatchWhere({ content: { contains: `#${escapeLikePattern(tag)}`, mode: "insensitive" } }), quoteMatchWhere({ content: { contains: `＃${escapeLikePattern(tag)}`, mode: "insensitive" } })] })), ...text.map(textCond)];
     // 複合カーソル (createdAt, id) + 50 件集まるまで繰り返し取得。
     // has:image/video/link は添付の拡張子・本文の URL で判定するため JS で
     // 後処理する。1 バッチでは 50 件に届かないことがあるので、生の取得位置
@@ -809,8 +894,8 @@ export async function GET(req: Request) {
                         { displayName: { equals: from, mode: "insensitive" } },
                       ]
                     : [
-                        { username: { contains: from, mode: "insensitive" } },
-                        { displayName: { contains: from, mode: "insensitive" } },
+                        { username: { contains: escapeLikePattern(from), mode: "insensitive" } },
+                        { displayName: { contains: escapeLikePattern(from), mode: "insensitive" } },
                       ],
               },
             }
@@ -976,13 +1061,13 @@ export async function GET(req: Request) {
     const hashtagNotAuthors = [...excludeIds, ...hashtagHiddenAuthorIds];
     const where: any = {
       OR: [
-        { content: { contains: `#${tag}`, mode: "insensitive" } },
-        { content: { contains: `＃${tag}`, mode: "insensitive" } },
+        { content: { contains: `#${escapeLikePattern(tag)}`, mode: "insensitive" } },
+        { content: { contains: `＃${escapeLikePattern(tag)}`, mode: "insensitive" } },
         // 2026-12-09 連続スイープ 1541 #9: 引用先の本文の #タグも見る
         // （検索スコープの 2341 #20 と同形）。従来は本文だけで、#タグを
         // 含む投稿を引用した投稿がタグページから漏れていた。
-        quoteMatchWhere({ content: { contains: `#${tag}`, mode: "insensitive" } }),
-        quoteMatchWhere({ content: { contains: `＃${tag}`, mode: "insensitive" } }),
+        quoteMatchWhere({ content: { contains: `#${escapeLikePattern(tag)}`, mode: "insensitive" } }),
+        quoteMatchWhere({ content: { contains: `＃${escapeLikePattern(tag)}`, mode: "insensitive" } }),
       ],
       ...visibleRootFilter,
       ...(hashtagNotAuthors.length > 0 ? { authorId: { notIn: hashtagNotAuthors } } : {}),
@@ -1238,7 +1323,7 @@ export async function GET(req: Request) {
       AND: [
         { deletedAt: null },
         ...(Object.keys(visibleRootFilter).length > 0 ? [visibleRootFilter] : []),
-        ...(q ? [{ content: { contains: q, mode: "insensitive" as const } }] : []),
+        ...(q ? [{ content: { contains: escapeLikePattern(q), mode: "insensitive" as const } }] : []),
         ...(bookmarkNotAuthorIds.length > 0
           ? [{ authorId: { notIn: bookmarkNotAuthorIds } }]
           : []),
@@ -1250,7 +1335,7 @@ export async function GET(req: Request) {
               {
                 NOT: mutedWords
                   .slice(0, 100)
-                  .map((w) => ({ content: { contains: w, mode: "insensitive" as const } })),
+                  .map((w) => ({ content: { contains: escapeLikePattern(w), mode: "insensitive" as const } })),
               },
             ]
           : []),
@@ -1620,15 +1705,21 @@ export async function GET(req: Request) {
     };
     // カーソル条件は補充ループの中でバッチごとに付ける (下の batchWhere を参照)。
     // 2026-11-24 19:41 #5: 投稿用・リポスト用のカーソルを分ける。
-    // 初期カーソルはクライアントの1組 (cursor, cursorId) から作るが、
-    // 最終行がリポスト行か素の投稿かで cursorId の意味 (repostId / 投稿 id)
-    // が変わるため、初回バッチだけ両テーブルに inclusive (createdAt <= T)
-    // で当てる (境界行の再取得分はクライアントが重複除去する)。
+    // 2026-12-14 連続スイープ 1941 #23: クライアントの cursorId は
+    // "p:<投稿id>|r:<リポストid>" の分離形式で受け、各テーブルを自分の
+    // 種別の id で排他的に辿る (境界ミリ秒に 51 件以上あっても進む)。
+    // 旧形式の素の id のときだけ、従来通り初回バッチを両テーブルに
+    // inclusive (createdAt <= T) で当てる。
     // 2バッチ目以降は各テーブルの生の最終行から進めた排他的カーソルを使う。
-    const feedCursor = cursorDate ? { createdAt: cursorDate, id: cursorIdParam || "" } : null;
-    let postCursor: { createdAt: Date; id: string } | null = feedCursor;
-    let repostCursor: { createdAt: Date; id: string } | null = feedCursor;
-    let firstBatch = true;
+    const parsedCursorIds = parseFeedCursorIds(cursorIdParam);
+    const splitCursor = !!cursorDate && parsedCursorIds.encoded;
+    let postCursor: { createdAt: Date; id: string } | null = cursorDate
+      ? { createdAt: cursorDate, id: splitCursor ? parsedCursorIds.postId : cursorIdParam || "" }
+      : null;
+    let repostCursor: { createdAt: Date; id: string } | null = cursorDate
+      ? { createdAt: cursorDate, id: splitCursor ? parsedCursorIds.repostId : cursorIdParam || "" }
+      : null;
+    let firstBatch = !splitCursor;
     // リポスト元の除外 (Feed 非表示・ミュート/ブロック) もリポスト側に当てる。
     const repostExtraPostAnd: any[] = [];
     if (hiddenAuthorIds.size > 0) repostExtraPostAnd.push({ authorId: { notIn: Array.from(hiddenAuthorIds) } });
@@ -1687,7 +1778,7 @@ export async function GET(req: Request) {
     // ミュートワードで弾かれた分だけ「もっと見る」が消えて奥の投稿に到達できなくなる。
     let exhausted = false;
     for (let b = 0; b < MAX_BATCHES && collected.length < PAGE_SIZE + 1 - visibleBoosted.length; b++) {
-      const batchWhere: any = { ...where, ...cursorWhereFor(postCursor, firstBatch) };
+      const batchWhere: any = { ...where, ...cursorWhereFor(postCursor, firstBatch, splitCursor) };
       const [posts, reposts] = await Promise.all([
         prisma.post.findMany({
           where: batchWhere,
@@ -1696,7 +1787,7 @@ export async function GET(req: Request) {
           include: includeWithMe,
         }),
         // 03:41 #1: フォロー中 + 自分のリポスト行も混ぜる。
-        fetchFeedReposts(repostCursor, BATCH_SIZE, repostExtraPostAnd, firstBatch),
+        fetchFeedReposts(repostCursor, BATCH_SIZE, repostExtraPostAnd, firstBatch, splitCursor),
       ]);
       firstBatch = false;
       if (posts.length === 0 && reposts.length === 0) {
@@ -1722,7 +1813,12 @@ export async function GET(req: Request) {
     await loadBookmarksFor(page);
     // 2026-12-06 日次 #18: scope=all と同じ {items, hasMore, nextCursor,
     // nextCursorId} を返す。51 件目があれば次ページあり。
-    const last = page[page.length - 1];
+    // 2026-12-14 連続スイープ 1941 #23: カーソルはブースト分を除いた
+    // 時系列部分の末尾から作る (ブースト済みアナウンスは次ページの
+    // クエリから除外されるため、その id を境界に使うと未表示行を
+    // 飛ばしうる)。
+    const chronologicalPage = page.slice(Math.min(visibleBoosted.length, page.length));
+    const last = chronologicalPage[chronologicalPage.length - 1] || page[page.length - 1];
     // 2026-12-13 日次 #27: 「おすすめ」が実質時系列だったため、取得済み
     // ページ内だけ簡易スコア (いいね/リポスト/返信＋新しさ減衰) で
     // 並べ替える。ページングのカーソルは並べ替え前の時系列末尾 (last)
@@ -1746,10 +1842,15 @@ export async function GET(req: Request) {
       // hasMore を true にする (検索・ハッシュタグと同じ形。0 件のときは false)。
       hasMore: page.length > 0 && ([...visibleBoosted, ...collected].length > PAGE_SIZE || !exhausted),
       nextCursor: last ? new Date(last._sortAt || last.createdAt).toISOString() : null,
-      // 2026-12-10 連続スイープ 1141 #6: 末尾行がリポスト行のときは投稿 id
-      // ではなくリポスト id を返す (mergeFeedPosts が付けた repostId)。
-      // 素の投稿行には repostId が無いため従来どおり投稿 id になる。
-      nextCursorId: last ? last.repostId || last.id : null,
+      // 2026-12-14 連続スイープ 1941 #23: 投稿 id とリポスト id を
+      // 分離して返す (境界時刻に表示された各種別の最小 id)。
+      nextCursorId: last
+        ? encodeFeedCursorId(
+            chronologicalPage.length > 0
+              ? feedCursorIdsAt(chronologicalPage, last._sortAt || last.createdAt)
+              : { postId: last.id, repostId: "" }
+          )
+        : null,
     });
   }
 
@@ -1956,6 +2057,9 @@ export async function GET(req: Request) {
   // 5 バッチ打ち切りで返却件数だけ見ると、ミュートワードで弾かれた分だけ
   // hasMore が消えて奥の投稿に到達できなくなる。
   let genericExhausted = false;
+  // 2026-12-14 連続スイープ 1941 #23: 先頭ブースト分は次ページ
+  // カーソルの境界計算から除く (おすすめ分岐と同じ理由)。
+  let genericBoostedCount = 0;
   if (cursorDate) {
     // P0-9: 2ページ目以降は純粋な時系列（createdAt < cursor）で取る。
     // 従来の「120件取ってJSで管理者アナウンスを先頭に並べ替えて50件に切る」は、
@@ -1964,13 +2068,25 @@ export async function GET(req: Request) {
     // createdAt < cursor だけでは境界の投稿が欠落する。id を第2キーにして
     // (createdAt, id) のタプルで辿る。orderBy も同じ2キーに揃える。
     // 2026-11-24 19:41 #5: 投稿用・リポスト用のカーソルを分ける
-    // (advanceSplitCursors)。リポストを混ぜる following のときだけ初回
-    // バッチを両テーブルに inclusive (createdAt <= T) で当てる
-    // (recommended 分岐の注記を参照)。close / all はリポストを混ぜず
-    // cursorId が常に投稿 id のため、従来通り排他的カーソルを使う。
-    let postCursor: { createdAt: Date; id: string } | null = { createdAt: cursorDate, id: cursorIdParam || "" };
-    let repostCursor: { createdAt: Date; id: string } | null = postCursor;
-    let firstBatch = withReposts;
+    // (advanceSplitCursors)。
+    // 2026-12-14 連続スイープ 1941 #23: following は分離形式
+    // "p:<投稿id>|r:<リポストid>" の cursorId を各テーブルへ排他的に
+    // 当てる (境界ミリ秒に 51 件以上あっても進む)。旧形式の素の id の
+    // ときだけ初回バッチを両テーブルに inclusive (createdAt <= T) で
+    // 当てる (recommended 分岐の注記を参照)。close / all はリポストを
+    // 混ぜず cursorId が常に投稿 id のため、従来通り排他的カーソルを使う
+    // (分離形式が来たら投稿 id 部分だけを使う)。
+    const parsedCursorIds = parseFeedCursorIds(cursorIdParam);
+    const splitCursor = withReposts && parsedCursorIds.encoded;
+    let postCursor: { createdAt: Date; id: string } | null = {
+      createdAt: cursorDate,
+      id: parsedCursorIds.encoded ? parsedCursorIds.postId : cursorIdParam || "",
+    };
+    let repostCursor: { createdAt: Date; id: string } | null = {
+      createdAt: cursorDate,
+      id: parsedCursorIds.encoded ? parsedCursorIds.repostId : cursorIdParam || "",
+    };
+    let firstBatch = withReposts && !splitCursor;
     const collected: any[] = [];
     const seenCollectedIds = new Set<string>();
     for (let b = 0; b < MAX_BATCHES && collected.length < COLLECT_TARGET; b++) {
@@ -1985,7 +2101,7 @@ export async function GET(req: Request) {
             ...(boostedAnnouncementIds.length > 0 || (where as any).id?.notIn
               ? { id: { notIn: [...((where as any).id?.notIn ?? []), ...boostedAnnouncementIds] } }
               : {}),
-            ...cursorWhereFor(postCursor, firstBatch),
+            ...cursorWhereFor(postCursor, firstBatch, splitCursor),
           },
           orderBy: [{ createdAt: "desc" }, { id: "desc" }],
           take: BATCH_SIZE,
@@ -1999,7 +2115,8 @@ export async function GET(req: Request) {
                 ...(boostedAnnouncementIds.length > 0 ? [{ id: { notIn: boostedAnnouncementIds } }] : []),
                 ...genericRepostExtraPostAnd,
               ],
-              firstBatch
+              firstBatch,
+              splitCursor
             )
           : Promise.resolve([]),
       ]);
@@ -2034,6 +2151,7 @@ export async function GET(req: Request) {
     });
     // アナウンス 5 件を先頭に残し、残りはリポストと混ぜて時系列に並べる。
     const visibleAnnouncements = notMuted(announcements);
+    genericBoostedCount = visibleAnnouncements.length;
     // 03:41 #2: 先頭ブースト済みのアナウンスはリポスト行としても出さない。
     // （fill 側は id の notIn で除外済みだが fetchFeedReposts 側に無かったため、
     // フォロー中の誰かがリポストした新着アナウンスが2行になっていた）
@@ -2106,16 +2224,26 @@ export async function GET(req: Request) {
   // フォールバックはそのまま残してよい。
   if (scope === "all" || scope === "following" || scope === "close") {
     const last = page[page.length - 1];
+    // 2026-12-14 連続スイープ 1941 #23: following は投稿 id と
+    // リポスト id を分離して返す (ブースト分を除いた時系列部分の
+    // 境界時刻に表示された各種別の最小 id)。all/close はリポストを
+    // 混ぜないため従来通り素の投稿 id を返す。
+    const chronologicalPage = page.slice(Math.min(genericBoostedCount, page.length));
     return NextResponse.json({
       items: page.map(shape),
       // 2026-12-09 連続スイープ 1941 #1: 5 バッチで打ち切られても未枯渇なら
       // hasMore を true にする (おすすめ分岐・検索・ハッシュタグと同じ形)。
       hasMore: page.length > 0 && (posts.length > PAGE_SIZE || !genericExhausted),
       nextCursor: last ? new Date(last._sortAt || last.createdAt).toISOString() : null,
-      // 2026-12-10 連続スイープ 1141 #6: 末尾行がリポスト行のときは投稿 id
-      // ではなくリポスト id を返す (mergeFeedPosts が付けた repostId。
-      // all/close はリポストを混ぜないため素の投稿行では投稿 id のまま)。
-      nextCursorId: last ? last.repostId || last.id : null,
+      nextCursorId: !last
+        ? null
+        : withReposts
+          ? encodeFeedCursorId(
+              chronologicalPage.length > 0
+                ? feedCursorIdsAt(chronologicalPage, last._sortAt || last.createdAt)
+                : { postId: last.id, repostId: "" }
+            )
+          : last.repostId || last.id,
     });
   }
   return NextResponse.json(page.map(shape));

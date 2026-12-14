@@ -114,6 +114,56 @@ const buildAttachmentMetaWithAlt = (
   return result;
 };
 
+// 2026-12-14 連続スイープ 1941 #3: 同時マウントするトップレベル
+// コンポーザー (ホーム欄と投稿モーダル) の入力同期バス。従来は所有権
+// ガードが自動保存を止めるだけで入力同期が無く、モーダルで「AB」と
+// 編集して閉じた後ホーム欄の古い「A」に「C」を足すと「AC」が保存され
+// 「B」が消えていた。操作中インスタンスの変更を他インスタンスへ即時
+// 反映し、新規マウント時は直近の共有状態を引き継ぐ。
+type ComposerSyncState = {
+  seq: number;
+  sourceId: string;
+  userId: string | null;
+  content: string;
+  images: string[];
+  attachmentMeta: AttachmentMeta[];
+  altByUrl: Record<string, string>;
+  visibility: Visibility;
+  replyPolicy: ReplyPolicy;
+  isSensitive: boolean;
+  poll: PollComposerValue | null;
+  quoteDraft: QuoteTarget | null;
+  quoteMode: "normal" | "image-only";
+  extras: ExtraPost[];
+  resumeThreadId: string | null;
+  consumeDraftId: string | null;
+  scheduleDate: string;
+  scheduleTime: string;
+  showSchedule: boolean;
+  autoDraftId: string | null;
+  lastSaved: string;
+  baseline: {
+    snapshot: string;
+    content: string;
+    visibility: Visibility;
+    replyPolicy: ReplyPolicy;
+    isSensitive: boolean;
+  } | null;
+};
+let composerSyncSeq = 0;
+let latestComposerSync: ComposerSyncState | null = null;
+const composerSyncListeners = new Set<(sync: ComposerSyncState) => void>();
+// マウント中のトップレベルインスタンス (id -> 同期済み seq)。
+// 操作中インスタンスが閉じたら、最新状態を持つ側へ所有権を引き継ぐ。
+const mountedComposerSeq = new Map<string, () => number>();
+const cloneSyncValue = <T,>(v: T): T => {
+  try {
+    return JSON.parse(JSON.stringify(v)) as T;
+  } catch {
+    return v;
+  }
+};
+
 export default function PostComposer({
   onPosted,
   parentId,
@@ -148,7 +198,13 @@ export default function PostComposer({
   const settingsTouchedRef = useRef(false);
   // 同時マウント時の自動保存の所有権 (モジュール冒頭の activeComposerId)。
   const instanceId = useId();
-  const claimActiveComposer = () => { activeComposerId = instanceId; };
+  // フォーカス／ポインタで所有権を取る直前に、他インスタンスの最新
+  // 入力を取り込む (下の同期ブロックが実体を登録する)。
+  const adoptLatestSyncRef = useRef<(() => void) | null>(null);
+  const claimActiveComposer = () => {
+    adoptLatestSyncRef.current?.();
+    activeComposerId = instanceId;
+  };
   const isActiveComposer = () => activeComposerId === null || activeComposerId === instanceId;
   useEffect(() => {
     claimActiveComposer();
@@ -248,6 +304,11 @@ export default function PostComposer({
   // 2026-11-23 1141 #7: 自動下書きのタイマー／世代管理。投稿成功時に
   // タイマーを破棄し世代を進めることで、投稿済み内容が下書きとして復活しないようにする。
   const autoDraftTimerRef = useRef<number | null>(null);
+  // 2026-12-14 連続スイープ 1941 #2: 未保存変更の最初の時刻。
+  // 8秒デバウンスは入力のたび張り直されるため、書き続けると保存が
+  // 無限に延びていた。最初の変更から最大8秒で必ず保存する
+  // (スロットル上限付きデバウンス)。
+  const firstUnsavedAtRef = useRef<number | null>(null);
   const draftGenRef = useRef(0);
   // 2026-12-13 連続スイープ 1941 #4: 送信成功した内容の下書きスナップ
   // ショット。送信中に打った分を含む自動保存が世代不一致で来たとき、
@@ -289,6 +350,126 @@ export default function PostComposer({
   // 従来は別々の ref + loading state 頼みで、同 tick の連打
   // (予約確定直後の Ctrl+Enter 等) で通常投稿と予約が両方送れた。
   const sendLockRef = useRef(false);
+  // 2026-12-14 連続スイープ 1941 #3: 同時マウント同期の実体。
+  // トップレベル (返信・引用でない) インスタンス同士だけが対象。
+  const syncSeqRef = useRef(0);
+  const applyingSyncRef = useRef(false);
+  const prevSyncSnapshotRef = useRef<string | null>(null);
+  const syncUserIdRef = useRef<string | null>(userId);
+  syncUserIdRef.current = userId;
+  const applyComposerSync = (sync: ComposerSyncState) => {
+    applyingSyncRef.current = true;
+    syncSeqRef.current = sync.seq;
+    settingsTouchedRef.current = true;
+    setContent(sync.content);
+    setImages([...sync.images]);
+    setAttachmentMeta(cloneSyncValue(sync.attachmentMeta));
+    setAltByUrl({ ...sync.altByUrl });
+    setVisibility(sync.visibility);
+    setReplyPolicy(sync.replyPolicy);
+    setIsSensitive(sync.isSensitive);
+    setPoll(cloneSyncValue(sync.poll));
+    setQuoteDraft(cloneSyncValue(sync.quoteDraft));
+    setQuoteMode(sync.quoteMode);
+    setExtras(cloneSyncValue(sync.extras));
+    setResumeThreadId(sync.resumeThreadId);
+    setConsumeDraftId(sync.consumeDraftId);
+    setScheduleDate(sync.scheduleDate);
+    setScheduleTime(sync.scheduleTime);
+    setShowSchedule(sync.showSchedule);
+    autoDraftIdRef.current = sync.autoDraftId;
+    lastSavedRef.current = sync.lastSaved;
+    draftBaselineRef.current = cloneSyncValue(sync.baseline);
+  };
+  const adoptLatestComposerSync = () => {
+    if (parentId || quote) return;
+    const latest = latestComposerSync;
+    if (!latest || latest.sourceId === instanceId) return;
+    if (latest.seq <= syncSeqRef.current) return;
+    if (latest.userId !== syncUserIdRef.current) return;
+    applyComposerSync(latest);
+  };
+  adoptLatestSyncRef.current = adoptLatestComposerSync;
+  useEffect(() => {
+    if (parentId || quote) return;
+    const listener = (sync: ComposerSyncState) => {
+      if (sync.sourceId === instanceId || sync.seq <= syncSeqRef.current) return;
+      if (sync.userId !== syncUserIdRef.current) return;
+      applyComposerSync(sync);
+    };
+    composerSyncListeners.add(listener);
+    mountedComposerSeq.set(instanceId, () => syncSeqRef.current);
+    return () => {
+      composerSyncListeners.delete(listener);
+      mountedComposerSeq.delete(instanceId);
+      // 自分が操作中で閉じる場合、同期済みの最新状態を持つ他
+      // インスタンスへ所有権を渡す (その側の自動保存タイマーが
+      // 発火できるように。古い入力の側へは渡さない)。
+      if (activeComposerId === instanceId && latestComposerSync) {
+        for (const [id, getSeq] of mountedComposerSeq) {
+          if (getSeq() === latestComposerSync.seq) {
+            activeComposerId = id;
+            break;
+          }
+        }
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // userId が後から取れた場合も共有状態を引き継ぐ。
+  useEffect(() => {
+    adoptLatestComposerSync();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userId]);
+  useEffect(() => {
+    if (parentId || quote) return;
+    const payload = {
+      userId,
+      content,
+      images,
+      attachmentMeta,
+      altByUrl,
+      visibility,
+      replyPolicy,
+      isSensitive,
+      poll,
+      quoteDraft,
+      quoteMode,
+      extras,
+      resumeThreadId,
+      consumeDraftId,
+      scheduleDate,
+      scheduleTime,
+      showSchedule,
+      autoDraftId: autoDraftIdRef.current,
+      lastSaved: lastSavedRef.current,
+      baseline: draftBaselineRef.current,
+    };
+    const snapshot = JSON.stringify(payload);
+    if (prevSyncSnapshotRef.current === null) {
+      prevSyncSnapshotRef.current = snapshot;
+      return;
+    }
+    if (applyingSyncRef.current) {
+      applyingSyncRef.current = false;
+      prevSyncSnapshotRef.current = snapshot;
+      return;
+    }
+    if (snapshot === prevSyncSnapshotRef.current) return;
+    prevSyncSnapshotRef.current = snapshot;
+    // 非操作インスタンスの変更 (復元等) は配信しない。
+    if (!isActiveComposer()) return;
+    const sync: ComposerSyncState = {
+      ...cloneSyncValue(payload),
+      seq: ++composerSyncSeq,
+      sourceId: instanceId,
+    };
+    syncSeqRef.current = sync.seq;
+    latestComposerSync = sync;
+    for (const listener of [...composerSyncListeners]) listener(sync);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userId, content, images, attachmentMeta, altByUrl, visibility, replyPolicy, isSensitive, poll, quoteDraft, quoteMode, extras, resumeThreadId, consumeDraftId, scheduleDate, scheduleTime, showSchedule]);
+
   // 2026-12-12 連続スイープ 1941 #5/#10: 全経路 (ボタン／ペースト／ドロップ、
   // メイン・追加分) で共有するアップロード進行中カウンタ。進行中は投稿・
   // 予約を無効化し (canSubmit／schedulePost)、別経路の添付開始も断る。
@@ -421,6 +602,17 @@ export default function PostComposer({
   const accountDraftRestoredForRef = useRef<string | null>(null);
   useEffect(() => {
     if (parentId || !userId || accountDraftRestoredForRef.current === userId) return;
+    // 同時マウント同期で他インスタンスの入力を引き継いだ場合は、
+    // サーバー下書きの復元で上書きしない (未保存の編集分が正)。
+    if (
+      syncSeqRef.current > 0 &&
+      latestComposerSync &&
+      latestComposerSync.sourceId !== instanceId &&
+      latestComposerSync.userId === userId
+    ) {
+      accountDraftRestoredForRef.current = userId;
+      return;
+    }
     accountDraftRestoredForRef.current = userId;
     loadDraft(userId)
       .then(async (draft) => {
@@ -916,6 +1108,7 @@ export default function PostComposer({
     const quoteJustRemoved = quoteRemovedRef.current;
     quoteRemovedRef.current = false;
     if (!content.trim() && images.length === 0 && !poll && !activeQuote && !hasExtras) {
+      firstUnsavedAtRef.current = null;
       // 空になったらベースラインも捨てる (同じ文を打ち直したときに
       // 保存が止まったままにならないため)。
       draftBaselineRef.current = null;
@@ -926,10 +1119,20 @@ export default function PostComposer({
       }
       return;
     }
-    if (snapshot === lastSavedRef.current) return;
+    if (snapshot === lastSavedRef.current) {
+      firstUnsavedAtRef.current = null;
+      return;
+    }
     // 復元直後 (ベースラインと同一) は保存しない。本文だけ復元した
     // 状態で保存すると自動下書き行の画像・投票・追加分・引用が消える。
-    if (snapshot === draftBaselineRef.current?.snapshot) return;
+    if (snapshot === draftBaselineRef.current?.snapshot) {
+      firstUnsavedAtRef.current = null;
+      return;
+    }
+    if (firstUnsavedAtRef.current === null) firstUnsavedAtRef.current = Date.now();
+    const autosaveDelay = quoteJustRemoved
+      ? 0
+      : Math.max(0, Math.min(8000, 8000 - (Date.now() - firstUnsavedAtRef.current)));
     // 2026-11-23 1141 #7: 投稿直後に自動下書きの送信が走ると、投稿済みの
     // 内容が下書きとして復活していた。タイマー ID と世代を記録し、投稿成功時
     // (世代が進んだとき) は応答を破棄し、作られた下書き行があれば削除する。
@@ -938,6 +1141,9 @@ export default function PostComposer({
       // 同時マウント中の非操作インスタンスのタイマーは発火させない
       // (モーダルで編集した下書きをホーム側の古い入力が上書きしないため)。
       if (!isActiveComposer()) return;
+      // 保存試行の開始で未保存起点をリセットする (送信中の追記は
+      // 次の8秒窓で保存され、キー入力ごとの連打にならない)。
+      firstUnsavedAtRef.current = null;
       try {
         const res = await fetch("/api/drafts", {
           method: "POST",
@@ -963,7 +1169,7 @@ export default function PostComposer({
           lastSavedRef.current = snapshot;
         }
       } catch { /* 無視 */ }
-    }, quoteJustRemoved ? 0 : 8000);
+    }, autosaveDelay);
     autoDraftTimerRef.current = t;
     return () => {
       window.clearTimeout(t);
@@ -976,23 +1182,42 @@ export default function PostComposer({
   // 8秒未満の書きかけ (画像・投票・スレッド追加分) が閉じると消えていた。
   // 保存できない場合 (アップロード中・引用復元中・通信失敗) は false を
   // 返し、親が確認ダイアログを出す。
-  const flushAutoDraftNow = async (): Promise<boolean> => {
+  const flushAutoDraftNow = async (opts?: { keepalive?: boolean }): Promise<boolean> => {
     if (parentId) return true;
     const hasExtras = extras.some((ex) => ex.content.trim() || ex.images.length > 0);
     if (!content.trim() && images.length === 0 && !poll && !activeQuote && !hasExtras) return true;
-    if (uploadingCount > 0 || quoteRestoring) return false;
+    // pagehide 時 (keepalive) はアップロード中でも既知の状態を保存する
+    // (閉じれば進行中アップロードは失われるが、本文・投票等は残せる)。
+    // 引用復元中は引用なしで上書きしてしまうため保存しない。
+    if ((uploadingCount > 0 && !opts?.keepalive) || quoteRestoring) return false;
     const snapshot = buildDraftSnapshot({ content, images, visibility: effectiveVisibility, poll, quoteMode, quoteId: activeQuote?.id ?? null, attachmentMeta, altByUrl, replyPolicy, isSensitive, extras, resumeThreadId });
     if (snapshot === lastSavedRef.current) return true;
     // 復元直後で未編集なら、既存の自動下書き行がそのまま正なので保存しない
     // (開いてすぐ閉じただけで添付付き下書きが本文のみに潰れないため)。
     if (snapshot === draftBaselineRef.current?.snapshot) return true;
     const genAtFlush = draftGenRef.current;
+    const flushBody = JSON.stringify({ content, images, visibility: effectiveVisibility, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", replyToId: parentId || null, pollDraft: poll, isAuto: true, attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)), altByUrl: Object.fromEntries(Object.entries(altByUrl).filter(([url]) => images.includes(url))), replyPolicy, isSensitive, extrasDraft: buildExtrasDraftPayload(extras, resumeThreadId) });
     try {
-      const res = await fetch("/api/drafts", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content, images, visibility: effectiveVisibility, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", replyToId: parentId || null, pollDraft: poll, isAuto: true, attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)), altByUrl: Object.fromEntries(Object.entries(altByUrl).filter(([url]) => images.includes(url))), replyPolicy, isSensitive, extrasDraft: buildExtrasDraftPayload(extras, resumeThreadId) }),
-      });
+      let res: Response;
+      try {
+        res = await fetch("/api/drafts", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: flushBody,
+          // 2026-12-14 連続スイープ 1941 #2: pagehide 中でも届くように。
+          keepalive: opts?.keepalive === true,
+        });
+      } catch (e) {
+        // keepalive は本文64KB上限で即時 throw することがある。
+        // その場合は通常 fetch で一度だけ試す (自動下書きは upsert 相当
+        // のため二重送信でも行は増えない)。
+        if (!opts?.keepalive) throw e;
+        res = await fetch("/api/drafts", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: flushBody,
+        });
+      }
       if (!res.ok) return false;
       const data = await res.json().catch(() => ({}));
       if (genAtFlush !== draftGenRef.current) {
@@ -1007,6 +1232,7 @@ export default function PostComposer({
       }
       autoDraftIdRef.current = data?.id ?? autoDraftIdRef.current;
       lastSavedRef.current = snapshot;
+      firstUnsavedAtRef.current = null;
       return true;
     } catch {
       return false;
@@ -1018,6 +1244,34 @@ export default function PostComposer({
     if (!registerFlushDraft) return;
     registerFlushDraft(() => flushAutoDraftRef.current());
     return () => registerFlushDraft(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 2026-12-14 連続スイープ 1941 #2: タブを閉じる・隠す直前にリッチ
+  // 自動下書きを keepalive で即時保存する。従来は即時 flush がモーダル
+  // 閉鎖時のみで、画像・投票・引用・スレッド付き下書きは書き続けて
+  // 閉じると最大8秒分 (デバウンス張り直し次第ではそれ以上) 消えていた。
+  // 操作中インスタンス、または同期済みで最新状態を持つインスタンスだけ
+  // が送る (古い入力の同時マウント側が上書きしないため)。
+  useEffect(() => {
+    if (parentId) return;
+    const flushOnHide = () => {
+      const holdsLatest =
+        latestComposerSync !== null &&
+        syncSeqRef.current === latestComposerSync.seq &&
+        latestComposerSync.userId === syncUserIdRef.current;
+      if (!isActiveComposer() && !holdsLatest) return;
+      void flushAutoDraftRef.current({ keepalive: true });
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") flushOnHide();
+    };
+    window.addEventListener("pagehide", flushOnHide);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("pagehide", flushOnHide);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

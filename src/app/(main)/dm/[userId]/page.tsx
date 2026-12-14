@@ -172,7 +172,11 @@ export default function DMChatPage() {
 
   // プライバシー設定 (消えるメッセージ + スクショ防止)。サーバー側
   // (/api/dm/[userId]/privacy) と { disappearSeconds, screenshotProtection } で共有する。
-  const { data: privacy, mutate: mutatePrivacy } = useSWR(otherId ? `/api/dm/${otherId}/privacy` : null, fetcher);
+  // 2026-12-14 連続スイープ 2141 #22: 相手がスクショ防止を有効化しても
+  // 開いている画面に反映されなかった。privacy POST にソケット通知が
+  // 無いため、短い間隔で再取得して相手側の変更を拾う
+  // (GET は 30回/分制限のため 10 秒間隔 = 6回/分に収める)。
+  const { data: privacy, mutate: mutatePrivacy } = useSWR(otherId ? `/api/dm/${otherId}/privacy` : null, fetcher, { refreshInterval: 10000 });
   const disappearSeconds: number = privacy?.disappearSeconds ?? 0;
   // 2026-12-14 連続スイープ 1341 #6: screenshotProtection は
   // 両方向 OR (有効化した相手の画面でも効く)。トグルは自分の
@@ -459,6 +463,20 @@ export default function DMChatPage() {
   // スナップショット着弾で復活・巻き戻ししないようにする。
   const deletedMessageIdsRef = useRef<Set<string>>(new Set());
   const editedMessagesRef = useRef<Map<string, any>>(new Map());
+  // 2026-12-14 連続スイープ 2141 #18: 自分の編集は
+  // {id, content, editedAt} の部分オブジェクトで記録されるため、
+  // editedMessagesRef の値で行を丸ごと置換すると senderId・
+  // createdAt・images・reactions が消えて表示・並びが崩れた
+  // (グループ版 #6 と同じ)。反映は content・editedAt だけの
+  // 選択マージに統一する。
+  const mergeEditedMessage = (m: any) => {
+    const edited = editedMessagesRef.current.get(m.id);
+    if (!edited || !("content" in edited)) return m;
+    const editedAt = edited.editedAt ? new Date(edited.editedAt).getTime() : 0;
+    const baseAt = m.editedAt ? new Date(m.editedAt).getTime() : 0;
+    if (editedAt < baseAt) return m;
+    return { ...m, content: edited.content, editedAt: edited.editedAt };
+  };
   const lastOlderRefreshRef = useRef(0);
   // 2026-12-10 連続スイープ 0541 #1 [Med-Low]: 通話ログ版の再検証用 ref。
   // callLogs は新しい順（desc）のため窓の最古は末尾ではなく startedAt
@@ -630,7 +648,7 @@ export default function DMChatPage() {
       const prevIds = new Set(merged.map((m: any) => m.id));
       const fresh = older
         .filter((m: any) => !prevIds.has(m.id) && !deletedMessageIdsRef.current.has(m.id))
-        .map((m: any) => editedMessagesRef.current.get(m.id) ?? m);
+        .map((m: any) => mergeEditedMessage(m));
       if (fresh.length === 0) return;
       setOlderMessages((prev) => [...fresh, ...prev]);
       requestAnimationFrame(() => {
@@ -720,7 +738,7 @@ export default function DMChatPage() {
         }
         const fresh = batch
           .filter((m: any) => !knownIds.has(m.id) && !deletedMessageIdsRef.current.has(m.id))
-          .map((m: any) => editedMessagesRef.current.get(m.id) ?? m);
+          .map((m: any) => mergeEditedMessage(m));
         const hitKnown = batch.some((m: any) => knownIds.has(m.id));
         if (fresh.length > 0) {
           setOlderMessages((prev: any[]) => {
@@ -824,13 +842,7 @@ export default function DMChatPage() {
     // #14: refresh 中の削除・編集を優先する (墓石マージ)。
     const liveFresh = fresh
       .filter((m: any) => !deletedMessageIdsRef.current.has(m.id))
-      .map((m: any) => {
-        const edited = editedMessagesRef.current.get(m.id);
-        if (!edited) return m;
-        const editedAt = edited.editedAt ? new Date(edited.editedAt).getTime() : 0;
-        const freshAt = m.editedAt ? new Date(m.editedAt).getTime() : 0;
-        return editedAt >= freshAt ? { ...m, ...edited } : m;
-      });
+      .map((m: any) => mergeEditedMessage(m));
     const freshById = new Map<string, any>(liveFresh.map((m: any) => [m.id, m]));
     // 再取得した範囲の最古（＝再検証の下限）。
     const oldestFresh = fresh.reduce((a: any, b: any) => (cmpMsg(a, b) <= 0 ? a : b));
@@ -844,7 +856,7 @@ export default function DMChatPage() {
           // 取得に無い＝削除・期限切れになったものとして落とす。
           return !(cmpMsg(m, oldestFresh) > 0 && cmpMsg(m, latestOldest) < 0);
         })
-        .map((m: any) => freshById.get(m.id) ?? editedMessagesRef.current.get(m.id) ?? m);
+        .map((m: any) => freshById.get(m.id) ?? mergeEditedMessage(m));
       // ギャップ等で olderMessages に無かった再取得分も足す（#5 の埋めと同じ）。
       const keptIds = new Set(kept.map((m: any) => m.id));
       const extra = liveFresh.filter((m: any) => !keptIds.has(m.id));
@@ -1085,12 +1097,14 @@ export default function DMChatPage() {
       if (!((msg.senderId === meId && msg.receiverId === otherId) || (msg.senderId === otherId && msg.receiverId === meId))) return;
       editedMessagesRef.current.set(msg.id, msg);
       // #15: 返信バナーの対象が編集されたら差し替える。
-      setReplyTo((prev: any) => (prev?.id === msg.id ? { ...prev, ...msg } : prev));
-      mutate((prev: any[] = []) => (Array.isArray(prev) ? prev.map((m) => (m.id === msg.id ? { ...m, ...msg } : m)) : prev), { revalidate: false });
-      setOlderMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, ...msg } : m)));
+      // #18: 反映は content・editedAt だけ (裸オブジェクトの丸ごと
+      // spread で reactions・replyTo を古い値へ戻さない)。
+      setReplyTo((prev: any) => (prev?.id === msg.id ? { ...prev, content: msg.content, editedAt: msg.editedAt } : prev));
+      mutate((prev: any[] = []) => (Array.isArray(prev) ? prev.map((m) => (m.id === msg.id ? mergeEditedMessage(m) : m)) : prev), { revalidate: false });
+      setOlderMessages((prev) => prev.map((m) => (m.id === msg.id ? mergeEditedMessage(m) : m)));
       // #23: 検索結果の本文も編集に追随させる。
-      setSearchResults((prev) => prev.map((m) => (m.id === msg.id ? { ...m, ...msg } : m)));
-      setSearchExtra((prev) => prev.map((m) => (m.id === msg.id ? { ...m, ...msg } : m)));
+      setSearchResults((prev) => prev.map((m) => (m.id === msg.id ? mergeEditedMessage(m) : m)));
+      setSearchExtra((prev) => prev.map((m) => (m.id === msg.id ? mergeEditedMessage(m) : m)));
     };
     const onDeleted = ({ id, senderId, receiverId }: any) => {
       if (!id) return;
@@ -1513,7 +1527,11 @@ export default function DMChatPage() {
         // 残し、変わっていないときだけ閉じる。往復中に別の編集を
         // 開いていた場合もそちらは閉じない。
         setEditingId((prev) => (prev === targetId && editTextRef.current === sentEditText ? null : prev));
-        editedMessagesRef.current.set(targetId, { id: targetId, content: sentEditText, editedAt: new Date().toISOString() });
+        // #18: 部分オブジェクトではなく PATCH レスポンス全体を記録する
+        // (取れなかった場合だけ部分オブジェクトに落とす。どちらも
+        // mergeEditedMessage の選択マージで安全に反映される)。
+        const editData = await res.clone().json().catch(() => null);
+        editedMessagesRef.current.set(targetId, (editData as any)?.id ? editData : { id: targetId, content: sentEditText, editedAt: new Date().toISOString() });
         mutate();
         // 2026-11-27 1341 #6 (B班): 古い履歴側も同じ編集で更新する。
         // 従来は最新 50 件の SWR だけだったため、ソケット断中は古い
@@ -1521,10 +1539,10 @@ export default function DMChatPage() {
         // の表示内容）で olderMessages 側も差し替える（onEdited と同じ形）。
         const data = await res.json().catch(() => ({}));
         if ((data as any)?.id && (data as any)?.receiverId === currentOtherIdRef.current) {
-          setOlderMessages((prev) => prev.map((m) => (m.id === (data as any).id ? { ...m, ...(data as any) } : m)));
+          setOlderMessages((prev) => prev.map((m) => (m.id === (data as any).id ? mergeEditedMessage(m) : m)));
           // #23: 自分の編集も検索結果へ反映する。
-          setSearchResults((prev) => prev.map((m) => (m.id === (data as any).id ? { ...m, ...(data as any) } : m)));
-          setSearchExtra((prev) => prev.map((m) => (m.id === (data as any).id ? { ...m, ...(data as any) } : m)));
+          setSearchResults((prev) => prev.map((m) => (m.id === (data as any).id ? mergeEditedMessage(m) : m)));
+          setSearchExtra((prev) => prev.map((m) => (m.id === (data as any).id ? mergeEditedMessage(m) : m)));
         }
       } else {
         const data = await res.json().catch(() => ({}));
@@ -1664,7 +1682,7 @@ export default function DMChatPage() {
         const byId = new Map<string, any>();
         for (const m of prev) if (!deletedMessageIdsRef.current.has(m.id)) byId.set(m.id, m);
         for (const m of around) {
-          if (!deletedMessageIdsRef.current.has(m.id)) byId.set(m.id, editedMessagesRef.current.get(m.id) ?? m);
+          if (!deletedMessageIdsRef.current.has(m.id)) byId.set(m.id, mergeEditedMessage(m));
         }
         const all = Array.from(byId.values());
         all.sort((a: any, b: any) => {
@@ -1957,10 +1975,7 @@ export default function DMChatPage() {
     if (isIncomingPending || messagesBlocked) return [];
     // 2026-11-22 05:41 #1: 取得後に期限を迎えたものも描画から外す。
     const withReplyState = (m: any) => {
-      const edited = editedMessagesRef.current.get(m.id);
-      const base = edited && (!m.editedAt || new Date(edited.editedAt || 0).getTime() >= new Date(m.editedAt).getTime())
-        ? { ...m, ...edited }
-        : m;
+      const base = mergeEditedMessage(m);
       // #15: 引用元が期限切れ・削除済みなら墓石表示にする。
       if (base.replyTo && !base.replyTo.deleted && !base.replyTo.expired) {
         if (deletedMessageIdsRef.current.has(base.replyTo.id)) {

@@ -92,7 +92,7 @@ function searchResultAttachmentLabel(r: any): string {
 // 2026-12-11 連続スイープ 1341 #9: ピン留めされたメッセージの一覧
 // (チャンネル画面の PinnedMessagesModal と同型)。行クリックで該当メッセージへ
 // ジャンプし、×ボタンでピン留めを外す。
-function PinnedMessagesModal({ groupId, meId, isGroupAdmin, onClose, onJump, onUnpin }: { groupId: string; meId?: string; isGroupAdmin?: boolean; onClose: () => void; onJump?: (messageId: string) => void; onUnpin?: (message: any) => Promise<void> | void }) {
+function PinnedMessagesModal({ groupId, meId, isGroupAdmin, onClose, onJump, onUnpin, screenshotProtection }: { groupId: string; meId?: string; isGroupAdmin?: boolean; onClose: () => void; onJump?: (messageId: string) => void; onUnpin?: (message: any) => Promise<void> | void; screenshotProtection?: boolean }) {
   const { data: pinned, error: pinnedLoadError, mutate } = useSWR(`/api/groups/${groupId}/messages/pinned`, fetcher);
   // 2026-12-13 日次 低優先c: fetcher は !ok で throw するためエラーは
   // SWR の error に入る。読み込み中 (pinned undefined) と合わせて表示し、
@@ -109,7 +109,9 @@ function PinnedMessagesModal({ groupId, meId, isGroupAdmin, onClose, onJump, onU
           <h3 className="font-bold flex items-center gap-2"><Pin size={16} /> ピン留めされたメッセージ</h3>
           <button onClick={onClose} className="text-muted hover:text-primary"><X size={18} /></button>
         </div>
-        <div className="overflow-y-auto flex-1 space-y-3">
+        {/* 2026-12-14 連続スイープ 2141 #5: ピン一覧も保護モード
+            (誰か1人でもON) では選択・右クリックを止める。 */}
+        <div className={`overflow-y-auto flex-1 space-y-3 ${screenshotProtection ? "select-none" : ""}`} onContextMenu={screenshotProtection ? (e) => e.preventDefault() : undefined}>
           {pinnedError && <div className="text-sm text-red-400">{pinnedError}</div>}
           {!pinnedError && pinned === undefined && <div className="text-sm text-muted">読み込み中…</div>}
           {!pinnedError && pinned?.length === 0 && <div className="text-sm text-muted">ピン留めされたメッセージはありません</div>}
@@ -382,6 +384,29 @@ function GroupChatPageInner() {
   // 墓石・編集版として記録し、古いスナップショットで復活させない。
   const deletedMessageIdsRef = useRef<Set<string>>(new Set());
   const editedMessagesRef = useRef<Map<string, any>>(new Map());
+  // 2026-12-14 連続スイープ 2141 #6: 編集・ピンの応答／配信は
+  // sender・reactions・replyTo を含まない裸オブジェクトのため、
+  // editedMessagesRef の値で行を丸ごと置換すると描画が
+  // m.sender.avatarUrl で落ちる（引用・リアクションも消える）。
+  // 反映するのは content・editedAt・pinned だけに絞り、既存行へ
+  // マージする。pinned には時刻が無いため、再取得開始より前に
+  // 受けた古いピン状態でサーバーの最新行を巻き戻さないよう
+  // 受信時刻 (_receivedAt) と取得開始時刻を比べる。
+  const mergeEditedMessage = (m: any, fetchStartedAt?: number) => {
+    const edited = editedMessagesRef.current.get(m.id);
+    if (!edited) return m;
+    const out = { ...m };
+    const editedAt = edited.editedAt ? new Date(edited.editedAt).getTime() : 0;
+    const baseAt = m.editedAt ? new Date(m.editedAt).getTime() : 0;
+    if ("content" in edited && editedAt >= baseAt) {
+      out.content = edited.content;
+      out.editedAt = edited.editedAt;
+    }
+    if ("pinned" in edited && (fetchStartedAt === undefined || (edited._receivedAt ?? 0) >= fetchStartedAt)) {
+      out.pinned = edited.pinned;
+    }
+    return out;
+  };
   const lastOlderRefreshRef = useRef(0);
   // 2026-12-10 連続スイープ 1341 #3: SWR 再取得で窓が滑ったことの検出用
   // (DM版 2026-12-10 0541 #1 と同じ)。窓の最古が変わらなければ
@@ -612,8 +637,18 @@ function GroupChatPageInner() {
   // プライバシー設定 (消えるメッセージ + スクショ防止)。サーバー側
   // (/api/groups/[id]/privacy) と { disappearSeconds, screenshotProtection } で共有する。
   const { data: privacy, mutate: mutatePrivacy } = useSWR(groupId ? `/api/groups/${groupId}/privacy` : null, fetcher);
+  // 2026-12-14 連続スイープ 2141 #14: 読込前は既定値 (0 / false) が
+  // 表示されるため、そのまま操作すると他方設定を既定値で上書きした。
+  // 読込完了まで操作を無効化し、送信も変更フィールドだけにする
+  // (API は部分更新対応。DM版 privacyLoaded と同じ方式)。
+  const privacyLoaded = privacy !== undefined && !(privacy as any)?.error;
   const disappearSeconds: number = privacy?.disappearSeconds ?? 0;
+  // 2026-12-14 連続スイープ 2141 #5: screenshotProtection は
+  // 「誰か1人でもON」の有効値 (全員画面に効く)。トグルは自分の
+  // 設定値 ownScreenshotProtection で表示・切り替える (DM画面と同型)。
   const screenshotProtection: boolean = !!privacy?.screenshotProtection;
+  const ownScreenshotProtection: boolean = !!privacy?.ownScreenshotProtection;
+  const anyScreenshotProtection: boolean = !!privacy?.anyScreenshotProtection;
   const [showPrivacyMenu, setShowPrivacyMenu] = useState(false);
   const DISAPPEAR_OPTIONS: { value: number; label: string }[] = [
     { value: 0, label: "オフ" },
@@ -625,13 +660,25 @@ function GroupChatPageInner() {
   ];
   const disappearLabel = (sec: number) => DISAPPEAR_OPTIONS.find((o) => o.value === sec)?.label ?? "オフ";
   const savePrivacy = async (patch: { disappearSeconds?: number; screenshotProtection?: boolean }) => {
-    const next = { disappearSeconds, screenshotProtection, ...patch };
-    mutatePrivacy(next, { revalidate: false });
+    if (!privacyLoaded) return;
+    const next = { disappearSeconds, screenshotProtection: ownScreenshotProtection, ...patch };
+    // 他メンバーがONなら自分のトグルを切っても保護は残る。
+    const otherScreenshotProtection = anyScreenshotProtection && !ownScreenshotProtection;
+    mutatePrivacy(
+      {
+        ...privacy,
+        ...next,
+        ownScreenshotProtection: next.screenshotProtection,
+        anyScreenshotProtection: next.screenshotProtection || otherScreenshotProtection,
+        screenshotProtection: next.screenshotProtection || otherScreenshotProtection,
+      },
+      { revalidate: false }
+    );
     // 2026-11-18 日次 #14: 失敗時は楽観更新をサーバー値へ戻し、無言にしない
     // (setNotifyLevel と同じ方式)。
     try {
       const res = await fetch(`/api/groups/${groupId}/privacy`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(next),
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch),
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
@@ -943,10 +990,8 @@ function GroupChatPageInner() {
     // 崩れた。(createdAt, id) でソートし、重複は safeMessages
     // (最新窓) の新しいコピーを優先する。
     const withReplyState = (m: any) => {
-      const edited = editedMessagesRef.current.get(m.id);
-      const base = edited && (!m.editedAt || new Date(edited.editedAt || 0).getTime() >= new Date(m.editedAt).getTime())
-        ? { ...m, ...edited }
-        : m;
+      // #6: 裸オブジェクトの丸ごと spread はやめ、選択マージにする。
+      const base = mergeEditedMessage(m);
       if (base.replyTo && !base.replyTo.deleted && !base.replyTo.expired) {
         if (deletedMessageIdsRef.current.has(base.replyTo.id)) {
           return { ...base, replyTo: { id: base.replyTo.id, deleted: true } };
@@ -1008,6 +1053,7 @@ function GroupChatPageInner() {
     // 検出からの呼び出し用で、30 秒スロットルを迦回する (DM版 0541 #1 と同じ) 。
     if (!opts?.force && Date.now() - lastOlderRefreshRef.current < 30000) return;
     lastOlderRefreshRef.current = Date.now();
+    const refreshStartedAt = Date.now();
     const latestOldest = latest[0];
     const knownIds = new Set<string>(older.map((m: any) => m.id));
     const oldestLoadedId = older[0].id;
@@ -1032,7 +1078,7 @@ function GroupChatPageInner() {
     if (fresh.length === 0) return;
     const liveFresh = fresh
       .filter((m: any) => !deletedMessageIdsRef.current.has(m.id))
-      .map((m: any) => editedMessagesRef.current.get(m.id) ?? m);
+      .map((m: any) => mergeEditedMessage(m, refreshStartedAt));
     const freshById = new Map<string, any>(liveFresh.map((m: any) => [m.id, m]));
     // 再取得した範囲の最古（＝再検証の下限）。
     const oldestFresh = fresh.reduce((a: any, b: any) => (cmpMsg(a, b) <= 0 ? a : b));
@@ -1046,7 +1092,7 @@ function GroupChatPageInner() {
           // 取得に無い＝削除・期限切れになったものとして落とす。
           return !(cmpMsg(m, oldestFresh) > 0 && cmpMsg(m, latestOldest) < 0);
         })
-        .map((m: any) => freshById.get(m.id) ?? editedMessagesRef.current.get(m.id) ?? m);
+        .map((m: any) => freshById.get(m.id) ?? mergeEditedMessage(m));
       // ギャップ等で olderMessages に無かった再取得分も足す（jumpToReply の埋めと同じ）。
       const keptIds = new Set(kept.map((m: any) => m.id));
       const extra = liveFresh.filter((m: any) => !keptIds.has(m.id));
@@ -1100,7 +1146,7 @@ function GroupChatPageInner() {
     // (最新 50 件だけでなく、読み込んだ過去分 olderMessages 側も差し替える)
     const onEdited = ({ conversationId, message }: any) => {
       if (conversationId !== groupId || !message?.id) return;
-      editedMessagesRef.current.set(message.id, message);
+      editedMessagesRef.current.set(message.id, { ...message, _receivedAt: Date.now() });
       // #22: 返信バナーの対象が編集されたら差し替える。
       setReplyTo((prev: any) => (prev?.id === message.id ? { ...prev, ...message } : prev));
       mutate((prev: any[] = []) => (Array.isArray(prev) ? prev.map((m) => (m.id === message.id ? { ...m, ...message } : m)) : prev), { revalidate: false });
@@ -1134,6 +1180,8 @@ function GroupChatPageInner() {
       if (conversationId !== groupId) return;
       if (userId && userId !== meId) {
         mutateGroup();
+        // #5: スクショ防止ONだったメンバーが抜けると有効値が変わる。
+        mutatePrivacy();
         return;
       }
       s.emit("leave:group", groupId);
@@ -1164,6 +1212,11 @@ function GroupChatPageInner() {
     const onGroupUpdated = (payload: any) => {
       if (payload?.groupId !== groupId) return;
       mutateGroup();
+      // 2026-12-14 連続スイープ 2141 #5: プライバシー変更 (スクショ
+      // 防止の誰か1人ON) も group:updated で届くため、開いている
+      // 全員の画面で privacy を再取得して即時反映する (従来は
+      // mutateGroup のみで再読込まで反映されなかった)。
+      mutatePrivacy();
     };
     // 2026-11-19 13:41 #4: 招待時にサーバーが group:member-added
     // ({ groupId, userId }) を emit する。メンバーリストと人数を更新し、
@@ -1382,8 +1435,12 @@ function GroupChatPageInner() {
         // 全件再取得せず、ピン留め結果を局所更新する (channel:edit エコーも同じ置換)。
         const updated = await res.json().catch(() => null);
         if ((updated as any)?.id) {
-          mutate((prev: any[] = []) => (Array.isArray(prev) ? prev.map((msg) => (msg.id === (updated as any).id ? { ...msg, ...updated } : msg)) : prev), { revalidate: false });
-          setOlderMessages((prev: any[]) => prev.map((msg) => (msg.id === (updated as any).id ? { ...msg, ...updated } : msg)));
+          // #6: 自分のピンも editedMessagesRef へ記録する。記録しないと
+          // 古い編集エントリの pinned=false が表示マージで勝ち、
+          // ピンしたはずの行が未ピン表示へ戻った。
+          editedMessagesRef.current.set((updated as any).id, { ...(updated as any), _receivedAt: Date.now() });
+          mutate((prev: any[] = []) => (Array.isArray(prev) ? prev.map((msg) => (msg.id === (updated as any).id ? { ...msg, pinned: (updated as any).pinned } : msg)) : prev), { revalidate: false });
+          setOlderMessages((prev: any[]) => prev.map((msg) => (msg.id === (updated as any).id ? { ...msg, pinned: (updated as any).pinned } : msg)));
         } else { mutate(); }
       } else {
         const data = await res.json().catch(() => ({}));
@@ -1432,15 +1489,15 @@ function GroupChatPageInner() {
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
         setEditingId((prev) => (prev === targetId && editTextRef.current === sentEditText ? null : prev));
-        if ((data as any)?.id) editedMessagesRef.current.set((data as any).id, data);
+        if ((data as any)?.id) editedMessagesRef.current.set((data as any).id, { ...(data as any), _receivedAt: Date.now() });
         mutate();
         // 2026-11-27 2141 #1 [Low]: 古い履歴側も同じ編集で更新する。
         // PATCH の返り（更新後の表示内容）で olderMessages 側も差し替える
         // （onEdited と同じ形。ソケット断中でも画面に反映される。
         // DM版 2026-11-27 1341 #6 と同じ）。
         if ((data as any)?.id) {
-          setOlderMessages((prev) => prev.map((m) => (m.id === (data as any).id ? { ...m, ...(data as any) } : m)));
-          setSearchResults((prev) => prev.map((m) => (m.id === (data as any).id ? { ...m, ...(data as any) } : m)));
+          setOlderMessages((prev) => prev.map((m) => (m.id === (data as any).id ? mergeEditedMessage(m) : m)));
+          setSearchResults((prev) => prev.map((m) => (m.id === (data as any).id ? mergeEditedMessage(m) : m)));
         }
       }
       else {
@@ -1644,6 +1701,7 @@ function GroupChatPageInner() {
                       <button
                         key={opt.value}
                         type="button"
+                        disabled={!privacyLoaded}
                         onClick={() => void savePrivacy({ disappearSeconds: opt.value })}
                         className={`px-2.5 py-1.5 rounded-full text-xs border ${disappearSeconds === opt.value ? "accent-bg text-white border-transparent" : "border-app hover:bg-tertiary"}`}
                       >
@@ -1656,12 +1714,13 @@ function GroupChatPageInner() {
                     <button
                       type="button"
                       role="switch"
-                      aria-checked={screenshotProtection}
+                      aria-checked={ownScreenshotProtection}
                       aria-label="スクショ防止"
-                      onClick={() => void savePrivacy({ screenshotProtection: !screenshotProtection })}
-                      className={`relative w-11 h-6 rounded-full shrink-0 transition-colors ${screenshotProtection ? "accent-bg" : "bg-tertiary"}`}
+                      disabled={!privacyLoaded}
+                      onClick={() => void savePrivacy({ screenshotProtection: !ownScreenshotProtection })}
+                      className={`relative w-11 h-6 rounded-full shrink-0 transition-colors ${ownScreenshotProtection ? "accent-bg" : "bg-tertiary"}`}
                     >
-                      <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all ${screenshotProtection ? "left-[22px]" : "left-0.5"}`} />
+                      <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all ${ownScreenshotProtection ? "left-[22px]" : "left-0.5"}`} />
                     </button>
                   </div>
                   <p className="text-[11px] text-muted leading-relaxed">
@@ -1697,7 +1756,7 @@ function GroupChatPageInner() {
           </div>
         </header>
         {showSearch && (
-          <div className="px-4 py-2 border-b border-app bg-tertiary/40">
+          <div className="px-4 py-2 border-b border-app bg-tertiary/40" onContextMenu={screenshotProtection ? (e) => e.preventDefault() : undefined}>
             <div className="flex items-center gap-2">
               <Search size={16} className="text-muted shrink-0" />
               <input
@@ -1728,7 +1787,7 @@ function GroupChatPageInner() {
               </>
             )}
             {visibleSearchResults.length > 0 && (
-              <div className="mt-2 max-h-64 overflow-y-auto space-y-1">
+              <div className={`mt-2 max-h-64 overflow-y-auto space-y-1 ${screenshotProtection ? "select-none" : ""}`} style={screenshotProtection && windowHidden ? { filter: "blur(10px)" } : undefined}>
                 {visibleSearchResults.map((r: any) => (
                   <button
                     key={r.id}
@@ -2053,6 +2112,7 @@ function GroupChatPageInner() {
           onClose={() => setShowPinned(false)}
           onJump={(messageId) => { setShowPinned(false); void jumpToReply(messageId); }}
           onUnpin={(m) => togglePin(m)}
+          screenshotProtection={screenshotProtection}
         />
       )}
 

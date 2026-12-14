@@ -20,6 +20,20 @@ import { useSession } from "next-auth/react";
 // 一覧を維持する (空配列にするとタイムラインが丸ごと消える)。
 const fetcher = (url: string) => fetch(url).then((r) => (r.ok ? r.json() : undefined));
 
+// 2026-12-14 連続スイープ 1941 #11: 補助フィルタ (ミュート／ブロック・
+// feedHide・ミュートワード・センシティブ設定) 用の厳密 fetcher。
+// 従来は非OKで undefined を返し SWR は成功扱いのため再試行せず、
+// 未取得＝空集合としてライブ判定が fail-open になっていた (429/500 や
+// 取得完了前に届いた post:new でブロック相手の投稿が挿入された)。
+// こちらは throw して SWR のエラー再試行に乗せ、取得できるまで
+// ライブ挿入を保留する (fail-closed)。
+const fetcherStrict = async (url: string) => {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
+};
+const auxSWRConfig = { shouldRetryOnError: true, errorRetryInterval: 5000, errorRetryCount: 12 };
+
 // 2026-12-11 連続スイープ 0341 #5: scope=ids での 1 件再取得。戻り値 null は
 // 通信失敗・429・5xx 等の一時的な失敗 (呼び出し側は fail-open で行を残す)。
 // 403/404・空配列は「見えなくなった」として扱う (visible: false)。
@@ -99,7 +113,7 @@ export default function HomePage() {
   const [posts, setPosts] = useState<any[] | null>(null);
   const [feedError, setFeedError] = useState(false);
   // ミュートワード：含む投稿をタイムラインから隠す（引用元も対象）。
-  const { data: mutedWordsData } = useSWR("/api/me/muted-words", fetcher);
+  const { data: mutedWordsData, mutate: mutateMutedWords } = useSWR("/api/me/muted-words", fetcherStrict, auxSWRConfig);
   const mutedWords: string[] = useMemo(
     () => (mutedWordsData?.words || []).map((w: any) => w.word),
     [mutedWordsData]
@@ -108,9 +122,43 @@ export default function HomePage() {
   // /api/me/blocks はミュート・ブロックした相手、/api/feed/hide は
   // 「興味なし」にした投稿・作者、/api/me はセンシティブ表示設定を返す。
   // SWR のキーは他画面・PostCard と共有されるため取得は増えない。
-  const { data: blocksData } = useSWR("/api/me/blocks", fetcher);
-  const { data: feedHideData, mutate: mutateFeedHide } = useSWR("/api/feed/hide", fetcher);
-  const { data: meData } = useSWR("/api/me", fetcher);
+  const { data: blocksData, mutate: mutateBlocks } = useSWR("/api/me/blocks", fetcherStrict, auxSWRConfig);
+  const { data: feedHideData, mutate: mutateFeedHide } = useSWR("/api/feed/hide", fetcherStrict, auxSWRConfig);
+  const { data: meData, mutate: mutateMe } = useSWR("/api/me", fetcherStrict, auxSWRConfig);
+  // 1941 #11: 補助フィルタが全て取得できたか。1つでも未取得・失敗の
+  // 間はライブ挿入を保留する (REST の一覧はサーバー側で除外済みの
+  // ため表示してよい。ソケット配信は閲覧者中立で未フィルタのため)。
+  const auxReady =
+    Array.isArray(mutedWordsData?.words) &&
+    !!blocksData && typeof blocksData === "object" &&
+    (Array.isArray(blocksData.mutedIds) || Array.isArray(blocksData.muted)) &&
+    Array.isArray(feedHideData) &&
+    !!meData && typeof meData === "object" && !!meData.id;
+  const auxReadyRef = useRef(false);
+  useEffect(() => {
+    auxReadyRef.current = auxReady;
+  }, [auxReady]);
+  // 1941 #11: 同じ SWR キーを共有する他コンポーネント (PostCard 等) の
+  // 通常 fetcher が先に失敗して undefined をキャッシュすると、こちらは
+  // エラーにならず SWR 再試行も走らない。その場合に備え、未取得の間は
+  // 5秒ごとに明示的に再取得する (最大24回＝約2分。以後はフォーカス
+  // 再検証／再読込で復旧するまでライブ挿入は保留のまま)。
+  const auxRetryRef = useRef(0);
+  useEffect(() => {
+    if (auxReady) {
+      auxRetryRef.current = 0;
+      return;
+    }
+    if (auxRetryRef.current >= 24) return;
+    const t = window.setTimeout(() => {
+      auxRetryRef.current += 1;
+      if (!Array.isArray(mutedWordsData?.words)) void mutateMutedWords().catch(() => {});
+      if (!blocksData) void mutateBlocks().catch(() => {});
+      if (!Array.isArray(feedHideData)) void mutateFeedHide().catch(() => {});
+      if (!meData?.id) void mutateMe().catch(() => {});
+    }, 5000);
+    return () => window.clearTimeout(t);
+  }, [auxReady, mutedWordsData, blocksData, feedHideData, meData, mutateMutedWords, mutateBlocks, mutateFeedHide, mutateMe]);
   const sensitiveVisibility = ["show", "blur", "hide"].includes(meData?.sensitiveVisibility) ? meData.sensitiveVisibility : "blur";
   const visiblePosts = useMemo(() => {
     if (!posts || mutedWords.length === 0) return posts;
@@ -140,6 +188,13 @@ export default function HomePage() {
   const loadMoreRetryAfterRef = useRef(0);
   const loadMoreRetryTimerRef = useRef<number | null>(null);
   const loadMoreRef = useRef<(() => Promise<void>) | null>(null);
+  // 2026-12-14 連続スイープ 1941 #22: 描画される行が増えないページ
+  // (センシティブ「表示しない」・ミュートワードで全件隠れる等) が
+  // 続くとセンチネルが画面内に残り、次ページを自動で読み続けて
+  // フィード API の上限 (30回/分) に当たっていた。描画増分ゼロの
+  // ページが2回続いたら自動読み込みを止め、手動ボタンに切り替える。
+  const [autoLoadPaused, setAutoLoadPaused] = useState(false);
+  const autoLoadNoRenderStreakRef = useRef(0);
   // 新着ポストのお知らせピル：post:new で来た未表示の投稿の件数。
   const [newCount, setNewCount] = useState(0);
   // 先頭ページ読み込みの通し番号。タブ切替で先頭ページを読み直すたびに
@@ -289,6 +344,9 @@ export default function HomePage() {
   // 遅れるため、開始時に同期で立てる ref で判定する (所有者番号付き)。
   const refreshingRef = useRef(0);
   const firstPageLoadingRef = useRef(0);
+  // 1941 #4: loadMore 取得中かどうか (件数・投票のライブ更新を
+  // スナップショット合流用に控える判定に使う)。
+  const loadMoreActiveRef = useRef(false);
   // 2026-12-13 連続スイープ 1941 #22: 先頭ページ読込中 (posts が null) に
   // prependPost された自分の投稿の保留キュー。従来は own キーだけ記録
   // して挿入を捨て、ソケットエコーも弾かれて表示もピルも出なかった。
@@ -300,6 +358,18 @@ export default function HomePage() {
   // 復活していた。確認完了時に墓標と照合する。復元・再公開を永久に
   // 弾かないよう 60 秒で失効させる。
   const tombstoneRef = useRef(new Map<string, number>());
+  // 2026-12-14 連続スイープ 1941 #4/#10: ライブで受けた編集・いいね等の
+  // 最新行 (postId → {at, row}) と、解除されたリポスト id の墓標。
+  // スナップショット (初回／refresh／loadMore) の取得開始後に届いた分は
+  // スナップショット側が古いため、合流時にこちらを優先する。取得開始前
+  // の分はサーバー側に反映済みのため使わない (他端末の変更を巻き戻さ
+  // ない)。フォロー確認待ちの配信でも、待ち中の編集／リポスト解除を
+  // 検知して再取得するのに使う。どちらも 60 秒で失効。
+  const liveUpdatedRef = useRef(new Map<string, { at: number; row: any }>());
+  const removedRepostRef = useRef(new Map<string, number>());
+  // 1941 #11: 補助フィルタ未取得の間に届いた post:new の保留キュー。
+  const pendingLiveRef = useRef<any[]>([]);
+  const onNewRef = useRef<((post: any, queuedAt?: number) => void) | null>(null);
   // 03:41 #1/#2: ソケットハンドラや失敗時の復旧から最新の一覧を読む用。
   const postsRef = useRef<any[] | null>(null);
   // 前のタブの投稿を、切り替え先の読み込み失敗時に誤表示しないための識別子。
@@ -335,7 +405,21 @@ export default function HomePage() {
     if (!posts || pendingPrependRef.current.length === 0) return;
     const pending = pendingPrependRef.current;
     pendingPrependRef.current = [];
-    const mine = pending.filter((e) => e.scope === scope).map((e) => e.post);
+    const now = Date.now();
+    const mine = pending
+      .filter((e) => e.scope === scope)
+      // 1941 #4: 読込中に削除／限定化された自分の投稿は合流させない。
+      .filter((e) => {
+        const tombAt = tombstoneRef.current.get(e.post.id);
+        if (tombAt && now - tombAt <= 60_000) return false;
+        // 1941 #10: 読込中に解除された自分のリポスト行も合流させない。
+        if (e.post.repostId) {
+          const removedAt = removedRepostRef.current.get(e.post.repostId);
+          if (removedAt && now - removedAt <= 60_000) return false;
+        }
+        return true;
+      })
+      .map((e) => e.post);
     if (mine.length === 0) return;
     setPosts((prev) => {
       if (!prev) return prev;
@@ -362,15 +446,192 @@ export default function HomePage() {
   useEffect(() => {
     scopeRef.current = scope;
   }, [scope]);
-  // フォロー中タブの作者チェック結果キャッシュ (authorId → フォロー中か)。
-  // /api/users/:username の isFollowing と同じ経路 (onRepostRemoved と同じ)。
-  // 2026-11-23 日次 #3: TTL 付きにする。従来は無期限で、一度 false が
-  // 入った作者をその後フォローしても false のまま新着ピルが出なかった。
-  // 2026-12-09 19:41 #6: TTL 60 秒→10 秒。ホーム内にフォロー／解除操作が
-  // 無く (フォローボタンはプロフィール画面等にあり、PostCard には無い)、
-  // 成功時のキャッシュ無効化を入れる場所が無いため、TTL 短縮で代替する。
-  // フォロー直後の新着を取りこぼす窓を 60 秒から 10 秒に縮める。
-  const followCheckCacheRef = useRef(new Map<string, { value: boolean; at: number }>());
+  // 1941 #4/#10: ライブ更新 (編集・いいね・ブックマーク・リポスト・投票・
+  // 件数) を控える。表示中の行が無くても控えることで、取得中の
+  // スナップショット合流とフォロー確認待ち配信の両方で古い値の
+  // 復活を防げる。
+  const recordLivePatch = useCallback((postId: string, patch: any) => {
+    if (!postId) return;
+    const prevEntry = liveUpdatedRef.current.get(postId);
+    const current = (postsRef.current || []).find((row: any) => row.id === postId);
+    const base = prevEntry?.row ?? current ?? { id: postId };
+    const row = typeof patch === "function" ? patch(base) : { ...base, ...patch };
+    liveUpdatedRef.current.set(postId, { at: Date.now(), row });
+    if (liveUpdatedRef.current.size > 500) {
+      const first = liveUpdatedRef.current.keys().next().value;
+      if (first) liveUpdatedRef.current.delete(first);
+    }
+  }, []);
+  // 1941 #4: スナップショット (初回／refresh／loadMore) の合流。
+  // 取得開始 (startedAt) 後に届いた削除・限定化・リポスト解除の墓標と
+  // 現在の除外フィルタ (ミュート／ブロック／feedHide／ミュートワード)
+  // で濾し、取得開始後に届いたライブ更新 (編集本文・センシティブ化・
+  // いいね等) をスナップショットの古い値より優先する。開始前の
+  // ライブ更新はサーバー反映済みのため使わない。
+  const mergeSnapshotRows = useCallback(
+    (rows: any[], startedAt: number) => {
+      const now = Date.now();
+      for (const map of [tombstoneRef.current, removedRepostRef.current]) {
+        map.forEach((at, key) => {
+          if (now - at > 60_000) map.delete(key);
+        });
+      }
+      liveUpdatedRef.current.forEach((entry, key) => {
+        if (now - entry.at > 60_000) liveUpdatedRef.current.delete(key);
+      });
+      const f = newPostFilterRef.current;
+      return rows.flatMap((row: any) => {
+        if (!row?.id) return [];
+        const tombAt = tombstoneRef.current.get(row.id);
+        if (tombAt && tombAt > startedAt) return [];
+        if (row.repostId) {
+          const removedAt = removedRepostRef.current.get(row.repostId);
+          if (removedAt && removedAt > startedAt) return [];
+        }
+        if (f.mutedAuthorIds.has(row.author?.id) || f.blockedAuthorIds.has(row.author?.id)) return [];
+        if (f.hiddenPostIds.has(row.id) || f.hiddenAuthorIds.has(row.author?.id)) return [];
+        if (
+          row.repostedBy?.id &&
+          (f.mutedAuthorIds.has(row.repostedBy.id) ||
+            f.blockedAuthorIds.has(row.repostedBy.id) ||
+            f.hiddenAuthorIds.has(row.repostedBy.id))
+        ) {
+          return [];
+        }
+        if (f.mutedWordsLower.length > 0) {
+          const pollText = row.poll
+            ? `${row.poll.question || ""} ${(row.poll.options || []).map((o: any) => o.label || "").join(" ")}`
+            : "";
+          const text = `${row.content || ""} ${row.quotePost?.content || ""} ${pollText}`.toLowerCase();
+          if (f.mutedWordsLower.some((w) => w && text.includes(w))) return [];
+        }
+        let merged = row;
+        const stripQuoteIfHidden = (r: any) => {
+          const q = r.quotePost;
+          if (!q) return r;
+          const qAuthorId = q.author?.id || q.authorId;
+          if (
+            f.hiddenPostIds.has(q.id) ||
+            (qAuthorId &&
+              (f.mutedAuthorIds.has(qAuthorId) ||
+                f.blockedAuthorIds.has(qAuthorId) ||
+                f.hiddenAuthorIds.has(qAuthorId)))
+          ) {
+            return { ...r, quotePost: null, quoteHidden: true };
+          }
+          return r;
+        };
+        merged = stripQuoteIfHidden(merged);
+        const live = liveUpdatedRef.current.get(row.id);
+        if (live && live.at > startedAt) {
+          const lr = live.row;
+          const next: any = { ...merged };
+          for (const k of ["content", "images", "attachmentMeta", "visibility", "replyPolicy", "isSensitive", "editedAt", "quotePost", "quoteHidden"]) {
+            if (k in lr && lr[k] !== undefined) next[k] = lr[k];
+          }
+          if (lr._count) {
+            const counts = { ...(next._count || {}) };
+            for (const k of ["replies", "reposts", "quotedBy"]) {
+              if (typeof lr._count[k] === "number") counts[k] = lr._count[k];
+            }
+            next._count = counts;
+          }
+          if (lr.liked !== undefined) next.liked = lr.liked;
+          if (lr.bookmarked !== undefined) next.bookmarked = lr.bookmarked;
+          if (lr.reposted !== undefined) next.reposted = lr.reposted;
+          if (Array.isArray(lr.reactions) && Array.isArray(next.reactions)) {
+            next.reactions = next.reactions.map((r: any) => {
+              const mine = lr.reactions.find((e: any) => e.emoji === r.emoji);
+              if (!mine) return r;
+              // 1941 #4: 自分の reacted がスナップショットと違う場合だけ
+              // 件数を ±1 補正する (lr の絶対件数を使うと取得中に付いた
+              // 他人のいいねを巻き戻す。補正しないと自分のいいね件数が
+              // 巻き戻る)。
+              const delta = !!mine.reacted === !!r.reacted ? 0 : mine.reacted ? 1 : -1;
+              return {
+                ...r,
+                reacted: !!mine.reacted,
+                ...(typeof r.count === "number" ? { count: Math.max(0, r.count + delta) } : {}),
+              };
+            });
+            for (const e of lr.reactions) {
+              if (e.reacted && !next.reactions.some((r: any) => r.emoji === e.emoji)) {
+                next.reactions = [...next.reactions, e];
+              }
+            }
+          } else if (Array.isArray(lr.reactions) && lr.reactions.length > 0) {
+            next.reactions = lr.reactions;
+          }
+          if (lr.poll) {
+            const snapPoll = next.poll;
+            const useLivePoll = !snapPoll || (lr.poll.totalVotes ?? 0) >= (snapPoll.totalVotes ?? 0);
+            next.poll = {
+              ...(useLivePoll ? lr.poll : snapPoll),
+              myVotes: lr.poll.myVotes?.length ? lr.poll.myVotes : snapPoll?.myVotes ?? lr.poll.myVotes,
+            };
+          }
+          merged = stripQuoteIfHidden(next);
+        }
+        // 1941 #4: 引用先が取得中に削除・限定化・編集された場合も
+        // スナップショットの引用枠を古いまま出さない。
+        if (merged.quotePost?.id) {
+          const qTombAt = tombstoneRef.current.get(merged.quotePost.id);
+          if (qTombAt && qTombAt > startedAt) {
+            merged = { ...merged, quotePost: null, quoteHidden: true };
+          } else {
+            const qLive = liveUpdatedRef.current.get(merged.quotePost.id);
+            if (qLive && qLive.at > startedAt) {
+              const q = { ...merged.quotePost };
+              for (const k of ["content", "images", "attachmentMeta", "visibility", "isSensitive", "editedAt"]) {
+                if (k in qLive.row && qLive.row[k] !== undefined) q[k] = qLive.row[k];
+              }
+              merged = stripQuoteIfHidden({ ...merged, quotePost: q });
+            }
+          }
+        }
+        return [merged];
+      });
+    },
+    []
+  );
+  // 2026-12-14 連続スイープ 1941 #13: フォロー中 ID 集合のキャッシュ。
+  // 従来は作者ごとに /api/users/:username (30回/分、プロフィール閲覧と
+  // 共有) を叩いていた。軽量集合 API (/api/me/following-ids) を
+  // 15秒キャッシュ＋同時取得の合流で使い回す。取得失敗時は古い集合が
+  // あればそれを使い、無ければ null (呼び出し側は従来どおり
+  // fail-open／再取得フォールバックに倒す)。
+  const followingIdsCacheRef = useRef<{ ids: Set<string>; at: number } | null>(null);
+  const followingIdsPromiseRef = useRef<Promise<Set<string> | null> | null>(null);
+  // 1941 #13: 取得失敗の時刻。失敗中は15秒間再取得せず古い集合／
+  // null を返し、新着のたびに失敗する API を叩き続けない。
+  const followingIdsFailedAtRef = useRef(0);
+  const ensureFollowingIds = useCallback(async (): Promise<Set<string> | null> => {
+    const cache = followingIdsCacheRef.current;
+    if (cache && Date.now() - cache.at < 15_000) return cache.ids;
+    if (Date.now() - followingIdsFailedAtRef.current < 15_000) return cache?.ids ?? null;
+    if (followingIdsPromiseRef.current) return followingIdsPromiseRef.current;
+    let promise: Promise<Set<string> | null>;
+    promise = (async () => {
+      try {
+        const data = await fetcherStrict("/api/me/following-ids");
+        if (!Array.isArray(data?.followingIds)) {
+          followingIdsFailedAtRef.current = Date.now();
+          return cache?.ids ?? null;
+        }
+        const ids = new Set<string>(data.followingIds.filter((x: any) => typeof x === "string"));
+        followingIdsCacheRef.current = { ids, at: Date.now() };
+        followingIdsFailedAtRef.current = 0;
+        return ids;
+      } catch {
+        followingIdsFailedAtRef.current = Date.now();
+        return cache?.ids ?? null;
+      } finally {
+        if (followingIdsPromiseRef.current === promise) followingIdsPromiseRef.current = null;
+      }
+    })();
+    followingIdsPromiseRef.current = promise;
+    return promise;
+  }, []);
   useEffect(() => {
     // 2026-12-13 連続スイープ 1941 #21: /api/me/blocks は先頭 200 件の
     // ユーザー情報に加え、ミュート／ブロック双方向の全件 ID
@@ -473,10 +734,30 @@ export default function HomePage() {
   // 空表示ではなく設定による非表示の注記を出す。
   const renderedPosts = useMemo(() => {
     if (!visiblePosts) return visiblePosts;
-    if (sensitiveVisibility !== "hide") return visiblePosts;
+    // 1941 #11: センシティブ設定が未取得の間は「表示しない」設定の
+    // 可能性を排除できないため、センシティブ行は出さない (fail-closed。
+    // 従来は既定 blur で表示されていた)。取得後に設定どおり表示される。
+    if (meData?.id && sensitiveVisibility !== "hide") return visiblePosts;
     const myId = session?.user?.id;
     return visiblePosts.filter((p: any) => !(p.isSensitive && p.author?.id !== myId));
-  }, [visiblePosts, sensitiveVisibility, session?.user?.id]);
+  }, [visiblePosts, sensitiveVisibility, session?.user?.id, meData?.id]);
+  const renderedCount = renderedPosts?.length ?? 0;
+  // 1941 #22: 描画行が増えたら自動読み込みを再開する。タブ切替でも
+  // 停止状態を持ち越さない。
+  useEffect(() => {
+    if (renderedCount > 0) {
+      autoLoadNoRenderStreakRef.current = 0;
+      setAutoLoadPaused(false);
+    }
+  }, [renderedCount]);
+  useEffect(() => {
+    autoLoadNoRenderStreakRef.current = 0;
+    setAutoLoadPaused(false);
+  }, [scope]);
+  // 1941 #22: センチネルは描画行があり自動読み込みが止まっていない
+  // ときだけ出す (描画0件では手動ボタン。observer の張り直し判定にも
+  // 使うため変数化する)。
+  const sentinelVisible = !!posts && (posts.length > 0 || hasMore) && renderedCount > 0 && !autoLoadPaused;
 
   // 2026-12-07 軽量化C班: タイムラインの windowing (仮想化)。
   // 従来は読み込んだ投稿を全件 DOM に載せていた (50件/ページの無限
@@ -632,12 +913,14 @@ export default function HomePage() {
     pendingNewIdsRef.current.clear();
     const requestId = ++requestIdRef.current;
     firstPageLoadingRef.current = requestId;
+    // 1941 #4: 取得開始時刻。開始後に届いた削除・編集等を合流時に優先する。
+    const startedAt = Date.now();
     try {
       const list = await fetchFirstPage();
       // タブ切替で新しい読み込みが始まっていたら、この古い結果は破棄する。
       if (requestId !== requestIdRef.current) return;
       if (!list) throw new Error("Timeline request failed");
-      setPosts(dedupeFeedRows(list));
+      setPosts(dedupeFeedRows(mergeSnapshotRows(list, startedAt)));
       loadedScopeRef.current = scope;
       setFeedError(false);
       // 2026-11-24 19:41 #6: 読込中に届いて数えた投稿のうち、先頭ページに
@@ -670,7 +953,7 @@ export default function HomePage() {
       // 1941 #11: 読込中フラグを解除するのは立てた処理自身だけ。
       if (firstPageLoadingRef.current === requestId) firstPageLoadingRef.current = 0;
     }
-  }, [scope, fetchFirstPage, applyFirstPageMeta, resetNewPill, dropNewPillKeys]);
+  }, [scope, fetchFirstPage, applyFirstPageMeta, resetNewPill, dropNewPillKeys, mergeSnapshotRows]);
 
   // 手動更新 (今の一覧を消さずに読み直す)。
   const [refreshing, setRefreshing] = useState(false);
@@ -699,6 +982,11 @@ export default function HomePage() {
     if (scope.startsWith("list:")) {
       fetchListMembers(scope.slice(5));
     }
+    // 1941 #13: 手動更新時はフォロー集合も取り直す (フォロー／解除の
+    // 反映をキャッシュ TTL 待ちにしない)。
+    followingIdsCacheRef.current = null;
+    followingIdsFailedAtRef.current = 0;
+    const startedAt = Date.now();
     try {
       const list = await fetchFirstPage();
       // タブ切替で新しい読み込みが始まっていたら、この古い結果は破棄する。
@@ -731,7 +1019,9 @@ export default function HomePage() {
       // リポスト行で置き換える (prependPost と同じ規則)。逆に到着分が
       // 素の行でスナップショット側にリポスト行がある場合も含め、投稿 id
       // 単位で畳む (従来は前者しか畳まず2行並んだ)。
-      const merged = dedupeFeedRows([...arrived, ...list]);
+      // 1941 #4: 取得中に削除・ミュート・編集・いいねされた分を
+      // スナップショットで巻き戻さない (墓標・除外・ライブ更新を合流)。
+      const merged = dedupeFeedRows(mergeSnapshotRows([...arrived, ...list], startedAt));
       setPosts(merged);
       loadedScopeRef.current = scope;
       setFeedError(false);
@@ -758,7 +1048,7 @@ export default function HomePage() {
       if (refreshOwnerRef.current === requestId) setRefreshing(false);
       if (refreshingRef.current === requestId) refreshingRef.current = 0;
     }
-  }, [fetchFirstPage, refreshing, scope, applyFirstPageMeta, fetchListMembers, resetNewPill]);
+  }, [fetchFirstPage, refreshing, scope, applyFirstPageMeta, fetchListMembers, resetNewPill, mergeSnapshotRows]);
 
   useEffect(() => {
     loadFirstPage();
@@ -912,23 +1202,30 @@ export default function HomePage() {
       },
       { revalidate: true }
     );
-    setPosts((prev) =>
-      (prev || []).flatMap((p: any) => {
-        if (kind === "post") return p.id !== post.id ? [p] : [];
+    setPosts((prev) => {
+      if (!prev) return prev;
+      let changed = false;
+      const next = prev.flatMap((p: any) => {
+        if (kind === "post") {
+          if (p.id === post.id) { changed = true; return []; }
+          return [p];
+        }
         // 2026-11-24 19:41 #4: 作者単位の「興味なし」では、作者本人の投稿
         // だけでなくその作者のリポスト行も外す (サーバー側の
         // getReposterExcludeIds と同じ。リポスターが隠した作者なら行を外す)。
         // 新規到着は isHiddenPost が repostedBy を見るため既に弾かれる。
         const hiddenAuthorId = post.author?.id;
-        if (p.author?.id === hiddenAuthorId) return [];
-        if (hiddenAuthorId && p.repostedBy?.id === hiddenAuthorId) return [];
+        if (p.author?.id === hiddenAuthorId) { changed = true; return []; }
+        if (hiddenAuthorId && p.repostedBy?.id === hiddenAuthorId) { changed = true; return []; }
         // 2026-12-08 0341 #5: その作者を引用した行は、行は残して引用枠だけ隠す。
         if (hiddenAuthorId && (p.quotePost?.author?.id === hiddenAuthorId || p.quotePost?.authorId === hiddenAuthorId)) {
+          changed = true;
           return [{ ...p, quotePost: null, quoteHidden: true }];
         }
         return [p];
-      })
-    );
+      });
+      return changed ? next : prev;
+    });
   }, [mutateFeedHide, dropNewPillKeys]);
 
   // 投稿の削除：その投稿だけを一覧から外す。loadFirstPage() だと
@@ -938,7 +1235,14 @@ export default function HomePage() {
     (post: any) => {
       // 2026-12-13 連続スイープ 0341 #8: ピルに数えた分があれば減らす。
       dropNewPillKeys((_key, entry) => entry.postId === post.id);
-      setPosts((prev) => (prev || []).filter((p: any) => p.id !== post.id));
+      // 1941 #4: 自分で削除した投稿も墓標に残し、取得中スナップショット
+      // で復活しないようにする。
+      tombstoneRef.current.set(post.id, Date.now());
+      liveUpdatedRef.current.delete(post.id);
+      setPosts((prev) => {
+        if (!prev || !prev.some((p: any) => p.id === post.id)) return prev;
+        return prev.filter((p: any) => p.id !== post.id);
+      });
     },
     [dropNewPillKeys]
   );
@@ -951,9 +1255,30 @@ export default function HomePage() {
   const handleReactionChange = useCallback(
     (emoji: string, reacted: boolean, post: any) => {
       const meId = session?.user?.id;
+      // 1941 #4: 取得中スナップショットでいいねが巻き戻らないよう控える。
+      recordLivePatch(post.id, (base: any) => {
+        const raw = Array.isArray(base.reactions) ? base.reactions : [];
+        const likedPatch = emoji === "❤️" ? { liked: reacted } : {};
+        if (raw.length > 0 && typeof raw[0]?.count !== "number") return { ...base, ...likedPatch };
+        const idx = raw.findIndex((r: any) => r.emoji === emoji);
+        if (idx < 0) {
+          return reacted
+            ? { ...base, ...likedPatch, reactions: [...raw, { emoji, count: 1, reacted: true }] }
+            : { ...base, ...likedPatch };
+        }
+        if (!!raw[idx].reacted === reacted) return { ...base, ...likedPatch };
+        const reactions = [...raw];
+        reactions[idx] = {
+          ...reactions[idx],
+          count: Math.max(0, (reactions[idx].count || 0) + (reacted ? 1 : -1)),
+          reacted,
+        };
+        return { ...base, ...likedPatch, reactions };
+      });
       setPosts((prev) => {
-        if (!prev) return prev;
-        return prev.map((p: any) => {
+        if (!prev || !prev.some((p: any) => p.id === post.id)) return prev;
+        let changed = false;
+        const next = prev.map((p: any) => {
           if (p.id !== post.id) return p;
           const raw = Array.isArray(p.reactions) ? p.reactions : [];
           // 集計形式 [{emoji,count,reacted}] (通常) と旧形式
@@ -962,9 +1287,11 @@ export default function HomePage() {
             const idx = raw.findIndex((r: any) => r.emoji === emoji);
             if (idx < 0) {
               if (!reacted) return p;
+              changed = true;
               return { ...p, reactions: [...raw, { emoji, count: 1, reacted: true }] };
             }
             if (!!raw[idx].reacted === reacted) return p;
+            changed = true;
             const reactions = [...raw];
             reactions[idx] = {
               ...reactions[idx],
@@ -976,6 +1303,7 @@ export default function HomePage() {
           if (!meId) return p;
           const has = raw.some((r: any) => r.emoji === emoji && r.userId === meId);
           if (has === reacted) return p;
+          changed = true;
           return {
             ...p,
             reactions: reacted
@@ -983,18 +1311,33 @@ export default function HomePage() {
               : raw.filter((r: any) => !(r.emoji === emoji && r.userId === meId)),
           };
         });
+        return changed ? next : prev;
       });
     },
-    [session?.user?.id]
+    [session?.user?.id, recordLivePatch]
   );
   const handleBookmarkChange = useCallback((bookmarked: boolean, post: any) => {
-    setPosts((prev) =>
-      prev ? prev.map((p: any) => (p.id === post.id ? { ...p, bookmarked } : p)) : prev
-    );
-  }, []);
-  const handleRepostChange = useCallback((reposted: boolean, post: any) => {
+    recordLivePatch(post.id, { bookmarked });
     setPosts((prev) => {
-      if (!prev) return prev;
+      if (!prev || !prev.some((p: any) => p.id === post.id && p.bookmarked !== bookmarked)) return prev;
+      return prev.map((p: any) => (p.id === post.id ? { ...p, bookmarked } : p));
+    });
+  }, [recordLivePatch]);
+  const handleRepostChange = useCallback((reposted: boolean, post: any) => {
+    recordLivePatch(post.id, (base: any) =>
+      !!base.reposted === reposted
+        ? { ...base, reposted }
+        : {
+            ...base,
+            reposted,
+            _count: {
+              ...(base._count || {}),
+              reposts: Math.max(0, (base._count?.reposts || 0) + (reposted ? 1 : -1)),
+            },
+          }
+    );
+    setPosts((prev) => {
+      if (!prev || !prev.some((p: any) => p.id === post.id && !!p.reposted !== reposted)) return prev;
       return prev.map((p: any) => {
         if (p.id !== post.id) return p;
         // onPosted で挿入済みの自分のリポスト行は reposted/count とも
@@ -1010,20 +1353,29 @@ export default function HomePage() {
         };
       });
     });
-  }, []);
+  }, [recordLivePatch]);
   const handlePollChange = useCallback((poll: any, post: any) => {
+    recordLivePatch(post.id, { poll });
     setPosts((prev) => {
-      if (!prev) return prev;
-      return prev.map((p: any) => {
-        if (p.id === post.id) return { ...p, poll };
+      if (!prev || !prev.some((p: any) => p.id === post.id || p.quotePost?.id === post.id)) return prev;
+      let changed = false;
+      const next = prev.map((p: any) => {
+        if (p.id === post.id) {
+          if (p.poll === poll) return p;
+          changed = true;
+          return { ...p, poll };
+        }
         // 同じ投稿を引用した行の投票枠 (readOnly) も myVotes を追従させる。
         if (p.quotePost?.id === post.id) {
+          if (p.quotePost.poll === poll) return p;
+          changed = true;
           return { ...p, quotePost: { ...p.quotePost, poll } };
         }
         return p;
       });
+      return changed ? next : prev;
     });
-  }, []);
+  }, [recordLivePatch]);
 
   const loadMore = useCallback(async () => {
     // 1941 #11: refresh／先頭ページ読込中は始めない (旧カーソルの
@@ -1037,10 +1389,58 @@ export default function HomePage() {
     // 空回りするため、ここで読み切りとして止める。
     if (!cursor) { setHasMore(false); return; }
     setLoadingMore(true);
+    loadMoreActiveRef.current = true;
     // 番号は増やさない (先頭ページの読み込みを無効化してはいけない) が、
     // タブ切替で先頭ページが読み直されたらこの古い追加分は破棄する。
     const requestId = requestIdRef.current;
     loadMoreOwnerRef.current = requestId;
+    // 1941 #4: 取得開始時刻 (合流時に開始後の削除・編集等を優先)。
+    const startedAt = Date.now();
+    // 1941 #22: このページで描画行が増えたかを数え、増えないページが
+    // 続いたら自動読み込みを止める (手動ボタンへ)。
+    const noteLoadedPage = (list: any[]) => {
+      const f = newPostFilterRef.current;
+      const myId = session?.user?.id;
+      const existingIds = new Set((postsRef.current || []).map((row: any) => row.id));
+      const added = list.filter((row: any) => {
+        if (!row?.id || existingIds.has(row.id)) return false;
+        // 1941 #22: 合流 (mergeSnapshotRows) と描画 (renderedPosts /
+        // visiblePosts) で落ちる行は「描画が増えた」と数えない。
+        // 数えると全件非表示のページでも自動読み込みが止まらない。
+        const tombAt = tombstoneRef.current.get(row.id);
+        if (tombAt && tombAt > startedAt) return false;
+        if (row.repostId) {
+          const removedAt = removedRepostRef.current.get(row.repostId);
+          if (removedAt && removedAt > startedAt) return false;
+        }
+        if (f.mutedAuthorIds.has(row.author?.id) || f.blockedAuthorIds.has(row.author?.id)) return false;
+        if (f.hiddenPostIds.has(row.id) || f.hiddenAuthorIds.has(row.author?.id)) return false;
+        if (
+          row.repostedBy?.id &&
+          (f.mutedAuthorIds.has(row.repostedBy.id) ||
+            f.blockedAuthorIds.has(row.repostedBy.id) ||
+            f.hiddenAuthorIds.has(row.repostedBy.id))
+        ) {
+          return false;
+        }
+        if (f.sensitiveHide && row.isSensitive && row.author?.id !== myId) return false;
+        if (f.mutedWordsLower.length > 0) {
+          const pollText = row.poll
+            ? `${row.poll.question || ""} ${(row.poll.options || []).map((o: any) => o.label || "").join(" ")}`
+            : "";
+          const text = `${row.content || ""} ${row.quotePost?.content || ""} ${pollText}`.toLowerCase();
+          if (f.mutedWordsLower.some((w) => w && text.includes(w))) return false;
+        }
+        return true;
+      }).length;
+      if (added > 0) {
+        autoLoadNoRenderStreakRef.current = 0;
+        setAutoLoadPaused(false);
+      } else {
+        autoLoadNoRenderStreakRef.current += 1;
+        if (autoLoadNoRenderStreakRef.current >= 2) setAutoLoadPaused(true);
+      }
+    };
     try {
       if (scope.startsWith("list:")) {
         // 固定リストはタイムライン API の cursor で次の 50 件を足す。
@@ -1054,7 +1454,12 @@ export default function HomePage() {
         // 2026-12-14 home/posts: 空ページではカーソルが進まないため、
         // hasMore の申告に関わらず読み切りとする (同じページの無限取得防止)。
         if (list.length === 0) { setHasMore(false); return; }
-        setPosts((prev) => dedupeFeedRows([...(prev || []), ...list]));
+        setPosts((prev) => {
+          const merged = dedupeFeedRows([...(prev || []), ...mergeSnapshotRows(list, startedAt)]);
+          // 1941 #12: 新規行が無ければ全体再描画しない。
+          return prev && merged.length === prev.length && merged.every((r: any, i: number) => r === prev[i]) ? prev : merged;
+        });
+        noteLoadedPage(list);
         if (!Array.isArray(data)) {
           setCursor(data.nextCursor ?? (list.length > 0 ? list[list.length - 1].createdAt : cursor));
           setCursorId(data.nextCursorId ?? (list.length > 0 ? list[list.length - 1].id : cursorId));
@@ -1076,7 +1481,10 @@ export default function HomePage() {
       // 2026-12-14 home/posts: 空ページは読み切り (リスト分岐と同じ)。
       if (list.length === 0) { setHasMore(false); return; }
       // ページ跨ぎの素行/リポスト行の重複は投稿 id 単位で畳む。
-      setPosts((prev) => dedupeFeedRows([...(prev || []), ...list]));
+      setPosts((prev) => {
+        const merged = dedupeFeedRows([...(prev || []), ...mergeSnapshotRows(list, startedAt)]);
+        return prev && merged.length === prev.length && merged.every((r: any, i: number) => r === prev[i]) ? prev : merged;
+      });
       // 1941 #5: 追加ページでもサーバーの nextCursor/nextCursorId を
       // 使う (おすすめの表示末尾行はランキング順で時系列末尾ではない)。
       if (!Array.isArray(data)) {
@@ -1086,6 +1494,7 @@ export default function HomePage() {
         setCursor(list.length > 0 ? list[list.length - 1]._sortAt || list[list.length - 1].createdAt : cursor);
         setCursorId(list.length > 0 ? list[list.length - 1].repostId || list[list.length - 1].id : cursorId);
       }
+      noteLoadedPage(list);
       setHasMore(!Array.isArray(data) ? !!data.hasMore : list.length >= PAGE_SIZE);
     } catch {
       // 2026-12-13 連続スイープ 0341 #6: タブ切替後に遅れて失敗した
@@ -1107,9 +1516,12 @@ export default function HomePage() {
     } finally {
       // 2026-12-13 連続スイープ 0341 #6: loadingMore を解除するのは
       // 立てた処理自身だけ (所有者照合。catch の早期 return でも通る)。
-      if (loadMoreOwnerRef.current === requestId) setLoadingMore(false);
+      if (loadMoreOwnerRef.current === requestId) {
+        setLoadingMore(false);
+        loadMoreActiveRef.current = false;
+      }
     }
-  }, [scope, cursor, cursorId, hasMore, loadingMore, refreshing]);
+  }, [scope, cursor, cursorId, hasMore, loadingMore, refreshing, mergeSnapshotRows, session?.user?.id]);
 
   useEffect(() => {
     loadMoreRef.current = loadMore;
@@ -1143,7 +1555,9 @@ export default function HomePage() {
     );
     observer.observe(el);
     return () => observer.disconnect();
-  }, [loadMore]);
+    // 1941 #22: センチネルの表示可否が変わったら張り直す (描画0件から
+    // 復帰したときに observer が無いままにならないように)。
+  }, [loadMore, sentinelVisible]);
 
   useEffect(() => {
     const s = getSocket();
@@ -1182,7 +1596,7 @@ export default function HomePage() {
       }
       return p;
     };
-    const onNew = (post: any) => {
+    const onNew = (post: any, queuedAt?: number) => {
       // 2026-11-23 リアルタイム投稿 (X 風):
       // 先頭にいるときはその場で先頭へ挿入し、スクロール中は件数だけ
       // 数えてピルを出す (タップで先頭へ)。従来は先頭にいても件数を
@@ -1192,6 +1606,41 @@ export default function HomePage() {
       // 2026-11-24 19:41 #2: 素の返信は数えないが、返信のリポスト行
       // (repostedBy 付き) はフィードの取得対象のため受け入れる。
       if (!post?.id) return;
+      // 1941 #11: 補助フィルタ未取得の間は判定できないため保留し、
+      // 取得完了後に流し直す (fail-closed。従来は空集合で通していた)。
+      if (!auxReadyRef.current) {
+        const queueKey = post.repostId ? `rp-${post.repostId}` : post.id;
+        pendingLiveRef.current = [
+          ...pendingLiveRef.current.filter((q: any) => ((q.post ?? q).repostId ? `rp-${(q.post ?? q).repostId}` : (q.post ?? q).id) !== queueKey),
+          { post, queuedAt: Date.now() },
+        ].slice(-100);
+        return;
+      }
+      // 1941 #4/#10: 削除・限定化の後に post:new が来た分は復元／
+      // 再公開として墓標を解除する。解除済みリポスト行の再配信は落とす。
+      // 編集済みの最新値が控えてあれば古いペイロードより優先する。
+      // 1941 #11: 補助フィルタ待ちで保留している間に削除・限定化された
+      // 投稿は、保留解除時に復活させない (保留前の墓標は復元・再公開の
+      // post:new として下で解除する)。
+      const queuedTombAt = tombstoneRef.current.get(post.id);
+      if (queuedAt && queuedTombAt && queuedTombAt > queuedAt) return;
+      tombstoneRef.current.delete(post.id);
+      if (post.repostId) {
+        const removedAt = removedRepostRef.current.get(post.repostId);
+        if (removedAt && Date.now() - removedAt <= 60_000) return;
+      }
+      const liveEntry = liveUpdatedRef.current.get(post.id);
+      if (liveEntry && Date.now() - liveEntry.at <= 60_000) {
+        const lr = liveEntry.row;
+        post = {
+          ...post,
+          ...(lr.content !== undefined ? { content: lr.content } : {}),
+          ...(lr.images !== undefined ? { images: lr.images } : {}),
+          ...(lr.isSensitive !== undefined ? { isSensitive: lr.isSensitive } : {}),
+          ...(lr.visibility !== undefined ? { visibility: lr.visibility } : {}),
+          ...(lr.editedAt !== undefined ? { editedAt: lr.editedAt } : {}),
+        };
+      }
       // 2026-12-08 0341 #5: ミュート／ブロックした作者の引用は、行を残して
       // 引用枠だけ隠す (deliver・フォロー確認の両経路に効かせるため先頭で処理)。
       post = stripHiddenQuote(post);
@@ -1299,70 +1748,71 @@ export default function HomePage() {
           deliver();
           return;
         }
-        const cached = followCheckCacheRef.current.get(authorId);
-        const cachedFresh = cached && Date.now() - cached.at < 10_000 ? cached.value : undefined;
-        if (cachedFresh === true) {
-          deliver();
-          return;
-        }
-        if (cachedFresh === false) return;
-        const username = (post.repostedBy?.username ?? post.author?.username) as string | undefined;
-        if (!username) {
-          // 2026-12-04 11:41 #8: フォールバックも deliver() 経由にする。
-          deliver();
-          return;
-        }
-        // 1941 #26: 確認待ち中に削除／限定化された投稿を、確認完了後に
-        // そのまま挿入しない。墓標があれば scope=ids で再取得し、まだ
-        // 見られる場合だけ最新値で配信する (限定化されても見られる
-        // フォロワー等は落とさない。削除・見られなくなった分は落とす)。
+        // 1941 #26 + 2026-12-14 1941 #10: 確認待ち中に削除／限定化・
+        // リポスト解除・編集 (センシティブ化含む) があった投稿を、
+        // 古いペイロードのまま挿入しない。該当があれば scope=ids で
+        // 再取得し、まだ見られる場合だけ最新値で配信する。再取得中に
+        // さらに更新されたら最大2回まで取り直す。
         const deliverAfterRecheck = () => {
           if (postIdsRef.current.has(key)) return;
           if (post.repostId && postIdsRef.current.has(post.id) && (scrollRef.current?.scrollTop ?? 0) >= 40) return;
           if (isHiddenPost(post)) return;
+          const now = Date.now();
+          if (post.repostId) {
+            const removedAt = removedRepostRef.current.get(post.repostId);
+            if (removedAt && now - removedAt <= 60_000) return;
+          }
           const tombAt = tombstoneRef.current.get(post.id);
-          if (!tombAt || Date.now() - tombAt > 60_000) {
+          const liveAt = liveUpdatedRef.current.get(post.id)?.at;
+          const needsRecheck =
+            (!!tombAt && now - tombAt <= 60_000) || (!!liveAt && now - liveAt <= 60_000);
+          if (!needsRecheck) {
             deliver();
             return;
           }
-          refetchSinglePost(post.id).then((refetched) => {
-            if (scopeRef.current !== scopeNow) return;
-            // 再取得中に再度削除／限定化されたら墓標が更新されるため落とす。
-            if (tombstoneRef.current.get(post.id) !== tombAt) return;
-            if (!refetched || !refetched.visible || !refetched.post) return;
-            if (postIdsRef.current.has(key)) return;
-            const fresh = post.repostId
-              ? { ...refetched.post, repostedBy: post.repostedBy, repostId: post.repostId, _sortAt: post._sortAt }
-              : refetched.post;
-            if (isHiddenPost(fresh)) return;
-            // deliver() は元の post を閉じ込めているため、最新値の
-            // 挿入／カウントはここで同じ規則で行う。
-            if (!postsRef.current) {
-              if (pendingNewIdsRef.current.has(key)) return;
-              pendingNewIdsRef.current.add(key);
-              countNewPost(key, { postId: fresh.id, authorId: fresh.author?.id, reposterId: fresh.repostedBy?.id });
-            } else {
-              pendingNewIdsRef.current.add(key);
-              if ((scrollRef.current?.scrollTop ?? 0) < 40) prependPost(fresh);
-              else countNewPost(key, { postId: fresh.id, authorId: fresh.author?.id, reposterId: fresh.repostedBy?.id });
-            }
-          }).catch(() => {});
+          const attempt = (n: number) => {
+            const tombSnapshot = tombstoneRef.current.get(post.id);
+            const liveSnapshot = liveUpdatedRef.current.get(post.id)?.at;
+            refetchSinglePost(post.id)
+              .then((refetched) => {
+                if (scopeRef.current !== scopeNow) return;
+                if (
+                  tombstoneRef.current.get(post.id) !== tombSnapshot ||
+                  liveUpdatedRef.current.get(post.id)?.at !== liveSnapshot
+                ) {
+                  if (n < 2) attempt(n + 1);
+                  return;
+                }
+                if (post.repostId && removedRepostRef.current.has(post.repostId)) return;
+                if (!refetched || !refetched.visible || !refetched.post) return;
+                if (postIdsRef.current.has(key)) return;
+                const fresh = post.repostId
+                  ? { ...refetched.post, repostedBy: post.repostedBy, repostId: post.repostId, _sortAt: post._sortAt }
+                  : refetched.post;
+                if (isHiddenPost(fresh)) return;
+                if (!postsRef.current) {
+                  if (pendingNewIdsRef.current.has(key)) return;
+                  pendingNewIdsRef.current.add(key);
+                  countNewPost(key, { postId: fresh.id, authorId: fresh.author?.id, reposterId: fresh.repostedBy?.id });
+                } else {
+                  pendingNewIdsRef.current.add(key);
+                  if ((scrollRef.current?.scrollTop ?? 0) < 40) prependPost(fresh);
+                  else countNewPost(key, { postId: fresh.id, authorId: fresh.author?.id, reposterId: fresh.repostedBy?.id });
+                }
+              })
+              .catch(() => {});
+          };
+          attempt(0);
         };
-        fetcher(`/api/users/${encodeURIComponent(username)}`)
-          .then((u: any) => {
-            const following = u?.isFollowing === true;
-            followCheckCacheRef.current.set(authorId, { value: following, at: Date.now() });
-            // タブが切り替わっていたら何もしない (別スコープの判定になるため)。
+        // 1941 #13: 作者ごとのプロフィール API ではなくフォロー中 ID
+        // 集合 (15秒キャッシュ) で判定する。集合が取れない場合だけ
+        // 従来どおり数える側に倒すが、墓標・編集の再確認は通す。
+        ensureFollowingIds()
+          .then((ids) => {
             if (scopeRef.current !== scopeNow) return;
-            // 2026-12-04 11:41 #8: 確認中に表示済みになった／ミュート・削除
-            // された投稿を配信しないよう、配信直前に再確認する。
-            // 1941 #26: 削除／限定化の墓標照合も含める。
-            if (following) deliverAfterRecheck();
+            if (ids === null || ids.has(authorId)) deliverAfterRecheck();
           })
           .catch(() => {
-            // 確認に失敗したら数える側に倒す (従来の挙動)。
-            // 2026-12-04 11:41 #8: フォールバックも deliver() 経由にする。
-            // 1941 #26: 失敗時も表示済み／墓標の再確認は通す。
             if (scopeRef.current !== scopeNow) return;
             deliverAfterRecheck();
           });
@@ -1370,6 +1820,7 @@ export default function HomePage() {
       }
       deliver();
     };
+    onNewRef.current = onNew;
     s.on("post:new", onNew);
     // 2026-11-22 日次 #6: 返信が付いたら親投稿の返信件数を +1 する。
     // サーバーは返信作成時に `post:reply` ({ post, rootPostId }) を配信する
@@ -1383,19 +1834,31 @@ export default function HomePage() {
       if (isHiddenPost(reply)) return;
       const parentId = reply.parentId as string;
       const rootId = payload?.rootPostId as string | undefined;
+      // 1941 #12: 対象行が無ければ全体再描画しない。ネスト返信も同様。
+      if (rootId && parentId !== rootId) return;
+      if (!(postsRef.current || []).some((p: any) => p.id === parentId)) return;
+      // 1941 #4: 取得中スナップショットで返信件数が巻き戻らないよう控える。
+      recordLivePatch(parentId, (base: any) =>
+        base._count
+          ? { ...base, _count: { ...base._count, replies: (base._count.replies ?? 0) + 1 } }
+          : base
+      );
       setPosts((prev) => {
         // 2026-11-29 19:41 #1: 読込中 (posts: null) は null のまま返し、
         // [] に変えない (スケルトン表示を維持する)。
         if (!prev) return prev;
-        return prev.map((p: any) => {
+        let changed = false;
+        const next = prev.map((p: any) => {
           // 2026-11-23 1141 #3: ネスト返信 (parentId !== rootId) ではルート投稿の
           // 件数を増やさない。Prisma の _count.replies は直下の子だけを数えるため、
           // ルートを増やすと表示だけがリロードまで膨らんでいた。
           if (p.id !== parentId) return p;
           if (rootId && parentId !== rootId) return p;
           const replies = (p._count?.replies ?? 0) + 1;
+          changed = true;
           return { ...p, _count: { ...(p._count || {}), replies } };
         });
+        return changed ? next : prev;
       });
     };
     s.on("post:reply", onReply);
@@ -1409,6 +1872,9 @@ export default function HomePage() {
       // 2026-12-13 連続スイープ 0341 #8: ピルに数えた投稿の削除は
       // 件数からも引く (素の行・リポスト行のどちらのキーでも)。
       dropNewPillKeys((_key, entry) => entry.postId === deletedId);
+      liveUpdatedRef.current.delete(deletedId);
+      // 1941 #12: 対象行 (本体・引用枠) が無ければ全体再描画しない。
+      if (!(postsRef.current || []).some((p: any) => p.id === deletedId || p.quotePost?.id === deletedId)) return;
       setPosts((prev) => {
         // 2026-11-29 19:41 #1: 読込中 (posts: null) は null のまま返す。
         if (!prev) return prev;
@@ -1466,24 +1932,22 @@ export default function HomePage() {
       // 2026-12-13 連続スイープ 0341 #8: ピルに数えたリポスト行の
       // 解除は件数からも引く (表示済み行なら数えていないため無効)。
       dropNewPillKeys((key) => key === `rp-${removedId}`);
+      // 1941 #10: 行が無くても解除を控える。フォロー確認待ち・取得中
+      // スナップショットで解除済みリポスト行が復活しないようにする。
+      removedRepostRef.current.set(removedId, Date.now());
       const row = (postsRef.current || []).find((p: any) => p.repostId === removedId);
-      if (!row) {
-        setPosts((prev) => {
-          if (!prev) return prev;
-          return prev.filter((p: any) => p.repostId !== removedId);
-        });
-        return;
-      }
+      // 1941 #12: 対象行が無ければ全体再描画しない。
+      if (!row) return;
       // (toPlainRow / sortFeedRows は onVisibilityNarrowed でも使うため、
       //  2026-12-09 19:41 #7 でこの useEffect の先頭側へ引き上げた)
       const removeRow = () =>
         setPosts((prev) => {
-          if (!prev) return prev;
+          if (!prev || !prev.some((p: any) => p.repostId === removedId)) return prev;
           return prev.filter((p: any) => p.repostId !== removedId);
         });
       const keepAsPlain = () =>
         setPosts((prev) => {
-          if (!prev) return prev;
+          if (!prev || !prev.some((p: any) => p.repostId === removedId)) return prev;
           return sortFeedRows(prev.map((p: any) => (p.repostId === removedId ? toPlainRow(p) : p)));
         });
       // 2026-12-12 連続スイープ 1941 #17: リストタブでは素の投稿は
@@ -1524,16 +1988,16 @@ export default function HomePage() {
       // フォロー有無に関係なくメンバー投稿を返すため、フォロー判定を飛ばし、
       // 下の scope=ids 再取得で判定する。
       if (scopeNow !== "close" && !scopeNow.startsWith("list:")) {
-        // フォロー状態が分かる場合はそれで判定する。
-        const username = row.author?.username;
-        if (username) {
-          const userData = await fetcher(`/api/users/${encodeURIComponent(username)}`).catch(() => undefined);
+        // 1941 #13: フォロー状態は作者ごとのプロフィール API ではなく
+        // フォロー中 ID 集合で判定する。
+        if (row.author?.id) {
+          const followingIds = await ensureFollowingIds().catch(() => null);
           // 2026-12-13 連続スイープ 0341 #6: 確認中にタブが切り替わって
           // いたら、旧タブの判定 (フォロー中タブ基準) を新タブの一覧へ
           // 適用しない (おすすめ等では素の行が残るはずの行を消していた)。
           if (scopeRef.current !== scopeNow) return;
-          if (userData && typeof userData.isFollowing === "boolean") {
-            if (userData.isFollowing) keepAsPlain();
+          if (followingIds) {
+            if (followingIds.has(row.author.id)) keepAsPlain();
             else removeRow();
             return;
           }
@@ -1553,7 +2017,7 @@ export default function HomePage() {
       } else if (refetched.visible) {
         const plain = refetched.post;
         setPosts((prev) => {
-          if (!prev) return prev;
+          if (!prev || !prev.some((p: any) => p.repostId === removedId)) return prev;
           return sortFeedRows(prev.map((p: any) => (p.repostId === removedId ? plain : p)));
         });
       } else {
@@ -1568,6 +2032,13 @@ export default function HomePage() {
       // 1941 #26: フォロー確認待ちの投稿が限定化前の内容で挿入されない
       // よう墓標を残す (まだ見られる場合は確認側の再取得で最新値を出す)。
       tombstoneRef.current.set(narrowedId, Date.now());
+      // 1941 #12: 表示行にも新着ピルにも無い投稿は再取得しない
+      // (墓標だけで、確認待ち・取得中スナップショットの復活は防げる)。
+      const displayedNow = (postsRef.current || []).some(
+        (p: any) => p.id === narrowedId || p.quotePost?.id === narrowedId
+      );
+      const pillCounted = Array.from(newPillKeysRef.current.values()).some((e) => e.postId === narrowedId);
+      if (!displayedNow && !pillCounted) return;
       // 2026-12-08 1141 #3: 作者本人も早期 return しない。公開→限定へ
       // 狭めた本人の他タブは、scope=ids で再取得して行を残したまま最新値へ
       // 更新する (従来は return し、何も届かなかった)。
@@ -1619,10 +2090,31 @@ export default function HomePage() {
     };
     const onUpdated = (updated: any) => {
       if (!updated?.id) return;
+      // 1941 #4/#10: 表示中の行が無くても編集を控える。取得中
+      // スナップショット・フォロー確認待ち配信が編集前本文や
+      // センシティブ化前の状態で復活しないようにする。再公開・
+      // 限定解除の編集では墓標も解除する。
+      tombstoneRef.current.delete(updated.id);
+      recordLivePatch(updated.id, (base: any) => ({
+        ...base,
+        ...updated,
+        _count: updated._count
+          ? { ...updated._count, replies: updated._count.replies ?? base._count?.replies }
+          : base._count,
+        reactions: base.reactions,
+        liked: base.liked,
+        reposted: base.reposted ?? updated.reposted,
+        bookmarked: base.bookmarked ?? updated.bookmarked,
+        poll: updated.poll
+          ? { ...updated.poll, myVotes: base.poll?.myVotes ?? updated.poll.myVotes }
+          : base.poll,
+      }));
       // 2026-12-13 連続スイープ 0341 #8: 編集でミュートワード等に
       // 該当するようになった投稿は、ピルに数えた分も引く (表示済み行は
       // 下の flatMap が外す)。
       if (isHiddenPost(updated)) dropNewPillKeys((_key, entry) => entry.postId === updated.id);
+      // 1941 #12: 対象行 (本体・引用枠) が無ければ全体再描画しない。
+      if (!(postsRef.current || []).some((p: any) => p.id === updated.id || p.quotePost?.id === updated.id)) return;
       setPosts((prev) => {
         // 2026-11-29 19:41 #1: 読込中 (posts: null) は null のまま返す。
         if (!prev) return prev;
@@ -1731,7 +2223,21 @@ export default function HomePage() {
     const onCounts = (payload: any) => {
       if (!payload?.postId) return;
       const rows = postsRef.current;
-      if (!rows || !rows.some((p: any) => p.id === payload.postId || p.quotePost?.id === payload.postId)) return;
+      const present = !!rows && rows.some((p: any) => p.id === payload.postId || p.quotePost?.id === payload.postId);
+      // 1941 #4: 取得中スナップショットで件数が巻き戻らないよう控える
+      // (表示中か取得中のときだけ。全投稿分は控えない)。
+      if (present || refreshingRef.current !== 0 || firstPageLoadingRef.current !== 0 || loadMoreActiveRef.current) {
+        recordLivePatch(payload.postId, (base: any) => ({
+          ...base,
+          _count: {
+            ...(base._count || {}),
+            ...(typeof payload.reposts === "number" ? { reposts: payload.reposts } : {}),
+            ...(typeof payload.replies === "number" ? { replies: payload.replies } : {}),
+            ...(typeof payload.quotes === "number" ? { quotedBy: payload.quotes } : {}),
+          },
+        }));
+      }
+      if (!present) return;
       setPosts((prev) => {
         if (!prev) return prev;
         let changed = false;
@@ -1763,7 +2269,14 @@ export default function HomePage() {
     const onPollUpdated = (payload: any) => {
       if (!payload?.postId || !payload.poll) return;
       const rows = postsRef.current;
-      if (!rows || !rows.some((p: any) => p.id === payload.postId || p.quotePost?.id === payload.postId)) return;
+      const present = !!rows && rows.some((p: any) => p.id === payload.postId || p.quotePost?.id === payload.postId);
+      if (present || refreshingRef.current !== 0 || firstPageLoadingRef.current !== 0 || loadMoreActiveRef.current) {
+        recordLivePatch(payload.postId, (base: any) => ({
+          ...base,
+          poll: { ...payload.poll, myVotes: base.poll?.myVotes?.length ? base.poll.myVotes : payload.poll.myVotes ?? [] },
+        }));
+      }
+      if (!present) return;
       setPosts((prev) => {
         if (!prev) return prev;
         let changed = false;
@@ -1798,7 +2311,17 @@ export default function HomePage() {
     };
     // prependPost は scope を閉じ込めるため deps に入れる (タブ切替で
     // ハンドラを登録し直し、古いスコープへの誤挿入を防ぐ)。
-  }, [session?.user?.id, prependPost, countNewPost, dropNewPillKeys]);
+  }, [session?.user?.id, prependPost, countNewPost, dropNewPillKeys, ensureFollowingIds, recordLivePatch]);
+
+  // 1941 #11: 補助フィルタが揃ったら、保留していた post:new を
+  // 通常判定で流し直す。
+  useEffect(() => {
+    if (!auxReady) return;
+    const queued = pendingLiveRef.current;
+    if (queued.length === 0) return;
+    pendingLiveRef.current = [];
+    queued.forEach((entry: any) => onNewRef.current?.(entry.post ?? entry, entry.queuedAt));
+  }, [auxReady]);
 
   // 2026-11-28 0341 #1: モーダルコンポーザーからの投稿を即時反映する
   // (ComposePostModal が app:post-created で投稿を渡す。ホームの
@@ -2032,9 +2555,23 @@ export default function HomePage() {
         {/* 2026-12-09 19:41 #14: 1 ページ目が 0 件でも hasMore が true なら
             センチネルを出す (0 件＋hasMore のまま「まだ投稿がありません」
             だけが出て「もっと見る」の手段が無くなっていた)。 */}
-        {posts && (posts.length > 0 || hasMore) && (
+        {sentinelVisible && (
           <div ref={sentinelRef} className="py-6 flex items-center justify-center text-sm text-muted" aria-live="polite">
             {loadingMore ? "読み込み中…" : ""}
+          </div>
+        )}
+        {/* 1941 #22: 描画0件 (全件非表示) や自動読み込み停止中は、
+            センチネルで読み続けず手動ボタンで1ページずつ読む。 */}
+        {posts && hasMore && (renderedCount === 0 || autoLoadPaused) && (
+          <div className="py-6 flex items-center justify-center">
+            <button
+              type="button"
+              onClick={() => void loadMore()}
+              disabled={loadingMore}
+              className="btn-ghost px-4 py-2 text-sm disabled:opacity-50"
+            >
+              {loadingMore ? "読み込み中…" : "さらに読み込む"}
+            </button>
           </div>
         )}
       </div>

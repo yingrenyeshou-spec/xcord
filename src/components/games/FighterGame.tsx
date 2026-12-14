@@ -43,10 +43,11 @@ import { reportGameResult } from "@/lib/gameStats";
 import { loadKoStars, recordMatchKoStars, koStarsShown } from "@/lib/fighterKoStars";
 import { playFighterSfx, isFighterMuted, setFighterMuted, ensureFighterAudio } from "@/lib/fighterSounds";
 import type { FighterSfxKind } from "@/lib/fighterSounds";
-import { loadFighterFramesForChars, getFighterFrameLoadState, registerFighterFrameSink } from "@/lib/fighterFrameLoader";
+import { loadFighterFramesForChars, getFighterFrameLoadState, registerFighterFrameSink, registerFighterFrameManifestSink, type FighterFrameManifestSeed } from "@/lib/fighterFrameLoader";
 import { playCharSfx } from "@/lib/fighterCharSounds";
 import TopBannerCenter from "@/components/TopBannerCenter";
 import FullscreenCallBar from "@/components/FullscreenCallBar";
+import { shouldHandleFighterFullscreenKey, toggleFullscreenFrom } from "@/lib/useFullscreen";
 import { Dices, Keyboard, Maximize, Minimize, X } from "lucide-react";
 
 type Mode = "cpu" | "two" | "ffa" | "training";
@@ -160,30 +161,34 @@ function getStageCached(id: string): StageDef {
 }
 
 // ---- フルスクリーン (両ファイルで同一) ----
+// 対象は GamesHub の外枠 (data-xcord-fullscreen-host)。タイトル・キャラ
+// セレクト・試合・オンラインを行き来しても全画面が解除されない。
+// キーは F (試合中の割り当てと衝突する場合は無効) と Alt+Enter。
 function useFullscreen(wrapRef: { current: HTMLDivElement | null }): { isFullscreen: boolean; toggleFullscreen: () => void } {
   const [isFullscreen, setIsFullscreen] = useState(false);
   useEffect(() => {
     const onChange = () => setIsFullscreen(document.fullscreenElement != null);
+    onChange();
     document.addEventListener("fullscreenchange", onChange);
     return () => document.removeEventListener("fullscreenchange", onChange);
   }, []);
-  const toggleFullscreen = () => {
-    if (typeof document === "undefined") return;
-    if (document.fullscreenElement) {
-      void document.exitFullscreen().catch(() => {});
-    } else if (wrapRef.current) {
-      void wrapRef.current.requestFullscreen().catch(() => {});
-    }
-  };
+  const toggleFullscreen = useCallback(() => toggleFullscreenFrom(wrapRef.current), [wrapRef]);
   return { isFullscreen, toggleFullscreen };
 }
 function FullscreenButton({ isFullscreen, onToggle, className }: { isFullscreen: boolean; onToggle: () => void; className?: string }) {
+  // 全画面API非対応 (iPhone Safari 等) では押しても何も起きないため出さない。
+  const [supported, setSupported] = useState(true);
+  useEffect(() => {
+    setSupported(typeof document !== "undefined" && typeof document.documentElement.requestFullscreen === "function");
+  }, []);
+  if (!supported) return null;
   return (
     <button
       type="button"
       onClick={onToggle}
       aria-label={isFullscreen ? "全画面を終了" : "全画面表示"}
-      title={isFullscreen ? "全画面を終了" : "全画面表示"}
+      aria-pressed={isFullscreen}
+      title={isFullscreen ? "全画面を終了 (F / Alt+Enter)" : "全画面 (F / Alt+Enter)"}
       className={className ?? "inline-flex shrink-0 items-center gap-1 rounded-full bg-white/10 px-3 py-1.5 text-sm font-bold text-white hover:bg-white/20 active:scale-95"}
     >
       {isFullscreen ? <Minimize size={14} /> : <Maximize size={14} />}
@@ -3555,16 +3560,25 @@ function renderFileName(charId: CharacterId): string {
 }
 const RENDER_CACHE = new Map<string, HTMLImageElement>();
 const RENDER_FAILED = new Set<string>();
-function loadFighterRender(charId: CharacterId): HTMLImageElement | null {
+// 2026-12-14 試合前ロード短縮: レンダー到着の購読。選択セル (cachedOnly) は
+// fetch を開始しないため、後から届いた絵を描き直す合図が要る。
+const RENDER_LISTENERS = new Set<() => void>();
+function subscribeFighterRender(fn: () => void): () => void {
+  RENDER_LISTENERS.add(fn);
+  return () => { RENDER_LISTENERS.delete(fn); };
+}
+function loadFighterRender(charId: CharacterId, priority?: "high" | "low"): HTMLImageElement | null {
   if (typeof window === "undefined") return null;
   if (RENDER_FAILED.has(charId)) return null;
   const hit = RENDER_CACHE.get(charId);
   if (hit) return hit;
   const img = new Image();
-  img.onload = () => { /* 読み込み完了 (getFighterRender が拾う) */ };
+  img.onload = () => { for (const fn of RENDER_LISTENERS) fn(); };
   img.onerror = () => { RENDER_FAILED.add(charId); };
   RENDER_CACHE.set(charId, img);
-  fetch(`/fighter-renders/${renderFileName(charId)}.png.b64`)
+  const init: RequestInit & { priority?: string } = {};
+  if (priority) init.priority = priority;
+  fetch(`/fighter-renders/${renderFileName(charId)}.png.b64`, init)
     .then((r) => (r.ok ? r.text() : Promise.reject(new Error("render not found"))))
     .then((b64) => { img.src = `data:image/png;base64,${b64.trim()}`; img.decode?.().catch(() => {}); })
     .catch(() => { RENDER_FAILED.add(charId); RENDER_CACHE.delete(charId); });
@@ -3919,6 +3933,17 @@ function sinkFighterFrame(charId: string, move: string, file: string, img: HTMLI
   if (!set) { set = new Set(); FRAME_LRU_FRAMES.set(moveKey, set); }
   if (!set.has(fk)) { set.add(fk); FRAME_CACHE_FRAME_COUNT += 1; }
   FRAME_IMG_DECODED.add(fk);
+}
+// 2026-12-14 試合前ロード短縮: ローダーの一括インデックスで得た manifest を
+// ゲーム側キャッシュへ種付けする。ここではコマ取得を始めない (VSゲートと
+// 競合させない)。試合入りの preloadFighterFrames がキャッシュヒット経路で
+// 先頭コマ取得を始める。既存 manifest は上書きしない (404 の null は上書き)。
+function sinkFighterManifest(charId: string, move: string, man: FighterFrameManifestSeed): void {
+  const key = `${charId}/${move}`;
+  if (FRAME_MANIFEST_CACHE.get(key)) return;
+  FRAME_MANIFEST_CACHE.set(key, man);
+  evictOldestKeys(FRAME_MANIFEST_CACHE, FIGHTER_MANIFEST_CACHE_MAX,
+    (k) => FRAME_PINNED_CHAR_ORDER.some((c) => k.startsWith(`${c}/`)));
 }
 function loadFighterFrameManifest(charId: CharacterId, move: string, opts?: { firstN?: number; bg?: boolean }): FighterFrameManifest | null {
   if (typeof window === "undefined") return null;
@@ -4659,7 +4684,7 @@ function preloadFighterFrames(charId: CharacterId): void {
 // 本家スマブラ風: 左右に両キャラの立ち絵 (トレース済み idle フレームの先頭コマ) と
 // 名前、中央に大きく「VS」、下にステージ名。3〜4人乱闘は人数分の配置にする。
 // 新しい絵は作らない。idleFrame() (既存ヘルパー) が返す data URI を <img> に出す。
-const VS_MIN_MS = 2500; // 読み込み完了後の最低表示時間 (本家並みの約2〜3秒)。
+const VS_MIN_MS = 1600; // VS画面の最低表示時間 (2026-12-14 試合前ロード短縮: 2500→1600。本家のVS表示は短く、読み込みが速いほど最低表示が待ちの本体になるため)。
 /** シリーズシンボル (文字マーク。本家のシリーズアイコンに相当)。モジュールレベルに置き、
     キャラセレクトのプレビューパネルと VS画面 (NEW29) の両方から使う。 */
 const SERIES_MARK: Record<string, string> = {
@@ -4689,7 +4714,7 @@ function VersusPortrait({ charId, filter, flip, done }: { charId: CharacterId; f
   // 読み込み完了後も無ければ「?」(従来の JSX 分岐はそのまま)。
   const [src, setSrc] = useState<string | null>(() => getFighterRender(charId)?.src ?? null);
   useEffect(() => {
-    const img = loadFighterRender(charId);
+    const img = loadFighterRender(charId, "high");
     if (!img) { setSrc(null); return; }
     if (img.complete && img.naturalWidth > 0) { setSrc(img.src); return; }
     const onDone = () => setSrc(img.src || null);
@@ -4750,6 +4775,13 @@ function ResultFrameAnim({ charId, folder, size, loop = false, filter, fallback 
 function VersusScreen({ versus, done, onSkip }: { versus: VersusInfo; loaded: number; total: number; done: boolean; missing: number; onSkip: () => void }) {
   const players = versus.players;
   const multi = players.length >= 3;
+  // 本家寄せ (2026-12-14): 読み込み表示は長引いたときだけ右下に小さく。
+  const [showSpinner, setShowSpinner] = useState(false);
+  useEffect(() => {
+    if (done) { setShowSpinner(false); return; }
+    const t = setTimeout(() => setShowSpinner(true), 1200);
+    return () => clearTimeout(t);
+  }, [done]);
   return (
     <div onClick={onSkip} className="game-shell relative overflow-hidden rounded-3xl ring-1 ring-white/15 fg-fade-up" role="button" aria-label="VS" tabIndex={0}
       onKeyDown={(e) => { if (e.code === "Enter" || e.code === "Space") { e.preventDefault(); onSkip(); } }}>
@@ -4786,6 +4818,9 @@ function VersusScreen({ versus, done, onSkip }: { versus: VersusInfo; loaded: nu
       </div>
       {done && (
         <button type="button" onClick={(e) => { e.stopPropagation(); onSkip(); }} className="fg-font absolute bottom-4 right-4 rounded-full bg-white/10 px-3 py-1 text-xs font-black text-white/85 ring-1 ring-white/25 hover:bg-white/20 active:scale-95">SKIP ▶</button>
+      )}
+      {!done && showSpinner && (
+        <span className="fg-spin absolute bottom-4 right-4 inline-block h-6 w-6 rounded-full border-[3px] border-white/40 border-t-white" aria-label="読み込み中" />
       )}
     </div>
   );
@@ -12666,6 +12701,10 @@ function PortraitCanvas({ charId, size = 72, face = false, full = false, filter,
   // レンダー画像が後から読めたら描き直す (初回はベクター描画のまま)。
   const [renderTick, setRenderTick] = useState(0);
   useEffect(() => {
+    // 2026-12-14: レンダー到着で描き直す (選択セルの段階読み込み対応)。
+    return subscribeFighterRender(() => setRenderTick((t) => t + 1));
+  }, []);
+  useEffect(() => {
     // cachedOnly (選択セル): fetch を開始せず、キャッシュ済み分だけ購読する。
     const img = cachedOnly ? RENDER_CACHE.get(charId) ?? null : loadFighterRender(charId);
     // src 未設定の fresh Image は complete === true になるため、
@@ -13966,9 +14005,15 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
     // VS ゲート通過後は bg 段階取得を再開するが、試合中は間隔を空ける。
     setFrameBgPaused(false);
     setFrameBgSlow(true);
+    // 2026-12-14 試合前ロード短縮: 全技プリロードは VS中ではなくゲート
+    // 通過後に始める。従来は VS開始と同時に全技先頭6コマ+勝利/シールド
+    // ブレイク等先頭24コマ (実測 1人あたり追加1.4〜5.1MB) を無制限並列で
+    // 投げ、ゲートのコマ取得と帯域を取り合っていた。カウントダウン
+    // 3.2秒の間に進むため試合開始時の絵は変わらない。
+    if (versus) for (const pl of versus.players) preloadFighterFrames(pl.charId as CharacterId);
     setPhase("fight");
     phaseRef.current = "fight";
-  }, []);
+  }, [versus]);
   // VS画面の読み込み待ち (Team A 2026-11-27): 選択キャラ分だけ読み込む。
   // 進捗は versusProgress に出し、全部終わったら versusLoaded を立てる。
   // 欠けたコマがあってもローダーは resolve するため、ここで止まることはない。
@@ -13979,11 +14024,12 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
     setVersusLoaded(false);
     setVersusProgress({ loaded: 0, total: 0, missing: 0 });
     const charIds = versus.players.map((p) => p.charId);
-    // 確定したので全技の先読みを開始する。ただし bg 段階取得は VS ゲートの
-    // 読み込みと競合させないため止め、ゲート通過後に再開する。
+    // bg 段階取得は VS ゲートの読み込みと競合させないため止め、ゲート
+    // 通過後に再開する。全技プリロードもゲート通過後 (proceedToFight)。
+    // ここでは pin だけして、ゲートで読んだ基本状態が追放されないようにする。
     setFrameBgPaused(true);
     setFrameBgSlow(false);
-    for (const id of charIds) preloadFighterFrames(id as CharacterId);
+    for (const id of charIds) framePinChar(id as CharacterId);
     const snap = getFighterFrameLoadState(charIds);
     versusWasLoadedRef.current = snap.done && snap.total > 0;
     if (snap.done && snap.total > 0) {
@@ -13993,6 +14039,7 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
     }
     // ローダーのデコード済みコマをゲーム側キャッシュへ渡す (二度読み防止)。
     registerFighterFrameSink(sinkFighterFrame);
+    registerFighterFrameManifestSink(sinkFighterManifest);
     loadFighterFramesForChars(charIds, (p) => {
       if (!cancelled) setVersusProgress({ loaded: p.loaded, total: p.total, missing: p.missing });
     })
@@ -14005,7 +14052,7 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
   useEffect(() => {
     if (phase !== "versus" || !versusLoaded) return;
     // 再戦・同一顔ぶれ (読み込み済み) は最低表示を短縮してテンポを上げる。
-    const minMs = versusWasLoadedRef.current ? 800 : VS_MIN_MS;
+    const minMs = versusWasLoadedRef.current ? 600 : VS_MIN_MS;
     const remain = Math.max(0, minMs - (performance.now() - versusEnteredAtRef.current));
     const t = setTimeout(proceedToFight, remain);
     return () => clearTimeout(t);
@@ -14014,7 +14061,7 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
   useEffect(() => {
     if (phase !== "versus") return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.code === "Enter" || e.code === "NumpadEnter" || e.code === "Space") {
+      if (!e.altKey && (e.code === "Enter" || e.code === "NumpadEnter" || e.code === "Space")) {
         e.preventDefault();
         proceedToFight();
       }
@@ -14062,16 +14109,64 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
   // (無ければベクター描画)。選択画面自体の重さと VS 待ちとの競合を取る。
   useEffect(() => {
     if (phase !== "select") return;
-    loadFighterRender(selP1);
-    loadFighterRender(selP2);
-    if (playerCount >= 3) loadFighterRender(selP3);
-    if (playerCount >= 4) loadFighterRender(selP4);
+    loadFighterRender(selP1, "high");
+    loadFighterRender(selP2, "high");
+    if (playerCount >= 3) loadFighterRender(selP3, "high");
+    if (playerCount >= 4) loadFighterRender(selP4, "high");
   }, [phase, selP1, selP2, selP3, selP4, playerCount]);
+  // 2026-12-14 試合前ロード短縮: キャラセレクトの顔絵がすぐ出るよう、
+  // 選択画面で暇な間に未取得レンダーを1件ずつ低優先で段階読み込みする
+  // (一括バーストはしない。§45C の一括プリロード廃止は維持)。選択画面を
+  // 離れたら止めるため VS ゲートとは競合しない。届いたセルから顔絵に
+  // 切り替わる (subscribeFighterRender)。
+  useEffect(() => {
+    if (phase !== "select") return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const queue = CHARACTER_LIST.map((c) => c.id).filter(
+      (id) => !RENDER_CACHE.has(id) && !RENDER_FAILED.has(id),
+    );
+    let busy = false;
+    const step = () => {
+      if (cancelled || busy) return;
+      const next = queue.find((id) => !RENDER_CACHE.has(id) && !RENDER_FAILED.has(id));
+      if (!next) return;
+      busy = true;
+      const img = loadFighterRender(next, "low");
+      const advance = () => { busy = false; if (!cancelled) timer = setTimeout(step, 120); };
+      if (img && img.naturalWidth === 0) {
+        img.addEventListener("load", advance, { once: true });
+        img.addEventListener("error", advance, { once: true });
+        // 応答が無い場合でも次へ進む (1件で止まらない)。
+        timer = setTimeout(advance, 4000);
+      } else {
+        advance();
+      }
+    };
+    timer = setTimeout(step, 700);
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [phase]);
+  // 2026-12-14 試合前ロード短縮: ステージ選択中 (キャラ確定後) に VS
+  // ゲートの読み込みを先行開始し、ステージを選ぶ時間を待ちに充てる。
+  // キャラを選び直した場合は新しい顔ぶれで読み直す (取得済み分は
+  // キャッシュで即終わる)。
+  useEffect(() => {
+    if (phase !== "select" || selStep !== "stage") return;
+    const ids = [selP1, selP2, ...(playerCount >= 3 ? [selP3] : []), ...(playerCount >= 4 ? [selP4] : [])];
+    registerFighterFrameSink(sinkFighterFrame);
+    registerFighterFrameManifestSink(sinkFighterManifest);
+    void loadFighterFramesForChars(ids).catch(() => undefined);
+  }, [phase, selStep, selP1, selP2, selP3, selP4, playerCount]);
 
   // キーボード入力 (S-NEW26: キー設定で決めた配置を使う。割り当て中のキー押下は
   // そのまま新しいキーとして取り込む。Escape は割り当てをやめる)。
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
+      // Alt+Enter は全画面専用 (2Pシールド等として拾わない)。
+      if (e.altKey && (e.code === "Enter" || e.code === "NumpadEnter")) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA") return;
       const rb = keyRebindRef.current;
@@ -14116,12 +14211,38 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
     window.addEventListener("keydown", down);
     window.addEventListener("keyup", up);
     window.addEventListener("blur", blur);
+    // 全画面の出入りで keyup を取りこぼしてキーが刺さるのを防ぐ。
+    document.addEventListener("fullscreenchange", blur);
     return () => {
       window.removeEventListener("keydown", down);
       window.removeEventListener("keyup", up);
       window.removeEventListener("blur", blur);
+      document.removeEventListener("fullscreenchange", blur);
     };
   }, []);
+
+  // 全画面キー (F / Alt+Enter)。試合中は割り当てキーと衝突する F を
+  // 無効にする (2人対戦の1P攻撃など)。キー割り当て中も無効。
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code !== "KeyF" && !(e.altKey && (e.code === "Enter" || e.code === "NumpadEnter"))) return;
+      if (keyRebindRef.current) return;
+      const cfg = keyConfigRef.current;
+      const bound = phaseRef.current !== "fight"
+        ? []
+        : [
+            ...Object.values(modeRef.current === "two" || modeRef.current === "ffa" ? cfg.p1 : cfg.solo),
+            ...(modeRef.current === "two" || modeRef.current === "ffa" ? Object.values(cfg.p2) : []),
+            cfg.cstick.up, cfg.cstick.down, cfg.cstick.left, cfg.cstick.right,
+          ];
+      if (shouldHandleFighterFullscreenKey(e, bound)) {
+        e.preventDefault();
+        toggleFullscreen();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [toggleFullscreen]);
 
   const readInputs = useCallback((): FighterInput[] => {
     const keys = keysRef.current;
@@ -15551,7 +15672,7 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
         setVictoryPoseIdx(e.code === "ArrowUp" ? 0 : e.code === "ArrowRight" ? 1 : 2);
         return;
       }
-      if (e.code !== "Enter" && e.code !== "NumpadEnter") return;
+      if (e.altKey || (e.code !== "Enter" && e.code !== "NumpadEnter")) return;
       e.preventDefault();
       const ae = document.activeElement as HTMLElement | null;
       if (ae && ae.tagName === "BUTTON") ae.blur();
@@ -15937,6 +16058,12 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
 .fg-start-glow { animation: fg-start-glow 1.8s ease-in-out infinite; }
 .fg-font { font-family: "Arial Black", "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Noto Sans JP", "Yu Gothic", sans-serif; letter-spacing: -0.01em; }
 .fg-wrap:fullscreen { background: #0b1020; overflow-y: auto; padding: 12px; }
+/* 全画面の試合画面: 上部バーと余白を除いた高さに16:9のキャンバス枠を
+   収める (横幅いっぱいに広げると縦がはみ出してスクロールが必要になり、
+   ダメージ%などが画面外に出ていた)。オンラインは見出し行と回線表示の
+   分だけ余白を大きく取る。結果・ポーズのパネルは下へスクロールで見る。 */
+[data-xcord-fullscreen-host]:fullscreen .fg-stage-frame, .fg-wrap:fullscreen .fg-stage-frame { width: min(100%, calc((100vh - 144px) * 16 / 9)); width: min(100%, calc((100dvh - 144px) * 16 / 9)); margin-inline: auto; }
+[data-xcord-fullscreen-host]:fullscreen .fg-wrap-online .fg-stage-frame, .fg-wrap-online:fullscreen .fg-stage-frame { width: min(100%, calc((100vh - 220px) * 16 / 9)); width: min(100%, calc((100dvh - 220px) * 16 / 9)); }
 @keyframes fg-ko-burst { 0% { transform: scale(1); filter: brightness(1); } 25% { transform: scale(1.8); filter: brightness(1.7) drop-shadow(0 0 14px rgba(255,46,99,0.9)); } 100% { transform: scale(1.15); filter: brightness(1.1); } }
 @keyframes fg-winner-flame { 0%, 100% { filter: brightness(1.05) drop-shadow(0 0 4px rgba(255,140,0,0.7)); } 50% { filter: brightness(1.5) drop-shadow(0 0 14px rgba(255,110,0,0.95)); } }
 .fg-ko-burst { display: inline-block; animation: fg-ko-burst 0.9s ease-out; }
@@ -17092,14 +17219,19 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
       )}
 
       {phase === "versus" && versus && (
-        <VersusScreen
+        <div className="relative">
+          <div className="absolute right-2 top-2 z-20">
+            <FullscreenButton isFullscreen={isFullscreen} onToggle={toggleFullscreen} />
+          </div>
+          <VersusScreen
           versus={versus}
           loaded={versusProgress.loaded}
           total={versusProgress.total}
           done={versusLoaded}
           missing={versusProgress.missing}
-          onSkip={proceedToFight}
-        />
+            onSkip={proceedToFight}
+          />
+        </div>
       )}
 
       {showHelp && (
@@ -17185,7 +17317,7 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
         </div>
 
         {/* キャンバス (3D 表示時は WebGL キャンバスが下、2D キャンバスが上の重ね描き。2D は透明部分から 3D が透ける) */}
-        <div className="relative rounded-3xl overflow-hidden game-shell ring-1 ring-white/15 mt-3">
+        <div className="fg-stage-frame relative rounded-3xl overflow-hidden game-shell ring-1 ring-white/15 mt-3">
           <canvas ref={glCanvasRef} className="absolute inset-0 z-0 block h-full w-full" style={{ aspectRatio: "16 / 9", display: use3d ? "block" : "none" }} />
           <canvas ref={canvasRef} className="relative z-10 block w-full h-auto" style={{ aspectRatio: "16 / 9", filter: paused && pauseFilter !== "none" ? pauseFilterCss[pauseFilter] : undefined }} />
           {/* S-NEW25: 練習モードのグリッド (距離感の目安。64px 間隔)。 */}
