@@ -378,6 +378,10 @@ function GroupChatPageInner() {
   // ref（useCallback の依存を groupId だけにするため）。下の effect で同期する。
   const olderMessagesRef = useRef<any[]>([]);
   const safeMessagesRef = useRef<any[]>([]);
+  // 2026-12-14 連続スイープ 1341 #14 双子: refresh 中の削除・編集を
+  // 墓石・編集版として記録し、古いスナップショットで復活させない。
+  const deletedMessageIdsRef = useRef<Set<string>>(new Set());
+  const editedMessagesRef = useRef<Map<string, any>>(new Map());
   const lastOlderRefreshRef = useRef(0);
   // 2026-12-10 連続スイープ 1341 #3: SWR 再取得で窓が滑ったことの検出用
   // (DM版 2026-12-10 0541 #1 と同じ)。窓の最古が変わらなければ
@@ -409,7 +413,26 @@ function GroupChatPageInner() {
   const voiceCallRef = useRef(voiceCall);
   voiceCallRef.current = voiceCall;
   const [editText, setEditText] = useState("");
+  const editTextRef = useRef("");
+  editTextRef.current = editText;
+  // 2026-12-14 連続スイープ 1341 #27: 編集保存の送信中ガード。
+  const savingEditRef = useRef(false);
+  const [savingEdit, setSavingEdit] = useState(false);
   const [replyTo, setReplyTo] = useState<any | null>(null);
+  // 2026-12-14 連続スイープ 1341 #22: 返信先が期限切れになったら
+  // バナーを解除する (送信のたびにエラーになるのを防ぐ)。
+  useEffect(() => {
+    if (!replyTo?.expiresAt) return;
+    const at = new Date(replyTo.expiresAt).getTime();
+    if (!Number.isFinite(at)) return;
+    if (at <= Date.now()) {
+      setReplyTo(null);
+      return;
+    }
+    const t = window.setTimeout(() => setReplyTo((prev: any) => (prev?.id === replyTo.id ? null : prev)), at - Date.now());
+    return () => window.clearTimeout(t);
+  }, [replyTo]);
+
 
   // 2026-11-26 0541 #10: グループごとの下書き (本文＋返信先) を
   // sessionStorage に保存し、グループ切替時に復元する (DM画面の
@@ -915,14 +938,37 @@ function GroupChatPageInner() {
   // 読み込んだ過去分 + 最新 50 件を id 重複なしでつなげる。
   // 2026-11-22 05:41 #1: 取得後に期限を迎えたものも描画から外す。
   const displayMessages = useMemo(() => {
-    if (!olderMessages.length) return safeMessages.filter((m) => !isExpired(m));
-    const seen = new Set<string>();
-    const out: any[] = [];
-    for (const m of [...olderMessages, ...safeMessages]) {
-      if (!seen.has(m.id) && !isExpired(m)) { seen.add(m.id); out.push(m); }
+    // 2026-12-14 連続スイープ 1341 #18: around 窓を olderMessages
+    // へ入れるため、連結順のままだと新しい塊が先に来て表示順が
+    // 崩れた。(createdAt, id) でソートし、重複は safeMessages
+    // (最新窓) の新しいコピーを優先する。
+    const withReplyState = (m: any) => {
+      const edited = editedMessagesRef.current.get(m.id);
+      const base = edited && (!m.editedAt || new Date(edited.editedAt || 0).getTime() >= new Date(m.editedAt).getTime())
+        ? { ...m, ...edited }
+        : m;
+      if (base.replyTo && !base.replyTo.deleted && !base.replyTo.expired) {
+        if (deletedMessageIdsRef.current.has(base.replyTo.id)) {
+          return { ...base, replyTo: { id: base.replyTo.id, deleted: true } };
+        }
+        if (base.replyTo.expiresAt && new Date(base.replyTo.expiresAt).getTime() <= nowMs) {
+          return { ...base, replyTo: { id: base.replyTo.id, expired: true } };
+        }
+      }
+      return base;
+    };
+    const byId = new Map<string, any>();
+    for (const m of olderMessages) {
+      if (!isExpired(m) && !deletedMessageIdsRef.current.has(m.id)) byId.set(m.id, withReplyState(m));
     }
-    return out;
-  }, [olderMessages, safeMessages, isExpired]);
+    for (const m of safeMessages) {
+      if (!isExpired(m) && !deletedMessageIdsRef.current.has(m.id)) byId.set(m.id, withReplyState(m));
+    }
+    return Array.from(byId.values()).sort((a: any, b: any) => {
+      const d = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+      return d !== 0 ? d : (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    });
+  }, [olderMessages, safeMessages, isExpired, nowMs]);
 
   // 2026-12-10 連続スイープ 0541 #8 (DM版 2026-11-26 0541 #6 と同じ補正):
   // 未読 50 件超のとき区切りがずれる問題。loadMoreHistory／jumpToReply で
@@ -984,22 +1030,26 @@ function GroupChatPageInner() {
       return;
     }
     if (fresh.length === 0) return;
-    const freshById = new Map<string, any>(fresh.map((m: any) => [m.id, m]));
+    const liveFresh = fresh
+      .filter((m: any) => !deletedMessageIdsRef.current.has(m.id))
+      .map((m: any) => editedMessagesRef.current.get(m.id) ?? m);
+    const freshById = new Map<string, any>(liveFresh.map((m: any) => [m.id, m]));
     // 再取得した範囲の最古（＝再検証の下限）。
     const oldestFresh = fresh.reduce((a: any, b: any) => (cmpMsg(a, b) <= 0 ? a : b));
     setOlderMessages((prev: any[]) => {
       if (prev.length === 0) return prev;
       const kept = prev
         .filter((m: any) => {
+          if (deletedMessageIdsRef.current.has(m.id)) return false;
           if (freshById.has(m.id)) return true;
           // 範囲内（再取得の下限より新しく、最新 50 件の最古より古い）のに再
           // 取得に無い＝削除・期限切れになったものとして落とす。
           return !(cmpMsg(m, oldestFresh) > 0 && cmpMsg(m, latestOldest) < 0);
         })
-        .map((m: any) => freshById.get(m.id) ?? m);
+        .map((m: any) => freshById.get(m.id) ?? editedMessagesRef.current.get(m.id) ?? m);
       // ギャップ等で olderMessages に無かった再取得分も足す（jumpToReply の埋めと同じ）。
       const keptIds = new Set(kept.map((m: any) => m.id));
-      const extra = fresh.filter((m: any) => !keptIds.has(m.id));
+      const extra = liveFresh.filter((m: any) => !keptIds.has(m.id));
       if (extra.length === 0 && kept.length === prev.length && kept.every((m, i) => m === prev[i])) return prev;
       const all = [...kept, ...extra];
       all.sort(cmpMsg);
@@ -1050,6 +1100,9 @@ function GroupChatPageInner() {
     // (最新 50 件だけでなく、読み込んだ過去分 olderMessages 側も差し替える)
     const onEdited = ({ conversationId, message }: any) => {
       if (conversationId !== groupId || !message?.id) return;
+      editedMessagesRef.current.set(message.id, message);
+      // #22: 返信バナーの対象が編集されたら差し替える。
+      setReplyTo((prev: any) => (prev?.id === message.id ? { ...prev, ...message } : prev));
       mutate((prev: any[] = []) => (Array.isArray(prev) ? prev.map((m) => (m.id === message.id ? { ...m, ...message } : m)) : prev), { revalidate: false });
       setOlderMessages((prev) => prev.map((m) => (m.id === message.id ? { ...m, ...message } : m)));
       // 2026-12-13 連続スイープ 2341 #35: 編集を検索結果にも反映する
@@ -1058,6 +1111,9 @@ function GroupChatPageInner() {
     };
     const onDeleted = ({ conversationId, id }: any) => {
       if (conversationId !== groupId || !id) return;
+      deletedMessageIdsRef.current.add(id);
+      // #22: 削除された返信先のバナーは解除する。
+      setReplyTo((prev: any) => (prev?.id === id ? null : prev));
       // 2026-12-07 連続スイープ 0541 #10: 消す行だけでなく、その行を引用して
       // いた返信の replyTo も墓石に差し替える（再取得まで古い引用が残らない）。
       mutate((prev: any[] = []) => (Array.isArray(prev) ? applyReplyTombstone(prev.filter((m) => m.id !== id), id) : prev), { revalidate: false });
@@ -1340,7 +1396,7 @@ function GroupChatPageInner() {
     }
   };
   const saveEdit = async () => {
-    if (!editingId) return;
+    if (!editingId || savingEditRef.current) return;
     // 2026-11-24 0541 #11: 空のまま保存すると API が 400「内容が空です」で
     // 弾くのに、従来は汎用トーストだけで何が悪いか分からなかった。
     // 空なら送らずに理由を出し、400 の文言もそのまま表示する (DM版 2141 #8 と同じ)。
@@ -1363,13 +1419,20 @@ function GroupChatPageInner() {
     const notifyEditFailed = (message?: string) => {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: message || "メッセージの編集に失敗しました", kind: "discord" } }));
     };
+    // #27: 対象IDと送信本文を控え、完了時に一致するときだけ閉じる。
+    // 往復中に別編集を開いた・入力を続けた場合は下書きを消さない。
+    const targetId = editingId;
+    const sentEditText = editText;
+    savingEditRef.current = true;
+    setSavingEdit(true);
     try {
-      const res = await fetch(`/api/groups/${groupId}/messages/${editingId}`, {
-        method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: editText }),
+      const res = await fetch(`/api/groups/${groupId}/messages/${targetId}`, {
+        method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: sentEditText }),
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
-        setEditingId(null);
+        setEditingId((prev) => (prev === targetId && editTextRef.current === sentEditText ? null : prev));
+        if ((data as any)?.id) editedMessagesRef.current.set((data as any).id, data);
         mutate();
         // 2026-11-27 2141 #1 [Low]: 古い履歴側も同じ編集で更新する。
         // PATCH の返り（更新後の表示内容）で olderMessages 側も差し替える
@@ -1385,6 +1448,9 @@ function GroupChatPageInner() {
       }
     } catch {
       notifyEditFailed();
+    } finally {
+      savingEditRef.current = false;
+      setSavingEdit(false);
     }
   };
   // 2026-12-07 連続スイープ 0541 #10: ライブ削除で返信に墓石を付ける。
@@ -1410,6 +1476,8 @@ function GroupChatPageInner() {
       const res = await fetch(`/api/groups/${groupId}/messages/${msgId}`, { method: "DELETE" });
       // 404 は既に削除済み (他端末・連打の2通目) のため成功扱いにする。
       if (res.ok || res.status === 404) {
+        deletedMessageIdsRef.current.add(msgId);
+        setReplyTo((prev: any) => (prev?.id === msgId ? null : prev));
         mutate((prev: any[] = []) => applyReplyTombstone(prev.filter((m) => m.id !== msgId), msgId), { revalidate: false });
         setSearchResults((prev) => applyReplyTombstone(prev.filter((m) => m.id !== msgId), msgId));
         // 2026-11-27 2141 #1 [Low]: 古い履歴側も同じ削除で更新する
@@ -1809,7 +1877,7 @@ function GroupChatPageInner() {
                             <span className="text-[11px] text-white/60">{editText.trim().length > 0 ? `${editText.trim().length}/2000字` : "Enterで保存・Shift+Enterで改行"}</span>
                             <span className="flex items-center gap-1">
                               {/* 2026-11-24 0541 #11: 空のまま保存できないよう、空のとき保存ボタンを無効化する (DM版と同じ)。1341 #9: 画像が残るメッセージは本文だけ消せるため、images がある場合は有効のままにする。2026-12-07 連続スイープ 0541 #9: imageUrl だけのメッセージも画像扱いにする。 */}
-                              <button onClick={saveEdit} disabled={!editText.trim() && (m.images?.length ?? 0) === 0 && !m.imageUrl} title={editText.trim() || (m.images?.length ?? 0) > 0 || !!m.imageUrl ? "保存" : "メッセージが空です"} className="text-white disabled:opacity-40"><Check size={16} /></button>
+                              <button onClick={saveEdit} disabled={savingEdit || (!editText.trim() && (m.images?.length ?? 0) === 0 && !m.imageUrl)} title={editText.trim() || (m.images?.length ?? 0) > 0 || !!m.imageUrl ? "保存" : "メッセージが空です"} className="text-white disabled:opacity-40"><Check size={16} /></button>
                               <button onClick={() => setEditingId(null)} className="text-white/80"><X size={16} /></button>
                             </span>
                           </div>

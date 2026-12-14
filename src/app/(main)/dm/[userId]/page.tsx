@@ -140,12 +140,17 @@ export default function DMChatPage() {
   // 通知レベル (B-26)。グループ DM のベルと同じ考え方。
   const { data: notif, mutate: mutateNotif } = useSWR(otherId ? `/api/dm/${otherId}/notifications` : null, fetcher);
   const notifyLevel = notif?.level ?? "all";
+  // 2026-12-14 連続スイープ 1341 次点: 通知レベルも privacy と
+  // 同じく loaded ガードを付ける。従来はロード前に "all" と見え、
+  // そのまま変更するとサーバー値を上書きできた。
+  const notifyLoaded = notif !== undefined;
   const [showNotifMenu, setShowNotifMenu] = useState(false);
   const NOTIFY_OPTIONS: { value: "all" | "none"; label: string }[] = [
     { value: "all", label: "すべて通知" },
     { value: "none", label: "通知しない" },
   ];
   const setNotifyLevel = async (level: "all" | "none") => {
+    if (!notifyLoaded) return;
     mutateNotif({ level }, { revalidate: false });
     setShowNotifMenu(false);
     try {
@@ -169,7 +174,12 @@ export default function DMChatPage() {
   // (/api/dm/[userId]/privacy) と { disappearSeconds, screenshotProtection } で共有する。
   const { data: privacy, mutate: mutatePrivacy } = useSWR(otherId ? `/api/dm/${otherId}/privacy` : null, fetcher);
   const disappearSeconds: number = privacy?.disappearSeconds ?? 0;
+  // 2026-12-14 連続スイープ 1341 #6: screenshotProtection は
+  // 両方向 OR (有効化した相手の画面でも効く)。トグルは自分の
+  // 設定値 ownScreenshotProtection で表示・切り替える。
   const screenshotProtection: boolean = !!privacy?.screenshotProtection;
+  const ownScreenshotProtection: boolean = !!privacy?.ownScreenshotProtection;
+  const partnerScreenshotProtection: boolean = !!privacy?.partnerScreenshotProtection;
   // 2026-11-29 2141 #5 [Med-Low]: ロード前は privacy が undefined で
   // disappearSeconds / screenshotProtection が両方デフォルト (0 / false) に
   // 見える。読み込み前に片方だけ変えると、もう片方がサーバー値ではなく
@@ -191,8 +201,17 @@ export default function DMChatPage() {
     // 2026-11-29 2141 #5: ロード完了前は next がデフォルト値で組み立てられて
     // もう片方を上書きするため、保存しない (UI 側でも無効化しているが二重の防壁)。
     if (!privacyLoaded) return;
-    const next = { disappearSeconds, screenshotProtection, ...patch };
-    mutatePrivacy(next, { revalidate: false });
+    const next = { disappearSeconds, screenshotProtection: ownScreenshotProtection, ...patch };
+    mutatePrivacy(
+      {
+        ...privacy,
+        ...next,
+        ownScreenshotProtection: next.screenshotProtection,
+        partnerScreenshotProtection,
+        screenshotProtection: next.screenshotProtection || partnerScreenshotProtection,
+      },
+      { revalidate: false }
+    );
     // 2026-11-19 13:41 #8: 失敗時は楽観更新をサーバー値へ戻し、無言にしない
     // (隣の setNotifyLevel と同じ方式)。
     try {
@@ -349,6 +368,8 @@ export default function DMChatPage() {
   const [typing, setTyping] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editText, setEditText] = useState("");
+  const editTextRef = useRef("");
+  editTextRef.current = editText;
   // 2026-12-13 連続スイープ 0541 #29: 編集保存の送信中ガード。
   const [savingEdit, setSavingEdit] = useState(false);
   const savingEditRef = useRef(false);
@@ -396,6 +417,20 @@ export default function DMChatPage() {
     const t = window.setTimeout(() => setNowMs(Date.now()), Math.max(0, nextExpiryMs - Date.now()));
     return () => window.clearTimeout(t);
   }, [nextExpiryMs]);
+  // 2026-12-14 連続スイープ 1341 #15: 返信先が期限切れになったら
+  // バナーを解除する (送信のたびに「返信先が見つかりません」に
+  // なるのを防ぐ)。期限タイマーは replyTo 分も含めて張る。
+  useEffect(() => {
+    if (!replyTo?.expiresAt) return;
+    const at = new Date(replyTo.expiresAt).getTime();
+    if (!Number.isFinite(at)) return;
+    if (at <= Date.now()) {
+      setReplyTo(null);
+      return;
+    }
+    const t = window.setTimeout(() => setReplyTo((prev: any) => (prev?.id === replyTo.id ? null : prev)), at - Date.now());
+    return () => window.clearTimeout(t);
+  }, [replyTo]);
   const [hasMoreHistory, setHasMoreHistory] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   // 2026-12-13 連続スイープ 0541 #12: 「過去読み込みで末尾まで読み切った」
@@ -419,6 +454,11 @@ export default function DMChatPage() {
   // ref（useCallback の依存を otherId だけにするため）。下の effect で同期する。
   const olderMessagesRef = useRef<any[]>([]);
   const safeMessagesRef = useRef<any[]>([]);
+  // 2026-12-14 連続スイープ 1341 #14: refresh 中にソケットで
+  // 削除・編集された行を墓石・編集版として記録し、古い
+  // スナップショット着弾で復活・巻き戻ししないようにする。
+  const deletedMessageIdsRef = useRef<Set<string>>(new Set());
+  const editedMessagesRef = useRef<Map<string, any>>(new Map());
   const lastOlderRefreshRef = useRef(0);
   // 2026-12-10 連続スイープ 0541 #1 [Med-Low]: 通話ログ版の再検証用 ref。
   // callLogs は新しい順（desc）のため窓の最古は末尾ではなく startedAt
@@ -434,6 +474,11 @@ export default function DMChatPage() {
   useEffect(() => { olderCallLogsRef.current = olderCallLogs; }, [olderCallLogs]);
   useEffect(() => { safeCallLogsRef.current = Array.isArray(callLogs) ? callLogs : []; }, [callLogs]);
   const lastOtherIdRef = useRef<string | null>(null);
+  // 2026-12-14 連続スイープ 1341 #17: ポーリング新着の検出用。
+  // ソケットで受けた分は onNew が既知として記録し、二重に
+  // ピル加算・既読化しない。
+  const knownMessageIdsRef = useRef<Set<string>>(new Set());
+  const knownMessagesForRef = useRef<string | null>(null);
   // 2026-12-12 連続スイープ 2141 DM #9: 非同期取得の応答時に「まだ同じ
   // 会話か」を照合するための現在値。クロージャの otherId は開始時点の
   // 値のままなので、描画ごとに ref へ写して比較する。
@@ -511,6 +556,8 @@ export default function DMChatPage() {
       // 従来は添付だけクリアしていたため、A への返信を選んだまま B を開くと
       // 返信バナーが残り、最初の送信が他ペアの replyToId で 400 になった。
       setReplyTo(null);
+      deletedMessageIdsRef.current = new Set();
+      editedMessagesRef.current = new Map();
       setEditingId(null);
       setEditText("");
       setForwardMessage(null);
@@ -581,7 +628,9 @@ export default function DMChatPage() {
       if (older.length < 50) { setHasMoreHistory(false); historyExhaustedRef.current = true; }
       if (older.length === 0) return;
       const prevIds = new Set(merged.map((m: any) => m.id));
-      const fresh = older.filter((m: any) => !prevIds.has(m.id));
+      const fresh = older
+        .filter((m: any) => !prevIds.has(m.id) && !deletedMessageIdsRef.current.has(m.id))
+        .map((m: any) => editedMessagesRef.current.get(m.id) ?? m);
       if (fresh.length === 0) return;
       setOlderMessages((prev) => [...fresh, ...prev]);
       requestAnimationFrame(() => {
@@ -669,7 +718,9 @@ export default function DMChatPage() {
           setHistoryGap(null);
           return true;
         }
-        const fresh = batch.filter((m: any) => !knownIds.has(m.id));
+        const fresh = batch
+          .filter((m: any) => !knownIds.has(m.id) && !deletedMessageIdsRef.current.has(m.id))
+          .map((m: any) => editedMessagesRef.current.get(m.id) ?? m);
         const hitKnown = batch.some((m: any) => knownIds.has(m.id));
         if (fresh.length > 0) {
           setOlderMessages((prev: any[]) => {
@@ -770,22 +821,33 @@ export default function DMChatPage() {
       return;
     }
     if (!stillCurrent() || fresh.length === 0) return;
-    const freshById = new Map<string, any>(fresh.map((m: any) => [m.id, m]));
+    // #14: refresh 中の削除・編集を優先する (墓石マージ)。
+    const liveFresh = fresh
+      .filter((m: any) => !deletedMessageIdsRef.current.has(m.id))
+      .map((m: any) => {
+        const edited = editedMessagesRef.current.get(m.id);
+        if (!edited) return m;
+        const editedAt = edited.editedAt ? new Date(edited.editedAt).getTime() : 0;
+        const freshAt = m.editedAt ? new Date(m.editedAt).getTime() : 0;
+        return editedAt >= freshAt ? { ...m, ...edited } : m;
+      });
+    const freshById = new Map<string, any>(liveFresh.map((m: any) => [m.id, m]));
     // 再取得した範囲の最古（＝再検証の下限）。
     const oldestFresh = fresh.reduce((a: any, b: any) => (cmpMsg(a, b) <= 0 ? a : b));
     setOlderMessages((prev: any[]) => {
       if (prev.length === 0) return prev;
       const kept = prev
         .filter((m: any) => {
+          if (deletedMessageIdsRef.current.has(m.id)) return false;
           if (freshById.has(m.id)) return true;
           // 範囲内（再取得の下限より新しく、最新 50 件の最古より古い）のに再
           // 取得に無い＝削除・期限切れになったものとして落とす。
           return !(cmpMsg(m, oldestFresh) > 0 && cmpMsg(m, latestOldest) < 0);
         })
-        .map((m: any) => freshById.get(m.id) ?? m);
+        .map((m: any) => freshById.get(m.id) ?? editedMessagesRef.current.get(m.id) ?? m);
       // ギャップ等で olderMessages に無かった再取得分も足す（#5 の埋めと同じ）。
       const keptIds = new Set(kept.map((m: any) => m.id));
-      const extra = fresh.filter((m: any) => !keptIds.has(m.id));
+      const extra = liveFresh.filter((m: any) => !keptIds.has(m.id));
       if (extra.length === 0 && kept.length === prev.length && kept.every((m, i) => m === prev[i])) return prev;
       const all = [...kept, ...extra];
       all.sort(cmpMsg);
@@ -825,8 +887,12 @@ export default function DMChatPage() {
         if (!stillCurrent()) return;
         if (!Array.isArray(batch) || batch.length === 0) break;
         fresh.push(...batch);
-        // #29: メッセージ側と同じく、既知 ID を含む最初のバッチで
-        // 打ち切らず読み込み済みの最古まで辿る。
+        // 2026-12-14 連続スイープ 1341 次点: force (窓スライド)
+        // 時は既知 ID に当たった時点で打ち切る。従来は毎回最大
+        // 20ページ辿っていた (メッセージ側 force と同じ)。
+        if (opts?.force && batch.some((c: any) => older.some((o: any) => o.id === c.id))) break;
+        // #29: 非 force の全範囲再検証では、既知 ID を含む最初の
+        // バッチで打ち切らず読み込み済みの最古まで辿る。
         if (batch.some((c: any) => c.id === oldestLoadedId)) break;
         if (batch.length < 30) break;
         const lastBatch = batch[batch.length - 1];
@@ -987,6 +1053,7 @@ export default function DMChatPage() {
     s.emit("join:dm", { a: meId, b: otherId });
     const onNew = (msg: any) => {
       if ((msg.senderId === meId && msg.receiverId === otherId) || (msg.senderId === otherId && msg.receiverId === meId)) {
+        knownMessageIdsRef.current.add(msg.id);
         mutate((prev: any[] = []) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]), { revalidate: false });
         if (msg.senderId === otherId) {
           // 2026-11-24 1341 #1: 最下部付近のときだけ即既読にする。離れている
@@ -1016,6 +1083,9 @@ export default function DMChatPage() {
     const onEdited = (msg: any) => {
       if (!msg?.id) return;
       if (!((msg.senderId === meId && msg.receiverId === otherId) || (msg.senderId === otherId && msg.receiverId === meId))) return;
+      editedMessagesRef.current.set(msg.id, msg);
+      // #15: 返信バナーの対象が編集されたら差し替える。
+      setReplyTo((prev: any) => (prev?.id === msg.id ? { ...prev, ...msg } : prev));
       mutate((prev: any[] = []) => (Array.isArray(prev) ? prev.map((m) => (m.id === msg.id ? { ...m, ...msg } : m)) : prev), { revalidate: false });
       setOlderMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, ...msg } : m)));
       // #23: 検索結果の本文も編集に追随させる。
@@ -1025,6 +1095,9 @@ export default function DMChatPage() {
     const onDeleted = ({ id, senderId, receiverId }: any) => {
       if (!id) return;
       if (!((senderId === meId && receiverId === otherId) || (senderId === otherId && receiverId === meId))) return;
+      deletedMessageIdsRef.current.add(id);
+      // #15: 削除された返信先のバナーは解除する。
+      setReplyTo((prev: any) => (prev?.id === id ? null : prev));
       // 2026-12-07 連続スイープ 0541 #10: 消す行だけでなく、その行を引用して
       // いた返信の replyTo も墓石に差し替える（再取得まで古い引用が残らない）。
       mutate((prev: any[] = []) => (Array.isArray(prev) ? applyReplyTombstone(prev.filter((m) => m.id !== id), id) : prev), { revalidate: false });
@@ -1113,6 +1186,28 @@ export default function DMChatPage() {
     };
   }, [refreshOlderMessages]);
 
+  // #17: ポーリング (SWR再取得) で届いた新着も、ソケット新着と
+  // 同じく最下部なら既読・追従、離れていればピル加算する。従来は
+  // 窓50件満杯のスライドで length 不変のためどれも起きなかった。
+  useEffect(() => {
+    if (!otherId || !Array.isArray(messages)) return;
+    if (knownMessagesForRef.current !== otherId) {
+      knownMessagesForRef.current = otherId;
+      knownMessageIdsRef.current = new Set((messages as any[]).map((m) => m.id));
+      return;
+    }
+    const freshIncoming = (messages as any[]).filter(
+      (m) => m.senderId === otherId && !knownMessageIdsRef.current.has(m.id)
+    );
+    for (const m of messages as any[]) knownMessageIdsRef.current.add(m.id);
+    if (freshIncoming.length === 0) return;
+    if (isNearBottomNow()) {
+      markRead();
+    } else {
+      setNewMessageCount((count) => count + freshIncoming.length);
+    }
+  }, [messages, otherId, isNearBottomNow, markRead]);
+
   useEffect(() => {
     if (lastOtherIdRef.current !== otherId) {
       lastOtherIdRef.current = otherId;
@@ -1131,14 +1226,52 @@ export default function DMChatPage() {
       setIsNearBottom(near);
       // 最下部まで戻ったら新着ピルを消す。
       if (near) setNewMessageCount(0);
-      sessionStorage.setItem(key, String(el.scrollTop));
+      // 2026-12-14 連続スイープ 1341 次点: 絶対 scrollTop だけ
+      // だと窓・高さの変化で未読より上に着地した。表示中の
+      // アンカーメッセージIDとオフセットも保存する。
+      const viewportRect = el.getBoundingClientRect();
+      let anchorId: string | null = null;
+      let anchorOffset = 0;
+      for (const node of Array.from(el.querySelectorAll("[data-message-id]"))) {
+        const rect = (node as HTMLElement).getBoundingClientRect();
+        if (rect.bottom > viewportRect.top) {
+          anchorId = (node as HTMLElement).dataset.messageId || null;
+          anchorOffset = rect.top - viewportRect.top;
+          break;
+        }
+      }
+      sessionStorage.setItem(key, JSON.stringify({ top: el.scrollTop, bottomDistance: distance, anchorId, anchorOffset }));
     };
     el.addEventListener("scroll", onScroll, { passive: true });
     if (!didRestoreScrollRef.current && Array.isArray(messages)) {
-      const saved = Number.parseInt(sessionStorage.getItem(key) || "0", 10);
+      const rawSaved = sessionStorage.getItem(key) || "0";
+      let savedTop = Number.parseInt(rawSaved, 10) || 0;
+      let savedAnchorId: string | null = null;
+      let savedAnchorOffset = 0;
+      let savedBottomDistance: number | null = null;
+      try {
+        const parsed = JSON.parse(rawSaved);
+        if (parsed && typeof parsed === "object") {
+          savedTop = Number(parsed.top) || 0;
+          savedAnchorId = typeof parsed.anchorId === "string" ? parsed.anchorId : null;
+          savedAnchorOffset = Number(parsed.anchorOffset) || 0;
+          savedBottomDistance = Number.isFinite(Number(parsed.bottomDistance)) ? Number(parsed.bottomDistance) : null;
+        }
+      } catch {}
       requestAnimationFrame(() => {
-        if (saved > 0) el.scrollTop = saved;
-        else el.scrollTop = el.scrollHeight;
+        const anchor = savedAnchorId
+          ? (el.querySelector(`[data-message-id="${savedAnchorId}"]`) as HTMLElement | null)
+          : null;
+        if (anchor) {
+          const viewportRect = el.getBoundingClientRect();
+          el.scrollTop += anchor.getBoundingClientRect().top - viewportRect.top - savedAnchorOffset;
+        } else if (savedBottomDistance !== null && savedBottomDistance < 160) {
+          el.scrollTop = el.scrollHeight;
+        } else if (savedTop > 0) {
+          el.scrollTop = savedTop;
+        } else {
+          el.scrollTop = el.scrollHeight;
+        }
         didRestoreScrollRef.current = true;
         // 2026-11-24 1341 #1: 復元位置が末尾付近のときだけ既読化する。
         // 過去ログの途中から再開した場合は jumpToLatest() 時に遅延させる。
@@ -1148,10 +1281,12 @@ export default function DMChatPage() {
     return () => el.removeEventListener("scroll", onScroll);
   }, [messages, otherId, markRead, isNearBottomNow]);
 
+  const latestMessageId = Array.isArray(messages) && messages.length > 0 ? (messages as any[])[messages.length - 1]?.id : null;
   useEffect(() => {
     if (!didRestoreScrollRef.current) return;
+    // #17: length ではなく最新IDの変化で追従する (窓スライドでも効く)。
     if (wasNearBottomRef.current) bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages?.length]);
+  }, [latestMessageId]);
 
   // 通話の発信/応答/終了(不在着信を含む)をリアルタイムに反映する。
   // 以前は "dm:call-ended" イベントを購読していたが、どこからも発火されておらず、
@@ -1363,17 +1498,22 @@ export default function DMChatPage() {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: message || "メッセージの編集に失敗しました", kind: "discord" } }));
     };
     const targetId = editingId;
+    const sentEditText = editText;
     savingEditRef.current = true;
     setSavingEdit(true);
     try {
       const res = await fetch(`/api/dm/messages/${targetId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: editText }),
+        body: JSON.stringify({ content: sentEditText }),
       });
       if (res.ok) {
-        // 往復中に別の編集を開いていたらそちらは閉じない。
-        setEditingId((prev) => (prev === targetId ? null : prev));
+        // 2026-12-14 連続スイープ 1341 次点: 保存往復中に入力した
+        // 分を無言で消さない。入力が変わっていたら編集を開いたまま
+        // 残し、変わっていないときだけ閉じる。往復中に別の編集を
+        // 開いていた場合もそちらは閉じない。
+        setEditingId((prev) => (prev === targetId && editTextRef.current === sentEditText ? null : prev));
+        editedMessagesRef.current.set(targetId, { id: targetId, content: sentEditText, editedAt: new Date().toISOString() });
         mutate();
         // 2026-11-27 1341 #6 (B班): 古い履歴側も同じ編集で更新する。
         // 従来は最新 50 件の SWR だけだったため、ソケット断中は古い
@@ -1420,6 +1560,8 @@ export default function DMChatPage() {
       const res = await fetch(`/api/dm/messages/${msgId}`, { method: "DELETE" });
       // 404 は既に削除済み (二重送信の2通目) のため成功扱いにする。
       if (res.ok || res.status === 404) {
+        deletedMessageIdsRef.current.add(msgId);
+        setReplyTo((prev: any) => (prev?.id === msgId ? null : prev));
         mutate((prev: any[] = []) => applyReplyTombstone(prev.filter((m) => m.id !== msgId), msgId), { revalidate: false });
         // 2026-11-27 1341 #6 (B班): 古い履歴側も同じ削除で更新する
         // （onDeleted と同じ形。ソケット断中でも画面から消える）。
@@ -1476,7 +1618,9 @@ export default function DMChatPage() {
   // 返信元のメッセージへジャンプする。対象が未読込 (最新 50 件より古い) なら
   // around で対象を含む前後 25 件を読み込んでからスクロールする
   // (チャンネル画面と同じ仕組み。2026-11-17 13:41 #2)。
-  const jumpFetchingRef = useRef(false);
+  // 2026-12-14 連続スイープ 1341 次点: 会話ごとに分ける。従来は
+  // 共有フラグで、切替先のジャンプが前会話の取得完了まで弾かれた。
+  const jumpFetchingRef = useRef<Set<string>>(new Set());
   const jumpToReply = async (replyId: string) => {
     const scrollToTarget = () => {
       const target = messagesViewportRef.current?.querySelector(`[data-message-id="${replyId}"]`) as HTMLElement | null;
@@ -1487,12 +1631,12 @@ export default function DMChatPage() {
       return true;
     };
     if (scrollToTarget()) return;
-    if (jumpFetchingRef.current) return;
+    if (jumpFetchingRef.current.has(otherId)) return;
     // 2026-12-13 1341 #7: 取得中に会話を切り替えたら、前の相手の
     // around 窓を切替先へ書かず、トースト・スクロールも出さない。
     const targetOtherId = otherId;
     const stillCurrent = () => currentOtherIdRef.current === targetOtherId;
-    jumpFetchingRef.current = true;
+    jumpFetchingRef.current.add(targetOtherId);
     // 2026-11-24 0541 #4: 対象が無い・読み込めないときに無言で return
     // すると「何も起きない」ように見える。期限切れ・削除済みの返信元は
     // around が [] を返すため、理由をトーストで出す (グループ版 2141 #13 と同じ)。
@@ -1518,8 +1662,10 @@ export default function DMChatPage() {
         // 新しいコピーを優先する (従来は古いコピーが優先され、
         // 編集・削除が反映されなかった)。
         const byId = new Map<string, any>();
-        for (const m of prev) byId.set(m.id, m);
-        for (const m of around) byId.set(m.id, m);
+        for (const m of prev) if (!deletedMessageIdsRef.current.has(m.id)) byId.set(m.id, m);
+        for (const m of around) {
+          if (!deletedMessageIdsRef.current.has(m.id)) byId.set(m.id, editedMessagesRef.current.get(m.id) ?? m);
+        }
         const all = Array.from(byId.values());
         all.sort((a: any, b: any) => {
           const d = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
@@ -1546,7 +1692,7 @@ export default function DMChatPage() {
     } catch {
       notifyJumpFailed("返信元のメッセージを読み込めませんでした");
     } finally {
-      jumpFetchingRef.current = false;
+      jumpFetchingRef.current.delete(targetOtherId);
     }
   };
 
@@ -1765,6 +1911,14 @@ export default function DMChatPage() {
       // 従来は自分のボタンの video をそのまま startOutgoingCall に渡し、
       // ログ (音声) と実際の通話 (ビデオ) が食い違っていた。
       // 既存ログ再利用時はログの種別を優先し、新規作成時のみボタンの種別を使う。
+      // 2026-12-14 連続スイープ 1341 #8: 相手が先に発信中
+      // (incoming) なら自分も発信者として入室せず、着信として
+      // 応答する側に回る (着信バナーは GlobalCallManager が出す)。
+      if (data.incoming) {
+        mutateCallLogs();
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "相手から着信中です。着信に応答してください", kind: "discord" } }));
+        return;
+      }
       const effectiveVideo = data.alreadyRinging ? !!data.video : video;
       // data.callId は API 側で生成された DMCallLog の id。ここで生成済みなので
       // GlobalCallManager 側では新たに作成させず、この id をそのまま使わせる。
@@ -1802,16 +1956,36 @@ export default function DMChatPage() {
     // 読み込み済みの古い履歴だけ表示し続けない (通話ログ側と同じ抑制)。
     if (isIncomingPending || messagesBlocked) return [];
     // 2026-11-22 05:41 #1: 取得後に期限を迎えたものも描画から外す。
-    const live = (list: any[]) => list.filter((m) => !isExpired(m));
+    const withReplyState = (m: any) => {
+      const edited = editedMessagesRef.current.get(m.id);
+      const base = edited && (!m.editedAt || new Date(edited.editedAt || 0).getTime() >= new Date(m.editedAt).getTime())
+        ? { ...m, ...edited }
+        : m;
+      // #15: 引用元が期限切れ・削除済みなら墓石表示にする。
+      if (base.replyTo && !base.replyTo.deleted && !base.replyTo.expired) {
+        if (deletedMessageIdsRef.current.has(base.replyTo.id)) {
+          return { ...base, replyTo: { id: base.replyTo.id, deleted: true } };
+        }
+        if (base.replyTo.expiresAt && new Date(base.replyTo.expiresAt).getTime() <= nowMs) {
+          return { ...base, replyTo: { id: base.replyTo.id, expired: true } };
+        }
+      }
+      return base;
+    };
+    const live = (list: any[]) =>
+      list.filter((m) => !isExpired(m) && !deletedMessageIdsRef.current.has(m.id)).map(withReplyState);
     if (!olderMessages.length) return live(safeMessages);
     // 2026-12-13 連続スイープ 0541 #29: 窓が滑って重なった行は
     // 最新 50 件側の新しいコピーを優先する (Map の上書きは
     // 挿入位置を変えないため時系列順は保たれる)。
     const byId = new Map<string, any>();
-    for (const m of olderMessages) if (!isExpired(m)) byId.set(m.id, m);
-    for (const m of safeMessages) if (!isExpired(m)) byId.set(m.id, m);
-    return Array.from(byId.values());
-  }, [olderMessages, safeMessages, isIncomingPending, messagesBlocked, isExpired]);
+    for (const m of olderMessages) if (!isExpired(m) && !deletedMessageIdsRef.current.has(m.id)) byId.set(m.id, withReplyState(m));
+    for (const m of safeMessages) if (!isExpired(m) && !deletedMessageIdsRef.current.has(m.id)) byId.set(m.id, withReplyState(m));
+    return Array.from(byId.values()).sort((a: any, b: any) => {
+      const d = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+      return d !== 0 ? d : (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    });
+  }, [olderMessages, safeMessages, isIncomingPending, messagesBlocked, isExpired, nowMs]);
 
   // 2026-11-26 0541 #6 [Low]: 未読 50 件超のとき「新着メッセージ」区切りが
   // ずれる問題の補正。最初の取得は最新 50 件だけから firstUnreadId を取る
@@ -1964,7 +2138,7 @@ export default function DMChatPage() {
           <button onClick={() => call(false)} disabled={callDisabled || userNotFound || messagesBlocked} className="discord-chat-header-btn disabled:opacity-40 disabled:cursor-not-allowed" title={userNotFound ? "ユーザーが見つかりません" : messagesBlocked ? blockedDisplayText : (callDisabled ? "フレンド同士のみ通話できます" : "音声通話")}><Phone size={18} /></button>
           <button onClick={() => call(true)} disabled={callDisabled || userNotFound || messagesBlocked} className="discord-chat-header-btn disabled:opacity-40 disabled:cursor-not-allowed" title={userNotFound ? "ユーザーが見つかりません" : messagesBlocked ? blockedDisplayText : (callDisabled ? "フレンド同士のみ通話できます" : "ビデオ通話")}><Video size={18} /></button>
           <div className="relative">
-            <button onClick={() => setShowNotifMenu((v) => !v)} disabled={userNotFound || messagesBlocked} className={`discord-chat-header-btn ${showNotifMenu ? "is-active" : ""} disabled:opacity-40 disabled:cursor-not-allowed`} title={userNotFound ? "ユーザーが見つかりません" : messagesBlocked ? blockedDisplayText : "通知設定"}>
+            <button onClick={() => setShowNotifMenu((v) => !v)} disabled={!notifyLoaded || userNotFound || messagesBlocked} className={`discord-chat-header-btn ${showNotifMenu ? "is-active" : ""} disabled:opacity-40 disabled:cursor-not-allowed`} title={userNotFound ? "ユーザーが見つかりません" : messagesBlocked ? blockedDisplayText : "通知設定"}>
               {notifyLevel === "none" ? <BellOff size={18} /> : <Bell size={18} />}
             </button>
             {showNotifMenu && (
@@ -2011,15 +2185,18 @@ export default function DMChatPage() {
                     <button
                       type="button"
                       role="switch"
-                      aria-checked={screenshotProtection}
+                      aria-checked={ownScreenshotProtection}
                       aria-label="スクショ防止"
                       disabled={!privacyLoaded}
-                      onClick={() => void savePrivacy({ screenshotProtection: !screenshotProtection })}
-                      className={`relative w-11 h-6 rounded-full shrink-0 transition-colors disabled:opacity-40 ${screenshotProtection ? "accent-bg" : "bg-tertiary"}`}
+                      onClick={() => void savePrivacy({ screenshotProtection: !ownScreenshotProtection })}
+                      className={`relative w-11 h-6 rounded-full shrink-0 transition-colors disabled:opacity-40 ${ownScreenshotProtection ? "accent-bg" : "bg-tertiary"}`}
                     >
-                      <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all ${screenshotProtection ? "left-[22px]" : "left-0.5"}`} />
+                      <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all ${ownScreenshotProtection ? "left-[22px]" : "left-0.5"}`} />
                     </button>
                   </div>
+                  {partnerScreenshotProtection && (
+                    <p className="text-[11px] text-muted leading-relaxed mb-1">相手がスクショ防止をオンにしているため、この会話では有効です。</p>
+                  )}
                   <p className="text-[11px] text-muted leading-relaxed">
                     スクショ防止は抑止のための機能です。画面から離れると内容が隠れ、透かしが入りますが、スクショを完全に防ぐことはできません。
                   </p>

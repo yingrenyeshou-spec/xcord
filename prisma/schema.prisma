@@ -190,6 +190,10 @@ model User {
   feedHides       FeedHide[]
 
   // Wiki (2026-12-09 Team A)。
+  logRoomsOwned   LogRoom[]       @relation("LogRoomOwner")
+  logRoomMembers  LogRoomMember[]
+  logClips        LogClip[]
+  bdrPosts        BdrPost[]
   wikiPages       WikiPage[]     @relation("WikiAuthor")
   wikiPagesEdited WikiPage[]     @relation("WikiLastEditor")
   wikiRevisions   WikiRevision[] @relation("WikiRevisionEditor")
@@ -1032,6 +1036,23 @@ model FighterRating {
 
   @@unique([userId, charId])
   @@index([userId])
+}
+
+// テトリス・クイックマッチの戦闘力 (2026-12-14)。Elo 方式・シーズンなし。
+// 更新は server.js の tetrisFinishMatch 経由のみ (部屋対戦は対象外)。
+// streak は現在の連勝数 (負けで 0)、peak は歴代最高戦闘力。
+model TetrisRating {
+  id         String   @id @default(cuid())
+  userId     String   @unique
+  rating     Int      @default(1500)
+  wins       Int      @default(0)
+  losses     Int      @default(0)
+  peak       Int      @default(1500)
+  streak     Int      @default(0)
+  bestStreak Int      @default(0)
+  updatedAt  DateTime @updatedAt
+
+  @@index([rating])
 }
 
 // P-D2: スマブラオンライン試合の永続化 (デプロイ・スリープでのサーバー再起動で
@@ -2039,4 +2060,79 @@ model WikiRevision {
 
   @@index([pageId, createdAt])
   @@index([editorId, createdAt])
+}
+
+
+// 今ログ (2026-12-14): setlog 風ルーム。最大20人の閉じたルームで
+// 1時間枠ごとに約2秒の動画 (または写真) を1件だけ残し、1日分が
+// 時間順に並ぶ。ストーリーズと違い消えず、ルーム外には出ない。
+model LogRoom {
+  id         String   @id @default(cuid())
+  name       String
+  inviteCode String   @unique
+  ownerId    String
+  owner      User     @relation("LogRoomOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  members LogRoomMember[]
+  clips   LogClip[]
+
+  @@index([ownerId])
+}
+
+model LogRoomMember {
+  id       String   @id @default(cuid())
+  roomId   String
+  room     LogRoom  @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  userId   String
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  joinedAt DateTime @default(now())
+
+  @@unique([roomId, userId])
+  @@index([userId])
+}
+
+model LogClip {
+  id        String   @id @default(cuid())
+  roomId    String
+  room      LogRoom  @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  authorId  String
+  author    User     @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  mediaUrl  String
+  mediaType String   @default("video") // "video" | "image"
+  caption   String?
+  // JST 1時間枠の開始時刻 (UTC保存)。同じ枠に同じ人は1件だけ。
+  slotAt    DateTime
+  createdAt DateTime @default(now())
+
+  @@unique([roomId, authorId, slotAt])
+  @@index([roomId, slotAt])
+  @@index([authorId, createdAt])
+}
+
+// BDR (BeReal 風、2026-12-14): 1日1回、全員同じ合図時刻に前後カメラの
+// 写真を撮る。自分の今日を投稿するまで友達の今日は見えない。
+model BdrPost {
+  id        String   @id @default(cuid())
+  authorId  String
+  author    User     @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  frontUrl  String
+  backUrl   String
+  caption   String?
+  dayKey    String // JST "YYYY-MM-DD"
+  isLate    Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@unique([authorId, dayKey])
+  @@index([dayKey, createdAt])
+}
+
+
+// BeReal合図通知の送信済みマーカー (1日1回だけ送る)。
+model BdrPromptLog {
+  id        String   @id @default(cuid())
+  dayKey    String   @unique
+  sentCount Int      @default(0)
+  createdAt DateTime @default(now())
 }

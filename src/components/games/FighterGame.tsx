@@ -37,7 +37,7 @@ import { interpAttackPose, interpStatePose, interpThrowPose, THROW_RELEASE_F } f
 import { FIGHTER_STAGE_MODE_LABELS, loadFighterRulesets, saveFighterRulesets, type FighterRuleset, type FighterStageMode } from "@/lib/fighterNet";
 import { fighterGradeFilter, fighterGroundShadowAlpha } from "@/lib/fighterGrade";
 import { CPU_GRAY, TEAM_COLORS, fighterDisplayColor } from "@/lib/fighterColors";
-import { FighterQualityScaler, loadFighterLowPower, saveFighterLowPower } from "@/lib/fighterPerf";
+import { FighterQualityScaler, loadFighterLowPower, saveFighterLowPower, evictOldestKeys, FIGHTER_MANIFEST_CACHE_MAX, FIGHTER_FRAME_FAILED_MAX } from "@/lib/fighterPerf";
 import { FighterRenderer3D, poseHeightFactor, drawZoomBurst, type Fighter3DInput } from "@/lib/fighterRenderer3d";
 import { reportGameResult } from "@/lib/gameStats";
 import { loadKoStars, recordMatchKoStars, koStarsShown } from "@/lib/fighterKoStars";
@@ -1853,6 +1853,8 @@ const FINAL_NEBULA_START = Math.floor(Math.random() * 3) * 30;
 // P1/P2 の識別色 (HUD・マーカーで共通)。本家と同じ配色 (SmashWiki「8-Player Smash」:
 // P1 赤・P2 青・P3 黄・P4 緑)。頭上の三角マーカーと HUD の色で識別する。
 const PLAYER_COLORS = ["#ff2222", "#2266ff", "#ffd60a", "#2ecc40", "#ff7f00", "#33ccff", "#ff6eb4", "#a020f0"];
+// レーダー色の再利用配列 (2026-12-14 描画・重さ改善班。描画中にだけ使う)。
+const RADAR_COLORS_SCRATCH: string[] = [];
 // DRAWP-T1: 被弾時の振動対象は固定 (1人用 [1] / 2人・乱闘 [1, 2])。毎フレーム配列を作らない。
 const HUMAN_VICTIM_IDS_SOLO: number[] = [1];
 const HUMAN_VICTIM_IDS_DUO: number[] = [1, 2];
@@ -3789,13 +3791,23 @@ function frameTouchMove(moveKey: string): void {
   }
 }
 // ゲームFに対応するコマ (なければ直前のコマでポーズを保つ。なければ最初)。
+// 2026-12-14 描画・重さ改善班: 線形走査 (最大 208 コマを毎フレーム) を
+// 二分探索に。frames は f 昇順前提 (旧実装の break も同じ前提) で、
+// 結果は「f <= gameFrame の最後のコマ、無ければ先頭」で旧と同一。
+function frameEntryIndexFor(manifest: FighterFrameManifest, gameFrame: number): number {
+  const frames = manifest.frames;
+  let lo = 0;
+  let hi = frames.length - 1;
+  let ans = 0;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if ((frames[mid]?.f ?? Infinity) <= gameFrame) { ans = mid; lo = mid + 1; } else { hi = mid - 1; }
+  }
+  return ans;
+}
 function frameEntryFor(manifest: FighterFrameManifest, gameFrame: number): FighterFrameManifest["frames"][number] | null {
   if (!manifest.frames.length) return null;
-  let best = manifest.frames[0];
-  for (const fr of manifest.frames) {
-    if (fr.f <= gameFrame) best = fr; else break;
-  }
-  return best;
+  return manifest.frames[frameEntryIndexFor(manifest, gameFrame)] ?? null;
 }
 // DRAWP-1: 画像は読み込み完了時 (src 設定時) に img.decode() で先行デコードする。
 // 旧は初回 drawImage 時に遅延デコードが走り、新しいポーズの絵が出るフレームで
@@ -3811,6 +3823,11 @@ function fetchFighterFrameImages(charId: CharacterId, move: string, manifest: Fi
   if (FRAME_MOVE_LOADED.has(key)) return;
   // プリロードの繰り返し呼び出しで、取得中の技を何度も filter 走査しない。
   if (opts?.firstN != null && (FRAME_MOVE_FETCHING.get(key) ?? 0) > 0) return;
+  // 2026-12-14 描画・重さ改善班: 描画パス (opts なし) も取得中は走査しない。
+  // 旧は読み込み中の技を描くたび manifest 全コマ (最大 208) の filter +
+  // 文字列生成を毎フレーム繰り返していた。取得が終われば次の描画で続きを
+  // 読むため、到着順・最終状態は変わらない。
+  if (opts == null && (FRAME_MOVE_FETCHING.get(key) ?? 0) > 0) return;
   const missing = manifest.frames.filter((fr) => {
     const fk = `${key}/${fr.file}`;
     return !FRAME_IMG_CACHE.has(fk) && !FRAME_IMG_FAILED.has(fk) && !FRAME_IMG_FETCHING.has(fk);
@@ -3819,7 +3836,12 @@ function fetchFighterFrameImages(charId: CharacterId, move: string, manifest: Fi
     if ((FRAME_MOVE_FETCHING.get(key) ?? 0) <= 0) FRAME_MOVE_LOADED.add(key);
     return;
   }
-  const batch = opts?.firstN != null ? missing.slice(0, opts.firstN) : missing;
+  // 2026-12-14 描画・重さ改善班: 使用時 (opts なし) の一気読みも 12 コマ
+  // ずつに区切る。旧は未取得の残り全部 (最大 ~200) の fetch + デコードを
+  // 試合中の 1 フレームで一斉に開始し、カクつきの山を作っていた。続きは
+  // 次の描画フレームが読む (取得中ガードで走査は batch 完了時だけ)。
+  // 目的コマ未到着の間は直前コマ保持表示が効くため見た目は途切れない。
+  const batch = missing.slice(0, opts?.firstN ?? FRAME_BG_CHUNK);
   let left = batch.length;
   const done = () => {
     if (--left > 0) return;
@@ -3842,7 +3864,7 @@ function fetchFighterFrameImages(charId: CharacterId, move: string, manifest: Fi
   for (const fr of batch) {
     const fk = `${key}/${fr.file}`;
     const img = new Image();
-    img.onerror = () => { FRAME_IMG_FAILED.add(fk); };
+    img.onerror = () => { FRAME_IMG_FAILED.add(fk); evictOldestKeys(FRAME_IMG_FAILED, FIGHTER_FRAME_FAILED_MAX); };
     FRAME_IMG_CACHE.set(fk, img);
     let set = FRAME_LRU_FRAMES.get(key);
     if (!set) { set = new Set(); FRAME_LRU_FRAMES.set(key, set); }
@@ -3869,6 +3891,7 @@ function fetchFighterFrameImages(charId: CharacterId, move: string, manifest: Fi
       })
       .catch(() => {
         FRAME_IMG_FAILED.add(fk);
+        evictOldestKeys(FRAME_IMG_FAILED, FIGHTER_FRAME_FAILED_MAX);
         FRAME_IMG_CACHE.delete(fk);
         const s = FRAME_LRU_FRAMES.get(key);
         if (s && s.delete(fk)) FRAME_CACHE_FRAME_COUNT -= 1;
@@ -3915,24 +3938,47 @@ function loadFighterFrameManifest(charId: CharacterId, move: string, opts?: { fi
     .then((r) => (r.ok ? r.json() : Promise.reject(new Error("manifest not found"))))
     .then((j: FighterFrameManifest) => {
       FRAME_MANIFEST_CACHE.set(key, j);
+      // 2026-12-14 描画・重さ改善班: manifest キャッシュの上限。試合中
+      // (pin 済み) キャラ分は残し、眺めただけのキャラ分から捨てる。
+      evictOldestKeys(FRAME_MANIFEST_CACHE, FIGHTER_MANIFEST_CACHE_MAX,
+        (k) => FRAME_PINNED_CHAR_ORDER.some((c) => k.startsWith(`${c}/`)));
       if (FRAME_PINNED_STATE_MOVES.includes(move)) framePinMove(key);
       fetchFighterFrameImages(charId, move, j, opts);
       frameTouchMove(key);
     })
-    .catch(() => { FRAME_MANIFEST_CACHE.set(key, null); });
+    .catch(() => {
+      FRAME_MANIFEST_CACHE.set(key, null);
+      evictOldestKeys(FRAME_MANIFEST_CACHE, FIGHTER_MANIFEST_CACHE_MAX,
+        (k) => FRAME_PINNED_CHAR_ORDER.some((c) => k.startsWith(`${c}/`)));
+    });
   return null;
 }
+// 2026-12-14 描画・重さ改善班: 返却オブジェクトを manifest エントリ単位で
+// 再利用する (毎フレーム・ファイター毎の {img, feetOffsetY, canvas} 確保を
+// なくす)。読み取り専用として扱うこと (書き換える呼び出し側はない)。
+// 追放後に再取得された場合は img だけ差し替わる。
+const FRAME_ENTRY_RESULT = new WeakMap<object, FighterFrameImage>();
 function getFighterFrameImage(charId: CharacterId, move: string, manifest: FighterFrameManifest, entry: FighterFrameManifest["frames"][number]): FighterFrameImage | null {
-  const fk = `${charId}/${move}/${entry.file}`;
+  const moveKey = `${charId}/${move}`;
+  const fk = `${moveKey}/${entry.file}`;
   const img = FRAME_IMG_CACHE.get(fk);
   if (!img || !img.complete || img.naturalWidth === 0) return null;
   // (1) 使用時に touch する真の LRU。描画パスから毎フレーム呼ばれるため、
   // 今まさに使われている技・基本状態が追放されることはない。
-  frameTouchMove(`${charId}/${move}`);
+  frameTouchMove(moveKey);
   // (4) decode() が完了したコマだけ描画対象にする。decode 未対応の環境では
   // promise が無いため complete 判定だけで通す。complete ガードは残す。
   if (!FRAME_IMG_DECODED.has(fk) && FRAME_IMG_DECODE.has(fk)) return null;
-  return { img, feetOffsetY: entry.feet_offset_y, canvas: manifest.canvas };
+  let out = FRAME_ENTRY_RESULT.get(entry);
+  if (!out) {
+    out = { img, feetOffsetY: entry.feet_offset_y, canvas: manifest.canvas };
+    FRAME_ENTRY_RESULT.set(entry, out);
+  } else {
+    out.img = img;
+    out.feetOffsetY = entry.feet_offset_y;
+    out.canvas = manifest.canvas;
+  }
+  return out;
 }
 // 攻撃 kind → ゲームFのコマ (なければ直前のコマでポーズを保つ。なければ最初)。
 function getFighterFrame(charId: CharacterId, kind: string, gameFrame: number): FighterFrameImage | null {
@@ -3944,19 +3990,26 @@ function getFighterFrame(charId: CharacterId, kind: string, gameFrame: number): 
 // manifest が無い (404 → null キャッシュ) 場合は null を返し、呼び出し側が従来フォルダへフォールバックする。
 function getFighterFrameByFolderName(charId: CharacterId, folder: string, gameFrame: number): FighterFrameImage | null {
   const manifest = loadFighterFrameManifest(charId, folder);
-  if (!manifest) return null;
-  const entry = frameEntryFor(manifest, gameFrame);
+  if (!manifest || !manifest.frames.length) return null;
+  const idx = frameEntryIndexFor(manifest, gameFrame);
+  const entry = manifest.frames[idx];
   if (!entry) return null;
   const hit = getFighterFrameImage(charId, folder, manifest, entry);
   if (hit) return hit;
   // 2026-12-14 体感改善: 段階取得中で目的コマが未到着なら、到着済みの直前コマを
   // 保持表示する (待機絵へ落とすより動きが途切れない)。
-  const idx = manifest.frames.indexOf(entry);
+  // 2026-12-14 描画・重さ改善班: indexOf の線形走査と、直前コマ毎の
+  // getFighterFrameImage (touch + 文字列 2 本) をやめ、キャッシュ直接確認
+  // にする。touch は当たったコマで 1 回だけ (getFighterFrameImage 内)。
+  const moveKey = `${charId}/${folder}`;
   for (let i = idx - 1; i >= 0; i--) {
     const prev = manifest.frames[i];
     if (!prev) break;
-    const img = getFighterFrameImage(charId, folder, manifest, prev);
-    if (img) return img;
+    const fk = `${moveKey}/${prev.file}`;
+    const img = FRAME_IMG_CACHE.get(fk);
+    if (!img || !img.complete || img.naturalWidth === 0) continue;
+    if (!FRAME_IMG_DECODED.has(fk) && FRAME_IMG_DECODE.has(fk)) continue;
+    return getFighterFrameImage(charId, folder, manifest, prev);
   }
   return null;
 }
@@ -5211,14 +5264,16 @@ function compactAlive<T extends { life: number }>(arr: T[]): T[] {
 // パレット指定時だけ末尾に連結する (fighterGradeFilter と等価)。
 const GRADE_FILTER_CACHE = new Map<string, string>();
 function gradeFilterCached(charId: string, stageId: string, paletteFilter?: string, villageBand?: string | null): string {
-  const key = `${charId}|${stageId}|${villageBand ?? ""}`;
-  let base = GRADE_FILTER_CACHE.get(key);
-  if (base === undefined) {
-    base = fighterGradeFilter(charId, stageId, undefined, villageBand);
+  // 2026-12-14 描画・重さ改善班: パレット込みの完成文字列をキャッシュし、
+  // 毎フレームの連結文字列生成をなくす (キーは 1 本だけ作る)。
+  const key = `${charId}|${stageId}|${villageBand ?? ""}|${paletteFilter ?? ""}`;
+  let out = GRADE_FILTER_CACHE.get(key);
+  if (out === undefined) {
+    out = fighterGradeFilter(charId, stageId, paletteFilter, villageBand);
     if (GRADE_FILTER_CACHE.size > 1024) GRADE_FILTER_CACHE.clear();
-    GRADE_FILTER_CACHE.set(key, base);
+    GRADE_FILTER_CACHE.set(key, out);
   }
-  return paletteFilter ? `${base} ${paletteFilter}` : base;
+  return out;
 }
 // DRAWP-T1: HUD 用データ (steve/wing/rob/mac/joker) の等価判定。
 // JSON.stringify だと毎回文字列を組み立てるため、2段までの浅い比較にする。
@@ -14738,7 +14793,15 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
       }
       // FS-NEW4: 切りふだ待機中は画面を軽く暗転する (本家: 待機に入ると画面が暗くなる)。
       // ファイターより先に描くため待機中のファイター自体は暗くならない。
-      if (m.fighters.some((ff) => ff.fsStandby)) {
+      // 2026-12-14 描画・重さ改善班: some のクロージャ確保を避け 1 回の走査で
+      // fsStandby / screenKo の両方を見る (結果は同じ)。
+      let anyFsStandby = false;
+      let screenKoActive = false;
+      for (const ff of m.fighters) {
+        if (ff.fsStandby) anyFsStandby = true;
+        if (ff.koKind === "screen" && ff.respawn > 0) screenKoActive = true;
+      }
+      if (anyFsStandby) {
         ctx.save();
         ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.fillStyle = "rgba(0,0,0,0.22)";
@@ -14748,13 +14811,14 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
       // V-2911-NEW190: 画面KO中は残りのファイターのインジケーターを消す
       // (koKind === "screen" かつ respawn > 0 の間。KOされた側は drawFighter が
       // respawn > 0 で描かないため、残りの側だけ hideMarker で消す)。
-      const screenKoActive = m.fighters.some((ff) => ff.koKind === "screen" && ff.respawn > 0);
-      if (!did3d) m.fighters.forEach((f, i) => {
-        const dy = platformDyFor(f, tRef.current);
+      if (!did3d) {
         // S-2511-NEW10 (1906): 味方の半透明 (トグルがオン・チーム戦・P1 と
         // 同じチームの味方のときだけ alpha 0.5 で描く。3D 表示時は本体が
         // 3D 描画のため対象外)。
         const myTeamLocal = m.fighters[0]?.team ?? -1;
+        for (let i = 0; i < m.fighters.length; i++) {
+        const f = m.fighters[i]!;
+        const dy = platformDyFor(f, tRef.current);
         const isTeammateLocal = m.teamMode && myTeamLocal >= 0 && f.team === myTeamLocal && f.id !== m.fighters[0]?.id;
         if (teammateTranslucentRef.current && isTeammateLocal) {
           ctx.save();
@@ -14764,18 +14828,20 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
         } else {
           drawFighter(ctx, dy !== 0 ? { ...f, y: f.y + dy } : f, m.time, fighterDisplayColor(PLAYER_COLORS, i, f.isCpu, f.team, m.teamMode), m.fighters[1 - i], m.platforms, colFilterRef.current[i], f.id === firstId, f.id === shockedId, m.stageId, screenKoActive, m.staminaHp ?? 0);
         }
-      });
+        }
+      }
       // V-1706-21: 3D 表示時はファイター本体は 3D で描き済みだが、シールド・
       // マーカー等のオーバーレイと剣の軌跡だけ 2D で重ねる (攻撃ポーズ・状態
       // オーバーレイは 2D の体に絡むため対象外。drawStateOverlay は現在 no-op)。
-      if (did3d) m.fighters.forEach((f, i) => {
+      if (did3d) for (let i = 0; i < m.fighters.length; i++) {
+        const f = m.fighters[i]!;
         const anim3d = computeFighterAnim(f, m.time);
         drawFighterOverlays(ctx, f, m.time, fighterDisplayColor(PLAYER_COLORS, i, f.isCpu, f.team, m.teamMode), anim3d.stars, f.id === firstId, screenKoActive, m.staminaHp ?? 0);
         // 剣の軌跡だけ (drawAttackOverlay は現在軌跡のみを描く。体は 3D 側にあるため二重描画なし)。
         drawAttackOverlay(ctx, f, anim3d, f.x + f.w / 2, f.y + f.h / 2, f.facing, m.time);
         // V-2911-NEW243: 状態マーカーは 3D 表示時も 2D で重ねる。
         drawFighterConditionMarkers(ctx, f, f.x + f.w / 2, f.y + f.h / 2, m.time, f.facing);
-      });
+      }
       if (m.bobOmb) drawBobOmb(ctx, m.bobOmb, m.time);
 
       // 着地の土ぼこり (メテオ着地 / タンブル着地。ワールド座標)。
@@ -15036,7 +15102,14 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
         drawOffscreenLoupe(ctx, lf, fighterDisplayColor(PLAYER_COLORS, li, lf.isCpu, lf.team, m.teamMode), m.time, scale, cx, cy, loupeBlast, m.blastLineScale ?? m.blastScale, m.staminaHp);
       }
       // レーダー (CAMERA §33 / C3) と画面外アイテムマーカー (CAMERA §33 / C19)。
-      drawRadar(ctx, m, scale, cx, cy, m.fighters.map((f, i) => fighterDisplayColor(PLAYER_COLORS, i, f.isCpu, f.team, m.teamMode)), radarSizeRef.current);
+      // 2026-12-14 描画・重さ改善班: map の配列+クロージャ確保を避け再利用
+      // 配列に詰める (drawRadar は同期的に読むだけで保持しない)。
+      RADAR_COLORS_SCRATCH.length = m.fighters.length;
+      for (let i = 0; i < m.fighters.length; i++) {
+        const f = m.fighters[i]!;
+        RADAR_COLORS_SCRATCH[i] = fighterDisplayColor(PLAYER_COLORS, i, f.isCpu, f.team, m.teamMode);
+      }
+      drawRadar(ctx, m, scale, cx, cy, RADAR_COLORS_SCRATCH, radarSizeRef.current);
       for (const c of m.crownItems ?? []) drawOffscreenItemMarker(ctx, c.x, c.y, "#ffd60a", scale, cx, cy);
       for (const g of m.gyroItems ?? []) drawOffscreenItemMarker(ctx, g.x, g.y, "#c8ccd4", scale, cx, cy);
       for (const b of m.bombItems ?? []) drawOffscreenItemMarker(ctx, b.x, b.y, "#141226", scale, cx, cy);

@@ -98,7 +98,7 @@ export function useWebRTCCall() {
   const gameShareWatchRef = useRef<number | null>(null);
   const stopScreenShareRef = useRef<(() => Promise<void>) | null>(null);
   const screenShareGenRef = useRef(0);
-  const iceRestartInFlightRef = useRef<Set<string>>(new Set());
+  const iceRestartInFlightRef = useRef<Map<string, object>>(new Map());
   // 再接続後の状態再送タイマー (#16。join完了イベントが無いため遅延再送)。
   const stateResendTimersRef = useRef<number[]>([]);
   const stopGameShareWatch = useCallback(() => {
@@ -136,6 +136,15 @@ export function useWebRTCCall() {
   // より明示シグナルを優先する (カメラOFF開始→画面共有の誤読を防ぐ)。
   const remoteScreenSharingSignaledRef = useRef(false);
   const pcsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
+  // 2026-12-14 連続スイープ 1341 #9: perfect negotiation 用。
+  // makingOffer=自側 offer 作成中、ignoreOffer=impolite 側で衝突した
+  // 相手 offer を無視中、pendingReoffer=衝突・処理中で送れなかった
+  // 再ネゴの保留 (answer 受信／polite の answer 送信後に送る)、
+  // signalChain=相手ごとのシグナル処理と自側 offer 作成の直列化。
+  const makingOfferRef = useRef<Map<string, boolean>>(new Map());
+  const ignoreOfferRef = useRef<Map<string, boolean>>(new Map());
+  const pendingReofferRef = useRef<Map<string, { iceRestart?: boolean }>>(new Map());
+  const signalChainRef = useRef<Map<string, Promise<unknown>>>(new Map());
   // #3 フォローアップ (2026-11-21 2141): call:peer-joined の socketId → userId 対応表。
   // remotePeers の userId は常に "" のため、置き換え検出はここで行う。
   const peerUserIdRef = useRef<Map<string, string>>(new Map());
@@ -172,6 +181,9 @@ export function useWebRTCCall() {
     pc?.close();
     pcsRef.current.delete(socketId);
     iceRestartInFlightRef.current.delete(socketId);
+    makingOfferRef.current.delete(socketId);
+    ignoreOfferRef.current.delete(socketId);
+    pendingReofferRef.current.delete(socketId);
     peerUserIdRef.current.delete(socketId);
     setRemotePeers((prev) => prev.filter((p) => p.socketId !== socketId));
     // 他に接続中のピアが無ければ通話中表示も落とす (failed 時に connected が
@@ -287,6 +299,10 @@ export function useWebRTCCall() {
     stateResendTimersRef.current.forEach((t) => window.clearTimeout(t));
     stateResendTimersRef.current = [];
     iceRestartInFlightRef.current.clear();
+    makingOfferRef.current.clear();
+    ignoreOfferRef.current.clear();
+    pendingReofferRef.current.clear();
+    signalChainRef.current.clear();
     iceRecoveryTimersRef.current.forEach((t) => window.clearTimeout(t));
     iceRecoveryTimersRef.current.clear();
     iceRestartAttemptsRef.current.clear();
@@ -329,6 +345,74 @@ export function useWebRTCCall() {
     setVideoEnabled(true);
   }, [stopGameShareWatch]);
 
+  // 2026-12-14 連続スイープ 1341 #9: 相手ごとの直列化キュー。
+  // onSignal の処理と自側 offer の作成を同じチェーンに載せ、
+  // setRemoteDescription／setLocalDescription が並走しないように
+  // する。前のタスクが失敗しても次は必ず実行する。
+  const enqueuePeerTask = useCallback(<T,>(socketId: string, task: () => Promise<T>): Promise<T> => {
+    const prev = signalChainRef.current.get(socketId) ?? Promise.resolve();
+    const next = prev.then(task, task);
+    signalChainRef.current.set(socketId, next.catch(() => {}));
+    return next;
+  }, []);
+
+  // 2026-12-14 連続スイープ 1341 #9: polite 判定。両側で必ず逆に
+  // なるよう socketId の大小で決める (再接続で socketId が変わって
+  // も両側が新しい組で同じ判定をする)。取れない場合は userId。
+  const isPolitePeer = useCallback((socketId: string) => {
+    const myId = getSocket().id || "";
+    if (myId && socketId && myId !== socketId) return myId > socketId;
+    const myUserId = myUserIdRef.current || "";
+    const peerUserId = peerUserIdRef.current.get(socketId) || "";
+    if (myUserId && peerUserId && myUserId !== peerUserId) return myUserId > peerUserId;
+    return true;
+  }, []);
+
+  // 2026-12-14 連続スイープ 1341 #9: 自側 offer の作成・送信は全て
+  // ここを通す。stable でなければ保留 (pendingReoffer) に回し、
+  // answer 受信後／polite の answer 送信後に送り直す。従来は各所が
+  // 直接 createOffer して glare 時に両側が PC を作り直し、古い
+  // offer への answer で ICE/DTLS 資格情報が食い違って映像が止まった。
+  // 戻り値: sent=送信済み、deferred=保留 (後で送る)、stale=PC／通話が
+  // 置き換わっていたため送らなかった。作成自体の失敗は throw する。
+  const sendOffer = useCallback((
+    pc: RTCPeerConnection,
+    socketId: string,
+    callId: string,
+    opts?: { iceRestart?: boolean },
+  ): Promise<"sent" | "deferred" | "stale"> => enqueuePeerTask(socketId, async () => {
+    if (pcsRef.current.get(socketId) !== pc || callIdRef.current !== callId) return "stale" as const;
+    if (pc.signalingState === "closed") return "stale" as const;
+    if (pc.signalingState !== "stable") {
+      const prevPending = pendingReofferRef.current.get(socketId);
+      pendingReofferRef.current.set(socketId, { iceRestart: !!(prevPending?.iceRestart || opts?.iceRestart) });
+      return "deferred" as const;
+    }
+    makingOfferRef.current.set(socketId, true);
+    try {
+      const offer = await withCallTimeout(pc.createOffer(opts?.iceRestart ? { iceRestart: true } : undefined), 10000);
+      if (pcsRef.current.get(socketId) !== pc || callIdRef.current !== callId) return "stale" as const;
+      await withCallTimeout(pc.setLocalDescription(offer), 10000);
+      if (pcsRef.current.get(socketId) !== pc || callIdRef.current !== callId) return "stale" as const;
+      getSocket().emit("call:signal", {
+        callId, targetSocketId: socketId, userId: myUserIdRef.current,
+        signal: { type: "offer", sdp: offer },
+      });
+      return "sent" as const;
+    } finally {
+      makingOfferRef.current.set(socketId, false);
+    }
+  }), [enqueuePeerTask]);
+
+  // 保留中の再ネゴがあれば送る。onSignal のタスク内から呼ぶため
+  // await しない (同じチェーンの後ろに積まれ、現在の処理の後に走る)。
+  const flushPendingReoffer = useCallback((socketId: string, pc: RTCPeerConnection, callId: string) => {
+    const pending = pendingReofferRef.current.get(socketId);
+    if (!pending) return;
+    pendingReofferRef.current.delete(socketId);
+    void sendOffer(pc, socketId, callId, pending).catch(() => {});
+  }, [sendOffer]);
+
   // A2 (2026-11-19): ICE 失敗時の再接続。restartIce() があれば呼び、
   // さらに iceRestart 付き offer を送り直す (restartIce() だけでは
   // 再ネゴシエーションが起きないため)。未対応ブラウザ・例外時は
@@ -346,31 +430,34 @@ export function useWebRTCCall() {
       return;
     }
     iceRestartAttemptsRef.current.set(targetSocketId, attempts + 1);
-    iceRestartInFlightRef.current.add(targetSocketId);
+    // 実行中フラグはトークンで持つ (古い処理の finally が新しい
+    // 再開のフラグを消さない。ボイス側 1341 #11 と同型)。
+    const inFlightToken = {};
+    iceRestartInFlightRef.current.set(targetSocketId, inFlightToken);
     try {
       const restartIce = (pc as unknown as { restartIce?: unknown }).restartIce;
       if (typeof restartIce === "function") (restartIce as () => void).call(pc);
-      const offer = await withCallTimeout(pc.createOffer({ iceRestart: true }), 10000);
-      await withCallTimeout(pc.setLocalDescription(offer), 10000);
-      getSocket().emit("call:signal", {
-        callId, targetSocketId, userId: myUserIdRef.current,
-        signal: { type: "offer", sdp: offer },
-      });
+      // 2026-12-14 連続スイープ 1341 #9: offer 作成は sendOffer 経由
+      // (直列化・glare 時の保留・古い PC への送信防止)。
+      const result = await sendOffer(pc, targetSocketId, callId, { iceRestart: true });
+      if (result === "stale") return;
       window.setTimeout(() => {
-        if (pcsRef.current.get(targetSocketId) !== pc) return;
+        if (pcsRef.current.get(targetSocketId) !== pc || callIdRef.current !== callId) return;
         if (pc.connectionState === "connected" || pc.connectionState === "closed") return;
         void restartIceForPeer(pc, targetSocketId, callId);
       }, 15000);
     } catch {
       // 2026-12-13 連続スイープ 2141 #16: 待機中に作り直された新 PC は落とさない。
-      if (pcsRef.current.get(targetSocketId) === pc) {
+      if (pcsRef.current.get(targetSocketId) === pc && callIdRef.current === callId) {
         dropPeer(targetSocketId);
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "接続が切れました。通話を切り直してください" } }));
       }
     } finally {
-      iceRestartInFlightRef.current.delete(targetSocketId);
+      if (iceRestartInFlightRef.current.get(targetSocketId) === inFlightToken) {
+        iceRestartInFlightRef.current.delete(targetSocketId);
+      }
     }
-  }, [dropPeer]);
+  }, [dropPeer, sendOffer]);
 
   // A2 (2026-11-19): ICE 失敗の入口。ネットワーク断は両側で同時に起きるため、
   // 両方が即座に offer を送ると衝突 (glare) して両方失敗する。socketId が
@@ -510,6 +597,11 @@ export function useWebRTCCall() {
       }
     };
     pcsRef.current.set(targetSocketId, pc);
+    // 2026-12-14 連続スイープ 1341 #9: 作り直した PC の衝突フラグは
+    // 初期化する (pendingReoffer はトラック変更の保留として残し、
+    // answer 送信後に新しい PC から送り直す)。
+    makingOfferRef.current.set(targetSocketId, false);
+    ignoreOfferRef.current.set(targetSocketId, false);
     // 2026-12-13 連続スイープ 0541 #28: 接続中・answer待ちのタイムアウト。
     window.setTimeout(() => {
       if (pcsRef.current.get(targetSocketId) !== pc) return;
@@ -544,6 +636,16 @@ export function useWebRTCCall() {
         if (callGen === callGenRef.current && callIdRef.current === callId) {
           callIdRef.current = null;
           myUserIdRef.current = null;
+          // 2026-12-14 連続スイープ 1341 #1 (DM側の双子): 開始取得中に
+          // 始まった画面共有も止める。残すと次回通話の
+          // createPeerConnection が生きている画面を無条件で載せる。
+          screenShareGenRef.current++;
+          screenTrackRef.current?.stop();
+          screenTrackRef.current = null;
+          screenAudioTrackRef.current?.stop();
+          screenAudioTrackRef.current = null;
+          setScreenSharing(false);
+          setLocalScreenStream(null);
         }
       };
       if (!video) { clearTargetOnFailure(); throw e; }
@@ -683,9 +785,9 @@ export function useWebRTCCall() {
       try {
         const pc = createPeerConnection(socketId, callId, stream);
         joinedPc = pc;
-        const offer = await withCallTimeout(pc.createOffer(), 10000);
-        await withCallTimeout(pc.setLocalDescription(offer), 10000);
-        s.emit("call:signal", { callId, targetSocketId: socketId, userId: myUserId, signal: { type: "offer", sdp: offer } });
+        // 2026-12-14 連続スイープ 1341 #9: offer は sendOffer 経由
+        // (相手の offer と衝突しても perfect negotiation で解決する)。
+        await sendOffer(pc, socketId, callId);
       } catch {
         // 2026-12-13 連続スイープ 2141 #16: socketId だけで落とすと、
         // 待機中に作り直された新 PC まで殺してしまう。同一 PC のときだけ落とす。
@@ -696,7 +798,16 @@ export function useWebRTCCall() {
       }
     };
 
-    const onSignal = async ({ fromSocketId, signal }: { fromSocketId: string; signal: any }) => {
+    // 2026-12-14 連続スイープ 1341 #9: シグナル処理は相手ごとに
+    // 直列化する (自側 offer 作成も同じチェーン)。従来は async
+    // ハンドラが並走し、glare 時に両側が have-local-offer で相手
+    // offer を受けて両側 PC を作り直し、古い offer への answer で
+    // ICE/DTLS 資格情報が食い違って映像が止まった。perfect
+    // negotiation: polite 側は自分の offer を rollback して相手に
+    // answer し、取り下げた変更は保留再offerで送り直す。impolite
+    // 側は衝突した相手 offer を無視し、自分の offer への answer を待つ。
+    const onSignal = ({ fromSocketId, signal }: { fromSocketId: string; signal: any }) => {
+      void enqueuePeerTask(fromSocketId, async () => {
       // 2026-12-13 連続スイープ 0541 #28: PCが無い状態の answer／
       // candidate で孤児PCを作らない。candidate は上限付きでキューする。
       if (!pcsRef.current.has(fromSocketId) && signal?.type === "answer") return;
@@ -710,27 +821,51 @@ export function useWebRTCCall() {
       }
       // #15: setRemoteDescription / createAnswer 等の失敗を握りつぶさない。
       let signalPc: RTCPeerConnection | null = null;
+      const recreatePc = () => {
+        const old = pcsRef.current.get(fromSocketId);
+        if (old) {
+          // close() の遅延 closed が新 PC を殺さないよう先に外す。
+          old.onconnectionstatechange = null;
+          old.close();
+          pcsRef.current.delete(fromSocketId);
+        }
+        const fresh = createPeerConnection(fromSocketId, callId, stream);
+        signalPc = fresh;
+        iceRestartAttemptsRef.current.delete(fromSocketId);
+        return fresh;
+      };
       try {
         let pc = pcsRef.current.get(fromSocketId);
         if (!pc) pc = createPeerConnection(fromSocketId, callId, stream);
         signalPc = pc;
         if (signal.type === "offer") {
-          // 再接続後の再 offer 時に、古い PC に未完了のローカル offer が残って
-          // いると setRemoteDescription が InvalidStateError になる。
-          // そのままでは復帰できないため作り直す (glare 時は相手の offer を優先)。
-          if (pc.signalingState !== "stable") {
-            // 2026-11-26 0541 #2 [Med]: close() の connectionstatechange:
-            // "closed" は非同期で発火し、古い PC に残ったハンドラが dropPeer を
-            // 呼んで作り直したばかりの新 PC を閉じてしまう。close の前に
-            // ハンドラを外し、遅延 closed が届いても何も起きないようにする。
-            pc.onconnectionstatechange = null;
-            pc.close();
-            pcsRef.current.delete(fromSocketId);
-            pc = createPeerConnection(fromSocketId, callId, stream);
-            signalPc = pc;
-            // 2026-12-08 0541 #8: 作り直した PC は ICE 再試行回数をリセットする
-            // (ボイス側 blitz #24(b) と同じ)。
-            iceRestartAttemptsRef.current.delete(fromSocketId);
+          const collision = !!makingOfferRef.current.get(fromSocketId) || pc.signalingState !== "stable";
+          if (collision && pc.signalingState === "have-local-offer") {
+            if (!isPolitePeer(fromSocketId)) {
+              // impolite: 自分の offer を優先し、相手 offer は無視する。
+              // 相手 (polite) は rollback してこちらへ answer してくる。
+              // 無視した offer の candidate は ufrag 不一致で
+              // addIceCandidate が弾くため、候補側の特別扱いはしない。
+              ignoreOfferRef.current.set(fromSocketId, true);
+              return;
+            }
+            // polite: 自分の offer を取り下げて相手 offer を受ける。
+            try {
+              await withCallTimeout(pc.setLocalDescription({ type: "rollback" }), 10000);
+            } catch {
+              // rollback 非対応環境では従来どおり作り直して受ける。
+              pc = recreatePc();
+            }
+            ignoreOfferRef.current.set(fromSocketId, false);
+            // 取り下げた offer が運ぶはずだった変更 (カメラ追加・
+            // 画面共有・ICE restart 等) は answer 送信後に再offerする。
+            if (!pendingReofferRef.current.has(fromSocketId)) {
+              pendingReofferRef.current.set(fromSocketId, {});
+            }
+          } else if (pc.signalingState !== "stable") {
+            // have-remote-offer で止まった等、衝突以外の非stableは
+            // 従来どおり作り直して受ける (復帰不能な状態を残さない)。
+            pc = recreatePc();
           }
           await withCallTimeout(pc.setRemoteDescription(new RTCSessionDescription(signal.sdp)), 10000);
           const pending = pendingCandidatesRef.current.get(fromSocketId) || [];
@@ -741,13 +876,10 @@ export function useWebRTCCall() {
           const answer = await withCallTimeout(pc.createAnswer(), 10000);
           await withCallTimeout(pc.setLocalDescription(answer), 10000);
           s.emit("call:signal", { callId, targetSocketId: fromSocketId, userId: myUserId, signal: { type: "answer", sdp: answer } });
+          ignoreOfferRef.current.set(fromSocketId, false);
+          flushPendingReoffer(fromSocketId, pc, callId);
         } else if (signal.type === "answer") {
-          // 2026-11-26 1341 #12 (Team C): glare で両側が PC を作り直した直後
-          // の古い answer は無視する。signalingState が stable の PC に
-          // answer を setRemoteDescription すると InvalidStateError になり、
-          // 下の catch が dropPeer＋トーストでピアごと切断してしまう。
-          // offer 分岐の !== "stable" ガード (:411) と同じ考え方。
-          // 安定済み＝既に有効なリモート記述があるため、この answer は陳腐。
+          // 安定済み PC への answer は陳腐 (glare 解決後の古い answer 等)。
           if (pc.signalingState === "stable") return;
           await withCallTimeout(pc.setRemoteDescription(new RTCSessionDescription(signal.sdp)), 10000);
           const pending = pendingCandidatesRef.current.get(fromSocketId) || [];
@@ -755,10 +887,9 @@ export function useWebRTCCall() {
             try { await pc.addIceCandidate(new RTCIceCandidate(candidate)); } catch {}
           }
           pendingCandidatesRef.current.delete(fromSocketId);
+          ignoreOfferRef.current.set(fromSocketId, false);
+          flushPendingReoffer(fromSocketId, pc, callId);
         } else if (signal.type === "candidate") {
-          // ICE candidates can arrive before the remote SDP. Queue them until the
-          // remote description is installed; otherwise some networks fail with an
-          // intermittent "remote description is null" error.
           if (!pc.remoteDescription) {
             const pending = pendingCandidatesRef.current.get(fromSocketId) || [];
             if (pending.length < 50) pending.push(signal.candidate);
@@ -775,6 +906,7 @@ export function useWebRTCCall() {
           window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通話の接続に失敗しました" } }));
         }
       }
+      });
     };
 
     const onPeerLeft = ({ socketId }: { socketId: string }) => {
@@ -826,7 +958,7 @@ export function useWebRTCCall() {
     };
     listenersCleanupRef.current = off;
     return off;
-  }, [createPeerConnection, dropPeer, handleAudioTrackEnded, handleVideoTrackEnded, attachTrackMuteHandlers]);
+  }, [createPeerConnection, dropPeer, handleAudioTrackEnded, handleVideoTrackEnded, attachTrackMuteHandlers, sendOffer, enqueuePeerTask, isPolitePeer, flushPendingReoffer]);
 
   const endCall = useCallback(() => {
     if (callIdRef.current) getSocket().emit("call:leave", { callId: callIdRef.current });
@@ -930,9 +1062,11 @@ export function useWebRTCCall() {
                 }
               } else {
                 addedSender = pc.addTrack(track, stream);
-                const offer = await withCallTimeout(pc.createOffer(), 10000);
-                await withCallTimeout(pc.setLocalDescription(offer), 10000);
-                getSocket().emit("call:signal", { callId, targetSocketId: socketId, userId, signal: { type: "offer", sdp: offer } });
+                // 2026-12-14 連続スイープ 1341 #9: sendOffer 経由。
+                // deferred (衝突で保留) も成功扱いにする。保留分は
+                // answer 受信後に送られ、カメラ追加が届く。
+                const result = await sendOffer(pc, socketId, callId);
+                if (result === "stale") throw new Error("stale-pc");
               }
               succeeded += 1;
             } catch {
@@ -1008,7 +1142,7 @@ export function useWebRTCCall() {
       togglingVideoRef.current = false;
       pendingVideoIntentRef.current = null;
     }
-  }, [videoEnabled, handleVideoTrackEnded, attachTrackMuteHandlers]);
+  }, [videoEnabled, handleVideoTrackEnded, attachTrackMuteHandlers, sendOffer]);
 
   const toggleAudio = useCallback(async () => {
     // 2026-12-10 連続スイープ 1341 通話 #14: 連打ガード
@@ -1186,9 +1320,8 @@ export function useWebRTCCall() {
         if (callId && userId) {
           for (const [socketId, pc] of pcsRef.current.entries()) {
             pc.addTrack(newTrack, stream);
-            const offer = await pc.createOffer();
-            await pc.setLocalDescription(offer);
-            getSocket().emit("call:signal", { callId, targetSocketId: socketId, userId, signal: { type: "offer", sdp: offer } });
+            // 2026-12-14 連続スイープ 1341 #9: sendOffer 経由 (直列化)。
+            await sendOffer(pc, socketId, callId);
           }
         }
         // 2026-12-11 連続スイープ 2141 通話 #1: 再ネゴシエーションの待機中に
@@ -1225,7 +1358,7 @@ export function useWebRTCCall() {
       togglingAudioRef.current = false;
       pendingAudioIntentRef.current = null;
     }
-  }, [handleAudioTrackEnded]);
+  }, [handleAudioTrackEnded, sendOffer]);
 
   const switchVideoInput = useCallback(async (deviceId: string): Promise<boolean> => {
     // 2026-12-13 1341 #19: カメラ再取得 (toggleVideo) と共通ガードで
@@ -1359,19 +1492,19 @@ export function useWebRTCCall() {
     // を見てアバター表示に戻す。音声のみ参加時 (camTrack=null) は映像が
     // 残らない。カメラ状態自体は変わらないため call:video の再送はしない。
     if (callIdRef.current) getSocket().emit("call:screen-share", { callId: callIdRef.current, screenSharing: false });
-    if (callIdRef.current) {
+    const renegCallId = callIdRef.current;
+    if (renegCallId) {
       for (const socketId of renegotiateTargets) {
         if (screenShareGenRef.current !== stopGen) return;
         const pc = pcsRef.current.get(socketId);
-        if (!pc || pc.signalingState !== "stable") continue;
-        try {
-          const offer = await withCallTimeout(pc.createOffer(), 10000);
-          await withCallTimeout(pc.setLocalDescription(offer), 10000);
-          getSocket().emit("call:signal", { callId: callIdRef.current, targetSocketId: socketId, userId: myUserIdRef.current, signal: { type: "offer", sdp: offer } });
-        } catch {}
+        if (!pc) continue;
+        // 2026-12-14 連続スイープ 1341 #9: stable でなくても
+        // sendOffer が保留して answer 後に送る (従来は skip して
+        // m-line 無効化が相手へ伝わらなかった)。
+        try { await sendOffer(pc, socketId, renegCallId); } catch {}
       }
     }
-  }, [stopGameShareWatch]);
+  }, [stopGameShareWatch, sendOffer]);
 
   // 2026-12-13 連続スイープ 2141 #48: stopScreenShare 自体で実行中ガード
   // （togglingScreenShareRef）を取得して直列化する。ブラウザ側「共有を
@@ -1411,7 +1544,17 @@ export function useWebRTCCall() {
     screenTrack: MediaStreamTrack,
     screenAudioTrack: MediaStreamTrack | null,
   ): Promise<boolean> => {
-    if (!callIdRef.current) return false;
+    // 2026-12-14 連続スイープ 1341 #1 (DM側の双子): callIdRef は
+    // getUserMedia の前に立つため、ローカルストリーム取得済みを
+    // 必須にする。弾く場合は渡されたトラックをここで止める。
+    if (!callIdRef.current || !localStreamRef.current) {
+      screenTrack.stop();
+      screenAudioTrack?.stop();
+      if (callIdRef.current) {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通話が始まってから画面共有してください", kind: "discord" } }));
+      }
+      return false;
+    }
     // 2026-12-07 blitz #1: この共有試行の世代を取る。replaceTrack／再ネゴの
     // 待機中に endCall されると世代が進むため、確定前に取得したトラックを
     // 止めて共有開始を取りやめる（toggleVideo と同じ方式）。
@@ -1492,9 +1635,12 @@ export function useWebRTCCall() {
       const pc = pcsRef.current.get(socketId);
       if (!pc) continue;
       try {
-        const offer = await withCallTimeout(pc.createOffer(), 10000);
-        await withCallTimeout(pc.setLocalDescription(offer), 10000);
-        getSocket().emit("call:signal", { callId: callIdRef.current, targetSocketId: socketId, userId: myUserIdRef.current, signal: { type: "offer", sdp: offer } });
+        // 2026-12-14 連続スイープ 1341 #9: sendOffer 経由。
+        // deferred も成功扱い (保留分は answer 後に送られる)。
+        const renegCallId = callIdRef.current;
+        if (!renegCallId) throw new Error("no-call");
+        const result = await sendOffer(pc, socketId, renegCallId);
+        if (result === "stale") throw new Error("stale-pc");
         renegotiated += 1;
       } catch {
         // 2026-12-13 1341 #17: 追加した sender か、カメラから差し替えた
@@ -1575,7 +1721,7 @@ export function useWebRTCCall() {
     // (相手は ontrack のトラック ID 推測ではなくこちらで表示を決める)。
     if (callIdRef.current) getSocket().emit("call:screen-share", { callId: callIdRef.current, screenSharing: true });
     return true;
-  }, [stopScreenShare]);
+  }, [stopScreenShare, sendOffer]);
 
   const toggleScreenShare = useCallback(async () => {
     // 2026-12-07 blitz I班 #23: 連打ガード（togglingVideoRef と同型）。
@@ -1586,6 +1732,12 @@ export function useWebRTCCall() {
     if (!callIdRef.current) return;
     if (screenTrackRef.current) {
       await stopScreenShare({ alreadyGuarded: true });
+      return;
+    }
+    // 2026-12-14 連続スイープ 1341 #1 (DM側の双子): 開始取得中は
+    // ピッカー自体を開かない。
+    if (!localStreamRef.current) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通話が始まってから画面共有してください", kind: "discord" } }));
       return;
     }
     // 2026-12-13 連続スイープ 2141 #37: ピッカー表示前に callId／世代を
@@ -1630,6 +1782,12 @@ export function useWebRTCCall() {
     if (!callIdRef.current) return;
     if (screenTrackRef.current) {
       await stopScreenShare({ alreadyGuarded: true });
+      return;
+    }
+    // 2026-12-14 連続スイープ 1341 #1 (DM側の双子): 開始取得中は
+    // 開始しない (フォールバック先でも弾かれる)。
+    if (!localStreamRef.current) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通話が始まってから画面共有してください", kind: "discord" } }));
       return;
     }
     const game = captureGameCanvas(30);

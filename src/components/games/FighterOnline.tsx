@@ -22,7 +22,7 @@ import { TEAM_COLORS, fighterDisplayColor } from "@/lib/fighterColors";
 import { FighterQualityScaler, loadFighterLowPower, saveFighterLowPower } from "@/lib/fighterPerf";
 import {
   ARENA_CANNED_MESSAGES, ARENA_ROTATION_LABELS, ARENA_ROTATION_OPTIONS_SOLO, ARENA_ROTATION_OPTIONS_TEAM, ARENA_TYPE_LABELS, ARENA_TYPE_OPTIONS, ARENA_BGM_OPTIONS, arenaBgmLabel, arenaTypeHasGate, resolveArenaBgm, sanitizeArenaBgm, adoptArenaMatch, buildStageWishes, cancelQuickplay, createArena, createMatch, fetchMyRatings, FIGHTER_REPORT_REASONS, fighterSpectatorEntries, getArenaInfo, getMatchId, getMySlot, getSpectatorCount, isSocketConnected, joinArenaByCode, joinArenaQueue, joinMatch, joinQuickplay, kickFromArena,
-  leaveArenaQueue, leaveMatch, leaveSpectate, listArenas, onArenaJoinedRing, onArenaLeftRing, onArenaMatchVoided, onArenaMessage, onArenaQueueBlocked, onArenaRotation, onArenaRulesChanged, onArenaUpdate, onCpuReturn, onCpuTakeover, onDelay, onDesync, onEnd, onError, onKicked, onLobby, onNetStats, onOpponentDisconnected, onOpponentLeft, onOpponentReconnected, onRoomClosed, onSpecState, onSyncStall,
+  clearFighterNetCallbacks, leaveArenaQueue, leaveMatch, leaveSpectate, listArenas, onArenaJoinedRing, onArenaLeftRing, onArenaMatchVoided, onArenaMessage, onArenaQueueBlocked, onArenaRotation, onArenaRulesChanged, onArenaUpdate, onCpuReturn, onCpuTakeover, onDelay, onDesync, onEnd, onError, onKicked, onLobby, onNetStats, onOpponentDisconnected, onOpponentLeft, onOpponentReconnected, onRoomClosed, onSpecState, onSyncStall,
   onPaused, onPauseRejected, onQuickplayRemoved, onQuickplayStatus, onRematchDeclined, onRematchRequest, onResumed, onResync, onStart, onState, recoverMatch, reportPlayer, requestPause, requestRematch, requestResume,
   requestShareStock, respondRematch, sendArenaMessage, sendFighterReady, sendInput, setCoopActive, setCoopInput, fetchMatchReplayInputs, queryPenaltyGate, setFighterScreenActive, spectateMatch, startArenaMatch, updateArenaRules,
   onFighterReadyWait, onFighterReadyDone, onTauntMessage, sendTauntMessage, TAUNT_MESSAGES_START, TAUNT_MESSAGES_END, sanitizeTauntSettings, tauntMessageText, uploadFighterReplay, fetchSharedReplayList, fetchSharedReplayById, deleteSharedReplay, toggleSharedReplayYeah, reportSharedReplay,
@@ -6922,20 +6922,35 @@ function renderFileName(charId: CharacterId): string {
   return charId === "donkeyKong" ? "dk" : charId;
 }
 const RENDER_CACHE = new Map<string, HTMLImageElement>();
-const RENDER_FAILED = new Set<string>();
+// LOAD-C (2026-12-14 オンライン安定性班): 失敗を永久に覚えず、再試行可能
+// 時刻 (epoch ms) を持つ。従来は一度の通信失敗でそのキャラのレンダーが
+// セッション中ずっと出なかった。
+const RENDER_FAILED = new Map<string, number>();
+// LOAD-C: fetch に上限時間を付ける。従来は無制限で、学校回線等で応答が
+// 止まると pending のまま二度と再試行されず絵が出ない経路があった。
+function fetchWithTimeout(url: string, timeoutMs: number): Promise<Response> {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), timeoutMs);
+  return fetch(url, { signal: ctrl.signal }).finally(() => clearTimeout(t));
+}
 function loadFighterRender(charId: CharacterId): HTMLImageElement | null {
   if (typeof window === "undefined") return null;
-  if (RENDER_FAILED.has(charId)) return null;
+  // LOAD-C: 失敗後 30 秒は再試行しない (毎スナップショット fetch しない)。
+  const retryAt = RENDER_FAILED.get(charId);
+  if (retryAt != null) {
+    if (Date.now() < retryAt) return null;
+    RENDER_FAILED.delete(charId);
+  }
   const hit = RENDER_CACHE.get(charId);
   if (hit) return hit;
   const img = new Image();
   img.onload = () => { /* 読み込み完了 (getFighterRender が拾う) */ };
-  img.onerror = () => { RENDER_FAILED.add(charId); };
+  img.onerror = () => { RENDER_FAILED.set(charId, Date.now() + 30000); RENDER_CACHE.delete(charId); };
   RENDER_CACHE.set(charId, img);
-  fetch(`/fighter-renders/${renderFileName(charId)}.png.b64`)
+  fetchWithTimeout(`/fighter-renders/${renderFileName(charId)}.png.b64`, 15000)
     .then((r) => (r.ok ? r.text() : Promise.reject(new Error("render not found"))))
     .then((b64) => { img.src = `data:image/png;base64,${b64.trim()}`; img.decode?.().catch(() => {}); })
-    .catch(() => { RENDER_FAILED.add(charId); RENDER_CACHE.delete(charId); });
+    .catch(() => { RENDER_FAILED.set(charId, Date.now() + 30000); RENDER_CACHE.delete(charId); });
   return img;
 }
 // 読めた画像だけ返す。読み込み中・失敗時は null (ベクター描画へ)。
@@ -7061,8 +7076,17 @@ function colorFilterFor(charId: CharacterId, idx: number): string { return palet
 function colorNameFor(charId: CharacterId, idx: number): string { return paletteOf(charId, idx).name; }
 const FRAME_MANIFEST_CACHE = new Map<string, FighterFrameManifest | null>();
 const FRAME_MANIFEST_PENDING = new Set<string>();
+// LOAD-C: manifest の一時失敗 (通信エラー・5xx・壊れた JSON) の再試行時刻。
+// 404 (フォルダ無し) は従来通り null キャッシュで永久に諦める。
+const FRAME_MANIFEST_RETRY_AT = new Map<string, number>();
 const FRAME_IMG_CACHE = new Map<string, HTMLImageElement>();
-const FRAME_IMG_FAILED = new Set<string>();
+// LOAD-C: 失敗コマは再試行可能時刻付きで覚える (404 は 60 秒・その他は
+// 20 秒)。従来は永久失敗で、一度の通信エラーでそのコマが二度と出なかった。
+const FRAME_IMG_FAILED = new Map<string, number>();
+function frameImgFailed(fk: string): boolean {
+  const retryAt = FRAME_IMG_FAILED.get(fk);
+  return retryAt != null && Date.now() < retryAt;
+}
 // LRU (技単位の真の LRU。旧は manifest fetch 成功時にしか touch されず実質
 // FIFO で、コメントの「直近 4 技」と上限 32 技も不一致だった。2026-11-24
 // フレーム読み込み班: 使用時 (getFighterFrameImage) に touch する真の LRU
@@ -7086,7 +7110,10 @@ const FRAME_PINNED_STATE_MOVES = ["idle", "walk", "run", "dash", "airdrift", "fu
 const FRAME_PINNED_CHAR_ORDER: CharacterId[] = [];
 function framePinChar(charId: CharacterId): void {
   if (!FRAME_PINNED_CHAR_ORDER.includes(charId)) FRAME_PINNED_CHAR_ORDER.push(charId);
-  while (FRAME_PINNED_CHAR_ORDER.length > 4) {
+  // LOAD-C: 対戦人数は最大8人のため pin も8キャラ分まで保持する
+  // (従来の4では5人以上の試合で参加中のキャラの基本状態 pin が外れ、
+  // 追放→再取得の往復が起きていた)。
+  while (FRAME_PINNED_CHAR_ORDER.length > 8) {
     const old = FRAME_PINNED_CHAR_ORDER.shift();
     if (!old) break;
     for (const m of FRAME_PINNED_STATE_MOVES) FRAME_PINNED_MOVES.delete(`${old}/${m}`);
@@ -7179,10 +7206,13 @@ function fetchFighterFrameImages(charId: CharacterId, move: string, manifest: Fi
   if (opts?.firstN != null && (FRAME_MOVE_FETCHING.get(key) ?? 0) > 0) return;
   const missing = manifest.frames.filter((fr) => {
     const fk = `${key}/${fr.file}`;
-    return !FRAME_IMG_CACHE.has(fk) && !FRAME_IMG_FAILED.has(fk) && !FRAME_IMG_FETCHING.has(fk);
+    return !FRAME_IMG_CACHE.has(fk) && !frameImgFailed(fk) && !FRAME_IMG_FETCHING.has(fk);
   });
   if (!missing.length) {
-    if ((FRAME_MOVE_FETCHING.get(key) ?? 0) <= 0) FRAME_MOVE_LOADED.add(key);
+    // LOAD-C: 失敗コマが残っている技は「読み込み済み」にしない
+    // (再試行時刻を過ぎたら次の呼び出しで取り直せるようにする)。
+    const anyFailed = manifest.frames.some((fr) => FRAME_IMG_FAILED.has(`${key}/${fr.file}`));
+    if (!anyFailed && (FRAME_MOVE_FETCHING.get(key) ?? 0) <= 0) FRAME_MOVE_LOADED.add(key);
     return;
   }
   const batch = opts?.firstN != null ? missing.slice(0, opts.firstN) : missing;
@@ -7191,15 +7221,27 @@ function fetchFighterFrameImages(charId: CharacterId, move: string, manifest: Fi
     if (--left > 0) return;
     const stillMissing = manifest.frames.some((fr) => {
       const fk = `${key}/${fr.file}`;
-      return !FRAME_IMG_CACHE.has(fk) && !FRAME_IMG_FAILED.has(fk);
+      return !FRAME_IMG_CACHE.has(fk) && !frameImgFailed(fk);
     });
-    if (!stillMissing) { FRAME_MOVE_LOADED.add(key); return; }
+    if (!stillMissing) {
+      const anyFailed = manifest.frames.some((fr) => FRAME_IMG_FAILED.has(`${key}/${fr.file}`));
+      if (!anyFailed) FRAME_MOVE_LOADED.add(key);
+      return;
+    }
     // 先頭コマだけ読んだプリロード時は、残りをバックグラウンドで段階取得する
     // (platdrop 208F / dash 173F のような動画ダンプを一気に読まないため)。
     if (opts?.firstN != null && opts.bg !== false) {
       // VS中は止めて後で再開する。試合中 (slow) は 120ms 間隔で 6 コマずつ。
+      // LOAD-C: VS中に画面を離れる等で paused のまま戻らない場合、従来は
+      // 技ごとに 400ms ポーリングが無期限に残った。30 秒で諦める
+      // (次にその技が使われる/プリロードされれば再開する)。
+      let pausedPolls = 0;
       const step = () => {
-        if (FRAME_BG_PAUSED) { setTimeout(step, 400); return; }
+        if (FRAME_BG_PAUSED) {
+          if (++pausedPolls > 75) return;
+          setTimeout(step, 400);
+          return;
+        }
         fetchFighterFrameImages(charId, move, manifest, { firstN: FRAME_BG_SLOW ? 6 : FRAME_BG_CHUNK });
       };
       setTimeout(step, FRAME_BG_SLOW ? 120 : 0);
@@ -7208,15 +7250,15 @@ function fetchFighterFrameImages(charId: CharacterId, move: string, manifest: Fi
   for (const fr of batch) {
     const fk = `${key}/${fr.file}`;
     const img = new Image();
-    img.onerror = () => { FRAME_IMG_FAILED.add(fk); };
+    img.onerror = () => { FRAME_IMG_FAILED.set(fk, Date.now() + 20000); };
     FRAME_IMG_CACHE.set(fk, img);
     let set = FRAME_LRU_FRAMES.get(key);
     if (!set) { set = new Set(); FRAME_LRU_FRAMES.set(key, set); }
     if (!set.has(fk)) { set.add(fk); FRAME_CACHE_FRAME_COUNT += 1; }
     FRAME_IMG_FETCHING.add(fk);
     FRAME_MOVE_FETCHING.set(key, (FRAME_MOVE_FETCHING.get(key) ?? 0) + 1);
-    fetch(`/fighter-frames/${charId}/${move}/${fr.file}`)
-      .then((r) => (r.ok ? r.text() : Promise.reject(new Error("frame not found"))))
+    fetchWithTimeout(`/fighter-frames/${charId}/${move}/${fr.file}`, 20000)
+      .then((r) => (r.ok ? r.text() : Promise.reject(Object.assign(new Error("frame not found"), { status: r.status }))))
       .then((b64) => {
         img.src = `data:image/${fr.file.includes(".webp.") ? "webp" : "png"};base64,${b64.trim()}`;
         // (4) decode() の promise を保持し、完了したものだけ描画対象にする。
@@ -7233,8 +7275,9 @@ function fetchFighterFrameImages(charId: CharacterId, move: string, manifest: Fi
           }
         } catch { /* decode 未対応は complete 判定に任せる */ }
       })
-      .catch(() => {
-        FRAME_IMG_FAILED.add(fk);
+      .catch((err: unknown) => {
+        const status = (err as { status?: number } | null)?.status;
+        FRAME_IMG_FAILED.set(fk, Date.now() + (status === 404 ? 60000 : 20000));
         FRAME_IMG_CACHE.delete(fk);
         const s = FRAME_LRU_FRAMES.get(key);
         if (s && s.delete(fk)) FRAME_CACHE_FRAME_COUNT -= 1;
@@ -7255,7 +7298,8 @@ function fetchFighterFrameImages(charId: CharacterId, move: string, manifest: Fi
 // 既にキャッシュ (ゲーム側が先に fetch 済み)・失敗済みの場合は何もしない。
 function sinkFighterFrame(charId: string, move: string, file: string, img: HTMLImageElement): void {
   const fk = `${charId}/${move}/${file}`;
-  if (FRAME_IMG_CACHE.has(fk) || FRAME_IMG_FAILED.has(fk)) return;
+  if (FRAME_IMG_CACHE.has(fk) || frameImgFailed(fk)) return;
+  FRAME_IMG_FAILED.delete(fk);
   FRAME_IMG_CACHE.set(fk, img);
   const moveKey = `${charId}/${move}`;
   let set = FRAME_LRU_FRAMES.get(moveKey);
@@ -7276,16 +7320,29 @@ function loadFighterFrameManifest(charId: CharacterId, move: string, opts?: { fi
     return man;
   }
   if (FRAME_MANIFEST_PENDING.has(key)) return null;
+  const retryAt = FRAME_MANIFEST_RETRY_AT.get(key);
+  if (retryAt != null && Date.now() < retryAt) return null;
   FRAME_MANIFEST_PENDING.add(key);
-  fetch(`/fighter-frames/${charId}/${move}/manifest.json`)
-    .then((r) => (r.ok ? r.json() : Promise.reject(new Error("manifest not found"))))
+  fetchWithTimeout(`/fighter-frames/${charId}/${move}/manifest.json`, 15000)
+    .then((r) => (r.ok ? r.json() : Promise.reject(Object.assign(new Error("manifest not found"), { status: r.status }))))
     .then((j: FighterFrameManifest) => {
+      // LOAD-C: 形の壊れた manifest をキャッシュしない (frames が無いと
+      // 以降の全呼び出しが例外を投げ続ける)。
+      if (!j || !Array.isArray(j.frames)) throw new Error("manifest invalid");
+      FRAME_MANIFEST_RETRY_AT.delete(key);
       FRAME_MANIFEST_CACHE.set(key, j);
       if (FRAME_PINNED_STATE_MOVES.includes(move)) framePinMove(key);
       fetchFighterFrameImages(charId, move, j, opts);
       frameTouchMove(key);
     })
-    .catch(() => { FRAME_MANIFEST_CACHE.set(key, null); });
+    .catch((err: unknown) => {
+      const status = (err as { status?: number } | null)?.status;
+      if (status === 404) FRAME_MANIFEST_CACHE.set(key, null);
+      else FRAME_MANIFEST_RETRY_AT.set(key, Date.now() + 20000);
+    })
+    // LOAD-C: pending は必ず外す (従来は残り続け、失敗した技は二度と
+    // 再試行されなかった)。
+    .finally(() => { FRAME_MANIFEST_PENDING.delete(key); });
   return null;
 }
 function getFighterFrameImage(charId: CharacterId, move: string, manifest: FighterFrameManifest, entry: FighterFrameManifest["frames"][number]): FighterFrameImage | null {
@@ -7935,7 +7992,26 @@ const FRAME_BASIC_PRELOAD_MOVES: string[] = [
   "rollForward", "rollBack", "spotdodge", "ledgeAttack", "ledgeRoll", "ledgeJump", "entrance",
 ];
 const FRAME_LAZY_MOVES = new Set(["tauntUp", "tauntSide", "tauntDown", "shieldBreak", "victory1", "victory2", "victory3", "clap", "buried", "parry", "sleep"]);
+// LOAD-C (2026-12-14): プリロードの間引き。従来は onState (30Hz)・
+// applySpecSnapshot (12.5Hz) から全ファイター分を毎回呼んでおり、
+// キャラあたり約70技 × 人数分の manifest キャッシュ参照・LRU touch・
+// fetchFighterFrameImages 走査が毎スナップショット走っていた。さらに
+// 取得中ガードが外れた技は次スナップショットで即座に次バッチ (6コマ)
+// を開始するため、試合中の段階取得ペーシング (120ms/6コマ) が実質
+// 無効化され、全フレームを全力ダウンロードして描画・通信と競合していた。
+// 同じキャラの全技プリロードは 10 秒に 1 回まで (キャラ変身・相手判明
+// 等の新しいキャラは即座に始まる。追放された技は使用時の描画経路が
+// 取り直す)。
+const PRELOAD_LAST_AT = new Map<string, number>();
+function preloadThrottled(key: string, intervalMs: number): boolean {
+  const now = Date.now();
+  const last = PRELOAD_LAST_AT.get(key) ?? 0;
+  if (now - last < intervalMs) return true;
+  PRELOAD_LAST_AT.set(key, now);
+  return false;
+}
 function preloadBasicFighterFrames(charId: CharacterId): void {
+  if (preloadThrottled(`basic:${charId}`, 5000)) return;
   framePinChar(charId);
   for (const move of FRAME_BASIC_PRELOAD_MOVES) {
     if (FRAME_PINNED_STATE_MOVES.includes(move)) framePinMove(`${charId}/${move}`);
@@ -7943,6 +8019,7 @@ function preloadBasicFighterFrames(charId: CharacterId): void {
   }
 }
 function preloadFighterFrames(charId: CharacterId): void {
+  if (preloadThrottled(charId, 10000)) return;
   framePinChar(charId);
   for (const move of FRAME_PRELOAD_MOVES) {
     // V-2911-NEW254: 不良素材除外分は先読みもしない。
@@ -14141,6 +14218,9 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
   const [vsMyReady, setVsMyReady] = useState(false);
   const [vsOppReady, setVsOppReady] = useState<boolean | null>(null);
   const vsGateRef = useRef<FighterVsGate | null>(null);
+  // LOAD-C: HUD 更新の間引き用 (最終更新時刻)。
+  const hudLastAtRef = useRef(0);
+  const vsProgressLastAtRef = useRef(0);
   const vsCharsRef = useRef<Set<string>>(new Set());
   const vsMySlotRef = useRef<number | null>(null);
   // NEW24: 自分のキャラと、相手キャラの判明状況 (スロット単位。同キャラ選択でも
@@ -14318,6 +14398,12 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
   // 自分・相手の進捗を分けて集計する (NEW24)。相手キャラが未判明の間は相手側は
   // 0 / 0 のまま (画面では「?」表示)。
   const refreshVsProgress = () => {
+    // LOAD-C: ローダーの進捗コールバックはコマ単位で呼ばれるため、
+    // VS画面の再描画は 10Hz までに間引く (完了判定は onVsLoadSettled が
+    // 別途 getFighterFrameLoadState で行うため待ち時間は変わらない)。
+    const nowMs = performance.now();
+    if (nowMs - vsProgressLastAtRef.current < 100) return;
+    vsProgressLastAtRef.current = nowMs;
     const myChar = vsMyCharRef.current;
     const all = [...vsCharsRef.current];
     const oppChars = all.filter((c) => c !== myChar);
@@ -14445,9 +14531,11 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
     gate.start();
     // ローダーのデコード済みコマをゲーム側キャッシュへ渡す (二度読み防止)。
     registerFighterFrameSink(sinkFighterFrame);
+    // LOAD-C: ローダーが reject しても未処理 rejection にせず、ゲートの
+    // 上限時間で試合へ進める (VS画面に閉じ込めない)。
     void loadFighterFramesForChars(chars, () => refreshVsProgress()).then(() => {
       onVsLoadSettled();
-    });
+    }).catch(() => { onVsLoadSettled(); });
   };
 
   // R-P1-2: 参加応答を画面に反映する。終了済みの試合 (over) なら結果画面を出し直す
@@ -14482,7 +14570,8 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
   // HUD はスナップショットから直接作る (全員の %・ストック・タイマー)。
   const applySpecSnapshot = (snap: FighterSpectatorSnapshot) => {
     if (!snap || !Array.isArray(snap.fighters) || snap.fighters.length === 0) return;
-    setSpecSnapshot(snap);
+    // LOAD-C: specSnapshot state はどこからも読まれておらず、12.5Hz の
+    // setState で全体が再描画されるだけだったため更新を止める。
     const validChar = (id: string): CharacterId =>
       (CHARACTER_LIST as { id: string }[]).some((c) => c.id === id) ? (id as CharacterId) : "mario";
     const rules = arenaRulesRef.current;
@@ -14556,7 +14645,11 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
       everDamaged: sf.pct > 0,
     });
     const players = snap.fighters.map(mkHudPlayer);
-    setHud({
+    // LOAD-C: 観戦 HUD も間引く (終了時は必ず更新)。
+    const specHudNowMs = performance.now();
+    if (snap.over || specHudNowMs - hudLastAtRef.current >= 100) {
+      hudLastAtRef.current = specHudNowMs;
+      setHud({
       p1: players[0], p2: players[1] ?? players[0], players,
       fsMeterOn: false, teamMode: false,
       // S-2911-NEW154: タイム戦 (部屋のルール経由。spec-state には載らない)。
@@ -14568,7 +14661,8 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
       timeLeft: snap.timeLeft ?? null, suddenDeath: false,
       over: snap.over, timeoutWin: false,
       lastKoDamage: 0, lastKoSlot: -1, ko: null,
-    });
+      });
+    }
     // N-ARENA: 試合終了・リマッチ後の遷移。N-2506-NEW-A (0706) の修正で
     // 観戦者も fighter:end を受け取るようになったため、spec-state の
     // over/winner による結果表示は予備の経路として残す (どちらか一方でも
@@ -14921,7 +15015,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
           registerFighterFrameSink(sinkFighterFrame);
           void loadFighterFramesForChars(newChars, () => refreshVsProgress()).then(() => {
             onVsLoadSettled();
-          });
+          }).catch(() => { onVsLoadSettled(); });
         }
       }
       // P0-G: 対戦相手のレンダーを読み込む (自分の分は選択時に読み込み済み)。
@@ -14929,6 +15023,13 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
       // 呼んでも fetch は1回だけ。
       for (const f of state.fighters) loadFighterRender(f.charId);
       for (const f of state.fighters) { if (f.stocks > maxStocksRef.current) maxStocksRef.current = f.stocks; }
+      // LOAD-C (2026-12-14): HUD の再構築・setState は 20Hz までに間引く。
+      // groundTime/airTime が毎ティック変わるため samePlayer 比較は常に
+      // 不一致になり、従来は 30Hz でこの巨大コンポーネント全体が再描画
+      // されていた。試合終了 (over) は結果画面の数値のため必ず通す。
+      const hudNowMs = performance.now();
+      if (!state.over && hudNowMs - hudLastAtRef.current < 50) return;
+      hudLastAtRef.current = hudNowMs;
       const ex = engineExtra(state);
       // N-FFA-UI: 1 人分の HUD を作る。nearHud はメーターの側 (左/右) に
       // 誰か (全員) が重なっているかで判定する (2 人のとき従来通り)。
@@ -15501,6 +15602,14 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
         : { rtt: [0, 0], delayFrames: info.delayFrames, displayMs: info.displayMs, drops: [0, 0] }));
     });
     return () => {
+      // LOAD-C (2026-12-14): VSゲート・サドンデスバナーのタイマーを止め、
+      // fighterNet のコールバック登録を外す。従来は画面を離れた後も
+      // ゲートの onEnter (曲再生・トースト・ビープ) やスナップショット
+      // 処理が旧コンポーネントに対して走り続けていた。
+      cancelVsGate();
+      if (sdBannerTimerRef.current) clearTimeout(sdBannerTimerRef.current);
+      if (sdGoTimerRef.current) clearTimeout(sdGoTimerRef.current);
+      clearFighterNetCallbacks();
       // N-BGM2: ファイター画面を離れたので、グローバル通知を再開する。
       setFighterScreenActive(false);
       // O-COOP: 協力プレイも解除する (次の試合で fighter:start の coop 応答が無ければ無効のまま)。
@@ -15862,7 +15971,12 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
         ctx.restore();
       }
     };
+    // LOAD-C: 描画1フレームの例外で rAF ループと画面を落とさない
+    // (壊れたスナップショット等。次の正常な状態で自動復帰する)。
     const render = (now: number) => {
+      try { renderInner(now); } catch { /* 次フレームで再試行 */ }
+    };
+    const renderInner = (now: number) => {
       raf = requestAnimationFrame(render);
       // dt (実時間・秒)。カメラの平滑・減衰は dt ベース (C6)。
       const rawDtMs = lastRenderRef.current == null ? 16.7 : now - lastRenderRef.current;
@@ -16837,6 +16951,9 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
 
   // キーボード入力: 対戦中だけ有効。
   useEffect(() => {
+    // LOAD-C: Cスティック設定は 1 秒キャッシュする (従来は keydown の
+    // たび・オートリピート含め localStorage 読み+JSON.parse が走っていた)。
+    let cstickCache: { at: number; codes: string[] } | null = null;
     const down = (e: KeyboardEvent) => {
       // V-2417-NEW1: Esc でポーズのトグル (本家の + ボタン相当)。入力欄では
       // 効かない。ヘルプ/技表モーダルが開いているときは Esc でモーダルを閉じる。
@@ -16871,9 +16988,13 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
       // テンキー 8/2/4/6)。GAME_KEYS には含まれないため、ここで別途受け付ける。
       // 短タップも拾えるよう、ローカルの E-INPUT1 と同じくエッジにも入れる。
       const cstickCodes = (() => {
+        const nowMs = performance.now();
+        if (cstickCache && nowMs - cstickCache.at < 1000) return cstickCache.codes;
         try {
           const cs = loadFighterKeyConfig().cstick;
-          return [cs.up, cs.down, cs.left, cs.right];
+          const codes = [cs.up, cs.down, cs.left, cs.right];
+          cstickCache = { at: nowMs, codes };
+          return codes;
         } catch { return [] as string[]; }
       })();
       if (!GAME_KEYS.includes(e.code) && !cstickCodes.includes(e.code)) return;
@@ -16914,7 +17035,9 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
     if (phase !== "fight") return;
     // C-CTL-PAD: Cスティックのモードはローカルと共通の設定。試合開始時に読み直す。
     const cstickCfg = loadFighterKeyConfig().cstick;
-    const timer = setInterval(() => {
+    // LOAD-C: 入力1周期の例外 (パッド読み取り等) で 60Hz ループごと
+    // 止まらないようにする。
+    const inputTick = () => {
       // N-ARENA: 観戦中は入力を一切送らない (fighterNet.sendInput の
       // ガードと二重の防御。タッチ・パッドもここで止まる)。
       if (spectatingRef.current) return;
@@ -16991,7 +17114,8 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
         recordPredictInput(predictInputsRef.current, estTick, input);
       }
       sendInput(input);
-    }, 1000 / 60);
+    };
+    const timer = setInterval(() => { try { inputTick(); } catch { /* 次周期で再試行 */ } }, 1000 / 60);
     return () => clearInterval(timer);
   }, [phase]);
 

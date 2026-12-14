@@ -1220,6 +1220,16 @@ let arenaJoinedRingCb: ((info: FighterArenaJoinedRingInfo) => void) | null = nul
 let arenaLeftRingCb: ((info: FighterArenaLeftRingInfo) => void) | null = null;
 let listenersBound = false;
 
+// LOAD-C (2026-12-14 オンライン安定性班): 画面側コールバックの例外で
+// ソケット受信処理ごと落ちないようにする。従来は onState (約500行の
+// スナップショット処理) 等が例外を投げると socket.io の受信ループへ
+// 伝播し、以降のスナップショット処理・入力送信の前提状態が壊れたまま
+// 試合が固まる経路があった。コールバックは必ずここ経由で呼ぶ。
+function safeCall<T>(cb: ((arg: T) => void) | null, arg: T): void {
+  if (!cb) return;
+  try { cb(arg); } catch { /* 画面側の例外で通信層を落とさない */ }
+}
+
 // N-BGM2: クイックプレイ待機中の維持 ping (30秒ごと)。サーバー側の
 // fighter:quickplay-ping は「ファイター画面外でも30秒ごとに ping を
 // 送る想定」で作られているが、クライアントはどこからも送っていなかった。
@@ -1234,9 +1244,10 @@ function startQuickplayPingLoop() {
     const socket = getSocket();
     if (!socket.connected) return;
     qpPingInFlight = true;
-    socket.emit("fighter:quickplay-ping", {}, () => { qpPingInFlight = false; });
     // ack が返らなくても次の周期で送れるよう、保険でフラグを戻す。
-    setTimeout(() => { qpPingInFlight = false; }, 8000);
+    // LOAD-C: ack が返ったら保険タイマーは消す (30秒周期で溜めない)。
+    const guard = setTimeout(() => { qpPingInFlight = false; }, 8000);
+    socket.emit("fighter:quickplay-ping", {}, () => { qpPingInFlight = false; clearTimeout(guard); });
   }, 30000);
 }
 function stopQuickplayPingLoop() {
@@ -1479,21 +1490,42 @@ function emitWithAck(event: string, payload: unknown, timeoutMs = 8000): Promise
   const socket = getSocket();
   return new Promise((resolve) => {
     let done = false;
-    const timer = setTimeout(() => {
-      if (!done) { done = true; resolve({ ok: false, error: "timeout" }); }
-    }, timeoutMs);
-    socket.emit(event, payload, (res: FighterAck) => {
+    // LOAD-C (2026-12-14): 未接続のまま socket.emit すると socket.io が
+    // パケットをバッファし、タイムアウトで失敗を返した後でも再接続時に
+    // 古い fighter:create / join / quickplay 等が遅れて送られる (幽霊の
+    // 部屋・キュー入りが後から発生する)。接続できるまで送信を保留し、
+    // 期限内に接続できなければ送らずに timeout を返す。初回接続待ち
+    // (マウント直後の recover 等) は従来通り接続後に送られる。
+    const deadline = Date.now() + timeoutMs;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const finish = (res: FighterAck) => {
       if (done) return;
       done = true;
-      clearTimeout(timer);
-      resolve(res && typeof res === "object" ? res : { ok: false, error: "failed" });
-    });
+      if (timer) clearTimeout(timer);
+      socket.off("connect", onConnect);
+      resolve(res);
+    };
+    const send = () => {
+      const remain = deadline - Date.now();
+      if (remain <= 0) { finish({ ok: false, error: "timeout" }); return; }
+      timer = setTimeout(() => finish({ ok: false, error: "timeout" }), remain);
+      socket.emit(event, payload, (res: FighterAck) => {
+        finish(res && typeof res === "object" ? res : { ok: false, error: "failed" });
+      });
+    };
+    const onConnect = () => { if (!done) send(); };
+    if (socket.connected) {
+      send();
+    } else {
+      timer = setTimeout(() => finish({ ok: false, error: "timeout" }), timeoutMs);
+      socket.once("connect", onConnect);
+    }
   });
 }
 
 function reportAckError(res: FighterAck) {
   if (res.ok || !errorCb) return;
-  errorCb(ERROR_TEXT[res.error || "failed"] || ERROR_TEXT.failed);
+  safeCall(errorCb, ERROR_TEXT[res.error || "failed"] || ERROR_TEXT.failed);
 }
 
 /** P1-2: 入力のビットパック (帯域の削減)。10項目の真偽値を1数値に詰める。
@@ -1543,11 +1575,13 @@ export function fighterStateChecksum(state: MatchState, tick: number): number {
   let h: number = (tick | 0) >>> 0;
   const fs = state?.fighters ?? [];
   for (const f of fs) {
-    h = (Math.imul(h, 31) + (Math.round(f.x) | 0)) >>> 0;
-    h = (Math.imul(h, 31) + (Math.round(f.y) | 0)) >>> 0;
-    h = (Math.imul(h, 31) + Math.round((f.damage || 0) * 10)) >>> 0;
-    h = (Math.imul(h, 31) + ((f.stocks || 0) | 0)) >>> 0;
-    h = (Math.imul(h, 31) + ((f.respawn || 0) > 0 ? 1 : 0)) >>> 0;
+    // LOAD-C: 壊れたスナップショット (null 要素・NaN) で例外を出さない。
+    // 正常な状態では従来と同一の値になる (サーバー側の式と一致)。
+    h = (Math.imul(h, 31) + (Math.round(f?.x || 0) | 0)) >>> 0;
+    h = (Math.imul(h, 31) + (Math.round(f?.y || 0) | 0)) >>> 0;
+    h = (Math.imul(h, 31) + Math.round((f?.damage || 0) * 10)) >>> 0;
+    h = (Math.imul(h, 31) + ((f?.stocks || 0) | 0)) >>> 0;
+    h = (Math.imul(h, 31) + ((f?.respawn || 0) > 0 ? 1 : 0)) >>> 0;
   }
   return h >>> 0;
 }
@@ -1560,10 +1594,27 @@ let lastAckHash = 0;
  * フラグは送信した直後に消す (繰り返し送信には載せない)。未接続のときは
  * フラグを残したまま返る (次の送信で載る。requestPause/requestResume は
  * 呼び出し時に接続を確認するため、通常は起きない)。 */
+// LOAD-C (2026-12-14): 直近に送った入力ビットと送信時刻 (重複送信の間引き用)。
+let lastEmitBits = -1;
+let lastEmitBits2 = -1;
+let lastEmitAtMs = 0;
 function emitInputNow() {
   if (!matchId) return;
   const socket = getSocket();
   if (!socket.connected) return;
+  // LOAD-C: 画面側の入力ループ (60Hz) の即時送信とここの 60Hz ループが
+  // 重なり、同一入力が約120回/秒送られていた。サーバーのレート制限も
+  // 120回/秒のため、タイマーの揺れで束になると正規の入力 (攻撃の
+  // 押し始め等) まで捨てられる。ビットが変わっていない送信は 12ms
+  // 以内なら間引く (変化した瞬間・ポーズ/再開フラグは必ず即送るため、
+  // 入力遅延と判定は変わらない。ackTick の同梱が最大約16ms遅れるだけ)。
+  const bitsNow = packFighterInput(currentInput);
+  const bits2Now = coopActive && coopInput ? packFighterInput(coopInput) : -1;
+  const nowMs = performance.now();
+  if (!pauseFlag && !resumeFlag && bitsNow === lastEmitBits && bits2Now === lastEmitBits2 && nowMs - lastEmitAtMs < 12) return;
+  lastEmitBits = bitsNow;
+  lastEmitBits2 = bits2Now;
+  lastEmitAtMs = nowMs;
   seq += 1;
   // P0-D: 入力にティック刻みを付ける。
   // P1-2: 入力はビットパックして送る (約150B → 約40B)。
@@ -1572,7 +1623,7 @@ function emitInputNow() {
   // coopSlot の入力として適用する。未対応サーバーは無視する)。
   // V-2417-NEW1: ポーズ/再開の要求フラグを bits に OR する (ビット12/13。
   // 旧サーバーは 0xfff でマスクするため無視される)。
-  socket.emit("fighter:input", { matchId, seq, tick: estimateTick(), bits: packFighterInput(currentInput) | (pauseFlag ? FIGHTER_PAUSE_BIT : 0) | (resumeFlag ? FIGHTER_RESUME_BIT : 0), protocolVersion: FIGHTER_PROTOCOL_VERSION, ...(lastAckTick >= 0 ? { ackTick: lastAckTick, ackHash: lastAckHash } : {}), ...(coopActive && coopInput ? { bits2: packFighterInput(coopInput) } : {}) });
+  socket.emit("fighter:input", { matchId, seq, tick: estimateTick(), bits: bitsNow | (pauseFlag ? FIGHTER_PAUSE_BIT : 0) | (resumeFlag ? FIGHTER_RESUME_BIT : 0), protocolVersion: FIGHTER_PROTOCOL_VERSION, ...(lastAckTick >= 0 ? { ackTick: lastAckTick, ackHash: lastAckHash } : {}), ...(bits2Now >= 0 ? { bits2: bits2Now } : {}) });
   pauseFlag = false;
   resumeFlag = false;
 }
@@ -1600,7 +1651,7 @@ function setSyncStall(stalled: boolean, stallMs: number) {
   if (syncStalled === stalled) return;
   syncStalled = stalled;
   const info: FighterSyncStallInfo = { stalled, stallMs: stalled ? Math.floor(stallMs) : 0 };
-  if (syncStallCb) syncStallCb(info);
+  safeCall(syncStallCb, info);
   try {
     if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
       window.dispatchEvent(new CustomEvent("fighter:sync-stall", { detail: info }));
@@ -1640,6 +1691,10 @@ function estimateTick(): number {
  * リマッチで simTick が 0 に戻るため、古い lastSentTick を残すと
  * 未来すぎる刻みを送り続けてしまう。 */
 function resetTickEstimate() {
+  // LOAD-C: 新しい試合では重複間引きの状態も捨てる (最初の入力を落とさない)。
+  lastEmitBits = -1;
+  lastEmitBits2 = -1;
+  lastEmitAtMs = 0;
   snapTick = -1;
   snapAtLocal = 0;
   lastSentTick = 0;
@@ -1665,20 +1720,29 @@ function bindListeners() {
   // 古いサーバーとも動く。その場合は tick=-1 で estTick は 0 のまま)。
   socket.on("fighter:state", (payload: { matchId: string; state: MatchState; tick?: number; at?: number }) => {
     if (!payload || payload.matchId !== matchId) return;
+    // LOAD-C: 壊れたスナップショット (state 無し・fighters が配列でない) は
+    // 捨てて直前の正常な状態を保つ。従来はそのまま画面へ渡り、描画・HUD
+    // 処理が毎スナップショット例外を投げて試合が固まる経路があった。
+    if (!payload.state || typeof payload.state !== "object" || !Array.isArray(payload.state.fighters)) return;
+    // LOAD-C: tick は有限数のときだけ採用する (NaN を入れると推定ティックが
+    // NaN のまま二度と戻らず、以降の入力が全て捨てられる)。古い tick の
+    // スナップショット (再接続時の重複等) も捨てる。
+    const tickOk = typeof payload.tick === "number" && Number.isFinite(payload.tick);
+    if (tickOk && snapTick >= 0 && (payload.tick as number) < snapTick) return;
     latestState = payload.state;
-    if (typeof payload.tick === "number") {
-      snapTick = payload.tick;
+    if (tickOk) {
+      snapTick = payload.tick as number;
       snapAtLocal = performance.now();
       // N-DESYNC: 適用したスナップショットの tick + チェックサムを覚える
       // (次の fighter:input に載せてサーバーへ返す)。
-      lastAckTick = payload.tick;
-      lastAckHash = fighterStateChecksum(payload.state, payload.tick);
+      lastAckTick = payload.tick as number;
+      lastAckHash = fighterStateChecksum(payload.state, payload.tick as number);
       // RT-P1-8: tick 付きスナップショットが届いたので同期切れは解消する。
       // (C班追補: tick 無しの旧サーバーではここに入らない。無条件に解消すると
       // estimateTick の初回途絶判定と往復して true/false が乱発するため)。
       if (syncStalled) setSyncStall(false, 0);
     }
-    if (stateCb) stateCb({ state: payload.state, tick: snapTick, at: performance.now() });
+    safeCall(stateCb, { state: payload.state, tick: snapTick, at: performance.now() });
   });
   // P0-B: サーバー主導の RTT 計測。サーバーが 2 秒ごとに fighter:ping を送り、
   // ack が返るまでの時間を RTT とする。ここでは即 ack を返すだけ。
@@ -1688,12 +1752,12 @@ function bindListeners() {
   // P0-B: サーバーから 2 秒ごとに送られる回線統計。
   socket.on("fighter:netstats", (stats: FighterNetStats) => {
     if (!stats || !Array.isArray(stats.rtt) || typeof stats.delayFrames !== "number") return;
-    if (netStatsCb) netStatsCb(stats);
+    safeCall(netStatsCb, stats);
   });
   // P0-E/P0-F: 遅延フレーム D と表示遅延 K の変更通知。
   socket.on("fighter:delay", (info: FighterDelayInfo) => {
     if (!info || typeof info.delayFrames !== "number" || typeof info.displayMs !== "number") return;
-    if (delayCb) delayCb(info);
+    safeCall(delayCb, info);
   });
   socket.on("fighter:start", (info: FighterStartInfo) => {
     // P1-1: クイックプレイは matchId がまだ無い状態で fighter:start が
@@ -1711,7 +1775,7 @@ function bindListeners() {
     // P0-D: 新しい試合は simTick が 0 から始まるため推定を初期化する。
     resetTickEstimate();
     startInputLoop();
-    if (startCb) startCb(info);
+    safeCall(startCb, info);
   });
   // N-2506-NEW-A (0706): 観戦者も fighter:end を受け取る。サーバーは決着を
   // 観戦ルームにも送る (server.js:26356) が、旧照合は対戦者用の matchId
@@ -1723,37 +1787,37 @@ function bindListeners() {
   socket.on("fighter:end", (info: FighterEndInfo) => {
     if (!info || (info.matchId !== matchId && info.matchId !== spectateMatchId)) return;
     stopInputLoop();
-    if (endCb) endCb(info);
+    safeCall(endCb, info);
   });
   // N-FFA-UI: ロビーの参加者一覧 (誰かが参加したときにサーバーが全員へ送る)。
   // matchId が未設定 (作成直後の応答待ち) のものは無視する。
   socket.on("fighter:lobby", (info: FighterLobbyInfo) => {
     if (!info || info.matchId !== matchId) return;
     // O-NEW121: 観戦者は userId 付きのまま渡す (旧サーバーの文字列も正規化)。
-    if (lobbyCb) lobbyCb({ ...info, spectators: fighterSpectatorEntries(info.spectators), pendingSpectators: fighterSpectatorEntries(info.pendingSpectators) });
+    safeCall(lobbyCb, { ...info, spectators: fighterSpectatorEntries(info.spectators), pendingSpectators: fighterSpectatorEntries(info.pendingSpectators) });
   });
   // P0-3: 相手からのリマッチ申し込み / 断り。
   socket.on("fighter:rematch-request", (info: FighterRematchRequestInfo) => {
     if (!info || info.matchId !== matchId) return;
-    if (rematchRequestCb) rematchRequestCb(info);
+    safeCall(rematchRequestCb, info);
   });
   socket.on("fighter:rematch-declined", (info: FighterRematchDeclinedInfo) => {
     if (!info || info.matchId !== matchId) return;
-    if (rematchDeclinedCb) rematchDeclinedCb(info);
+    safeCall(rematchDeclinedCb, info);
   });
   // P0-4: 相手の切断グレース開始 / 復帰。
   socket.on("fighter:opponent-disconnected", (info: FighterOpponentConnInfo) => {
     if (!info || info.matchId !== matchId) return;
-    if (opponentDisconnectedCb) opponentDisconnectedCb(info);
+    safeCall(opponentDisconnectedCb, info);
   });
   socket.on("fighter:opponent-reconnected", (info: FighterOpponentConnInfo) => {
     if (!info || info.matchId !== matchId) return;
-    if (opponentReconnectedCb) opponentReconnectedCb(info);
+    safeCall(opponentReconnectedCb, info);
   });
   // N-DESYNC: サーバーからのデシンク通知 (fighter:end の直前に届く)。
   socket.on("fighter:desync", (info: FighterDesyncInfo) => {
     if (!info || info.matchId !== matchId) return;
-    if (desyncCb) desyncCb(info);
+    safeCall(desyncCb, info);
   });
   // N-DESYNC-RESYNC: サーバーからの再同期通知。権威ある最新スナップ
   // ショットをそのまま適用し、ティック推定もそこからやり直す。
@@ -1761,75 +1825,77 @@ function bindListeners() {
   // 陳腐化カウンタも進まない。)
   socket.on("fighter:resync", (info: FighterResyncInfo) => {
     if (!info || info.matchId !== matchId) return;
-    if (info.state && typeof info.tick === "number") {
+    if (info.state && Array.isArray(info.state.fighters) && typeof info.tick === "number" && Number.isFinite(info.tick)) {
       latestState = info.state;
       snapTick = info.tick;
       snapAtLocal = performance.now();
       lastSentTick = info.tick;
       lastAckTick = info.tick;
       lastAckHash = fighterStateChecksum(info.state, info.tick);
-      if (stateCb) stateCb({ state: info.state, tick: info.tick, at: performance.now() });
+      safeCall(stateCb, { state: info.state, tick: info.tick, at: performance.now() });
       // RT-P1-8: 再同期のスナップショットも届いた扱いにし、同期切れを解消する。
       // (C班追補: fighter:state と同じく tick 付きのときだけ。tick 無しで
       // 解消すると estimateTick の初回途絶判定と往復して乱発するため)。
       if (syncStalled) setSyncStall(false, 0);
     }
-    if (resyncCb) resyncCb(info);
+    safeCall(resyncCb, info);
   });
   // O-REM1: 試合終了後に相手が抜けた (リマッチ待ちの解除用)。
   socket.on("fighter:opponent-left", (info: FighterOpponentConnInfo) => {
     if (!info || info.matchId !== matchId) return;
-    if (opponentLeftCb) opponentLeftCb(info);
+    safeCall(opponentLeftCb, info);
   });
   // V-2417-NEW1: サーバーからのポーズ確定 / 再開 / 拒否 (両クライアント共通の
   // 停止境界・再開ティックを伝える。ロビーで届くことはないため matchId を照合する)。
   socket.on("fighter:paused", (info: FighterPauseInfo) => {
     if (!info || info.matchId !== matchId) return;
-    if (pauseCb) pauseCb(info);
+    safeCall(pauseCb, info);
   });
   socket.on("fighter:resumed", (info: FighterResumeInfo) => {
     if (!info || info.matchId !== matchId) return;
-    if (resumeCb) resumeCb(info);
+    safeCall(resumeCb, info);
   });
   socket.on("fighter:pause-rejected", (info: FighterPauseRejectedInfo) => {
     if (!info || info.matchId !== matchId) return;
-    if (pauseRejectedCb) pauseRejectedCb(info);
+    safeCall(pauseRejectedCb, info);
   });
   // RT-P1-2: 部屋が閉じられた (待機中に作成者が抜けた・切断した、または
   // 5分掃除で部屋が消えた)。残りメンバーへ部屋が消えたことを知らせる。
   socket.on("fighter:room-closed", (info: FighterRoomClosedInfo) => {
     if (!info || info.matchId !== matchId) return;
-    if (roomClosedCb) roomClosedCb(info);
+    safeCall(roomClosedCb, info);
   });
   // P1-1: クイックプレイの待機中通知 (5秒ごと。matchId が無いロビーで届く
   // ため、ここでは matchId の照合をしない)。
   socket.on("fighter:quickplay-status", (info: FighterQuickplayStatus) => {
     if (!info || typeof info.waitSec !== "number" || typeof info.allowedDiff !== "number") return;
-    if (quickplayStatusCb) quickplayStatusCb(info);
+    safeCall(quickplayStatusCb, info);
   });
   // P1-1: キューから外された通知 (回線の悪化など。ロビーで届く)。
   socket.on("fighter:quickplay-removed", (info: FighterQuickplayRemovedInfo) => {
     if (!info || typeof info.reason !== "string") return;
     qpQueued = false;
     stopQuickplayPingLoop();
-    if (quickplayRemovedCb) quickplayRemovedCb(info);
+    safeCall(quickplayRemovedCb, info);
   });
   // N-BGM2-2: アリーナ式レディアップの開始 / 終了 (コード対戦のみ)。
   // ready-wait は fighter:start の直後に届く。サーバーが未対応の場合は
   // 届かず、そのまま即開始 (旧動作)。
   socket.on("fighter:ready-wait", (info: FighterReadyWaitInfo) => {
     if (!info || info.matchId !== matchId) return;
-    if (readyWaitCb) readyWaitCb(info);
+    safeCall(readyWaitCb, info);
   });
   socket.on("fighter:ready-done", (info: FighterReadyDoneInfo) => {
     if (!info || info.matchId !== matchId) return;
-    if (readyDoneCb) readyDoneCb(info);
+    safeCall(readyDoneCb, info);
   });
   // N-ARENA: 観戦スナップショット (約12.5Hz)。観戦中の試合のものだけ
   // 受け取る (対戦者用の matchId とは別に spectateMatchId で照合する)。
   socket.on("fighter:spec-state", (snap: FighterSpectatorSnapshot) => {
     if (!snap || !spectating || snap.matchId !== spectateMatchId) return;
-    if (specStateCb) specStateCb(snap);
+    // LOAD-C: fighters が配列でない壊れた観戦スナップショットは捨てる。
+    if (!Array.isArray(snap.fighters)) return;
+    safeCall(specStateCb, snap);
   });
   // N-ARENA: 観戦者の出入り (ロビー表示・観戦者数バッジの更新用)。
   // 対戦者・観戦者のどちらの部屋でも届くため、両方の matchId で照合する。
@@ -1839,12 +1905,12 @@ function bindListeners() {
   socket.on("fighter:arena-update", (info: FighterArenaUpdate) => {
     if (!info || (info.matchId !== matchId && info.matchId !== spectateMatchId)) return;
     if (typeof info.spectatorCount === "number") spectatorCount = info.spectatorCount;
-    if (arenaUpdateCb) arenaUpdateCb({ ...info, spectators: fighterSpectatorEntries(info.spectators), pendingSpectators: fighterSpectatorEntries(info.pendingSpectators) });
+    safeCall(arenaUpdateCb, { ...info, spectators: fighterSpectatorEntries(info.spectators), pendingSpectators: fighterSpectatorEntries(info.pendingSpectators) });
   });
   // N-ARENA: ホストからのキック。画面側がロビーへ戻す。
   socket.on("fighter:kicked", (info: FighterKickedInfo) => {
     if (!info || (info.matchId !== matchId && info.matchId !== spectateMatchId)) return;
-    if (kickedCb) kickedCb(info);
+    safeCall(kickedCb, info);
   });
   // N-2515-NEW-A (0706): 利用停止中のプレイヤーがアリーナ待機列から外された
   // ときの通知。サーバーが昇格時にゲートを再確認し、停止中の候補を待機列から
@@ -1853,53 +1919,53 @@ function bindListeners() {
   socket.on("fighter:arena-queue-blocked", (info: FighterArenaQueueBlockedInfo) => {
     if (!info) return;
     if (info.matchId && info.matchId !== matchId && info.matchId !== spectateMatchId) return;
-    if (arenaQueueBlockedCb) arenaQueueBlockedCb(info);
+    safeCall(arenaQueueBlockedCb, info);
   });
   // N-0706-NEW4: 試合中のキックで試合が無効化された。画面側がアリーナ待機へ戻す。
   socket.on("fighter:arena-match-voided", (info: FighterArenaMatchVoidedInfo) => {
     if (!info || (info.matchId !== matchId && info.matchId !== spectateMatchId)) return;
-    if (arenaMatchVoidedCb) arenaMatchVoidedCb(info);
+    safeCall(arenaMatchVoidedCb, info);
   });
   // N-2306-NEW3: アリーナの定型文メッセージ (参加者全員に届く)。
   socket.on("fighter:arena-message", (info: FighterArenaMessageInfo) => {
     if (!info || (info.matchId !== matchId && info.matchId !== spectateMatchId)) return;
-    if (arenaMessageCb) arenaMessageCb(info);
+    safeCall(arenaMessageCb, info);
   });
   // O-NEW133: 試合前/試合後のアピール定型文 (対戦者だけに届く)。
   socket.on("fighter:taunt-message", (info: FighterTauntMessageInfo) => {
     if (!info || info.matchId !== matchId) return;
-    if (tauntMessageCb) tauntMessageCb(info);
+    safeCall(tauntMessageCb, info);
   });
   // N-2306-NEW1: ローテーションの結果 (参加者・観戦者・待機列に届く)。
   socket.on("fighter:arena-rotation", (info: FighterArenaRotationInfo) => {
     if (!info || (info.matchId !== matchId && info.matchId !== spectateMatchId)) return;
-    if (arenaRotationCb) arenaRotationCb(info);
+    safeCall(arenaRotationCb, info);
   });
   // N-2306-NEW2: アリーナのルール変更 (参加者・観戦者・待機列に届く)。
   socket.on("fighter:arena-rules-changed", (info: FighterArenaRulesChangedInfo) => {
     if (!info || (info.matchId !== matchId && info.matchId !== spectateMatchId)) return;
-    if (arenaRulesChangedCb) arenaRulesChangedCb(info);
+    safeCall(arenaRulesChangedCb, info);
   });
   // N-2306-NEW8: 切断者の CPU 交代 / 復帰 (対戦者・観戦者に届く)。
   socket.on("fighter:cpu-takeover", (info: FighterCpuTakeoverInfo) => {
     if (!info || (info.matchId !== matchId && info.matchId !== spectateMatchId)) return;
-    if (cpuTakeoverCb) cpuTakeoverCb(info);
+    safeCall(cpuTakeoverCb, info);
   });
   socket.on("fighter:cpu-return", (info: FighterCpuTakeoverInfo) => {
     if (!info || (info.matchId !== matchId && info.matchId !== spectateMatchId)) return;
-    if (cpuReturnCb) cpuReturnCb(info);
+    safeCall(cpuReturnCb, info);
   });
   // N-2306-NEW1/4: ローテーションでリングに入った本人への直接通知。
   // サーバーがその人のソケットへだけ送るため、matchId の照合は要らない。
   socket.on("fighter:arena-joined-ring", (info: FighterArenaJoinedRingInfo) => {
     if (!info || typeof info.slot !== "number") return;
-    if (arenaJoinedRingCb) arenaJoinedRingCb(info);
+    safeCall(arenaJoinedRingCb, info);
   });
   // N-2306-NEW1: ローテーションで待機列に移動した本人への直接通知
   // (サーバーがその人のソケットへだけ送るため、照合は要らない)。
   socket.on("fighter:arena-left-ring", (info: FighterArenaLeftRingInfo) => {
     if (!info) return;
-    if (arenaLeftRingCb) arenaLeftRingCb(info);
+    safeCall(arenaLeftRingCb, info);
   });
   // N-0706-NEW7: アリーナのボイスチャット (A班契約)。
   // fighter:arena-voice-peers {peers:[{socketId,userId,name,muted}]} は
@@ -1923,7 +1989,18 @@ function bindListeners() {
     const from = info.socketId ?? info.from ?? info.fromSocketId;
     if (!from) return;
     voicePeers = voicePeers.map((p) => (p.socketId === from ? { ...p, muted: info.muted as boolean } : p));
-    if (voicePeersCb) voicePeersCb([...voicePeers]);
+    safeCall(voicePeersCb, [...voicePeers]);
+  });
+  // LOAD-C (2026-12-14): 切断時は保持中の入力を中立に戻す。切断中に
+  // キーを離しても currentInput には押したままが残り、再接続直後の
+  // 送信で「離したはずの方向・シールド」が刺さる経路があった
+  // (画面側の入力ループが回っていれば次周期で上書きされるが、
+  // phase 遷移等で止まっていると残り続ける)。
+  socket.on("disconnect", () => {
+    currentInput = { left: false, right: false, jump: false, attack: false, down: false, shield: false, up: false, special: false, grab: false, taunt: false };
+    coopInput = null;
+    lastEmitBits = -1;
+    lastEmitBits2 = -1;
   });
   // 切断から復帰したら同じ対戦に自動で戻る (サーバー側が同一ユーザーとして復帰させる)。
   socket.on("connect", () => {
@@ -1934,6 +2011,10 @@ function bindListeners() {
         if (res && res.ok && res.matchId) {
           spectateMatchId = res.matchId;
           if (typeof res.spectatorCount === "number") spectatorCount = res.spectatorCount;
+        } else if (res) {
+          // LOAD-C: 観戦復帰に失敗したら無言で固まらせず知らせる
+          // (従来は ack を捨て、spec-state が来ないまま画面が止まっていた)。
+          reportAckError(res);
         }
       });
       return;
@@ -1947,7 +2028,7 @@ function bindListeners() {
             qpQueued = false;
             stopQuickplayPingLoop();
             if (res) reportAckError(res);
-            if (quickplayRemovedCb) quickplayRemovedCb({ reason: (res && res.error) || "failed" });
+            safeCall(quickplayRemovedCb, { reason: (res && res.error) || "failed" });
           } else {
             // N-BGM2: 入り直せたので維持 ping も再開する。
             startQuickplayPingLoop();
@@ -1959,7 +2040,17 @@ function bindListeners() {
     socket.emit("fighter:join", { matchId, protocolVersion: FIGHTER_PROTOCOL_VERSION }, (res: FighterAck) => {
       if (res && res.ok) {
         if (typeof res.you === "number") mySlot = res.you;
-        if (res.started) startInputLoop();
+        if (res.over) {
+          // LOAD-C: 切断中に試合が終わっていた場合は入力ループを止め、
+          // 結果を画面へ渡す (従来は ack を捨て、終わった試合へ 60Hz で
+          // 入力を送り続け、結果画面も出なかった)。
+          stopInputLoop();
+          if (res.endInfo) safeCall(endCb, res.endInfo);
+        } else if (res.started) startInputLoop();
+      } else if (res && (res.error === "not-found" || res.error === "creator-gone")) {
+        // LOAD-C: 部屋が消えている場合は死んだ試合への入力送信を止める
+        // (画面側の再参加リトライが成功すれば joinMatch が再開する)。
+        stopInputLoop();
       }
     });
   });
@@ -2178,10 +2269,11 @@ export async function joinQuickplay(charId?: CharacterId, stocks?: number, timeL
 export async function cancelQuickplay(): Promise<FighterAck> {
   bindListeners();
   const res = await emitWithAck("fighter:quickplay-cancel", {});
-  if (res.ok) {
-    qpQueued = false;
-    stopQuickplayPingLoop();
-  }
+  // LOAD-C: ack の成否によらずローカルの待機状態は消す。従来は ack が
+  // タイムアウトすると qpQueued が残り、再接続時にキャンセルしたはずの
+  // キューへ自動で入り直していた。
+  qpQueued = false;
+  stopQuickplayPingLoop();
   return res;
 }
 
@@ -2403,6 +2495,52 @@ export function onPauseRejected(cb: (info: FighterPauseRejectedInfo) => void) { 
 export function onFighterReadyWait(cb: (info: FighterReadyWaitInfo) => void) { readyWaitCb = cb; }
 /** N-BGM2-2: アリーナ式レディアップの終了通知を受け取る。 */
 export function onFighterReadyDone(cb: (info: FighterReadyDoneInfo) => void) { readyDoneCb = cb; }
+
+/** LOAD-C (2026-12-14): 画面側が登録したコールバックを全て外す。
+ * FighterOnline のアンマウント時に呼ぶ。従来は外す手段が無く、画面を
+ * 離れた後もスナップショット処理 (preload・HUD 更新等) が旧コンポーネント
+ * に対して走り続け、再マウントで上書きされるまで無駄な処理と
+ * setState が残っていた。 */
+export function clearFighterNetCallbacks(): void {
+  stateCb = null;
+  netStatsCb = null;
+  delayCb = null;
+  startCb = null;
+  endCb = null;
+  lobbyCb = null;
+  errorCb = null;
+  rematchRequestCb = null;
+  rematchDeclinedCb = null;
+  opponentDisconnectedCb = null;
+  opponentReconnectedCb = null;
+  desyncCb = null;
+  resyncCb = null;
+  opponentLeftCb = null;
+  roomClosedCb = null;
+  syncStallCb = null;
+  quickplayStatusCb = null;
+  quickplayRemovedCb = null;
+  pauseCb = null;
+  resumeCb = null;
+  pauseRejectedCb = null;
+  readyWaitCb = null;
+  readyDoneCb = null;
+  specStateCb = null;
+  arenaUpdateCb = null;
+  kickedCb = null;
+  arenaQueueBlockedCb = null;
+  arenaMatchVoidedCb = null;
+  arenaMessageCb = null;
+  tauntMessageCb = null;
+  arenaRotationCb = null;
+  arenaRulesChangedCb = null;
+  cpuTakeoverCb = null;
+  cpuReturnCb = null;
+  arenaJoinedRingCb = null;
+  arenaLeftRingCb = null;
+  voicePeersCb = null;
+  voiceStreamCb = null;
+}
 
 /* ================= N-ARENA: 専用部屋 (バトルアリーナ) + 観戦 =================
  * サーバー班と合意した通信仕様 (サーバー側が実装中。未対応の場合は
@@ -2789,6 +2927,14 @@ export function adoptArenaMatch(matchIdArg: string, slot: number) {
   mySlot = slot;
   spectating = false;
   spectateMatchId = null;
+  // LOAD-C: 観戦の残り状態と前試合のティック推定を捨てる (古い推定のまま
+  // fighter:start 前に入力を送ると未来/過去の刻みになる)。
+  spectateCode = null;
+  spectatePassword = null;
+  spectatorCount = 0;
+  matchQuickplay = false;
+  latestState = null;
+  resetTickEstimate();
 }
 
 /** N-ARENA: 計測値 (tick 時間・spec-state 送信時間など) を取る。 */
@@ -2878,6 +3024,8 @@ let voicePcs = new Map<string, RTCPeerConnection>();
 let voicePendingCandidates = new Map<string, RTCIceCandidateInit[]>();
 let voicePeers: FighterArenaVoicePeer[] = [];
 let voicePeersCb: ((peers: FighterArenaVoicePeer[]) => void) | null = null;
+// LOAD-C: joinArenaVoice の競合ガード (連打・取得中の leave でマイクが残るのを防ぐ)。
+let voiceJoinGen = 0;
 let voiceStreamCb: ((info: { socketId: string; stream: MediaStream | null }) => void) | null = null;
 
 function voiceMySocketId(): string {
@@ -2905,7 +3053,7 @@ function voiceCreatePeerConnection(peerSocketId: string): RTCPeerConnection | nu
   };
   pc.ontrack = (e) => {
     const stream = e.streams[0];
-    if (stream && voiceStreamCb) voiceStreamCb({ socketId: peerSocketId, stream });
+    if (stream) safeCall(voiceStreamCb, { socketId: peerSocketId, stream });
   };
   pc.onconnectionstatechange = () => {
     if (pc.connectionState === "failed" || pc.connectionState === "closed") {
@@ -2920,20 +3068,28 @@ function voiceDropPeer(peerSocketId: string) {
   voicePcs.get(peerSocketId)?.close();
   voicePcs.delete(peerSocketId);
   voicePendingCandidates.delete(peerSocketId);
-  if (voiceStreamCb) voiceStreamCb({ socketId: peerSocketId, stream: null });
+  safeCall(voiceStreamCb, { socketId: peerSocketId, stream: null });
 }
 
 async function handleArenaVoicePeers(peers: FighterArenaVoicePeer[]) {
   const myId = voiceMySocketId();
   voicePeers = peers.filter((p) => p && typeof p.socketId === "string" && p.socketId !== myId);
-  if (voicePeersCb) voicePeersCb([...voicePeers]);
+  // LOAD-C: 一覧から消えたピアの接続を閉じる (従来は相手が抜けても
+  // RTCPeerConnection が残り、再入室のたびに溜まっていた)。
+  const alive = new Set(voicePeers.map((p) => p.socketId));
+  for (const id of [...voicePcs.keys()]) {
+    if (!alive.has(id)) voiceDropPeer(id);
+  }
+  safeCall(voicePeersCb, [...voicePeers]);
   if (!voiceLocalStream) return;
   for (const peer of voicePeers) {
     const pc = voiceCreatePeerConnection(peer.socketId);
     if (!pc) continue;
     // glare 回避 (useWebRTCCall と同じ): socketId が小さい側だけが
     // offer を作る。大きい側は相手の offer を待つ。
-    if (myId && myId < peer.socketId) {
+    // LOAD-C: 既に接続済み/交渉中のピアへ peers 更新のたびに offer を
+    // 作り直さない (再交渉の競合で通話が切れる経路)。
+    if (myId && myId < peer.socketId && !pc.remoteDescription && pc.signalingState === "stable") {
       try {
         const offer = await pc.createOffer();
         await pc.setLocalDescription(offer);
@@ -2946,7 +3102,7 @@ async function handleArenaVoicePeers(peers: FighterArenaVoicePeer[]) {
 }
 
 async function handleArenaVoiceSignal(from: string, data: FighterArenaVoiceSignalData) {
-  if (!voiceLocalStream) return;
+  if (!voiceLocalStream || !voiceArenaId) return;
   const myId = voiceMySocketId();
   if (from === myId) return;
   let pc = voicePcs.get(from);
@@ -2978,6 +3134,9 @@ async function handleArenaVoiceSignal(from: string, data: FighterArenaVoiceSigna
       } else {
         const queued = voicePendingCandidates.get(from) ?? [];
         queued.push(data.candidate);
+        // LOAD-C: remoteDescription が来ない相手からの候補で際限なく
+        // 溜めない (古いものから捨てる。通常の ICE 候補は数十件以内)。
+        if (queued.length > 64) queued.splice(0, queued.length - 64);
         voicePendingCandidates.set(from, queued);
       }
     }
@@ -2994,16 +3153,27 @@ export async function joinArenaVoice(arenaId: string): Promise<FighterArenaVoice
   bindListeners();
   if (!arenaId) return { ok: false, error: "failed" };
   if (voiceArenaId === arenaId && voiceLocalStream) return { ok: true };
+  const gen = ++voiceJoinGen;
   if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
     return { ok: false, error: "mic-unavailable" };
   }
+  let stream: MediaStream;
   try {
     // 2026-12-07 blitz I班 #6: エコーキャンセル・ノイズ抑制・自動ゲインを付ける
     // （ボイスチャンネルと同じ constraints。素の audio: true だと自分の声が相手に返る）。
-    voiceLocalStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false });
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false });
   } catch {
     return { ok: false, error: "mic-denied" };
   }
+  // LOAD-C: マイク取得中に leave / 別 join が起きていたら、取得した
+  // ストリームを止めて参加しない (マイクが点きっぱなしになるのを防ぐ。
+  // 共有変数へ直接入れると競合した別 join のストリームを止めてしまうため
+  // ローカルで受けてから代入する)。
+  if (gen !== voiceJoinGen) {
+    stream.getTracks().forEach((t) => { try { t.stop(); } catch { /* 無視 */ } });
+    return { ok: false, error: "failed" };
+  }
+  voiceLocalStream = stream;
   voiceArenaId = arenaId;
   voiceMuted = false;
   voiceLocalStream.getAudioTracks().forEach((t) => { t.enabled = true; });
@@ -3019,6 +3189,8 @@ export async function joinArenaVoice(arenaId: string): Promise<FighterArenaVoice
 /** N-0706-NEW7: アリーナのボイスチャットから抜ける。leave を送り、
  * 全ピア接続を切ってマイクを止める。参加していなければ何もしない。 */
 export function leaveArenaVoice() {
+  // LOAD-C: 取得中の join があっても無効化する (下の早期 return より前)。
+  voiceJoinGen += 1;
   if (!voiceArenaId && !voiceLocalStream && voicePcs.size === 0) return;
   const socket = getSocket();
   try {
@@ -3032,7 +3204,7 @@ export function leaveArenaVoice() {
   voiceArenaId = null;
   voiceMuted = false;
   voicePeers = [];
-  if (voicePeersCb) voicePeersCb([]);
+  safeCall(voicePeersCb, []);
 }
 
 /** N-0706-NEW7: アリーナのボイスに参加中かどうか。 */

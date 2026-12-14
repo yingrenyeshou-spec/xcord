@@ -531,7 +531,10 @@ export function pushDmRead(readerId: string, partnerId: string) {
     const io = (global as any)._io;
     if (!io || !readerId || !partnerId) return;
     const room = [readerId, partnerId].sort().join(":");
-    io.to(`dm:${room}`).emit("dm:read", { readerId, partnerId, readAt: new Date().toISOString() });
+    // 2026-12-14 連続スイープ 1341 次点: dm 部屋だけだと会話を開いて
+    // いない側 (DM一覧・別端末) に既読が届かず最大60秒古いままだった。
+    // 両者の user: 部屋も含め、1回の io.to([...]) で重複排除して送る。
+    io.to([`dm:${room}`, `user:${readerId}`, `user:${partnerId}`]).emit("dm:read", { readerId, partnerId, readAt: new Date().toISOString() });
   } catch (err) {
     console.error("[pushDmRead] failed", err);
   }
@@ -576,6 +579,12 @@ export async function pushDmMessage(message: any) {
     blockedPair = !!blockRow;
     if (blockedPair) needsRequest = true;
     if (!needsRequest) {
+      // 2026-12-14 連続スイープ 1341 次点: 二次チェック (ミュート・
+      // スクショ防止) の失敗を外側 catch に流すと needsRequest=false の
+      // まま muted=false で通知・Push まで fail-open していた。二次
+      // チェック失敗時は通知・Push だけ止める (dm:new 自体は申請判定
+      // 済みのため送る)。
+      try {
       const [setting, senderSetting, mutedByReceiver] = await Promise.all([
         prisma.dMNotifySetting.findUnique({
           where: { userId_partnerId: { userId: message.receiverId, partnerId: message.senderId } },
@@ -593,6 +602,11 @@ export async function pushDmMessage(message: any) {
       ]);
       muted = setting?.level === "none" || !!mutedByReceiver;
       if (setting?.screenshotProtection || senderSetting?.screenshotProtection) hidePushBody = true;
+      } catch (secondaryErr) {
+        console.error("[pushDmMessage] mute/privacy check failed", secondaryErr);
+        muted = true;
+        hidePushBody = true;
+      }
     }
   } catch (err) {
     console.error("[pushDmMessage] request/mute check failed", err);
@@ -641,7 +655,10 @@ export async function pushDmMessage(message: any) {
   // ミュート除外を追加し、コメントの主張どおりにした。
   // #18: ブロック時は未読の合図も送らない (バッジ集計は除外済みだが、
   // 新着のタイミング自体をブロック相手へ知らせない)。
-  if (io && !blockedPair) io.to(`user:${message.receiverId}`).emit("unread:changed", { kind: "dm", partnerId: message.senderId });
+  // 2026-12-14 連続スイープ 1341 次点: 申請中・クールダウン中
+  // (needsRequest) は未読の合図も送らない。バッジ集計は除外済みでも、
+  // unread:changed のタイミング自体で送信時刻が受信者に漏れていた。
+  if (io && !blockedPair && !needsRequest) io.to(`user:${message.receiverId}`).emit("unread:changed", { kind: "dm", partnerId: message.senderId });
 }
 
 /**
@@ -687,9 +704,13 @@ export function pushPresenceSettings(userId: string, settings: { hidden?: boolea
 }
 
 // 2026-12-13 1341 #13: DM のライブ配信ゲート (リアクション・編集・削除
-// 共通)。server.js canDmTypeBetween と同じ対称判定 (どちら向きかの
-// accepted／どちらかのフォローで通す。承認した側が返信前に操作しても
-// 相手にライブで届く)。ブロックと却下・取消クールダウン (24h) は
+// 共通)。
+// 2026-12-14 連続スイープ 1341 #3: フォロー判定は「受信者が行為者を
+// フォロー」方向だけに限定する。従来の対称判定 (どちらかのフォロー)
+// では、A が B をフォローしただけで申請中 (pending) の A→B 編集本文・
+// リアクション・削除が承認前の B へライブで漏れた。accepted は
+// どちら向きでも成立済み会話として通す (承認した側が返信前に操作
+// しても相手に届く)。ブロックと却下・取消クールダウン (24h) は
 // 除外する。hiddenCheck があれば、取消・却下前のメッセージ自体は
 // 承認後も相手へライブ配信しない (2026-12-13 1341 #3)。
 // 例外時は fail-closed (true) を返す。
@@ -704,8 +725,8 @@ async function dmLiveDeliveryNeedsRequest(
         where: { OR: [{ blockerId: senderId, blockedId: receiverId }, { blockerId: receiverId, blockedId: senderId }] },
         select: { id: true },
       }),
-      prisma.follow.findFirst({
-        where: { OR: [{ followerId: senderId, followingId: receiverId }, { followerId: receiverId, followingId: senderId }] },
+      prisma.follow.findUnique({
+        where: { followerId_followingId: { followerId: receiverId, followingId: senderId } },
         select: { followerId: true },
       }),
       prisma.dMRequest.findFirst({
@@ -758,6 +779,10 @@ export async function pushDmReaction(senderId: string, receiverId: string, data:
   // 2026-12-13 1341 #3: 取消・却下前のメッセージへのリアクションも
   // 相手へ出さないため、対象メッセージの送信方向・時刻で境界を見る。
   let hiddenCheck: { fromUserId: string; toUserId: string; createdAt: Date } | null = null;
+  // 2026-12-14 連続スイープ 1341 次点: 境界 (hiddenBeforeAt) の
+  // 二次チェック失敗・対象不在を握りつぶすと境界なし判定で
+  // fail-open していた。確認できない場合は行為者本人だけへ送る。
+  let hiddenCheckFailed = false;
   if (data?.messageId) {
     try {
       const target = await prisma.directMessage.findUnique({
@@ -765,12 +790,15 @@ export async function pushDmReaction(senderId: string, receiverId: string, data:
         select: { senderId: true, receiverId: true, createdAt: true },
       });
       if (target) hiddenCheck = { fromUserId: target.senderId, toUserId: target.receiverId, createdAt: target.createdAt };
-    } catch {}
+      else hiddenCheckFailed = true;
+    } catch {
+      hiddenCheckFailed = true;
+    }
   }
-  const needsRequest = await dmLiveDeliveryNeedsRequest(senderId, receiverId, hiddenCheck);
+  const needsRequest = hiddenCheckFailed || (await dmLiveDeliveryNeedsRequest(senderId, receiverId, hiddenCheck));
   try {
     if (!needsRequest) {
-      io.to(`dm:${[senderId, receiverId].sort().join(":")}`).emit("dm:reaction", data);
+      io.to([`dm:${[senderId, receiverId].sort().join(":")}`, `user:${senderId}`, `user:${receiverId}`]).emit("dm:reaction", data);
     } else {
       io.to(`user:${senderId}`).emit("dm:reaction", data);
     }
@@ -891,11 +919,45 @@ export function pushGroupMessage(conversationId: string, message: any, audienceU
     const io = (global as any)._io;
     if (!io) return;
     if (audienceUserIds && audienceUserIds.length > 0) {
-      for (const userId of audienceUserIds) {
-        io.to(`user:${userId}`).emit("group:new", { conversationId, message: view });
+      // 2026-12-14 連続スイープ 1341 #5: 引用元送信者をブロックして
+      // いる受信者には引用 (全文・画像) を除いたビューを送る。従来は
+      // 送信者とのブロックだけ除外し、引用経由でブロック相手の全文が
+      // ライブ配信されていた。判定失敗時は全員分の引用を除く
+      // (fail-closed)。
+      const replySenderId = view?.replyTo?.sender?.id || view?.replyTo?.senderId || null;
+      if (!replySenderId || view.replyTo?.deleted || view.replyTo?.expired) {
+        for (const userId of audienceUserIds) {
+          io.to(`user:${userId}`).emit("group:new", { conversationId, message: view });
+        }
+        return;
       }
+      const stripped = { ...view, replyTo: { id: view.replyTo.id, deleted: true } };
+      void (async () => {
+        let blockedRecipients = new Set<string>();
+        try {
+          const blocks = await prisma.block.findMany({
+            where: { blockerId: { in: audienceUserIds }, blockedId: replySenderId },
+            select: { blockerId: true },
+          });
+          blockedRecipients = new Set(blocks.map((b) => b.blockerId));
+        } catch (err) {
+          console.error("[pushGroupMessage] reply block check failed", err);
+          blockedRecipients = new Set(audienceUserIds);
+        }
+        for (const userId of audienceUserIds) {
+          io.to(`user:${userId}`).emit("group:new", {
+            conversationId,
+            message: blockedRecipients.has(userId) ? stripped : view,
+          });
+        }
+      })();
     } else {
-      io.to(`group:${conversationId}`).emit("group:new", { conversationId, message: view });
+      // audience 未指定の部屋全体配信では受信者ごとの判定ができない
+      // ため、引用がある場合は引用を除いて送る (fail-closed)。
+      const safeView = view?.replyTo && !view.replyTo.deleted && !view.replyTo.expired
+        ? { ...view, replyTo: { id: view.replyTo.id, deleted: true } }
+        : view;
+      io.to(`group:${conversationId}`).emit("group:new", { conversationId, message: safeView });
     }
   } catch (err) {
     console.error("[pushGroupMessage] failed", err);
@@ -924,7 +986,10 @@ export async function pushDmMessageEdited(message: any) {
   });
   if (!needsRequest) {
     const room = [message.senderId, message.receiverId].sort().join(":");
-    io.to(`dm:${room}`).emit("dm:edited", view);
+    // 2026-12-14 連続スイープ 1341 次点: dm 部屋だけだと会話を開いて
+    // いない側の DM一覧プレビューが最大60秒古いままだった。両者の
+    // user: 部屋も含めて1回で送る (RealtimeConnector が一覧へ転送)。
+    io.to([`dm:${room}`, `user:${message.senderId}`, `user:${message.receiverId}`]).emit("dm:edited", view);
   } else {
     io.to(`user:${message.senderId}`).emit("dm:edited", view);
   }
@@ -942,7 +1007,7 @@ export async function pushDmMessageDeleted(senderId: string, receiverId: string,
   );
   if (!needsRequest) {
     const room = [senderId, receiverId].sort().join(":");
-    io.to(`dm:${room}`).emit("dm:deleted", payload);
+    io.to([`dm:${room}`, `user:${senderId}`, `user:${receiverId}`]).emit("dm:deleted", payload);
   } else {
     io.to(`user:${senderId}`).emit("dm:deleted", payload);
   }
@@ -956,11 +1021,70 @@ export function pushGroupMessageEdited(conversationId: string, message: any) {
         replyTo: message.replyTo ? { ...message.replyTo, content: decryptForDisplay(message.replyTo.content ?? "") } : message.replyTo,
       }
     : message;
-  (global as any)._io?.to(`group:${conversationId}`).emit("group:edited", { conversationId, message: view });
+  const io = (global as any)._io;
+  if (!io) return;
+  // 2026-12-14 連続スイープ 1341 #5/次点: group 部屋だけだと
+  // グループ画面を開いていないメンバーの DM一覧プレビューが古いまま
+  // だったため、メンバー全員の user: 部屋へも送る。引用元送信者を
+  // ブロックしているメンバーには引用を除いたビューを送る (#5)。
+  // メンバー・ブロック判定に失敗したら配信しない (fail-closed)。
+  void (async () => {
+    try {
+      const members = await prisma.groupMember.findMany({
+        where: { conversationId },
+        select: { userId: true },
+      });
+      let memberIds = members.map((m) => m.userId);
+      // 編集本文は、送信者とブロック関係のあるメンバーへは送らない
+      // (新規送信の audience 除外と同じ線引き)。
+      if (view?.senderId && memberIds.length > 0) {
+        const senderBlocks = await prisma.block.findMany({
+          where: {
+            OR: [
+              { blockerId: view.senderId, blockedId: { in: memberIds } },
+              { blockerId: { in: memberIds }, blockedId: view.senderId },
+            ],
+          },
+          select: { blockerId: true, blockedId: true },
+        });
+        const excluded = new Set<string>();
+        for (const b of senderBlocks) excluded.add(b.blockerId === view.senderId ? b.blockedId : b.blockerId);
+        memberIds = memberIds.filter((id) => id === view.senderId || !excluded.has(id));
+      }
+      const replySenderId = view?.replyTo?.sender?.id || view?.replyTo?.senderId || null;
+      let blockedRecipients = new Set<string>();
+      if (replySenderId && !view.replyTo?.deleted && !view.replyTo?.expired && memberIds.length > 0) {
+        const blocks = await prisma.block.findMany({
+          where: { blockerId: { in: memberIds }, blockedId: replySenderId },
+          select: { blockerId: true },
+        });
+        blockedRecipients = new Set(blocks.map((b) => b.blockerId));
+      }
+      const stripped = view?.replyTo ? { ...view, replyTo: { id: view.replyTo.id, deleted: true } } : view;
+      // group 部屋と user: 部屋の両方に入っているソケットへ二重に
+      // 届かないよう、引用ありの場合は user: 部屋だけへ個別配信する。
+      // 引用なしは部屋＋user: を1回の io.to([...]) で重複排除する。
+      if (replySenderId && !view.replyTo?.deleted && !view.replyTo?.expired) {
+        for (const userId of memberIds) {
+          io.to(`user:${userId}`).emit("group:edited", {
+            conversationId,
+            message: blockedRecipients.has(userId) ? stripped : view,
+          });
+        }
+      } else {
+        for (const userId of memberIds) {
+          io.to(`user:${userId}`).emit("group:edited", { conversationId, message: view });
+        }
+      }
+    } catch (err) {
+      console.error("[pushGroupMessageEdited] failed", err);
+    }
+  })();
 }
 
 export function pushGroupMessageDeleted(conversationId: string, msgId: string) {
-  (global as any)._io?.to(`group:${conversationId}`).emit("group:deleted", { conversationId, id: msgId });
+  // 次点: DM一覧プレビュー更新のためメンバー全員の user: 部屋へも。
+  emitToGroupRooms(conversationId, "group:deleted", { conversationId, id: msgId });
 }
 
 /**
