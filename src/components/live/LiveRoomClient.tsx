@@ -91,6 +91,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   const [cameraOn, setCameraOn] = useState(false);
   const [micOn, setMicOn] = useState(false);
   const [screenShareOn, setScreenShareOn] = useState(false);
+  const [obsPresent, setObsPresent] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [captionFinal, setCaptionFinal] = useState("");
@@ -327,6 +328,70 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     return () => { alive = false; window.clearInterval(timer); };
   }, [connected, quality, hasRemoteVideo]);
 
+
+  // 映像ソースの重なり順と表示切替（2026-12-15 OBSへ戻れない不具合）。
+  // LiveKitのカメラOFFはunpublishではなくmuteで、要素を消さないと
+  // 止まったカメラ映像がOBS映像の上に残り続ける。muteされた映像は
+  // 要素ごと隠し、下のOBS映像を見せる。要素は付けたまま残すので
+  // 再度ONにしたとき（unmute）そのまま再表示できる。
+  const videoLayerZ = useCallback((source: Track.Source, identity: string) => {
+    // OBS(Ingress)の映像もsourceはCameraで届くため、identity判定を先にする。
+    if (identity.endsWith(":obs")) return 10;
+    if (source === Track.Source.ScreenShare) return 30;
+    if (source === Track.Source.Camera) return 20;
+    return 15;
+  }, []);
+
+  const setTrackElementMuted = useCallback((trackSid: string, muted: boolean) => {
+    videoRef.current?.querySelectorAll<HTMLElement>("[data-live-track-sid]").forEach(el => {
+      if (el.dataset.liveTrackSid !== trackSid) return;
+      el.dataset.liveMuted = muted ? "1" : "0";
+      if (el instanceof HTMLVideoElement) el.style.display = muted ? "none" : "";
+    });
+  }, []);
+
+  const removeTrackElements = useCallback((match: (el: HTMLElement) => boolean) => {
+    videoRef.current?.querySelectorAll<HTMLElement>("[data-live-track-sid]").forEach(el => {
+      if (match(el)) el.remove();
+    });
+  }, []);
+
+  const attachTrackElement = useCallback((track: { kind: string; source: Track.Source; attach: () => HTMLElement }, trackSid: string, identity: string, muted: boolean) => {
+    const container = videoRef.current;
+    if (!container) return;
+    // 同じtrackの要素が既にあれば二重に付けない（音声の二重再生防止）。
+    const existing = [...container.querySelectorAll<HTMLElement>("[data-live-track-sid]")]
+      .find(el => el.dataset.liveTrackSid === trackSid);
+    if (existing) { setTrackElementMuted(trackSid, muted); return; }
+    const element = track.attach();
+    element.dataset.liveTrackSid = trackSid;
+    element.dataset.liveIdentity = identity;
+    element.dataset.liveSource = track.source;
+    element.className = track.kind === "video"
+      ? "absolute inset-0 h-full w-full object-contain"
+      : "sr-only";
+    if (element instanceof HTMLVideoElement) {
+      element.playsInline = true;
+      element.muted = true;
+      element.autoplay = true;
+      element.style.zIndex = String(videoLayerZ(track.source, identity));
+      element.style.display = muted ? "none" : "";
+    }
+    element.dataset.liveMuted = muted ? "1" : "0";
+    container.appendChild(element);
+  }, [setTrackElementMuted, videoLayerZ]);
+
+  const refreshObsPresent = useCallback((room: Room) => {
+    let present = false;
+    room.remoteParticipants.forEach(participant => {
+      if (!participant.identity.endsWith(":obs")) return;
+      participant.trackPublications.forEach(pub => {
+        if (pub.kind === Track.Kind.Video) present = true;
+      });
+    });
+    setObsPresent(present);
+  }, []);
+
   const load = useCallback(async () => {
     const res = await fetch(`/api/live/rooms/${streamId}`, { cache: "no-store" });
     const data = await res.json();
@@ -401,32 +466,55 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
       roomRef.current = room;
       room.on(RoomEvent.TrackPublished, (publication, participant) => {
         registerRemotePublication(publication, participant.identity);
+        refreshObsPresent(room);
       });
       room.on(RoomEvent.TrackSubscribed, (track, publication, participant) => {
         registerRemotePublication(publication, participant.identity);
-        const element = track.attach();
-        element.className = track.kind === "video" ? `absolute inset-0 h-full w-full object-contain ${track.source === Track.Source.ScreenShare ? "z-10" : "z-0"}` : "sr-only";
-        if (element instanceof HTMLVideoElement) {
-          element.playsInline = true;
-          element.muted = true;
-          element.autoplay = true;
-        }
-        videoRef.current?.appendChild(element);
+        attachTrackElement(track, publication.trackSid, participant.identity, publication.isMuted);
+        refreshObsPresent(room);
       });
       room.on(RoomEvent.TrackUnpublished, (publication) => {
         remoteVideoPubsRef.current.delete(publication.trackSid);
+        removeTrackElements(el => el.dataset.liveTrackSid === publication.trackSid);
         refreshRemoteVideoInfo();
+        refreshObsPresent(room);
       });
       room.on(RoomEvent.LocalTrackPublished, (publication) => {
         const track = publication.track;
         // Do not play the host's microphone back locally; attach only camera or shared screen.
         if (!track || track.kind !== "video" || !videoRef.current) return;
-        const element = track.attach();
-        element.className = `absolute inset-0 h-full w-full object-contain ${publication.source === Track.Source.ScreenShare ? "z-10" : "z-0"}`;
-        videoRef.current.appendChild(element);
+        attachTrackElement(track, publication.trackSid, room.localParticipant.identity, publication.isMuted);
       });
-      room.on(RoomEvent.TrackUnsubscribed, (track) => { track.detach().forEach(element => element.remove()); });
-      room.on(RoomEvent.LocalTrackUnpublished, (publication) => { publication.track?.detach().forEach(element => element.remove()); if (publication.source === Track.Source.ScreenShare) setScreenShareOn(false); });
+      // カメラOFFはmuteであり要素は残る。隠さないと止まった映像が
+      // OBSの上に残るため、配信者・視聴者どちらでもmuteで隠し、
+      // unmuteで戻す。デバイス切断等でmuteされた場合も同じ経路。
+      room.on(RoomEvent.TrackMuted, (publication, participant) => {
+        setTrackElementMuted(publication.trackSid, true);
+        if (participant.isLocal) {
+          if (publication.source === Track.Source.Camera) setCameraOn(false);
+          if (publication.source === Track.Source.ScreenShare) setScreenShareOn(false);
+          if (publication.source === Track.Source.Microphone) setMicOn(false);
+        }
+      });
+      room.on(RoomEvent.TrackUnmuted, (publication, participant) => {
+        setTrackElementMuted(publication.trackSid, false);
+        if (participant.isLocal) {
+          if (publication.source === Track.Source.Camera) setCameraOn(true);
+          if (publication.source === Track.Source.ScreenShare) setScreenShareOn(true);
+          if (publication.source === Track.Source.Microphone) setMicOn(true);
+        }
+      });
+      room.on(RoomEvent.TrackUnsubscribed, (track, publication) => {
+        track.detach().forEach(element => element.remove());
+        removeTrackElements(el => el.dataset.liveTrackSid === publication.trackSid);
+      });
+      room.on(RoomEvent.LocalTrackUnpublished, (publication) => {
+        publication.track?.detach().forEach(element => element.remove());
+        removeTrackElements(el => el.dataset.liveTrackSid === publication.trackSid);
+        if (publication.source === Track.Source.ScreenShare) setScreenShareOn(false);
+        if (publication.source === Track.Source.Camera) setCameraOn(false);
+        if (publication.source === Track.Source.Microphone) setMicOn(false);
+      });
       room.on(RoomEvent.DataReceived, (payload) => {
         try {
           const event = JSON.parse(new TextDecoder().decode(payload));
@@ -453,18 +541,21 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
         // 自分が視聴者なら自分の分を足す（remoteParticipants には自分が入らない）
         return { ...s, viewerCount: remotes + (isHost ? 0 : 1) };
       });
-      room.on(RoomEvent.ParticipantConnected, recountViewers);
+      room.on(RoomEvent.ParticipantConnected, () => { recountViewers(); refreshObsPresent(room); });
       room.on(RoomEvent.ParticipantDisconnected, (participant) => {
         recountViewers();
         remoteVideoPubsRef.current.forEach((value, sid) => {
           if (value.identity === participant.identity) remoteVideoPubsRef.current.delete(sid);
         });
+        removeTrackElements(el => el.dataset.liveIdentity === participant.identity);
         refreshRemoteVideoInfo();
+        refreshObsPresent(room);
       });
       await room.connect(tokenData.url, tokenData.token);
       room.remoteParticipants.forEach(participant => {
         participant.trackPublications.forEach(publication => registerRemotePublication(publication, participant.identity));
       });
+      refreshObsPresent(room);
       setConnected(true);
       if (isHost && mode === "browser") {
         // Camera/mic denial must not kill the stream: fall back step by step.
@@ -498,6 +589,51 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
       if (!isHost) { try { await room.startAudio(); } catch { /* button remains */ } }
     } catch (e) { roomRef.current?.disconnect(); roomRef.current = null; setConnected(false); setError(e instanceof Error ? e.message : "接続に失敗しました"); }
     finally { setBusy(false); }
+  }
+
+
+  // カメラON/OFF。OFFはmuteなので、イベント待ちにせず要素を即座に
+  // 隠してOBS映像へ戻す。ONで要素が無ければ付け直す。
+  async function toggleCamera() {
+    const room = roomRef.current;
+    if (!room) return;
+    const next = !cameraOn;
+    try {
+      if (next) {
+        try { await room.localParticipant.setCameraEnabled(true, CAMERA_CAPTURE, CAMERA_PUBLISH); }
+        catch { await room.localParticipant.setCameraEnabled(true, CAMERA_CAPTURE_FALLBACK, CAMERA_PUBLISH); }
+        const pub = room.localParticipant.getTrackPublication(Track.Source.Camera);
+        if (pub?.track) attachTrackElement(pub.track, pub.trackSid, room.localParticipant.identity, pub.isMuted);
+        if (pub) setTrackElementMuted(pub.trackSid, false);
+      } else {
+        await room.localParticipant.setCameraEnabled(false);
+        const pub = room.localParticipant.getTrackPublication(Track.Source.Camera);
+        if (pub) setTrackElementMuted(pub.trackSid, true);
+      }
+      setCameraOn(next);
+      setError("");
+    } catch { setError("カメラを使えませんでした。OBS映像はそのまま出ています。"); }
+  }
+
+  // カメラ・画面共有を止めてOBS映像へ戻す。マイクとOBS音声は触らない。
+  async function returnToObs() {
+    const room = roomRef.current;
+    if (!room) return;
+    try {
+      if (screenShareOn) {
+        await room.localParticipant.setScreenShareEnabled(false);
+        const pub = room.localParticipant.getTrackPublication(Track.Source.ScreenShare);
+        if (pub) setTrackElementMuted(pub.trackSid, true);
+        setScreenShareOn(false);
+      }
+      if (cameraOn) {
+        await room.localParticipant.setCameraEnabled(false);
+        const pub = room.localParticipant.getTrackPublication(Track.Source.Camera);
+        if (pub) setTrackElementMuted(pub.trackSid, true);
+        setCameraOn(false);
+      }
+      setError("");
+    } catch { setError("OBS映像へ戻せませんでした。カメラをもう一度OFFにしてみてください。"); }
   }
 
   async function fetchObsKey(regenerate = false) {
@@ -586,7 +722,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
       const response = await fetch(`/api/live/rooms/${streamId}`, { method: "DELETE" });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error || "配信を終了できませんでした");
-      roomRef.current?.disconnect(); roomRef.current = null; setConnected(false); setStream(s => s ? { ...s, status: "ended" } : s);
+      roomRef.current?.disconnect(); roomRef.current = null; setConnected(false); setObsPresent(false); setCameraOn(false); setScreenShareOn(false); setStream(s => s ? { ...s, status: "ended" } : s);
     } catch (e) { setError(e instanceof Error ? e.message : "配信を終了できませんでした"); }
     finally { setBusy(false); }
   }
@@ -865,18 +1001,10 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
           </span>}
           {isHost && stream.status !== "ended" && !connected && <button onClick={() => void toggleCaptions()} aria-pressed={captioning} className={btnClass}><Captions size={16}/>{captioning ? "字幕を止める" : "リアルタイム字幕（OBSでも可）"}</button>}
           {connected && isHost && <>
-            <button onClick={async () => {
-              const next = !cameraOn;
-              try {
-                if (next) {
-                  try { await roomRef.current?.localParticipant.setCameraEnabled(true, CAMERA_CAPTURE, CAMERA_PUBLISH); }
-                  catch { await roomRef.current?.localParticipant.setCameraEnabled(true, CAMERA_CAPTURE_FALLBACK, CAMERA_PUBLISH); }
-                } else {
-                  await roomRef.current?.localParticipant.setCameraEnabled(false);
-                }
-                setCameraOn(next);
-              } catch { setError("カメラを使えませんでした"); }
-            }} className={btnClass}>{cameraOn ? <Camera size={16}/> : <CameraOff size={16}/>}カメラ</button>
+            <button onClick={() => void toggleCamera()} aria-pressed={cameraOn} className={btnClass}>{cameraOn ? <Camera size={16}/> : <CameraOff size={16}/>}カメラ{cameraOn ? "ON" : "OFF"}</button>
+            {obsPresent && (cameraOn || screenShareOn) && (
+              <button onClick={() => void returnToObs()} className={primaryBtnClass}><Radio size={16}/>OBS映像に戻す</button>
+            )}
             <button onClick={async () => { const next = !micOn; const savedMic = getCallDeviceId("audioinput"); await roomRef.current?.localParticipant.setMicrophoneEnabled(next, next && savedMic ? { deviceId: { exact: savedMic } } : undefined); setMicOn(next); }} className={btnClass}>{micOn ? <Mic size={16}/> : <MicOff size={16}/>}マイク</button>
             <CallDeviceSettings micOnly micTest onSwitchAudio={async (deviceId) => {
               const room = roomRef.current;
@@ -895,6 +1023,8 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
                   }
                 } else {
                   await roomRef.current?.localParticipant.setScreenShareEnabled(false);
+                  const pub = roomRef.current?.localParticipant.getTrackPublication(Track.Source.ScreenShare);
+                  if (pub) setTrackElementMuted(pub.trackSid, true);
                 }
                 setScreenShareOn(next);
                 setError("");
