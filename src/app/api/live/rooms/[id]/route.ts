@@ -36,7 +36,8 @@ export async function GET(_req: Request, context: Ctx) {
         }).catch(() => undefined);
         void ensureLiveArchiveStarted(id).catch(() => undefined);
       } else if (shouldEndHostAbsentStream(id, stream.status, identities, stream.creatorId)) {
-        // 配信者が居ないまま猶予を超えたら終了扱い（終了後も残るバグ対策）
+        // 配信者が居ないまま猶予を超えたら録画も停止して終了扱いにする。
+        await stopLiveArchiveForStream(id);
         stream.status = "ended";
         await prisma.liveStream.updateMany({
           where: { id, status: "live" },
