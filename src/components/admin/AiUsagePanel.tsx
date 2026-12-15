@@ -35,6 +35,8 @@ export default function AiUsagePanel() {
   const [msg, setMsg] = useState("");
   const [posting, setPosting] = useState(false);
   const [postMsg, setPostMsg] = useState("");
+  const [xaiTesting, setXaiTesting] = useState(false);
+  const [xaiTest, setXaiTest] = useState<any>(null);
   const seeded = useRef(false);
 
   const runAutoPostNow = async () => {
@@ -58,6 +60,22 @@ export default function AiUsagePanel() {
       setPostMsg(e instanceof Error ? e.message : "実行に失敗しました");
     } finally {
       setPosting(false);
+    }
+  };
+
+  const runXaiConnectionTest = async () => {
+    setXaiTesting(true);
+    setXaiTest(null);
+    try {
+      const response = await fetch("/api/admin/ai/xai-test", { method: "POST" });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || "xAI接続テストに失敗しました");
+      setXaiTest(result);
+      mutate();
+    } catch (error) {
+      setXaiTest({ ok: false, error: error instanceof Error ? error.message : "接続テストに失敗しました" });
+    } finally {
+      setXaiTesting(false);
     }
   };
 
@@ -160,6 +178,32 @@ export default function AiUsagePanel() {
           </div>
         </div>
       )}
+      {data.apiStatus?.xai && (
+        <div className="rounded-2xl border border-app bg-tertiary/20 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-sm font-extrabold">Grok API接続テスト</div>
+              <p className="mt-1 text-xs text-muted">短いテスト要求を1回送信します。検索・コード実行は無効です。API利用量は発生します。</p>
+            </div>
+            <button type="button" onClick={() => void runXaiConnectionTest()} disabled={!data.apiStatus.xai.configured || xaiTesting}
+              className="btn-ghost border border-app px-3 py-2 text-xs font-bold disabled:opacity-45">
+              {xaiTesting ? "接続確認中…" : "接続テスト"}
+            </button>
+          </div>
+          {xaiTest && (
+            <div role={xaiTest.ok ? "status" : "alert"} className={`mt-3 rounded-xl border px-3 py-2 text-xs ${xaiTest.ok ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-600" : "border-rose-500/35 bg-rose-500/10 text-rose-500"}`}>
+              {xaiTest.ok ? (
+                <div className="space-y-1">
+                  <div className="font-extrabold">接続成功 · {xaiTest.model}</div>
+                  <div>応答: {xaiTest.preview} · 入力 {Number(xaiTest.usage?.inputTokens || 0).toLocaleString()} / 出力 {Number(xaiTest.usage?.outputTokens || 0).toLocaleString()} tokens</div>
+                  {xaiTest.responseId && <div className="break-all font-mono text-[10px]">ID: {xaiTest.responseId}</div>}
+                </div>
+              ) : xaiTest.error}
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="grid gap-3 sm:grid-cols-3">
         {data.providers.map((p: any) => (
           <div key={p.provider} className="rounded-2xl border border-app p-3 space-y-2">
