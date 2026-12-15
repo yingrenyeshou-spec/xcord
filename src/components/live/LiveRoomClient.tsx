@@ -412,10 +412,13 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
         pub.setVideoDimensions(manualQualityDimensions(height));
       } else {
         const el = videoRef.current;
+        // 自動はCSS上の見た目サイズではなく最大2倍のピクセル密度で要求する。
+        // 例: 506px高のプレイヤーでも1080pレイヤーを要求し、回線が厳しい時だけ
+        // LiveKitのAdaptive Stream / congestion controlに下げてもらう。
         pub.setVideoDimensions(autoQualityDimensions(
           el?.clientWidth || 1280,
           el?.clientHeight || 720,
-          window.devicePixelRatio || 1,
+          2,
         ));
       }
       pub.setVideoFPS(60); // OBS 1080p60入力を視聴側で潰さない
@@ -614,7 +617,8 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
       roomRef.current?.disconnect(); roomRef.current = null;
       videoRef.current?.querySelectorAll("video, audio").forEach(el => el.remove());
       const room = new Room({
-        adaptiveStream: { pixelDensity: Math.min(2, window.devicePixelRatio || 1), pauseVideoInBackground: true },
+        // ブラウザのDPRが1でも高精細レイヤーを要求。ネットワーク制御が必要時のみ下げる。
+        adaptiveStream: { pixelDensity: 2, pauseVideoInBackground: true },
         dynacast: true,
         videoCaptureDefaults: CAMERA_CAPTURE,
         publishDefaults: {
@@ -1163,8 +1167,9 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
               aria-label={videoFullscreen ? "全画面表示を終了" : "全画面表示"}
               aria-pressed={videoFullscreen}
               title={videoFullscreen ? "全画面表示を終了（Esc）" : "全画面表示"}
-              className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-xl border border-white/25 bg-black/75 p-2.5 text-white shadow-lg backdrop-blur-sm transition hover:bg-black/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400">
+              className="inline-flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-xl border border-white/30 bg-black/85 px-3 py-2.5 text-white shadow-lg backdrop-blur-sm transition hover:bg-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400">
               {videoFullscreen ? <Minimize2 size={20}/> : <Maximize2 size={20}/>}
+              <span className="text-xs font-extrabold">{videoFullscreen ? "閉じる" : "全画面"}</span>
             </button>
           </div>
           {isHost && currentFollowAlert && (
