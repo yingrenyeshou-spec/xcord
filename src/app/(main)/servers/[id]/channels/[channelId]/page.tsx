@@ -912,7 +912,7 @@ export default function ChannelPage() {
           {showServerMenu && (
             <>
               <button type="button" className="fixed inset-0 z-40 cursor-default" aria-label="サーバーメニューを閉じる" onClick={() => { setShowServerMenu(false); setShowServerMenuNotif(false); }} />
-              <div className="absolute right-2 top-full mt-1 z-50 w-60 bg-secondary border border-app rounded-lg shadow-xl py-1 text-sm" role="menu" onClick={(e) => e.stopPropagation()}>
+              <div className="absolute right-2 top-full mt-1 z-50 w-60 bg-secondary border border-app rounded-lg max-h-[calc(100dvh-5rem)] overflow-y-auto shadow-xl py-1 text-sm" role="menu" onClick={(e) => e.stopPropagation()}>
                 <div className="px-3 py-1.5 text-xs text-muted truncate">{server.name}</div>
                 <button onClick={() => { setShowServerMenu(false); setShowInvite(true); }} className="w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center gap-2"><UserPlus size={14} /> 友達を招待</button>
                 <button onClick={() => { setShowServerMenu(false); setShowEvents((v) => !v); }} className="w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center gap-2"><Calendar size={14} /> イベント</button>
@@ -3615,7 +3615,7 @@ function TextChannelPanel({
             {showNotifMenu && (
               <>
                 <div className="fixed inset-0 z-40" onClick={() => setShowNotifMenu(false)} />
-                <div className="absolute right-0 top-full mt-1 z-50 w-48 bg-secondary border border-app rounded shadow-xl py-1 text-sm text-muted">
+                <div className="absolute right-0 top-full mt-1 z-50 w-48 bg-secondary border border-app rounded max-h-[calc(100dvh-5rem)] overflow-y-auto shadow-xl py-1 text-sm text-muted">
                   <div className="px-3 py-1.5 text-xs text-muted uppercase">このチャンネルの通知</div>
                   {NOTIFY_OPTIONS.map((opt) => (
                     <button key={opt.value} onClick={() => { setShowNotifMenu(false); onChannelNotify(opt.value); }} className={`w-full text-left px-3 py-1.5 hover:bg-[#5865f2] hover:text-white flex items-center justify-between ${channelNotifyLevel === opt.value ? "text-primary font-medium" : "text-muted"}`}>
@@ -4203,7 +4203,7 @@ function PinnedMessagesModal({ channelId, onClose, onJump, onUnpin }: { channelI
   const pinnedError = !Array.isArray(pinned) && (pinned as any)?.error ? String((pinned as any).error) : null;
   return (
     <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50" onClick={onClose}>
-      <div className="card w-[420px] max-h-[70vh] flex flex-col" onClick={(e) => e.stopPropagation()}>
+      <div className="card w-[420px] max-w-[calc(100vw-2rem)] max-h-[70dvh] flex flex-col" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between mb-3">
           <h3 className="font-bold flex items-center gap-2"><Pin size={16} /> ピン留めされたメッセージ</h3>
           <button onClick={onClose} className="text-muted hover:text-primary"><X size={18} /></button>
@@ -4312,7 +4312,7 @@ function VoiceChannelPanel({
             {showNotifMenu && (
               <>
                 <div className="fixed inset-0 z-40" onClick={() => setShowNotifMenu(false)} />
-                <div className="absolute right-0 top-full mt-1 z-50 w-48 bg-secondary border border-app rounded shadow-xl py-1 text-sm text-muted">
+                <div className="absolute right-0 top-full mt-1 z-50 w-48 bg-secondary border border-app rounded max-h-[calc(100dvh-5rem)] overflow-y-auto shadow-xl py-1 text-sm text-muted">
                   <div className="px-3 py-1.5 text-xs text-muted uppercase">このチャンネルの通知</div>
                   {NOTIFY_OPTIONS.map((opt) => (
                     <button key={opt.value} onClick={() => { setShowNotifMenu(false); onChannelNotify(opt.value); }} className={`w-full text-left px-3 py-1.5 hover:bg-[#5865f2] hover:text-white flex items-center justify-between ${channelNotifyLevel === opt.value ? "text-primary font-medium" : "text-muted"}`}>

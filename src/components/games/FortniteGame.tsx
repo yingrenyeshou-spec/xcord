@@ -8590,7 +8590,7 @@ export default function FortniteGame() {
           data-testid="fortnite-emote-wheel"
           style={{ position: "absolute", inset: 0, zIndex: 8, display: "flex", alignItems: "center", justifyContent: "center", background: "rgba(0,0,0,0.45)", pointerEvents: "auto" }}
         >
-          <div style={{ background: "#14202e", borderRadius: 16, border: "1px solid rgba(255,255,255,0.3)", padding: 18, width: "min(460px, 92%)" }}>
+          <div style={{ background: "#14202e", borderRadius: 16, border: "1px solid rgba(255,255,255,0.3)", padding: 18, width: "min(460px, 92%)", maxHeight: "92%", overflowY: "auto", overscrollBehavior: "contain", touchAction: "pan-y" }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
               <div style={{ fontSize: 17, fontWeight: 900, color: "#fff" }}>エモートホイール</div>
               <button
@@ -8948,8 +8948,8 @@ export default function FortniteGame() {
       )}
 
       {screen === "paused" && (
-        <div data-testid="fortnite-pause" style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 14, background: "rgba(0,0,0,0.72)", color: "#fff", zIndex: 6 }}>
-          <div style={{ fontSize: 30, fontWeight: 900 }}>ポーズ</div>
+        <div data-testid="fortnite-pause" style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "flex-start", gap: 14, background: "rgba(0,0,0,0.72)", color: "#fff", zIndex: 6, overflowY: "auto", overscrollBehavior: "contain", touchAction: "pan-y", padding: "16px 12px" }}>
+          <div style={{ fontSize: 30, fontWeight: 900, marginTop: "auto" }}>ポーズ</div>
           <button onClick={resumeGame} style={{ fontSize: 17, fontWeight: 700, padding: "10px 30px", borderRadius: 999, border: "none", background: "#ffd54f", color: "#222", cursor: "pointer" }}>
             再開する
           </button>
@@ -8977,7 +8977,7 @@ export default function FortniteGame() {
               </button>
             ))}
           </div>
-          <button onClick={quitToTitle} style={{ fontSize: 15, padding: "8px 22px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.5)", background: "transparent", color: "#fff", cursor: "pointer" }}>
+          <button onClick={quitToTitle} style={{ fontSize: 15, padding: "8px 22px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.5)", background: "transparent", color: "#fff", cursor: "pointer", marginBottom: "auto" }}>
             ロビーに戻る（終了）
           </button>
         </div>
@@ -8987,7 +8987,7 @@ export default function FortniteGame() {
       {screen === "paused" && creativePanelOpen && modeRef.current === "creative" && (
         <div
           data-testid="fortnite-creative-panel"
-          style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column", alignItems: "center", gap: 12, background: "rgba(0,0,0,0.85)", color: "#fff", zIndex: 7, overflowY: "auto", padding: "20px 16px" }}
+          style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column", alignItems: "center", gap: 12, background: "rgba(0,0,0,0.85)", color: "#fff", zIndex: 7, overflowY: "auto", overscrollBehavior: "contain", touchAction: "pan-y", padding: "20px 16px" }}
         >
           <div style={{ fontSize: 24, fontWeight: 900 }}>島の設定・保存（クリエ）</div>
           <div style={{ fontSize: 13, opacity: 0.75 }}>クリエで作ったものはBRに持ち込めません。保存はこのブラウザだけに残ります。</div>
@@ -9119,9 +9119,9 @@ export default function FortniteGame() {
       {screen === "paused" && creativeExitConfirm && (
         <div
           data-testid="fortnite-creative-exit-confirm"
-          style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 14, background: "rgba(0,0,0,0.85)", color: "#fff", zIndex: 8 }}
+          style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "flex-start", gap: 14, background: "rgba(0,0,0,0.85)", color: "#fff", zIndex: 8, overflowY: "auto", overscrollBehavior: "contain", touchAction: "pan-y", padding: "16px 12px" }}
         >
-          <div style={{ fontSize: 22, fontWeight: 900 }}>保存していない変更があります</div>
+          <div style={{ fontSize: 22, fontWeight: 900, marginTop: "auto" }}>保存していない変更があります</div>
           <div style={{ fontSize: 15 }}>このままロビーに戻ると、保存していない変更は消えます。</div>
           <button onClick={() => { setCreativeExitConfirm(false); setCreativePanelOpen(true); }} style={{ fontSize: 16, fontWeight: 700, padding: "10px 30px", borderRadius: 999, border: "none", background: "#ffd54f", color: "#222", cursor: "pointer" }}>
             保存パネルを開く
@@ -9129,7 +9129,7 @@ export default function FortniteGame() {
           <button onClick={quitToTitleForce} style={{ fontSize: 15, padding: "8px 22px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.5)", background: "transparent", color: "#fff", cursor: "pointer" }}>
             保存せずに出る
           </button>
-          <button onClick={() => setCreativeExitConfirm(false)} style={{ fontSize: 15, padding: "8px 22px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.5)", background: "transparent", color: "#fff", cursor: "pointer" }}>
+          <button onClick={() => setCreativeExitConfirm(false)} style={{ fontSize: 15, padding: "8px 22px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.5)", background: "transparent", color: "#fff", cursor: "pointer", marginBottom: "auto" }}>
             キャンセル
           </button>
         </div>
@@ -9143,7 +9143,7 @@ export default function FortniteGame() {
           キャラは勝利時に装備中のエモートで踊り始め、Bキーでホイールを開いて
           別のエモートに変えられる。 */}
       {screen === "victory" && (
-        <div data-testid="fortnite-victory" style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "space-between", padding: "24px 16px", color: "#fff", zIndex: 6, textAlign: "center", pointerEvents: "none", background: "transparent" }}>
+        <div data-testid="fortnite-victory" style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "space-between", gap: 12, padding: "24px 16px", color: "#fff", zIndex: 6, textAlign: "center", pointerEvents: "none", background: "transparent", overflowY: "auto", overscrollBehavior: "contain", touchAction: "pan-y" }}>
           <div style={{ fontSize: 52, fontWeight: 900, color: "#ffd54f", textShadow: "0 4px 0 rgba(0,0,0,0.5)" }}>{endStats.duelScore ? "デュエル勝利！" : "#1 Victory Royale"}</div>
           <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 12, pointerEvents: "auto" }}>
           <div style={{ fontSize: 14, fontWeight: 800, color: "#ffe082", background: "rgba(0,0,0,0.45)", borderRadius: 999, padding: "4px 14px" }}>Bキーでエモートホイールを開いて踊って祝おう！</div>
@@ -9201,8 +9201,8 @@ export default function FortniteGame() {
 
       {/* ===== 敗北画面 ===== */}
       {screen === "defeat" && (
-        <div data-testid="fortnite-defeat" style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 12, background: "rgba(10,10,20,0.92)", color: "#fff", zIndex: 6, textAlign: "center" }}>
-          <div style={{ fontSize: 40, fontWeight: 900 }}>{endStats.duelScore ? "デュエル敗北…" : "敗北…"}</div>
+        <div data-testid="fortnite-defeat" style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "flex-start", gap: 12, background: "rgba(10,10,20,0.92)", color: "#fff", zIndex: 6, textAlign: "center", overflowY: "auto", overscrollBehavior: "contain", touchAction: "pan-y", padding: "16px 12px" }}>
+          <div style={{ fontSize: 40, fontWeight: 900, marginTop: "auto" }}>{endStats.duelScore ? "デュエル敗北…" : "敗北…"}</div>
           <div style={{ fontSize: 16, lineHeight: 1.9, background: "rgba(255,255,255,0.08)", borderRadius: 10, padding: "10px 24px" }}>
             {endStats.duelScore ? (
               <>スコア {endStats.duelScore.player} — {endStats.duelScore.rival} / キル数 {endStats.kills} / 所要時間 {Math.floor(endStats.survivalTime / 60)}分{Math.floor(endStats.survivalTime % 60)}秒</>
@@ -9247,7 +9247,7 @@ export default function FortniteGame() {
           <button onClick={() => startGame()} style={{ fontSize: 18, fontWeight: 800, padding: "12px 32px", borderRadius: 999, border: "none", background: "#ffd54f", color: "#222", cursor: "pointer" }}>
             もう一度プレイ
           </button>
-          <button onClick={quitToTitle} style={{ fontSize: 15, padding: "8px 22px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.5)", background: "transparent", color: "#fff", cursor: "pointer" }}>
+          <button onClick={quitToTitle} style={{ fontSize: 15, padding: "8px 22px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.5)", background: "transparent", color: "#fff", cursor: "pointer", marginBottom: "auto" }}>
             ロビーに戻る
           </button>
         </div>

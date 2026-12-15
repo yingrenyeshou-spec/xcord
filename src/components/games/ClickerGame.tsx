@@ -2543,7 +2543,7 @@ export default function ClickerGame() {
   }
 
   return (
-    <div ref={rootRef} className={`space-y-3 select-none ${isFullscreen ? "h-full overflow-y-auto bg-slate-950 p-4" : ""}`}>
+    <div ref={rootRef} className={`space-y-3 select-none ${isFullscreen ? "h-full overflow-y-auto overscroll-contain bg-slate-950 p-4" : ""}`}>
       {/* フルスクリーン中の着信・DM・通知バナー用ホスト（通常時は描画しない） */}
       <TopBannerCenter placement="fullscreen" />
       {/* 2026-11-24 calls-persist A: フルスクリーン中の通話ミニバー（ボイス／DM通話の操作用。通話中のみ描画） */}
@@ -3059,7 +3059,7 @@ export default function ClickerGame() {
         {/* 右カラム: ショップ */}
         <div className="space-y-3 min-w-0">
       {/* タブ */}
-      <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+      <div className="flex gap-1.5 overflow-x-auto overscroll-x-contain pb-0.5">
         {TABS.map((t) => (
           <button
             key={t.id}

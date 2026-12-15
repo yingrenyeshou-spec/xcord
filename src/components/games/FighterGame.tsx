@@ -15760,7 +15760,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                 {cpuLevelMenuOpen && mode === "cpu" && (
                   <>
                     <button type="button" aria-label="メニューを閉じる" onClick={() => setCpuLevelMenuOpen(false)} className="fixed inset-0 z-10 cursor-default" />
-                    <div className="absolute left-16 top-full z-20 mt-1 flex max-h-56 flex-col overflow-y-auto rounded-xl border border-white/20 bg-slate-900/95 p-1 shadow-xl">
+                    <div className="absolute left-16 top-full z-20 mt-1 flex max-h-56 flex-col overflow-y-auto overscroll-contain rounded-xl border border-white/20 bg-slate-900/95 p-1 shadow-xl">
                       {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => (
                         <button
                           key={n}
@@ -16778,7 +16778,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
       {showHelp && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="操作方法">
           <div className="absolute inset-0 bg-black/70" onClick={() => setShowHelp(false)} />
-          <div className="relative max-h-[85vh] w-full max-w-lg overflow-y-auto rounded-3xl bg-slate-900 p-4 ring-1 ring-white/20">
+          <div className="relative max-h-[85dvh] w-full max-w-lg overflow-y-auto overscroll-contain rounded-3xl bg-slate-900 p-4 ring-1 ring-white/20">
             <div className="flex items-center justify-between">
               <div className="text-lg font-black text-white">操作方法</div>
               <button type="button" onClick={() => setShowHelp(false)} aria-label="閉じる" className="rounded-full bg-white/10 p-1.5 text-white hover:bg-white/20">
@@ -17567,7 +17567,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
             </div>
             {/* コントローラー: 現在のキー設定の一覧 (読み取り専用。変更はキャラ選択画面のキー設定で)。 */}
             {showPauseKeys && (
-              <div className="max-h-48 overflow-y-auto rounded-2xl bg-slate-900/85 px-4 py-3 text-sm leading-relaxed text-white/90 ring-1 ring-white/20">
+              <div className="max-h-48 overflow-y-auto overscroll-contain rounded-2xl bg-slate-900/85 px-4 py-3 text-sm leading-relaxed text-white/90 ring-1 ring-white/20">
                 <div className="mb-1 text-sm font-black text-white">キー設定 ({keyScope === "solo" ? "ソロ" : keyScope === "p1" ? "P1" : "P2"})</div>
                 {FIGHTER_ACTIONS.map((a) => (
                   <div key={a.id} className="flex justify-between gap-6 py-1">

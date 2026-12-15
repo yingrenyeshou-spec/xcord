@@ -7379,7 +7379,7 @@ export default function MarioBros3() {
           />
 
           {phase === "title" && (
-            <div className="absolute inset-0 overflow-y-auto bg-black/55">
+            <div className="absolute inset-0 overflow-y-auto overscroll-contain bg-black/55">
               <div className="m-auto flex min-h-full w-full flex-col items-center justify-center gap-2 p-3 text-center">
                 <h2 className="text-3xl font-black tracking-wide text-yellow-300 drop-shadow">
                   スーパーマリオブラザーズ3風
@@ -7522,7 +7522,7 @@ export default function MarioBros3() {
           )}
 
           {phase === "paused" && (
-            <div className="absolute inset-0 overflow-y-auto bg-black/55">
+            <div className="absolute inset-0 overflow-y-auto overscroll-contain bg-black/55">
               <div className="m-auto flex min-h-full w-full flex-col items-center justify-center gap-3 p-4">
                 <h2 className="text-2xl font-black">一時停止中</h2>
                 <button
@@ -7571,7 +7571,7 @@ export default function MarioBros3() {
           )}
 
           {phase === "clear" && clearInfo && (
-            <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/55 text-center">
+            <div className="absolute inset-0 flex flex-col items-center gap-3 overflow-y-auto overscroll-contain p-3 text-center [justify-content:safe_center]">
               <h2 className="text-3xl font-black text-yellow-300">
                 {clearInfo.last ? "👑 全ステージ制覇！" : "ステージクリア！"}
               </h2>
@@ -7611,7 +7611,7 @@ export default function MarioBros3() {
           )}
 
           {phase === "gameover" && (
-            <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/60 text-center">
+            <div className="absolute inset-0 flex flex-col items-center gap-3 overflow-y-auto overscroll-contain p-3 text-center [justify-content:safe_center]">
               <h2 className="text-3xl font-black text-red-400">ゲームオーバー</h2>
               <p className="text-sm">スコア: {gameOverScore}</p>
               <div className="flex gap-2">

@@ -7931,7 +7931,7 @@ export default function MarioBros({
           />
 
           {phase === "title" && (
-            <div className="absolute inset-0 overflow-y-auto bg-black/55">
+            <div className="absolute inset-0 overflow-y-auto overscroll-contain bg-black/55">
               <div className="m-auto flex min-h-full w-full flex-col items-center justify-center gap-2 p-3 text-center">
                 {/* B班: タイトル文字が1文字ずつ弾んで現れる (craft-title-letter。色は従来の黄色のまま)。 */}
                 <h2 className="text-3xl font-black tracking-wide text-yellow-300 drop-shadow" aria-label="マリオブラザーズ">
@@ -8203,7 +8203,7 @@ export default function MarioBros({
           )}
 
           {phase === "paused" && (
-            <div className="absolute inset-0 overflow-y-auto bg-black/55">
+            <div className="absolute inset-0 overflow-y-auto overscroll-contain bg-black/55">
               <div className="m-auto flex min-h-full w-full flex-col items-center justify-center gap-3 p-4">
                 <h2 className="text-2xl font-black">一時停止中</h2>
                 <button
@@ -8254,7 +8254,7 @@ export default function MarioBros({
           )}
 
           {phase === "clear" && clearInfo && (
-            <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/55 text-center">
+            <div className="absolute inset-0 flex flex-col items-center gap-3 overflow-y-auto overscroll-contain p-3 text-center [justify-content:safe_center]">
               {/* B班: クリア時は紙吹雪 (1回だけ落下)。 */}
               <Confetti />
               <h2 className="text-3xl font-black text-yellow-300">
@@ -8300,7 +8300,7 @@ export default function MarioBros({
           )}
 
           {phase === "gameover" && (
-            <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/60 text-center">
+            <div className="absolute inset-0 flex flex-col items-center gap-3 overflow-y-auto overscroll-contain p-3 text-center [justify-content:safe_center]">
               <h2 className="text-3xl font-black text-red-400">ゲームオーバー</h2>
               <p className="text-sm">
                 スコア: <CountUp value={gameOverScore} />
