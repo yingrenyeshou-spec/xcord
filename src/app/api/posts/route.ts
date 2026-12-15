@@ -2288,7 +2288,18 @@ export async function POST(req: Request) {
     throw e;
   }
   const parsed = postCreateSchema.safeParse(rawBody);
-  if (!parsed.success) return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
+  if (!parsed.success) {
+    // 2026-12-15: 添付URLやメタデータの検証失敗を一律の文言で隠さず、
+    // 投稿者が再添付などの対処を選べるよう、値は返さず項目名と理由だけ返す。
+    const details = parsed.error.issues.slice(0, 3).map((issue) => ({
+      field: issue.path.join("."),
+      message: issue.message,
+    }));
+    return NextResponse.json(
+      { error: "投稿内容を確認してください", details },
+      { status: 400 }
+    );
+  }
   const body = parsed.data;
   const content = body.content;
   const aiAnswer = body.aiAnswer || null;
