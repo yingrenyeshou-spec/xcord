@@ -372,8 +372,17 @@ section("字幕ロジック");
     ];
     for (const [name, v] of cases) ok(name, v);
   } catch (e) { ok("liveCaptions ロジック実行", false, String(e && e.message || e)); }
+  const captions = read("src/lib/liveCaptions.ts");
+  ok("スマブラ語彙: ファイター・技名・対戦用語",
+    /SMASH_FIGHTERS/.test(captions) && /SMASH_SPECIAL_MOVES/.test(captions) && /SMASH_TECH_TERMS/.test(captions));
+  ok("文脈ヒントに全ファイターと複数分野の語彙",
+    /buildCaptionRecognitionHints/.test(captions) && /sampleCaptionTerms/.test(captions));
   const room = read("src/components/live/LiveRoomClient.tsx");
   ok("字幕候補5件・候補選択あり", /maxAlternatives = 5/.test(room) && /chooseBestCaptionAlternative/.test(room));
+  ok("配信者・参加者・コメント投稿者の名前を補助語彙へ追加",
+    /normalizeCaptionNameHints/.test(room) && /captionPreferredTermsRef/.test(room) && /participantNames/.test(room));
+  ok("SpeechRecognitionの文脈ヒントは任意対応",
+    /SpeechRecognitionPhrase/.test(room) && /phrases/.test(room) && /未対応ブラウザ/.test(room));
   ok("字幕表示は外部ストアで再描画を閉じる", /useSyncExternalStore/.test(room) && /CaptionOverlay/.test(room));
   ok("途中字幕に独立した自動消去タイマーあり",
     room.includes("captionInterimClearTimer") && room.includes("captionSnapshot.interim !== expectedInterim"));
