@@ -24,6 +24,7 @@ import { logger } from "./logger";
 import { recordAiUsage, reserveAiUserCap, AiCapExceededError } from "./aiProviderRouter";
 import { readCappedBody, fetchWithDeadline } from "./safeRemoteImage";
 import { checkImageBytes } from "./uploadValidation";
+import { parseXaiUsageMetrics, type XaiUsageMetrics as ParsedXaiUsageMetrics } from "./xaiUsage";
 
 export type AiProvider =
   | "openrouter"
@@ -794,25 +795,18 @@ export async function callGemini(prompt: string, maxTokens = 500, feature = "cha
 // ---- xAI Responses API (Grok) ----
 // APIキーは必ずサーバー環境変数で管理する。ブラウザへ返す値は応答本文と利用量のみ。
 export type XaiToolSettings = { webSearch?: boolean; xSearch?: boolean; codeExecution?: boolean };
-export type XaiUsageMetrics = AiUsageMetrics & {
-  webSearchCalls: number;
-  xSearchCalls: number;
-  codeExecutionCalls: number;
-};
+export type XaiUsageMetrics = AiUsageMetrics & ParsedXaiUsageMetrics;
 export type XaiSource = { url: string; title?: string };
 export type XaiToolStep = { tool: string; args: Record<string, unknown>; result: string };
 export type XaiChatResult = {
   reply: string;
   model: string;
+  responseId?: string;
+  serviceTier?: string;
   usage: XaiUsageMetrics;
   sources: XaiSource[];
   steps: XaiToolStep[];
 };
-
-function boundedCount(value: unknown): number {
-  const number = Number(value);
-  return Number.isFinite(number) ? Math.max(0, Math.min(2_000_000_000, Math.floor(number))) : 0;
-}
 
 export async function callXaiResponses(
   messages: ChatMessage[],
@@ -849,8 +843,14 @@ export async function callXaiResponses(
             max_output_tokens: Math.max(256, Math.min(12000, Math.floor(options.maxOutputTokens || 3000))),
             tools,
             tool_choice: "auto",
-            // xAI stores Responses by default. Xcord supplies the full history each turn,
-            // so server-side conversation retention is not needed.
+            // Ask xAI to return web-search citation metadata and code interpreter outputs
+            // when those tools are enabled. X Search call outputs are not exposed by
+            // the Responses API; usage details still report how many X searches ran.
+            include: [
+              ...(options.tools?.webSearch ? ["web_search_call.action.sources"] : []),
+              ...(options.tools?.codeExecution ? ["code_interpreter_call.outputs"] : []),
+            ],
+            // Xcord supplies the full history itself; do not retain prompts server-side.
             store: false,
           }),
         },
@@ -889,37 +889,33 @@ export async function callXaiResponses(
 
       const sources: XaiSource[] = [];
       const sourceSeen = new Set<string>();
+      const addSource = (rawUrl: unknown, title?: unknown) => {
+        if (typeof rawUrl !== "string") return;
+        try {
+          const parsed = new URL(rawUrl);
+          if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return;
+          if (sourceSeen.has(parsed.href)) return;
+          sourceSeen.add(parsed.href);
+          sources.push({
+            url: parsed.href,
+            title: typeof title === "string" ? title.slice(0, 180) : undefined,
+          });
+        } catch { /* invalid citation URL */ }
+      };
       for (const item of output) {
         for (const part of Array.isArray(item?.content) ? item.content : []) {
           for (const annotation of Array.isArray(part?.annotations) ? part.annotations : []) {
             const rawUrl = typeof annotation?.url === "string" ? annotation.url : annotation?.url_citation?.url;
-            if (typeof rawUrl !== "string") continue;
-            try {
-              const parsed = new URL(rawUrl);
-              if (parsed.protocol !== "https:" && parsed.protocol !== "http:") continue;
-              if (sourceSeen.has(parsed.href)) continue;
-              sourceSeen.add(parsed.href);
-              sources.push({
-                url: parsed.href,
-                title: typeof annotation.title === "string" ? annotation.title.slice(0, 180) : undefined,
-              });
-            } catch { /* invalid citation URL */ }
+            addSource(rawUrl, annotation?.title ?? annotation?.url_citation?.title);
           }
+        }
+        // Recent Responses API returns web citations on web_search_call.action.sources.
+        for (const source of Array.isArray(item?.action?.sources) ? item.action.sources : []) {
+          addSource(source?.url, source?.title);
         }
       }
 
-      const usageData = data.usage || {};
-      const detail = usageData.server_side_tool_usage_details || {};
-      const usage: XaiUsageMetrics = {
-        inputTokens: boundedCount(usageData.input_tokens),
-        outputTokens: boundedCount(usageData.output_tokens),
-        totalTokens: boundedCount(usageData.total_tokens),
-        sourceCount: boundedCount(usageData.num_sources_used) || sources.length,
-        serverToolCount: boundedCount(usageData.num_server_side_tools_used),
-        webSearchCalls: boundedCount(detail.web_search_calls),
-        xSearchCalls: boundedCount(detail.x_search_calls),
-        codeExecutionCalls: boundedCount(detail.code_interpreter_calls),
-      };
+      const usage: XaiUsageMetrics = parseXaiUsageMetrics(data.usage, sources.length);
 
       const steps: XaiToolStep[] = [];
       if (usage.webSearchCalls > 0) steps.push({ tool: "web_search", args: {}, result: `Web検索を${usage.webSearchCalls}回実行` });
@@ -932,6 +928,8 @@ export async function callXaiResponses(
       return {
         reply,
         model: typeof data.model === "string" ? data.model : model,
+        responseId: typeof data.id === "string" ? data.id : undefined,
+        serviceTier: typeof data.service_tier === "string" ? data.service_tier : undefined,
         usage,
         sources,
         steps,
