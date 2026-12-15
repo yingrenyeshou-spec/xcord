@@ -6,7 +6,7 @@ import { getImageKit } from "@/lib/imagekit-server";
 import { videoPosterUrl } from "@/lib/imagekitUrl";
 import { isRateLimited } from "@/lib/rateLimit";
 import { logger } from "@/lib/logger";
-import { validateUploadFile } from "@/lib/uploadValidation";
+import { normalizeUploadMimeType, validateUploadFile } from "@/lib/uploadValidation";
 import { prisma } from "@/lib/prisma";
 import { jstDayKey, jstDayStart } from "@/lib/dayLog";
 
@@ -210,12 +210,12 @@ const ALLOWED_EXACT = new Set([
 ]);
 
 function isAllowedType(type: string): boolean {
-  // 以前はここだけ空のMIMEタイプを素通りさせていたが、後段の validateUploadFile() は
-  // 空のMIMEタイプを拒否する実装になっており、2つのチェックの判定基準がずれていた。
-  // そのため一部の画像(ブラウザがtypeを付けずに送るケース)がここは通過するのに
-  // 後段で弾かれ、「ファイル形式を確認してください」という紛らわしい失敗になっていた。
-  // 両方とも「MIMEタイプ必須」に統一する。
-  if (!type) return false;
+  // 2026-12-15: MediaRecorder の "video/webm;codecs=vp9,opus" 等は
+  // 呼び出し側で normalizeUploadMimeType により素の MIME にしてから
+  // ここへ渡す。空・汎用 MIME は validateUploadFile が中身 (マジック
+  // バイト) から判定するので、ここでは素通りさせて後段に任せる
+  // (中身が許可形式でなければ後段が理由付きで弾く)。
+  if (!type || type === "application/octet-stream") return true;
   if (ALLOWED_PREFIXES.some((p) => type.startsWith(p))) return true;
   return ALLOWED_EXACT.has(type);
 }
@@ -291,7 +291,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "ファイルがありません" }, { status: 400 });
     }
 
-    const mimeType = "type" in file ? (file as File).type : "";
+    const mimeType = normalizeUploadMimeType("type" in file ? (file as File).type : "");
     const originalName = "name" in file ? (file as File).name : "";
     const isImage = mimeType.startsWith("image/");
     const maxBytes = isImage ? MAX_IMAGE_BYTES : MAX_OTHER_BYTES;
@@ -310,6 +310,13 @@ export async function POST(req: Request) {
     }
     const validation = await validateUploadFile(file, originalName, mimeType, folder);
     if (!validation.ok) return NextResponse.json({ error: validation.error }, { status: 400 });
+    // MIME 空で中身から画像と判定された場合も画像上限 (25MB) を守る。
+    if (validation.mimeType.startsWith("image/") && file.size > MAX_IMAGE_BYTES) {
+      return NextResponse.json(
+        { error: `ファイルが大きすぎます(${Math.floor(MAX_IMAGE_BYTES / (1024 * 1024))}MBまで)` },
+        { status: 400 }
+      );
+    }
 
     // 実サイズで日次クォータを予約する (並行すり抜け防止)。
     if (!(await reserveDailyQuota(session.user.id, file.size))) {
@@ -322,7 +329,9 @@ export async function POST(req: Request) {
     try {
       const arrayBuffer = await withDeadline(file.arrayBuffer(), deadlineAt);
       const buffer = Buffer.from(arrayBuffer);
-      const ext = resolveExtension(originalName, mimeType);
+      // 保存拡張子は検証済みの正しいものを使う (元の名前の拡張子が
+      // 中身とずれている場合に偽装したまま保存しない)。
+      const ext = validation.ext || resolveExtension(originalName, validation.mimeType);
 
       quotaSettled = true; // 転送開始後はタイムアウトでも裏で完了しうるため予約を保持する
       const result = await withDeadline(getImageKit().upload({
@@ -336,7 +345,7 @@ export async function POST(req: Request) {
       // 変換がプラン/設定で無効な場合はポスター無しと同じ扱いになるため、
       // クライアントは posterUrl があっても無くても表示を壊さない)。
       const posterUrl =
-        !isImage && mimeType.startsWith("video/") ? videoPosterUrl(result.url) : null;
+        validation.mimeType.startsWith("video/") ? videoPosterUrl(result.url) : null;
       // 2026-11-26 1341 #1 (Team C): fileId も返す。DB には URL しか保存
       // されない現状では削除時に URL から逆引きするが、将来 fileId 列が
       // 追加されれば (要マイグレーション) こちらを保存して直接削除できる。

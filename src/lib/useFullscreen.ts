@@ -125,8 +125,9 @@ export function useFullscreen(
   }, [targetRef]);
 
   useEffect(() => {
-    if (!enableFKey) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      // enableFKey=false (F が操作キー) でも Alt+Enter は共通キーとして受ける。
+      if (!enableFKey && !e.altKey) return;
       if (shouldHandleFullscreenKey(e)) {
         e.preventDefault();
         toggle();

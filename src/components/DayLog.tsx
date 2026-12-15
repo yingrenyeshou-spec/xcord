@@ -33,6 +33,20 @@ const uploadedUrlByBlob = new WeakMap<Blob, string>();
 async function uploadMedia(file: Blob, name: string): Promise<string> {
   const cached = uploadedUrlByBlob.get(file);
   if (cached) return cached;
+  // 2026-12-15 ユーザー報告「この種類のファイルはアップロードできません」:
+  // MediaRecorder の Blob type は "video/webm;codecs=vp9,opus" のように
+  // codecs パラメータ付きで、サーバーの許可判定で弾かれていた。
+  // 送る前に素の MIME ("video/webm") へ直す。type が空の場合は
+  // ファイル名の拡張子から補う (サーバー側でも中身から判定する)。
+  const baseType = (file.type || "").split(";")[0].trim().toLowerCase();
+  const extType: Record<string, string> = {
+    jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", gif: "image/gif",
+    webp: "image/webp", heic: "image/heic", heif: "image/heif", avif: "image/avif",
+    bmp: "image/bmp", mp4: "video/mp4", m4v: "video/mp4", webm: "video/webm",
+    mov: "video/quicktime", mkv: "video/x-matroska", "3gp": "video/3gpp", avi: "video/x-msvideo",
+  };
+  const sendType = baseType || extType[name.split(".").pop()?.toLowerCase() || ""] || "";
+  const sendFile = sendType && sendType !== file.type ? new Blob([file], { type: sendType }) : file;
   // /api/upload は1人同時1本まで。前後2枚を Promise.all で同時送信すると
   // 片方が必ず 429「混み合っています」になり投稿できなかったため、
   // 呼び出し側は直列送信にしている (2026-12-15 前回修正)。
@@ -40,7 +54,7 @@ async function uploadMedia(file: Blob, name: string): Promise<string> {
   for (let attempt = 0; attempt < 6; attempt++) {
     try {
       const fd = new FormData();
-      fd.append("file", file, name);
+      fd.append("file", sendFile, name);
       fd.append("folder", "logs");
       const r = await fetch("/api/upload", { method: "POST", body: fd });
       const j = await r.json().catch(() => ({}));
@@ -65,10 +79,10 @@ async function uploadMedia(file: Blob, name: string): Promise<string> {
   throw lastErr ?? new Error("アップロードに失敗しました");
 }
 
-// ファイル選択で選んだ写真は HEIC 等サーバーが受け付けない形式や
-// 巨大な PNG のことがあり、そのまま送ると投稿できなかった。
+// ファイル選択で選んだ写真は HEIC 等や巨大な PNG のことがある。
 // 送る前に長辺1600pxの JPEG へ変換する (カメラ撮影分は既に JPEG)。
-// 変換できない環境では元のファイルをそのまま送る。
+// 変換できない環境では、サーバーが受け付ける形式 (HEIC/AVIF/BMP 等)
+// なら元のまま送り、受け付けない形式は理由を表示して止める。
 const normalizedByBlob = new WeakMap<Blob, Blob>();
 async function normalizePhoto(file: Blob): Promise<Blob> {
   const cached = normalizedByBlob.get(file);
@@ -89,7 +103,9 @@ async function normalizePhoto(file: Blob): Promise<Blob> {
     normalizedByBlob.set(file, out);
     return out;
   } catch {
-    return file;
+    const okTypes = ["image/jpeg", "image/png", "image/gif", "image/webp", "image/heic", "image/heif", "image/avif", "image/bmp"];
+    if (okTypes.includes((file.type || "").split(";")[0].trim().toLowerCase())) return file;
+    throw new Error("この写真の形式は投稿できないよ。JPEGかPNGの写真を選んでね");
   }
 }
 
@@ -212,8 +228,23 @@ function RoomView({ roomId, onLeft }: { roomId: string; onLeft: () => void }) {
   const myThisHour = clips.some((c) => c.isMine && jstHour(new Date(c.slotAt)) === jstHour(new Date()) && day === today);
 
   const sendClip = async (blob: Blob, mediaType: "video" | "image", caption: string) => {
-    const ext = mediaType === "video" ? (blob.type.includes("mp4") ? "mp4" : "webm") : "jpg";
-    const url = await uploadMedia(blob, `log-${Date.now()}.${ext}`);
+    // 録画形式はブラウザで違う (Chrome=webm、Safari=mp4)。ファイル選択の
+    // mov/mkv 等も含め、MIME と元の拡張子から正しい拡張子を付ける。
+    // 従来は mp4 以外すべて .webm 名で送っていたため、MOV 等が
+    // 「形式と拡張子が一致しません」で弾かれていた。
+    const baseType = (blob.type || "").split(";")[0].trim().toLowerCase();
+    const nameExt = (blob as File).name?.split(".").pop()?.toLowerCase() || "";
+    const extByType: Record<string, string> = {
+      "video/mp4": "mp4", "video/webm": "webm", "video/quicktime": "mov",
+      "video/x-matroska": "mkv", "video/3gpp": "3gp", "video/x-msvideo": "avi",
+      "image/jpeg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp",
+      "image/heic": "heic", "image/heif": "heif", "image/avif": "avif", "image/bmp": "bmp",
+    };
+    const knownExts = ["mp4", "m4v", "webm", "mov", "mkv", "3gp", "avi", "jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "avif", "bmp"];
+    const ext = extByType[baseType] || (knownExts.includes(nameExt) ? nameExt : mediaType === "video" ? "webm" : "jpg");
+    const sendBlob = mediaType === "image" ? await normalizePhoto(blob) : blob;
+    const sendExt = sendBlob !== blob && sendBlob.type === "image/jpeg" ? "jpg" : ext;
+    const url = await uploadMedia(sendBlob, `log-${Date.now()}.${sendExt}`);
     await fetcherPost(`/api/log/${roomId}`, { mediaUrl: url, mediaType, caption });
     setDay(today);
     await mutate();
@@ -334,10 +365,24 @@ function ClipCapture({ onClose, onSend }: { onClose: () => void; onSend: (b: Blo
     const stream = streamRef.current;
     if (!stream || typeof MediaRecorder === "undefined") { setPhase("nocam"); return; }
     const chunks: Blob[] = [];
-    const rec = new MediaRecorder(stream);
+    // ブラウザごとの録画形式: Chrome/Firefox は webm、Safari は mp4。
+    // 対応する形式を明示的に選び、Blob の type は codecs パラメータを
+    // 落とした素の MIME にする (そのままだとアップロードで弾かれた)。
+    const candidates = [
+      "video/webm;codecs=vp9,opus",
+      "video/webm;codecs=vp8,opus",
+      "video/webm",
+      "video/mp4;codecs=avc1,mp4a.40.2",
+      "video/mp4",
+    ];
+    const mimeType = candidates.find((c) => {
+      try { return MediaRecorder.isTypeSupported(c); } catch { return false; }
+    });
+    const rec = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
     rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
     rec.onstop = () => {
-      setBlob(new Blob(chunks, { type: rec.mimeType || "video/webm" }));
+      const baseType = (rec.mimeType || mimeType || "video/webm").split(";")[0].trim().toLowerCase();
+      setBlob(new Blob(chunks, { type: baseType || "video/webm" }));
       setMediaType("video");
       setPhase("preview");
       stopStream();
@@ -365,9 +410,11 @@ function ClipCapture({ onClose, onSend }: { onClose: () => void; onSend: (b: Blo
                 <p className="text-sm">カメラが使えないので、ファイルから選んでね</p>
                 <label className="cursor-pointer rounded-full bg-white px-4 py-2 text-sm font-bold text-black">
                   動画・写真を選ぶ
-                  <input type="file" accept="video/*,image/*" className="hidden" onChange={(e) => {
+                  <input type="file" accept="video/*,image/*,.mov,.mkv,.m4v,.heic,.heif,.avif" className="hidden" onChange={(e) => {
                     const f = e.target.files?.[0]; if (!f) return;
-                    setBlob(f); setMediaType(f.type.startsWith("video/") ? "video" : "image"); setPhase("preview");
+                    setBlob(f);
+                    setMediaType(f.type.startsWith("video/") || /\.(mp4|m4v|webm|mov|mkv|3gp|avi)$/i.test(f.name) ? "video" : "image");
+                    setPhase("preview");
                   }} />
                 </label>
               </div>

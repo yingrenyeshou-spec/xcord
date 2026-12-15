@@ -1,8 +1,8 @@
 import { MAX_VIDEO_DIMENSION, MAX_VIDEO_PIXELS } from "./videoLimits";
 
-const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
-const VIDEO_TYPES = new Set(["video/mp4", "video/webm", "video/quicktime"]);
-const AUDIO_TYPES = new Set(["audio/mpeg", "audio/mp4", "audio/webm", "audio/ogg", "audio/wav"]);
+const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/gif", "image/webp", "image/avif", "image/heic", "image/heif", "image/bmp"]);
+const VIDEO_TYPES = new Set(["video/mp4", "video/webm", "video/quicktime", "video/x-matroska", "video/3gpp", "video/x-msvideo"]);
+const AUDIO_TYPES = new Set(["audio/mpeg", "audio/mp4", "audio/webm", "audio/ogg", "audio/opus", "audio/wav", "audio/aac", "audio/flac", "audio/3gpp"]);
 const DOCUMENT_TYPES = new Set(["text/plain", "application/pdf", "application/zip"]);
 const DANGEROUS_EXTENSIONS = new Set(["js", "mjs", "cjs", "jsx", "ts", "tsx", "html", "htm", "svg", "exe", "bat", "cmd", "sh", "php", "jar"]);
 const EXTENSIONS_BY_MIME: Record<string, string[]> = {
@@ -10,18 +10,62 @@ const EXTENSIONS_BY_MIME: Record<string, string[]> = {
   "image/png": ["png"],
   "image/gif": ["gif"],
   "image/webp": ["webp"],
-  "video/mp4": ["mp4"],
+  "image/avif": ["avif"],
+  "image/heic": ["heic"],
+  "image/heif": ["heif"],
+  "image/bmp": ["bmp"],
+  "video/mp4": ["mp4", "m4v"],
   "video/webm": ["webm"],
   "video/quicktime": ["mov"],
+  "video/x-matroska": ["mkv"],
+  "video/3gpp": ["3gp", "3gpp"],
+  "video/x-msvideo": ["avi"],
   "audio/mpeg": ["mp3"],
   "audio/mp4": ["m4a"],
   "audio/webm": ["webm"],
-  "audio/ogg": ["ogg"],
+  "audio/ogg": ["ogg", "oga"],
   "audio/wav": ["wav"],
+  "audio/aac": ["aac"],
+  "audio/flac": ["flac"],
+  "audio/opus": ["opus"],
+  "audio/3gpp": ["3gp"],
   "text/plain": ["txt"],
   "application/pdf": ["pdf"],
   "application/zip": ["zip"],
 };
+
+// 2026-12-15 ユーザー報告「この種類のファイルはアップロードできません。今ログ」:
+// MediaRecorder の MIME は Chrome で "video/webm;codecs=vp9,opus"、
+// Safari で "video/mp4;codecs=..." のように codecs パラメータ付きで来る。
+// 従来は許可集合との完全一致で判定していたため、今ログの2秒動画 (と
+// ボイスメッセージの "audio/webm;codecs=opus") が必ず弾かれていた。
+// パラメータを落として素の MIME に正規化し、ブラウザ/OS が付ける
+// 別名 (image/jpg、video/x-m4v、audio/x-m4a 等) も正式名へ寄せる。
+const MIME_ALIASES: Record<string, string> = {
+  "image/jpg": "image/jpeg",
+  "image/pjpeg": "image/jpeg",
+  "image/x-png": "image/png",
+  "image/x-ms-bmp": "image/bmp",
+  "video/x-m4v": "video/mp4",
+  "video/mov": "video/quicktime",
+  "video/x-quicktime": "video/quicktime",
+  "audio/x-m4a": "audio/mp4",
+  "audio/m4a": "audio/mp4",
+  "audio/x-wav": "audio/wav",
+  "audio/wave": "audio/wav",
+  "audio/vnd.wave": "audio/wav",
+  "audio/mp3": "audio/mpeg",
+  "audio/x-mp3": "audio/mpeg",
+  "audio/x-flac": "audio/flac",
+  "audio/3gp": "audio/3gpp",
+  "audio/x-3gpp": "audio/3gpp",
+  "application/x-zip-compressed": "application/zip",
+};
+
+export function normalizeUploadMimeType(raw: string | null | undefined): string {
+  const base = String(raw || "").split(";")[0].trim().toLowerCase();
+  return MIME_ALIASES[base] || base;
+}
 
 /**
  * 先頭バイト (マジックナンバー) が申告 MIME と一致するか確認する。
@@ -55,14 +99,30 @@ async function matchesMagicBytes(file: File | Blob, mimeType: string): Promise<b
       return head.length >= 6 && (ascii(0, 6) === "GIF87a" || ascii(0, 6) === "GIF89a");
     case "image/webp":
       return head.length >= 12 && ascii(0, 4) === "RIFF" && ascii(8, 4) === "WEBP";
+    case "image/bmp":
+      return head.length >= 2 && ascii(0, 2) === "BM";
+    case "image/avif":
+    case "image/heic":
+    case "image/heif": {
+      // ISOBMFF: ftyp の major brand で判定する。
+      if (head.length < 12 || ascii(4, 4) !== "ftyp") return false;
+      const brand = ascii(8, 4);
+      if (mimeType === "image/avif") return brand === "avif" || brand === "avis";
+      if (mimeType === "image/heic") return ["heic", "heix", "hevc", "heim", "heis"].includes(brand);
+      return ["mif1", "mif2", "msf1", "heic", "heix"].includes(brand);
+    }
     case "video/mp4":
+    case "video/3gpp":
       return head.length >= 8 && (ascii(4, 4) === "ftyp" || ascii(8, 4) === "ftyp");
+    case "video/x-msvideo":
+      return head.length >= 12 && ascii(0, 4) === "RIFF" && ascii(8, 4) === "AVI ";
     case "video/quicktime":
       // 2026-12-11 連続スイープ 0141 #11: .mov は MP4 と同じ QuickTime
       // コンテナ (ftyp ボックスが offset 4、稀に wide の後の 8)。従来は
       // default: return true に落ち、HTML を .mov に改名した偽装が素通りした。
       return head.length >= 8 && (ascii(4, 4) === "ftyp" || ascii(8, 4) === "ftyp");
     case "video/webm":
+    case "video/x-matroska":
     case "audio/webm":
       // WebM は EBML ヘッダ (録音の音声 webm も同じコンテナ)。
       return head.length >= 4 && starts([0x1a, 0x45, 0xdf, 0xa3]);
@@ -80,11 +140,18 @@ async function matchesMagicBytes(file: File | Blob, mimeType: string): Promise<b
     case "application/zip":
       return head.length >= 4 && starts([0x50, 0x4b, 0x03, 0x04]);
     case "audio/mp4":
-      // m4a は MP4 コンテナ (ftyp ボックスが offset 4、稀に wide の後の 8)。
+    case "audio/3gpp":
+      // m4a / 3gp 音声は MP4 コンテナ (ftyp ボックスが offset 4、稀に wide の後の 8)。
       return head.length >= 8 && (ascii(4, 4) === "ftyp" || ascii(8, 4) === "ftyp");
     case "audio/ogg":
-      // OggS キャプチャパターンが先頭。
+    case "audio/opus":
+      // OggS キャプチャパターンが先頭 (.opus も Ogg コンテナ)。
       return head.length >= 4 && ascii(0, 4) === "OggS";
+    case "audio/flac":
+      return head.length >= 4 && ascii(0, 4) === "fLaC";
+    case "audio/aac":
+      // ADTS 同期 (0xFFF) か ID3 タグ。
+      return head.length >= 3 && (ascii(0, 3) === "ID3" || (head[0] === 0xff && (head[1] & 0xf6) === 0xf0));
     case "audio/wav":
       // RIFF ヘッダ + offset 8 の WAVE フォームタイプ。
       return head.length >= 12 && ascii(0, 4) === "RIFF" && ascii(8, 4) === "WAVE";
@@ -312,6 +379,31 @@ export function parseImageDimensions(bytes: Uint8Array, mimeType: string): Image
       }
       return null;
     }
+    case "image/bmp": {
+      // BITMAPINFOHEADER: 幅・高さは int32le (offset 18 / 22、高さは負で上下反転)。
+      if (b.length < 26) return null;
+      const w = u32le(b, 18) | 0;
+      const h = u32le(b, 22) | 0;
+      return { width: Math.abs(w), height: Math.abs(h), frames: 1 };
+    }
+    case "image/avif":
+    case "image/heic":
+    case "image/heif": {
+      // meta>iprp>ipco>ispe の寸法 (version/flags 4B の後に幅・高さ BE32)。
+      // 寸法上限の見積もり用途なので "ispe" の出現位置から読み最大を取る。
+      let width = 0;
+      let height = 0;
+      for (let i = 4; i + 16 <= b.length; i += 1) {
+        if (asciiAt(b, i, 4) !== "ispe") continue;
+        const w = u32be(b, i + 8);
+        const h = u32be(b, i + 12);
+        if (w > 0 && h > 0 && w < 100000 && h < 100000 && w * h > width * height) {
+          width = w;
+          height = h;
+        }
+      }
+      return width > 0 ? { width, height, frames: 1 } : null;
+    }
     default:
       return null;
   }
@@ -494,10 +586,23 @@ export function parseWebmVideoDimensions(bytes: Uint8Array): VideoDimensions | n
 }
 
 export async function readVideoDimensions(file: Blob, mimeType: string): Promise<VideoDimensions | null> {
-  if (mimeType === "video/mp4" || mimeType === "video/quicktime") {
+  if (mimeType === "video/mp4" || mimeType === "video/quicktime" || mimeType === "video/3gpp") {
     return readMp4VideoDimensions(file);
   }
-  if (mimeType === "video/webm") {
+  if (mimeType === "video/x-msvideo") {
+    // AVI: avih チャンク本文の dwWidth/dwHeight (本文 offset 32 / 36)。
+    try {
+      const b = await readSlice(file, 0, Math.min(file.size, 1024 * 1024));
+      for (let i = 0; i + 48 <= b.length; i += 1) {
+        if (asciiAt(b, i, 4) !== "avih") continue;
+        const width = u32le(b, i + 8 + 32);
+        const height = u32le(b, i + 8 + 36);
+        if (width > 0 && height > 0) return { width, height };
+      }
+    } catch { /* 下で null */ }
+    return null;
+  }
+  if (mimeType === "video/webm" || mimeType === "video/x-matroska") {
     // Tracks は通常先頭付近 (最初の Cluster より前) にある。
     try {
       return parseWebmVideoDimensions(await readSlice(file, 0, Math.min(file.size, 8 * 1024 * 1024)));
@@ -508,19 +613,164 @@ export async function readVideoDimensions(file: Blob, mimeType: string): Promise
   return null;
 }
 
-export async function validateUploadFile(file: File | Blob, originalName: string, mimeType: string, folder: string) {
-  const ext = originalName.includes(".") ? originalName.split(".").pop()?.toLowerCase() || "" : "";
+
+/** WebM/Matroska の TrackType 集合 (1=映像、2=音声) を EBML から読む。 */
+function webmTrackTypes(bytes: Uint8Array): Set<number> {
+  const b = bytes;
+  const types = new Set<number>();
+  const readVint = (pos: number, keepMarker: boolean): { value: number; length: number } | null => {
+    if (pos >= b.length) return null;
+    const first = b[pos];
+    if (first === 0) return null;
+    let length = 1;
+    let mask = 0x80;
+    while (length <= 8 && !(first & mask)) {
+      length += 1;
+      mask >>= 1;
+    }
+    if (length > 8 || pos + length > b.length) return null;
+    let value = keepMarker ? first : first & (mask - 1);
+    for (let i = 1; i < length; i += 1) value = value * 256 + b[pos + i];
+    return { value, length };
+  };
+  const MASTER = new Set([0x1a45dfa3, 0x18538067, 0x1654ae6b, 0xae]);
+  const walk = (start: number, end: number, depth: number, budget: { n: number }): void => {
+    let pos = start;
+    while (pos < end && budget.n > 0) {
+      budget.n -= 1;
+      const id = readVint(pos, true);
+      if (!id) return;
+      const size = readVint(pos + id.length, false);
+      if (!size) return;
+      const dataStart = pos + id.length + size.length;
+      const unknown = size.value === Math.pow(2, 7 * size.length) - 1;
+      const dataEnd = unknown ? end : Math.min(dataStart + size.value, end);
+      if (MASTER.has(id.value) && depth < 8) {
+        walk(dataStart, dataEnd, depth + 1, budget);
+      } else if (!unknown && id.value === 0x83) {
+        // TrackType (uint)
+        let v = 0;
+        for (let i = dataStart; i < dataEnd; i += 1) v = v * 256 + b[i];
+        types.add(v);
+      }
+      if (unknown || dataEnd <= pos) return;
+      pos = dataEnd;
+    }
+  };
+  walk(0, b.length, 0, { n: 100000 });
+  return types;
+}
+
+/** MP4 系コンテナに映像サンプルエントリ (avc1 等) があるか先頭・末尾で探す。 */
+async function mp4HasVideoSampleEntry(file: Blob): Promise<boolean> {
+  const names = [...VIDEO_SAMPLE_ENTRIES];
+  const scan = (b: Uint8Array): boolean => {
+    for (let i = 0; i + 4 <= b.length; i += 1) {
+      if (names.includes(asciiAt(b, i, 4))) return true;
+    }
+    return false;
+  };
+  try {
+    const head = await readSlice(file, 0, Math.min(file.size, 4 * 1024 * 1024));
+    if (scan(head)) return true;
+    if (file.size > 4 * 1024 * 1024) {
+      const tail = await readSlice(file, file.size - 4 * 1024 * 1024, file.size);
+      if (scan(tail)) return true;
+    }
+  } catch {
+    return true; // 読めないものは映像として扱い、寸法検査で弾く (fail-closed)
+  }
+  return false;
+}
+
+/** MIME が空・汎用 (application/octet-stream) のとき、中身と拡張子から
+ *  許可形式を推定する。推定できなければ null (後段のマジック検査も通る
+ *  ものだけが最終的に許可される)。 */
+async function sniffUploadMimeType(file: File | Blob, ext: string): Promise<string | null> {
+  let head: Uint8Array;
+  try {
+    head = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+  } catch {
+    return null;
+  }
+  const ascii = (off: number, len: number) => String.fromCharCode(...head.subarray(off, off + len));
+  const byExt: Record<string, string> = {};
+  for (const [mime, exts] of Object.entries(EXTENSIONS_BY_MIME)) {
+    for (const e of exts) if (!(e in byExt)) byExt[e] = mime;
+  }
+  const candidate = byExt[ext];
+  if (candidate && (await matchesMagicBytes(file, candidate))) {
+    // 2026-12-15 ボイスメッセージ: MIME 空の音声 webm / 3gp は拡張子だけ
+    // では動画 (video/webm / video/3gpp) と区別がつかず、動画寸法検査で
+    // 「動画の寸法を確認できませんでした」と弾かれていた。映像トラックが
+    // 無いものは音声として扱う (映像トラックがある壊れた動画は従来どおり
+    // 動画として寸法検査で弾く)。
+    if (candidate === "video/webm") {
+      const dims = await readVideoDimensions(file, candidate);
+      if (!dims) {
+        try {
+          const trackTypes = webmTrackTypes(await readSlice(file, 0, Math.min(file.size, 8 * 1024 * 1024)));
+          if (!trackTypes.has(1)) return "audio/webm";
+        } catch { /* 動画として扱う */ }
+      }
+    }
+    if (candidate === "video/3gpp") {
+      const dims = await readVideoDimensions(file, candidate);
+      if (!dims && !(await mp4HasVideoSampleEntry(file))) return "audio/3gpp";
+    }
+    return candidate;
+  }
+  const img = sniffImageMime(head);
+  if (img) return img;
+  if (head.length >= 12 && ascii(4, 4) === "ftyp") {
+    const brand = ascii(8, 4);
+    if (brand === "avif" || brand === "avis") return "image/avif";
+    if (["heic", "heix", "hevc", "heim", "heis"].includes(brand)) return "image/heic";
+    if (["mif1", "mif2", "msf1"].includes(brand)) return "image/heif";
+    if (brand.startsWith("3gp")) return "video/3gpp";
+    if (brand === "qt  ") return "video/quicktime";
+    if (brand.startsWith("M4A")) return "audio/mp4";
+    return "video/mp4";
+  }
+  if (head.length >= 4 && [0x1a, 0x45, 0xdf, 0xa3].every((v, i) => head[i] === v)) {
+    return ext === "mkv" ? "video/x-matroska" : "video/webm";
+  }
+  return null;
+}
+
+export async function validateUploadFile(file: File | Blob, originalName: string, rawMimeType: string, folder: string) {
+  let ext = originalName.includes(".") ? originalName.split(".").pop()?.toLowerCase() || "" : "";
   const allowed = new Set([...IMAGE_TYPES, ...VIDEO_TYPES, ...AUDIO_TYPES, ...DOCUMENT_TYPES]);
-  if (!mimeType || !allowed.has(mimeType)) return { ok: false as const, error: "この種類のファイルはアップロードできません" };
+  let mimeType = normalizeUploadMimeType(rawMimeType);
+  // ブラウザが MIME を付けない/汎用で送る録画・写真は中身から判定する。
+  if (!mimeType || mimeType === "application/octet-stream") {
+    mimeType = (await sniffUploadMimeType(file, ext)) || "";
+  }
+  if (!mimeType || !allowed.has(mimeType)) {
+    const shown = /^[a-z0-9][a-z0-9.+-]{0,40}\/[a-z0-9][a-z0-9.+-]{0,40}$/.test(mimeType)
+      ? `（${mimeType}）`
+      : ext && /^[a-z0-9]{1,8}$/.test(ext) ? `（.${ext}）` : "";
+    return {
+      ok: false as const,
+      error: `この種類のファイルはアップロードできません${shown}。対応形式は画像（JPEG・PNG・GIF・WebP・HEIC・AVIF）・動画（MP4・WebM・MOV・MKV）・音声・PDF・ZIPです`,
+    };
+  }
+  // 拡張子が無い録画 Blob 等は MIME から補う (危険拡張子は下で弾く)。
+  if (!ext) ext = (EXTENSIONS_BY_MIME[mimeType] || [])[0] || "";
   if (!ext || DANGEROUS_EXTENSIONS.has(ext)) return { ok: false as const, error: "危険な拡張子のファイルはアップロードできません" };
-  if (!(EXTENSIONS_BY_MIME[mimeType] || []).includes(ext)) return { ok: false as const, error: "ファイル形式と拡張子が一致しません" };
+  // 拡張子と MIME がずれている場合 (.mov を .mp4 名で選んだ等) は、
+  // 下のマジック検査で中身が MIME と一致することを確認した上で、
+  // 保存拡張子を正しいものに直して通す。危険拡張子は上で弾いている。
   // 投稿とDMは動画・音声・PDF・ZIPなどの添付を許可する。
   // プロフィール画像/チャンネル画像/カスタム絵文字/サーバーアイコンだけ画像に限定する。
   if (["avatars", "channels", "emojis", "servers"].includes(folder) && !mimeType.startsWith("image/")) {
     return { ok: false as const, error: "この場所には画像のみアップロードできます" };
   }
   if (!(await matchesMagicBytes(file, mimeType))) {
-    return { ok: false as const, error: "ファイルの中身と形式が一致しません" };
+    return { ok: false as const, error: `ファイルの中身と形式（${mimeType}）が一致しません。別のファイルで試してね` };
+  }
+  if (!(EXTENSIONS_BY_MIME[mimeType] || []).includes(ext)) {
+    ext = (EXTENSIONS_BY_MIME[mimeType] || [])[0] || ext;
   }
   // #3: 画像は寸法・フレーム数上限も確認する (ピクセル爆弾対策)。
   // ルート側で画像 25MB 上限を通った後なので、全体読みでも上限内。
@@ -564,5 +814,5 @@ export async function validateUploadFile(file: File | Blob, originalName: string
       return { ok: false as const, error: "動画の解像度が大きすぎます(4Kまで)" };
     }
   }
-  return { ok: true as const, ext };
+  return { ok: true as const, ext, mimeType };
 }

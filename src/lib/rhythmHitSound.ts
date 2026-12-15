@@ -26,13 +26,13 @@ function getReverbIR(ctx: AudioContext): AudioBuffer {
   return buf;
 }
 
-export function playRhythmHitSound(ctx: AudioContext, volume: number): void {
+export function playRhythmHitSound(ctx: AudioContext, volume: number, power = 1): void {
   if (!ctx || volume <= 0) return;
   if (ctx.state === "suspended") void ctx.resume();
   const t = ctx.currentTime;
   // マスター (曲を邪魔しない音量。2026-11-20 ユーザー要望で 0.14→0.22 に)。
   const master = ctx.createGain();
-  master.gain.value = 0.22 * volume;
+  master.gain.value = 0.22 * volume * Math.min(1.25, Math.max(0.6, power));
   master.connect(ctx.destination);
 
   // ヒット音のバス：ドライはそのままマスターへ、ウェットはリバーブ経由。

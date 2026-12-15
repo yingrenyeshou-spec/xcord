@@ -88,7 +88,10 @@ import type {
 } from "@/lib/rhythmVersusNet";
 import { playRhythmHitSound } from "@/lib/rhythmHitSound";
 // 黄色いキーポイントノーツ (各曲の決め手の瞬間。描画は金色、音は強め)。
-import { applyKeyPoints, findKeyNoteIndices } from "@/lib/rhythmKeyPoints";
+import { applyKeyPoints, findKeyNoteIndices } from "@/lib/rhythmKeyPointLogic";
+// 譜面データ (オンセット + キーポイント) は全曲分をバンドルに入れず、
+// 曲選択後に対象曲の分だけ API から取得する (P-01)。
+import { loadRhythmChartData, type RhythmChartData } from "@/lib/rhythmChartData";
 import { playRhythmKeyNoteSound } from "@/lib/rhythmKeyNoteSound";
 import { loadCoverUrl } from "@/components/SongCover";
 // 背景 MV (プレイ画面で MV がある曲の映像を背景に流す。音声は出さない)。
@@ -535,6 +538,11 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
   const scoreRef = useRef(0);
   const finishedRef = useRef(false);
   const lastJudgeRef = useRef<{ judge: Judge; at: number } | null>(null);
+  /** ヒット演出 (光の輪・粒子・レーンの光柱)。判定・同期には一切影響しない
+   * 見た目だけのリスト。古いものは描画側で捨てる (上限 24 件)。 */
+  const hitFxRef = useRef<
+    { lane: number; judge: Judge; isKey: boolean; at: number; seed: number }[]
+  >([]);
   const phaseRef = useRef<Phase>("select");
   phaseRef.current = phase;
   /** 対戦モードのフック (rAF ループ・finish から読むため ref にも入れる)。 */
@@ -596,19 +604,44 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
     return hit;
   }, [artistQuery, group]);
   const song = rhythmSongById(songId) ?? RHYTHM_SONGS[0];
+  /** 選択中の曲の譜面データ (取得済みの曲IDとセットで持つ。曲を切り替えた
+   * 直後に前の曲のデータで譜面を作らないため)。 */
+  const [chartData, setChartData] = useState<RhythmChartData | null>(null);
+  const [chartDataError, setChartDataError] = useState<string | null>(null);
+  const [chartDataRetry, setChartDataRetry] = useState(0);
+  useEffect(() => {
+    if (!song) return;
+    let cancelled = false;
+    setChartDataError(null);
+    loadRhythmChartData(song.id)
+      .then((data) => {
+        if (!cancelled) setChartData(data);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setChartDataError("譜面データの読み込みに失敗しました。通信を確認して再試行してください。");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [song, chartDataRetry]);
+  const chartDataReady = chartData !== null && chartData.songId === song?.id;
   /** mvLibrary の曲 ID (リズムの曲 ID は ILLIT だけ素の ID なので変換する)。 */
   const mvSongId = rhythmMvSongId(song.id, song.group);
   // 選択中の曲の全難易度譜面 (レベル・ノーツ数表示用)。
   // キーポイント (黄色ノーツ) を適用した譜面にする (表示・判定・結果が一致)。
   const charts = useMemo(() => {
-    if (!song) return null;
+    if (!song || !chartDataReady || !chartData) return null;
+    const make = (d: RhythmDifficulty) =>
+      applyKeyPoints(generateChart(song, d, chartData.onsets), song, chartData.keyPoints).chart;
     return {
-      easy: applyKeyPoints(generateChart(song, "easy"), song).chart,
-      normal: applyKeyPoints(generateChart(song, "normal"), song).chart,
-      hard: applyKeyPoints(generateChart(song, "hard"), song).chart,
-      expert: applyKeyPoints(generateChart(song, "expert"), song).chart,
+      easy: make("easy"),
+      normal: make("normal"),
+      hard: make("hard"),
+      expert: make("expert"),
     } as Record<RhythmDifficulty, RhythmChart>;
-  }, [song]);
+  }, [song, chartData, chartDataReady]);
 
   /** 背景 MV の URL (設定 ON かつ MV がある曲のときだけ)。MV がない曲は null。 */
   const bgMvUrl = useMemo(() => {
@@ -626,7 +659,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
   const bgMvOffsetRef = useRef(0);
   bgMvOffsetRef.current = mvOffsetSec(mvSongId);
 
-  const applyJudge = useCallback((j: Judge) => {
+  const applyJudge = useCallback((j: Judge, lane?: number, isKey = false) => {
     countsRef.current[j]++;
     scoreRef.current += JUDGE_SCORE[j];
     if (j === "bad" || j === "miss") {
@@ -650,6 +683,12 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
       }
     }
     lastJudgeRef.current = { judge: j, at: performance.now() };
+    // ヒット演出を1つ積む (MISS は出さない。BAD は小さく灰色)。
+    if (lane !== undefined && j !== "miss") {
+      const fx = hitFxRef.current;
+      fx.push({ lane, judge: j, isKey, at: performance.now(), seed: Math.random() });
+      if (fx.length > 24) fx.splice(0, fx.length - 24);
+    }
     setHud({
       score: scoreRef.current,
       combo: comboRef.current,
@@ -726,7 +765,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
       const t = nowMs();
       const judge =
         Math.abs(t - note.endTime) <= 160 ? judgeDelta(t - note.endTime) : "miss";
-      applyJudge(judge);
+      applyJudge(judge, lane, keyNoteIdxRef.current.has(idx));
     },
     [applyJudge, nowMs],
   );
@@ -761,7 +800,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
             st.tail = true;
             const stillHeld = activeHoldRef.current[n.lane] === i;
             if (stillHeld) activeHoldRef.current[n.lane] = null;
-            applyJudge(stillHeld ? "perfect" : "miss");
+            applyJudge(stillHeld ? "perfect" : "miss", stillHeld ? n.lane : undefined, keyNoteIdxRef.current.has(i));
           }
         }
       }
@@ -1081,11 +1120,28 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
     if (startingRef.current) return;
     startingRef.current = true;
     const s = rhythmSongById(songId);
-    if (!s || !charts) {
+    if (!s) {
       startingRef.current = false;
       return;
     }
-    const chart = charts[difficulty];
+    // 譜面データが未取得でも、ここで取得してから始める (対戦の自動開始や
+    // 取得前のダブルクリックでも譜面なしで始めない。失敗したら表示して戻る)。
+    let data: RhythmChartData;
+    try {
+      data = await loadRhythmChartData(s.id);
+      setChartData(data);
+      setChartDataError(null);
+    } catch {
+      setChartDataError("譜面データの読み込みに失敗しました。通信を確認して再試行してください。");
+      setLoadError("譜面データの読み込みに失敗しました。もう一度試してください。");
+      startingRef.current = false;
+      return;
+    }
+    const chart = applyKeyPoints(
+      generateChart(s, difficulty, data.onsets),
+      s,
+      data.keyPoints,
+    ).chart;
     stopPreview();
     prevBestComboRef.current = loadRhythmBestCombo(s.id, difficulty);
     comboBannerShownRef.current = false;
@@ -1138,13 +1194,15 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
     chartRef.current = chart;
     songRef.current = s;
     noteStateRef.current = chart.notes.map(() => ({ head: false, tail: false }));
-    keyNoteIdxRef.current = findKeyNoteIndices(chart, s);
+    keyNoteIdxRef.current = findKeyNoteIndices(chart, s, data.keyPoints);
     activeHoldRef.current = [null, null, null, null, null];
     pressedRef.current = [0, 0, 0, 0, 0];
     countsRef.current = emptyJudgeCounts();
     comboRef.current = 0;
     maxComboRef.current = 0;
     scoreRef.current = 0;
+    hitFxRef.current = [];
+    lastJudgeRef.current = null;
     finishedRef.current = false;
     lastJudgeRef.current = null;
     // 前回のプレイでリードイン中にポーズした残りは捨てる (新しい
@@ -1219,16 +1277,18 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
       return;
     }
     startingRef.current = false;
-  }, [songId, charts, difficulty, volume, finish, stopPreview]);
+  }, [songId, difficulty, volume, finish, stopPreview]);
 
   // 対戦モード: マウントしたらすぐ開始する (曲・難易度は固定、開始時刻は
   // startAt に合わせる)。選択画面は出さない。
+  const versusStartedRef = useRef(false);
   useEffect(() => {
-    if (versus) {
+    if (versus && !versusStartedRef.current && chartDataReady) {
+      versusStartedRef.current = true;
       void startGame();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [chartDataReady]);
 
   const pauseGame = useCallback(() => {
     const audio = audioRef.current;
@@ -1444,7 +1504,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
       }
       noteStateRef.current[bestIdx].head = true;
       if (note.type === "hold") activeHoldRef.current[lane] = bestIdx;
-      applyJudge(judge);
+      applyJudge(judge, lane, keyNoteIdxRef.current.has(bestIdx));
       // ヒット音 (タンバリン風シャンシャン音)。ノーツを叩いたときだけ鳴らし、
       // 空振りやミスでは鳴らさない。音量は曲の音量に従い、0 (ミュート) なら
       // playRhythmHitSound 側で何もしない。AudioContext は初回ヒット時に
@@ -1461,7 +1521,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
         if (keyNoteIdxRef.current.has(bestIdx)) {
           playRhythmKeyNoteSound(hitCtxRef.current, volumeRef.current);
         } else {
-          playRhythmHitSound(hitCtxRef.current, volumeRef.current);
+          playRhythmHitSound(hitCtxRef.current, volumeRef.current, judge === "perfect" ? 1.2 : judge === "great" ? 1 : 0.8);
         }
       } catch {
         // 音声が作れなくてもプレイは続ける。
@@ -1515,18 +1575,28 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
       for (let l = 0; l < 5; l++) {
         ctx.fillStyle = bgMv
           ? l % 2 === 0
-            ? "rgba(18,18,42,0.5)"
-            : "rgba(14,14,32,0.5)"
+            ? "rgba(30,30,64,0.55)"
+            : "rgba(22,22,50,0.55)"
           : l % 2 === 0
-            ? "#12122a"
-            : "#0e0e20";
+            ? "#1b1b3d"
+            : "#14142e";
         ctx.fillRect(l * LANE_W, 0, LANE_W, FIELD_H);
+        // レーン下部に色の光だまり (判定ライン付近が明るく、叩く場所が分かる)。
+        const laneGlow = ctx.createLinearGradient(0, FIELD_H - 190, 0, FIELD_H);
+        laneGlow.addColorStop(0, hexToRgba(LANE_COLORS[l], 0));
+        laneGlow.addColorStop(1, hexToRgba(LANE_COLORS[l], 0.16));
+        ctx.fillStyle = laneGlow;
+        ctx.fillRect(l * LANE_W, FIELD_H - 190, LANE_W, 190);
         const pressedAt = pressedRef.current[l];
-        if (pressedAt > 0 && now - pressedAt < 140) {
-          ctx.fillStyle = hexToRgba(LANE_COLORS[l], 0.25);
+        if (pressedAt > 0 && now - pressedAt < 180) {
+          const pa = 1 - (now - pressedAt) / 180;
+          const pressGlow = ctx.createLinearGradient(0, 0, 0, FIELD_H);
+          pressGlow.addColorStop(0, hexToRgba(LANE_COLORS[l], 0.05 * pa));
+          pressGlow.addColorStop(1, hexToRgba(LANE_COLORS[l], 0.45 * pa));
+          ctx.fillStyle = pressGlow;
           ctx.fillRect(l * LANE_W, 0, LANE_W, FIELD_H);
         }
-        ctx.strokeStyle = "rgba(255,255,255,0.08)";
+        ctx.strokeStyle = "rgba(255,255,255,0.14)";
         ctx.beginPath();
         ctx.moveTo(l * LANE_W, 0);
         ctx.lineTo(l * LANE_W, FIELD_H);
@@ -1551,8 +1621,16 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
         if (n.type === "tap") {
           if (st.head) continue;
           if (y < -40 || y > FIELD_H + 40) continue;
+          // 光の輪郭 (shadowBlur は重いので半透明の大きい角丸を下に敷く)。
+          roundRectPath(ctx, x + 4, y - 17, LANE_W - 8, 34, 10);
+          ctx.fillStyle = hexToRgba(isKey ? "#fbbf24" : LANE_COLORS[n.lane], 0.35);
+          ctx.fill();
           roundRectPath(ctx, x + 8, y - 13, LANE_W - 16, 26, 8);
           ctx.fillStyle = isKey ? "#fbbf24" : LANE_COLORS[n.lane];
+          ctx.fill();
+          // 上半分の白い艶。
+          roundRectPath(ctx, x + 12, y - 10, LANE_W - 24, 9, 5);
+          ctx.fillStyle = "rgba(255,255,255,0.55)";
           ctx.fill();
           if (isKey) {
             // 金色の太枠 + 中央のダイヤ (キーポイントの目印)。
@@ -1599,6 +1677,9 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
           }
           // 頭 (まだ叩いていない場合。キーポイントは金色)
           if (!st.head && y >= -40 && y <= FIELD_H + 40) {
+            roundRectPath(ctx, x + 4, y - 17, LANE_W - 8, 34, 10);
+            ctx.fillStyle = hexToRgba(isKey ? "#fbbf24" : LANE_COLORS[n.lane], 0.35);
+            ctx.fill();
             roundRectPath(ctx, x + 8, y - 13, LANE_W - 16, 26, 8);
             ctx.fillStyle = isKey ? "#fbbf24" : LANE_COLORS[n.lane];
             ctx.fill();
@@ -1608,26 +1689,97 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
           }
         }
       }
-      // 判定ライン
+      // 判定ライン + レーンごとの受け皿 (叩く場所)。
       ctx.fillStyle = "rgba(255,255,255,0.9)";
       ctx.fillRect(0, JUDGE_Y - 2, FIELD_W, 4);
       for (let l = 0; l < 5; l++) {
+        const pressedAt = pressedRef.current[l];
+        const pa = pressedAt > 0 ? Math.max(0, 1 - (now - pressedAt) / 180) : 0;
+        roundRectPath(ctx, l * LANE_W + 8, JUDGE_Y - 13, LANE_W - 16, 26, 8);
+        ctx.fillStyle = hexToRgba(LANE_COLORS[l], 0.18 + 0.55 * pa);
+        ctx.fill();
+        ctx.strokeStyle = hexToRgba(LANE_COLORS[l], 0.75);
+        ctx.lineWidth = 2;
+        ctx.stroke();
         ctx.fillStyle = LANE_COLORS[l];
         ctx.fillRect(l * LANE_W + 2, JUDGE_Y - 2, LANE_W - 4, 4);
+      }
+      // ヒット演出: 光の輪 + 粒子 + 光柱。PERFECT が一番大きく、金ノーツは金色。
+      {
+        const fxList = hitFxRef.current;
+        for (let fi = fxList.length - 1; fi >= 0; fi--) {
+          const fx = fxList[fi];
+          const age = now - fx.at;
+          if (age > 420) {
+            fxList.splice(fi, 1);
+            continue;
+          }
+          const p = age / 420;
+          const cx = fx.lane * LANE_W + LANE_W / 2;
+          const power = fx.judge === "perfect" ? 1 : fx.judge === "great" ? 0.75 : fx.judge === "good" ? 0.5 : 0.3;
+          const color = fx.isKey ? "#fbbf24" : fx.judge === "bad" ? "#9ca3af" : LANE_COLORS[fx.lane];
+          // 光柱
+          const beam = ctx.createLinearGradient(0, JUDGE_Y - 170, 0, JUDGE_Y);
+          beam.addColorStop(0, hexToRgba(color, 0));
+          beam.addColorStop(1, hexToRgba(color, 0.4 * power * (1 - p)));
+          ctx.fillStyle = beam;
+          ctx.fillRect(fx.lane * LANE_W + 10, JUDGE_Y - 170, LANE_W - 20, 170);
+          // 光の輪 (楕円に広がる)
+          ctx.beginPath();
+          ctx.ellipse(cx, JUDGE_Y, 14 + 52 * p * power + 18 * p, 6 + 20 * p, 0, 0, Math.PI * 2);
+          ctx.strokeStyle = hexToRgba(color, 0.9 * (1 - p));
+          ctx.lineWidth = 4 * (1 - p) + 1;
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.ellipse(cx, JUDGE_Y, 8 + 30 * p, 4 + 12 * p, 0, 0, Math.PI * 2);
+          ctx.strokeStyle = `rgba(255,255,255,${0.85 * (1 - p)})`;
+          ctx.lineWidth = 2;
+          ctx.stroke();
+          // 中心の閃光
+          if (p < 0.35) {
+            ctx.beginPath();
+            ctx.arc(cx, JUDGE_Y, 26 * power * (1 - p / 0.35) + 6, 0, Math.PI * 2);
+            ctx.fillStyle = `rgba(255,255,255,${0.55 * (1 - p / 0.35)})`;
+            ctx.fill();
+          }
+          // 粒子 (決定的な疑似乱数で毎フレーム同じ軌道)
+          const nP = Math.round(6 + 10 * power);
+          for (let k = 0; k < nP; k++) {
+            const a = fx.seed * 6.28 + (k / nP) * Math.PI * 2;
+            const dist = (18 + 58 * power) * p * (0.7 + ((k * 37) % 10) / 16);
+            const px = cx + Math.cos(a) * dist;
+            const py = JUDGE_Y + Math.sin(a) * dist * 0.55 - 46 * p * power;
+            ctx.beginPath();
+            ctx.arc(px, py, 3.2 * (1 - p) + 0.8, 0, Math.PI * 2);
+            ctx.fillStyle = hexToRgba(k % 3 === 0 ? "#ffffff" : color, 0.95 * (1 - p));
+            ctx.fill();
+          }
+        }
       }
       // 判定ポップアップ
       const lj = lastJudgeRef.current;
       if (lj) {
         const age = now - lj.at;
-        if (age < 450) {
-          const alpha = age < 300 ? 1 : 1 - (age - 300) / 150;
+        if (age < 380) {
+          // 判定文字は常に最新の1つだけ (重なって読めなくならない)。
+          // 出た瞬間に大きく跳ねて定位置へ収まり、少し浮かんで消える。
+          const alpha = age < 240 ? 1 : 1 - (age - 240) / 140;
+          const pop = age < 110 ? 1.45 - 0.45 * (age / 110) : 1;
+          const rise = age > 240 ? ((age - 240) / 140) * 14 : 0;
           ctx.globalAlpha = alpha;
-          // 裏技 R1：レインボーモード中は判定ポップアップの文字が虹色に光る（見た目だけ）。
-          ctx.fillStyle = rainbowRef.current ? rainbowJudgeColor(now) : JUDGE_COLOR[lj.judge];
-          ctx.font = "bold 34px sans-serif";
+          ctx.save();
+          ctx.translate(FIELD_W / 2, 196 - rise);
+          ctx.scale(pop, pop);
+          ctx.font = "900 36px sans-serif";
           ctx.textAlign = "center";
           ctx.textBaseline = "middle";
-          ctx.fillText(JUDGE_LABEL[lj.judge], FIELD_W / 2, 200);
+          ctx.lineWidth = 7;
+          ctx.strokeStyle = "rgba(5,5,20,0.85)";
+          ctx.strokeText(JUDGE_LABEL[lj.judge], 0, 0);
+          // 裏技 R1：レインボーモード中は判定ポップアップの文字が虹色に光る（見た目だけ）。
+          ctx.fillStyle = rainbowRef.current ? rainbowJudgeColor(now) : JUDGE_COLOR[lj.judge];
+          ctx.fillText(JUDGE_LABEL[lj.judge], 0, 0);
+          ctx.restore();
           ctx.globalAlpha = 1;
         }
       }
@@ -1959,7 +2111,22 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
           <div className="mx-auto grid h-28 w-28 place-items-center rounded-full bg-fuchsia-500/20 text-6xl font-black text-fuchsia-300">
             {versusCountdown ?? 3}
           </div>
-          <p className="mt-4 text-sm text-muted">まもなくスタート！</p>
+          {chartDataError ? (
+            <>
+              <p className="mt-4 text-sm font-bold text-red-300">{chartDataError}</p>
+              <button
+                type="button"
+                onClick={() => { versusStartedRef.current = false; setChartDataRetry((n) => n + 1); }}
+                className="mt-3 rounded-full bg-fuchsia-500 px-5 py-2 text-sm font-black text-white hover:bg-fuchsia-400"
+              >
+                再試行
+              </button>
+            </>
+          ) : (
+            <p className="mt-4 text-sm text-muted">
+              {chartDataReady ? "まもなくスタート！" : "譜面データを読み込み中…"}
+            </p>
+          )}
         </div>
       );
     }
@@ -2098,6 +2265,22 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
             {loadError}
           </div>
         )}
+        {chartDataError ? (
+          <div className="mb-3 flex items-center gap-3 rounded-xl border border-red-400/40 bg-red-500/10 px-4 py-2 text-sm font-bold text-red-300">
+            <span className="min-w-0 flex-1">{chartDataError}</span>
+            <button
+              type="button"
+              onClick={() => setChartDataRetry((n) => n + 1)}
+              className="shrink-0 rounded-full bg-fuchsia-500 px-4 py-1.5 text-sm font-black text-white hover:bg-fuchsia-400"
+            >
+              再試行
+            </button>
+          </div>
+        ) : !chartDataReady ? (
+          <div className="mb-3 rounded-xl border border-app bg-white/5 px-4 py-2 text-sm font-bold text-muted">
+            譜面データを読み込み中…
+          </div>
+        ) : null}
 
         {songs.length === 0 ? (
           <div className="rounded-2xl border border-app bg-white/5 p-8 text-center text-sm text-muted">
@@ -2553,11 +2736,15 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
             <button
               type="button"
               onClick={() => void startGame()}
-              disabled={phase === "loading" || !song}
+              disabled={phase === "loading" || !song || !chartDataReady}
               className="flex w-full items-center justify-center gap-2 rounded-2xl bg-fuchsia-500 py-4 text-lg font-black text-white shadow-lg shadow-fuchsia-500/30 transition-all hover:bg-fuchsia-400 active:scale-[0.98] disabled:opacity-60"
             >
               <Play size={22} />
-              {phase === "loading" ? "音源を読み込み中…" : "スタート"}
+              {phase === "loading"
+                ? "音源を読み込み中…"
+                : chartDataReady
+                  ? "スタート"
+                  : "譜面データを読み込み中…"}
             </button>
             <p className="mt-3 text-center text-sm text-muted">
               キーボード <b className="text-white">{laneKeys.map(formatLaneKey).join(" ")}</b> で叩く・レーンをタップ/クリックでもOK
@@ -2821,7 +3008,11 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
           </div>
         </div>
         <div className="text-right">
-          <div className="text-2xl font-black tabular-nums leading-none">
+          <div
+            key={hud.score}
+            className="text-2xl font-black tabular-nums leading-none"
+            style={{ animation: "countBump 0.18s ease-out" }}
+          >
             {hud.score.toLocaleString()}
           </div>
           <div className="mt-0.5 text-sm text-muted">SCORE</div>
@@ -2851,7 +3042,20 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
       <div className="pointer-events-none relative z-10 -mb-10 mt-1 flex h-10 items-center justify-center">
         {hud.combo >= 2 && (
           <>
-            <span className="text-3xl font-black tabular-nums text-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.8)]">
+            <span
+              key={hud.combo}
+              className={`font-black tabular-nums drop-shadow-[0_2px_6px_rgba(0,0,0,0.8)] ${
+                hud.combo % 50 === 0
+                  ? "text-4xl text-amber-300"
+                  : hud.combo >= 100
+                    ? "text-3xl text-fuchsia-300"
+                    : "text-3xl text-white"
+              }`}
+              style={{
+                animation:
+                  hud.combo % 50 === 0 ? "superPop 0.35s ease-out" : "countBump 0.16s ease-out",
+              }}
+            >
               {hud.combo}
             </span>
             <span className="ml-1 text-sm font-black text-white/80">COMBO</span>
@@ -2874,7 +3078,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
           onError={handleBgMvError}
         />
         {bgMvActive && (
-          <div className="pointer-events-none absolute inset-0 bg-black/60" aria-hidden="true" />
+          <div className="pointer-events-none absolute inset-0 bg-black/45" aria-hidden="true" />
         )}
         <canvas
           ref={canvasRef}
@@ -2939,22 +3143,20 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
         )}
       </div>
 
-      {bgMvHeavy && (
-        <p className="mt-2 text-center text-sm font-bold text-amber-300">
-          背景MVが重いため停止しました。
-          <button
-            type="button"
-            onClick={restartBgMv}
-            className="ml-2 rounded-full bg-amber-300/20 px-2 py-0.5 font-black text-amber-200 underline"
-          >
-            背景MVを再開する
-          </button>
-        </p>
-      )}
-      {bgMvFailed && (
-        <p className="mt-2 text-center text-sm font-bold text-rose-300">
-          背景MVを読み込めませんでした。学校のPCではドライブが開けない場合があります。
-          {bgMvErrorCode !== null && ` (エラー ${bgMvErrorCode})`}
+      {(bgMvHeavy || bgMvFailed) && (
+        <p className="mt-1.5 text-center text-[11px] leading-tight text-white/45">
+          {bgMvFailed
+            ? `背景MVなしでプレイ中${bgMvErrorCode !== null ? ` (${bgMvErrorCode})` : ""}`
+            : "背景MVは重いため停止中"}
+          {bgMvHeavy && !bgMvFailed && (
+            <button
+              type="button"
+              onClick={restartBgMv}
+              className="ml-1.5 rounded-full bg-white/10 px-2 py-0.5 font-bold text-white/70 underline"
+            >
+              再開
+            </button>
+          )}
         </p>
       )}
 

@@ -18,7 +18,15 @@ export const VOICE_MESSAGE_MAX_SECONDS = 120;
 type UploadFolder = "posts" | "avatars" | "dm" | "channels" | "emojis" | "stories" | "servers";
 
 function pickMimeType(): string | undefined {
-  const candidates = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/ogg", "audio/mp4"];
+  const candidates = [
+    "audio/webm;codecs=opus",
+    "audio/webm",
+    "audio/ogg;codecs=opus",
+    "audio/ogg",
+    "audio/mp4;codecs=mp4a.40.2",
+    "audio/mp4",
+    "audio/aac",
+  ];
   if (typeof MediaRecorder === "undefined") return undefined;
   for (const c of candidates) {
     try {
@@ -28,6 +36,64 @@ function pickMimeType(): string | undefined {
     }
   }
   return undefined;
+}
+
+// 2026-12-15 ユーザー報告「ボイスメッセージもファイルはアップロード
+// できません」: MediaRecorder の MIME は Chrome で
+// "audio/webm;codecs=opus"、Firefox で "audio/ogg;codecs=opus"、
+// Safari で "audio/mp4;codecs=..." のように codecs パラメータ付きで
+// 来る。サーバーは許可 MIME との完全一致で判定していたため必ず
+// 弾かれていた (サーバー側も正規化済みだが、送信前に素の MIME へ
+// 直しておけば他の判定層でも弾かれない)。Safari のように
+// mimeType が空・別名 (audio/x-m4a 等) で来る環境もあるため、
+// 別名を正式名へ寄せ、空・未知のときは中身 (マジックバイト) から
+// コンテナを判定する。
+const VOICE_MIME_EXT: Record<string, string> = {
+  "audio/webm": "webm",
+  "audio/ogg": "ogg",
+  "audio/opus": "opus",
+  "audio/mp4": "m4a",
+  "audio/aac": "aac",
+  "audio/mpeg": "mp3",
+  "audio/wav": "wav",
+  "audio/flac": "flac",
+  "audio/3gpp": "3gp",
+};
+const VOICE_MIME_ALIASES: Record<string, string> = {
+  "audio/x-m4a": "audio/mp4",
+  "audio/m4a": "audio/mp4",
+  "audio/x-wav": "audio/wav",
+  "audio/wave": "audio/wav",
+  "audio/vnd.wave": "audio/wav",
+  "audio/mp3": "audio/mpeg",
+  "audio/x-mp3": "audio/mpeg",
+  "audio/x-flac": "audio/flac",
+  "audio/3gp": "audio/3gpp",
+  "audio/x-3gpp": "audio/3gpp",
+};
+
+export function normalizeVoiceMimeType(raw: string | null | undefined): string {
+  const base = String(raw || "").split(";")[0].trim().toLowerCase();
+  return VOICE_MIME_ALIASES[base] || base;
+}
+
+/** 録音 Blob の先頭バイトから音声コンテナを判定する (判定不能は null)。 */
+export function sniffVoiceMimeType(head: Uint8Array): string | null {
+  const ascii = (off: number, len: number) =>
+    String.fromCharCode(...head.subarray(off, off + len));
+  if (head.length >= 4 && head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) {
+    return "audio/webm"; // EBML (WebM)
+  }
+  if (head.length >= 4 && ascii(0, 4) === "OggS") return "audio/ogg";
+  if (head.length >= 12 && ascii(4, 4) === "ftyp") {
+    // MP4 コンテナ。3gp ブランドは audio/3gpp、それ以外は m4a として送る。
+    return ascii(8, 3) === "3gp" ? "audio/3gpp" : "audio/mp4";
+  }
+  if (head.length >= 12 && ascii(0, 4) === "RIFF" && ascii(8, 4) === "WAVE") return "audio/wav";
+  if (head.length >= 4 && ascii(0, 4) === "fLaC") return "audio/flac";
+  if (head.length >= 3 && ascii(0, 3) === "ID3") return "audio/mpeg";
+  if (head.length >= 2 && head[0] === 0xff && (head[1] & 0xf6) === 0xf0) return "audio/aac"; // ADTS
+  return null;
 }
 
 function formatTime(sec: number): string {
@@ -151,11 +217,26 @@ export default function VoiceMessageRecorder({
     if (cancelRef.current) return;
     const chunks = chunksRef.current;
     if (chunks.length === 0) return;
-    const mimeType = mediaRecorderRef.current?.mimeType || "audio/webm";
-    const blob = new Blob(chunks, { type: mimeType });
-    if (blob.size === 0) return;
-    const ext = mimeType.includes("mp4") ? "m4a" : mimeType.includes("ogg") ? "ogg" : "webm";
-    const file = new File([blob], `voice-${Date.now()}.${ext}`, { type: mimeType });
+    const rawMimeType = mediaRecorderRef.current?.mimeType || chunks[0]?.type || "";
+    const rawBlob = new Blob(chunks, { type: rawMimeType });
+    if (rawBlob.size === 0) return;
+    // codecs パラメータを落として素の MIME にし、空・未知・中身と
+    // 食い違う申告はマジックバイト判定を優先する (上のコメント参照)。
+    let mimeType = normalizeVoiceMimeType(rawMimeType);
+    try {
+      const head = new Uint8Array(await rawBlob.slice(0, 16).arrayBuffer());
+      const sniffed = sniffVoiceMimeType(head);
+      if (sniffed && (!(mimeType in VOICE_MIME_EXT) || sniffed !== mimeType)) {
+        // webm/ogg 等のコンテナ判定は申告より確実。ただし申告が
+        // audio/opus で中身が OggS の場合は opus のままにする。
+        if (!(mimeType === "audio/opus" && sniffed === "audio/ogg")) mimeType = sniffed;
+      }
+    } catch {
+      // 読めない場合は申告 MIME のまま送り、サーバーの判定に任せる。
+    }
+    if (!(mimeType in VOICE_MIME_EXT)) mimeType = "audio/webm";
+    const ext = VOICE_MIME_EXT[mimeType];
+    const file = new File([rawBlob], `voice-${Date.now()}.${ext}`, { type: mimeType });
     setUploading(true);
     try {
       const { urls, errors } = await uploadAttachments([file], folder, 1);
