@@ -1,0 +1,24 @@
+import { NextResponse } from "next/server";
+import { WebhookReceiver } from "livekit-server-sdk";
+import { prisma } from "@/lib/prisma";
+import { getLiveKitConfig } from "@/lib/liveKitServer";
+
+export async function POST(req: Request) {
+  const config = getLiveKitConfig();
+  if (!config) return NextResponse.json({ error: "Webhook is not configured" }, { status: 503 });
+  const authorization = req.headers.get("authorization");
+  if (!authorization) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  try {
+    const rawBody = await req.text();
+    const event = await new WebhookReceiver(config.apiKey, config.apiSecret).receive(rawBody, authorization);
+    if (event.event === "room_finished" && event.room?.name) {
+      await prisma.liveStream.updateMany({
+        where: { roomName: event.room.name, status: { in: ["starting", "live"] } },
+        data: { status: "ended", endedAt: new Date() },
+      });
+    }
+    return NextResponse.json({ ok: true });
+  } catch {
+    return NextResponse.json({ error: "Invalid webhook" }, { status: 401 });
+  }
+}
