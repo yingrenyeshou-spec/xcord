@@ -14,7 +14,7 @@ export async function GET() {
     where: {
       creatorId: session.user.id,
       status: "ended",
-      archiveStatus: { in: ["ready", "failed", "unavailable", "disabled"] },
+      archiveStatus: { in: ["ready", "processing", "failed", "unavailable", "disabled"] },
     },
     orderBy: [{ endedAt: "desc" }, { createdAt: "desc" }],
     take: 50,
