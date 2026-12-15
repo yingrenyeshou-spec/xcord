@@ -1,4 +1,4 @@
-import { AccessToken, DataPacket_Kind, IngressClient, IngressInput, IngressVideoEncodingPreset, IngressVideoOptions, RoomServiceClient } from "livekit-server-sdk";
+import { AccessToken, DataPacket_Kind, IngressClient, IngressInput, IngressVideoEncodingOptions, IngressVideoOptions, RoomServiceClient, VideoCodec, VideoQuality } from "livekit-server-sdk";
 
 export type LiveKitConfig = { url: string; httpUrl: string; apiKey: string; apiSecret: string };
 
@@ -75,14 +75,22 @@ export async function createObsIngress(roomName: string, creatorId: string, name
     participantIdentity: `${creatorId}:obs`,
     participantName: name,
     enableTranscoding: true,
-    // OBS映像を1080p30・高動き向け4.5Mbps・3層で配信し、
-    // 視聴者が画質レイヤーを選べるようにする（2026-12-15）。
-    // ただしOBS側の出力解像度・fps・ビットレートが上限になる。
+    // OBSから届いた映像を、ゲーム配信向け1080p60・高ビットレートで
+    // LiveKitへ再エンコードする。3層simulcastで回線の細い視聴者にも対応。
+    // OBS側の入力がこの解像度/FPS/ビットレート未満なら、Ingress側で引き上げはできない。
     // 既存Ingressはキーを再発行したときにこの設定へ切り替わる。
     video: new IngressVideoOptions({
       encodingOptions: {
-        case: "preset",
-        value: IngressVideoEncodingPreset.H264_1080P_30FPS_3_LAYERS_HIGH_MOTION,
+        case: "options",
+        value: new IngressVideoEncodingOptions({
+          videoCodec: VideoCodec.H264_BASELINE,
+          frameRate: 60,
+          layers: [
+            { quality: VideoQuality.HIGH, width: 1920, height: 1080, bitrate: 8_000_000 },
+            { quality: VideoQuality.MEDIUM, width: 1280, height: 720, bitrate: 4_000_000 },
+            { quality: VideoQuality.LOW, width: 640, height: 360, bitrate: 1_000_000 },
+          ],
+        }),
       },
     }),
   });
