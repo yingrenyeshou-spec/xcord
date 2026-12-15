@@ -5,7 +5,7 @@
 // 終了済みゲームの全チェーンをローカルでめくる。
 "use client";
 import { useEffect, useMemo, useState } from "react";
-import { optimizedImageUrl } from "@/lib/imagekitUrl";
+import { optimizedImageUrl, isAllowedGameDrawingUrl } from "@/lib/imagekitUrl";
 import { X, ChevronLeft, ChevronRight, BookOpen, ArrowDown } from "lucide-react";
 import Avatar from "@/components/Avatar";
 
@@ -68,25 +68,35 @@ export function isEmptyRevealChain(chain: RevealChain): boolean {
 // G-05: Animation モードの描画ステップ。3フレームを約500ms間隔でループ
 // 再生する。frames が取れなければ imageUrl (1フレーム目) を静止画で出す。
 function AnimationStepImage({ step }: { step: StepView }) {
-  const frames = useMemo(() => parseAnimationFrames(step.text), [step.text]);
+  // 2026-12-15 連続スイープ 0941 B班 新規#2: 保存済みフレームも描画前に
+  // games/ 配下 PNG か検証する (dm/・他アカウント・外部 URL を弾く)。
+  const frames = useMemo(
+    () => (parseAnimationFrames(step.text) ?? []).filter((f) => isAllowedGameDrawingUrl(f)),
+    [step.text]
+  );
   const [frameIdx, setFrameIdx] = useState(0);
   const [playing, setPlaying] = useState(true);
   useEffect(() => { setFrameIdx(0); }, [step.imageUrl, step.text]);
   useEffect(() => {
-    if (!frames || frames.length < 2 || !playing) return;
+    if (frames.length < 2 || !playing) return;
     const t = setInterval(() => setFrameIdx((i) => (i + 1) % frames.length), 500);
     return () => clearInterval(t);
   }, [frames, playing]);
-  const src = frames && frames.length > 0 ? frames[frameIdx] : step.imageUrl;
+  const src =
+    frames.length > 0
+      ? frames[frameIdx % frames.length]
+      : step.imageUrl && isAllowedGameDrawingUrl(step.imageUrl)
+        ? step.imageUrl
+        : null;
   if (!src) return <div className="text-gray-400 italic text-sm py-2">(絵がありません)</div>;
   return (
     <div>
       <img
         src={optimizedImageUrl(src, 1200)}
-        alt={frames && frames.length > 1 ? `アニメーション ${frameIdx + 1}/${frames.length}コマ目` : "描かれた絵"}
+        alt={frames.length > 1 ? `アニメーション ${frameIdx + 1}/${frames.length}コマ目` : "描かれた絵"}
         className="w-full rounded-2xl border border-black/10 bg-white"
       />
-      {frames && frames.length > 1 && (
+      {frames.length > 1 && (
         <div className="flex items-center justify-center gap-2 mt-2">
           <button
             type="button"
@@ -96,7 +106,7 @@ function AnimationStepImage({ step }: { step: StepView }) {
           >
             {playing ? "⏸ 停止" : "▶ 再生"}
           </button>
-          <span className="text-xs font-bold text-gray-500 tabular-nums">コマ {frameIdx + 1} / {frames.length}</span>
+          <span className="text-xs font-bold text-gray-500 tabular-nums">コマ {(frameIdx % frames.length) + 1} / {frames.length}</span>
         </div>
       )}
     </div>
@@ -335,7 +345,7 @@ export default function GameRevealModal({
                       <div className="text-gray-400 italic text-sm py-2">
                         {step.missingReason === "離脱" ? "(離脱したため、この番はスキップされました)" : "(時間切れで未提出でした)"}
                       </div>
-                    ) : step.kind === "drawing" && step.imageUrl ? (
+                    ) : step.kind === "drawing" && step.imageUrl && isAllowedGameDrawingUrl(step.imageUrl) ? (
                       <>
                         {/* G-05 Animation: 描画ステップは3フレームを自動再生 (ループ) で表示する。
                             frames が無ければ imageUrl (1フレーム目) の静止画になる。 */}

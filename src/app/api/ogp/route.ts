@@ -4,7 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { isRateLimited } from "@/lib/rateLimit";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import { extractPlainTitle, parseMetaContents } from "@/lib/htmlText";
-import { isForbiddenAddress } from "@/lib/safeRemoteImage";
+import { bareHostname, isForbiddenAddress } from "@/lib/safeRemoteImage";
 import dns from "node:dns";
 
 // GET /api/ogp?url= — リンク先の OGP メタデータを取得してカード表示に使う。
@@ -23,7 +23,9 @@ const cache = new Map<string, { at: number; data: Record<string, string | null> 
 // (undici はトップレベル依存でなく、next 内蔵版の直輸入は脆い) ため未対応。
 
 async function assertPublicHost(url: URL): Promise<string | null> {
-  const host = url.hostname;
+  // 2026-12-15 連続スイープ 0941 C班 #4: IPv6 リテラルは hostname が
+  // "[...]" 付きで返り dns.lookup が失敗していたため括弧を外す。
+  const host = bareHostname(url.hostname);
   if (!host || host === "localhost" || host.endsWith(".local")) return "この URL にはアクセスできません";
   try {
     // #11: DNS 解決にも上限を付ける (fetch 側の 6 秒とは別に待たない)。
@@ -91,6 +93,11 @@ export async function GET(req: Request) {
   if (current.port && current.port !== (current.protocol === "https:" ? "443" : "80")) {
     return NextResponse.json({ error: "既定ポート以外の URL には対応していません" }, { status: 400 });
   }
+  // 認証情報付き URL は fetch が例外を投げて 502 になるだけだったため、
+  // 明示的に 400 で弾く (safeHref / fetchPinned 系と同じ判定)。
+  if (current.username || current.password) {
+    return NextResponse.json({ error: "認証情報付き URL には対応していません" }, { status: 400 });
+  }
 
   const initialHref = current.href;
   const cached = cache.get(initialHref);
@@ -126,6 +133,9 @@ export async function GET(req: Request) {
       }
       if (current.port && current.port !== (current.protocol === "https:" ? "443" : "80")) {
         return NextResponse.json({ error: "既定ポート以外の URL には対応していません" }, { status: 400 });
+      }
+      if (current.username || current.password) {
+        return NextResponse.json({ error: "認証情報付き URL には対応していません" }, { status: 400 });
       }
       res = null;
       continue;

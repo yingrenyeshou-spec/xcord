@@ -8,6 +8,7 @@ import { isRateLimited } from "@/lib/rateLimit";
 import { logger } from "@/lib/logger";
 import { validateUploadFile } from "@/lib/uploadValidation";
 import { prisma } from "@/lib/prisma";
+import { jstDayKey, jstDayStart } from "@/lib/dayLog";
 
 // 投稿/アイコン/DM/チャンネル画像を ImageKit にアップロードし、URLだけを返す
 // (DBには画像本体ではなくこのURLを保存する)
@@ -49,6 +50,102 @@ function releaseUploadSlot(userId: string): void {
   const userActive = activeUploadsByUser.get(userId) || 0;
   if (userActive <= 1) activeUploadsByUser.delete(userId);
   else activeUploadsByUser.set(userId, userActive - 1);
+}
+
+// 2026-12-15 連続スイープ 0941 A #1: ユーザー単位の日次総量クォータ。
+// 従来は 20回/分・最大40MB/件のみで総量無制限 (理論上 40MB×20×60×24
+// = 約1.1TB/日・人) となり、ImageKit の容量・帯域を1アカウントで
+// 枯渇させられた。1GiB/日・200件/日なら 40MB 動画を25本/日まで
+// 許容しつつ (通常の投稿・DM・ストーリー利用ではまず届かない)、
+// 枯渇速度を1人あたり1GiB/日に抑える。
+// 数え方: 当日 (JST) の UploadLedger 合計を初期値とし、以後は
+// プロセス内カウンタで予約する。台帳行が消えるのは7日掃除のとき
+// だけなので当日分は残る。マイグレーション未着地 (size 列なし) や
+// DB 障害時は件数だけ台帳から拾い、バイト数はプロセス内分のみで
+// 数える best-effort (アップロード自体は止めない)。
+// 並行すり抜け対策: ユーザー単位ロックで「初期値取得→判定→予約」を
+// 直列化する (同時アップロード自体も1人1本に制限済みだが、枠上限を
+// 緩めた場合や複数インスタンスでも台帳初期値で大半を捕まえる)。
+const DAILY_UPLOAD_MAX_BYTES = 1024 * 1024 * 1024; // 1GiB/日
+const DAILY_UPLOAD_MAX_COUNT = 200; // 200件/日
+
+type DailyUploadUsage = { dayKey: string; bytes: number; count: number; seeded: boolean };
+const dailyUploadUsageByUser = new Map<string, DailyUploadUsage>();
+const dailyUploadLocks = new Map<string, Promise<unknown>>();
+
+function withDailyUploadLock<T>(userId: string, fn: () => Promise<T>): Promise<T> {
+  const prev = dailyUploadLocks.get(userId) ?? Promise.resolve();
+  const run = prev.then(fn, fn);
+  dailyUploadLocks.set(userId, run.catch(() => {}));
+  return run;
+}
+
+function currentDailyUsage(userId: string): DailyUploadUsage {
+  const dayKey = jstDayKey(new Date());
+  let usage = dailyUploadUsageByUser.get(userId);
+  if (!usage || usage.dayKey !== dayKey) {
+    usage = { dayKey, bytes: 0, count: 0, seeded: false };
+    dailyUploadUsageByUser.set(userId, usage);
+  }
+  return usage;
+}
+
+async function seedDailyUsage(userId: string, usage: DailyUploadUsage): Promise<void> {
+  const since = jstDayStart(usage.dayKey);
+  try {
+    const agg = await prisma.uploadLedger.aggregate({
+      where: { userId, createdAt: { gte: since } },
+      _sum: { size: true },
+      _count: { _all: true },
+    });
+    usage.bytes = Math.max(usage.bytes, agg._sum.size ?? 0);
+    usage.count = Math.max(usage.count, agg._count._all);
+    usage.seeded = true;
+  } catch {
+    // size 列未着地など。件数だけでも台帳から拾う (次回また試す)。
+    try {
+      const count = await prisma.uploadLedger.count({
+        where: { userId, createdAt: { gte: since } },
+      });
+      usage.count = Math.max(usage.count, count);
+    } catch {
+      // 台帳自体が無い/DB障害: プロセス内カウンタのみで続行する。
+    }
+  }
+}
+
+/** 本文受信前の早期判定 (content-length 基準・予約はしない)。 */
+async function dailyQuotaWouldExceed(userId: string, approxBytes: number): Promise<boolean> {
+  return withDailyUploadLock(userId, async () => {
+    const usage = currentDailyUsage(userId);
+    if (!usage.seeded) await seedDailyUsage(userId, usage);
+    // multipart のオーバーヘッド分だけ緩め、最終判定は実サイズで行う。
+    return (
+      usage.count >= DAILY_UPLOAD_MAX_COUNT ||
+      usage.bytes + approxBytes > DAILY_UPLOAD_MAX_BYTES + 512 * 1024
+    );
+  });
+}
+
+/** 実サイズで予約する。成功したら true (失敗時は呼び出し側で解放)。 */
+async function reserveDailyQuota(userId: string, bytes: number): Promise<boolean> {
+  return withDailyUploadLock(userId, async () => {
+    const usage = currentDailyUsage(userId);
+    if (!usage.seeded) await seedDailyUsage(userId, usage);
+    if (usage.count + 1 > DAILY_UPLOAD_MAX_COUNT || usage.bytes + bytes > DAILY_UPLOAD_MAX_BYTES) {
+      return false;
+    }
+    usage.count += 1;
+    usage.bytes += bytes;
+    return true;
+  });
+}
+
+function releaseDailyQuota(userId: string, bytes: number): void {
+  const usage = dailyUploadUsageByUser.get(userId);
+  if (!usage) return;
+  usage.count = Math.max(0, usage.count - 1);
+  usage.bytes = Math.max(0, usage.bytes - bytes);
 }
 
 class UploadTimeoutError extends Error {
@@ -158,6 +255,14 @@ export async function POST(req: Request) {
   if (Number.isFinite(contentLength) && contentLength > MAX_REQUEST_BYTES) {
     return NextResponse.json({ error: "アップロード容量が大きすぎます" }, { status: 413 });
   }
+  // 日次総量クォータの早期判定。本文 (最大40MB) を受け切ってから
+  // 弾くのは帯域の無駄なので、content-length で明らかな超過は先に返す。
+  if (await dailyQuotaWouldExceed(session.user.id, Math.max(0, contentLength))) {
+    return NextResponse.json(
+      { error: "本日のアップロード上限 (1GB・200件) に達しています" },
+      { status: 429 }
+    );
+  }
   if (!acquireUploadSlot(session.user.id)) {
     return NextResponse.json({ error: "現在アップロードが混み合っています。少し待ってからお試しください" }, { status: 429 });
   }
@@ -206,11 +311,20 @@ export async function POST(req: Request) {
     const validation = await validateUploadFile(file, originalName, mimeType, folder);
     if (!validation.ok) return NextResponse.json({ error: validation.error }, { status: 400 });
 
+    // 実サイズで日次クォータを予約する (並行すり抜け防止)。
+    if (!(await reserveDailyQuota(session.user.id, file.size))) {
+      return NextResponse.json(
+        { error: "本日のアップロード上限 (1GB・200件) に達しています" },
+        { status: 429 }
+      );
+    }
+    let quotaSettled = false;
     try {
       const arrayBuffer = await withDeadline(file.arrayBuffer(), deadlineAt);
       const buffer = Buffer.from(arrayBuffer);
       const ext = resolveExtension(originalName, mimeType);
 
+      quotaSettled = true; // 転送開始後はタイムアウトでも裏で完了しうるため予約を保持する
       const result = await withDeadline(getImageKit().upload({
         file: buffer,
         fileName: `${session.user.id}-${Date.now()}.${ext}`,
@@ -232,15 +346,28 @@ export async function POST(req: Request) {
       // 成功させるため best-effort。
       try {
         await prisma.uploadLedger.create({
-          data: { userId: session.user.id, url: result.url, fileId: result.fileId ?? null, folder },
+          data: { userId: session.user.id, url: result.url, fileId: result.fileId ?? null, folder, size: file.size },
         });
-      } catch (ledgerErr) {
-        logger.warn("upload ledger record failed", {
-          message: ledgerErr instanceof Error ? ledgerErr.message : String(ledgerErr),
-        });
+      } catch {
+        // size 列未着地 (マイグレーション前) では size なしで記録し、
+        // 孤児掃除用の台帳自体は欠かさない。
+        try {
+          await prisma.uploadLedger.create({
+            data: { userId: session.user.id, url: result.url, fileId: result.fileId ?? null, folder },
+          });
+        } catch (ledgerErr) {
+          logger.warn("upload ledger record failed", {
+            message: ledgerErr instanceof Error ? ledgerErr.message : String(ledgerErr),
+          });
+        }
       }
       return NextResponse.json({ url: result.url, posterUrl, fileId: result.fileId });
     } catch (err) {
+      // 転送開始前の失敗・明確な転送失敗は予約を戻す。転送中の
+      // タイムアウトは裏で完了している可能性があるため戻さない。
+      if (!quotaSettled || !(err instanceof UploadTimeoutError)) {
+        releaseDailyQuota(session.user.id, file.size);
+      }
       if (err instanceof UploadTimeoutError) {
         return NextResponse.json({ error: "アップロードがタイムアウトしました" }, { status: 408 });
       }

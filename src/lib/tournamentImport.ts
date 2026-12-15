@@ -6,6 +6,7 @@
 import { prisma } from "@/lib/prisma";
 import { parseTournamentImport } from "@/lib/tournamentTypes";
 import { normalizeTournamentSettings } from "@/lib/tournamentServer";
+import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 
 export async function importTournamentFromExport(raw: unknown, ownerId: string) {
   const parsed = parseTournamentImport(raw);
@@ -47,7 +48,12 @@ export async function importTournamentFromExport(raw: unknown, ownerId: string) 
           className: c.className,
           grade: c.grade,
           note: c.note ?? null,
-          imageUrl: c.imageUrl ?? null,
+          // 新規#3: インポートでも候補画像は公開判定のみ通し、
+          // 外部・私的フォルダ URL は落として復元を続ける。
+          imageUrl:
+            c.imageUrl && c.imageUrl.length <= 2048 && isAllowedPostImageUrl(c.imageUrl)
+              ? c.imageUrl
+              : null,
           status: "pending",
           nominatorId: ownerId,
         })),

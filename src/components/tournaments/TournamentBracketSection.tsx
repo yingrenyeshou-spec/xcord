@@ -301,7 +301,7 @@ export default function TournamentBracketSection({
       {/* 投票ルールの説明 (2026-12-08)。設定が読めたら表示する。 */}
       {settings && <TournamentVoteRules settings={settings} voteStartAt={voteStartAt} />}
       {champion && (
-        <div className="tn-champion mb-4 rounded-2xl border border-app bg-secondary px-4 py-5 text-center">
+        <div className="tn-champion mb-5 rounded-3xl border border-app bg-secondary px-4 py-8 text-center">
           {CONFETTI.map((p, i) => (
             <span
               key={i}
@@ -320,9 +320,9 @@ export default function TournamentBracketSection({
               }
             />
           ))}
-          <Crown size={40} className="tn-champion-crown mx-auto" aria-hidden />
+          <Crown size={52} className="tn-champion-crown mx-auto" aria-hidden />
           <p className="tn-champion-label mt-1 text-xs font-black">優勝</p>
-          <p className="tn-champion-name mt-0.5 text-2xl sm:text-3xl font-black break-words">{champion.name}</p>
+          <p className="tn-champion-name mt-0.5 text-3xl sm:text-5xl font-black break-words">{champion.name}</p>
           {[champion.grade, champion.className].filter(Boolean).join(" ") && (
             <p className="mt-1 text-sm text-secondary">
               {[champion.grade, champion.className].filter(Boolean).join(" ")}
@@ -333,7 +333,19 @@ export default function TournamentBracketSection({
 
       {matches.length > 0 && (
         <>
-          <h2 className="text-base font-semibold">トーナメント表</h2>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h2 className="text-xl font-black tracking-wide">トーナメント表</h2>
+            {openMatches.length > 0 && (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-red-500/15 px-2.5 py-1 text-xs font-black text-red-400">
+                <span className="tn-live-dot" aria-hidden />
+                投票受付中 {openMatches.length}試合
+              </span>
+            )}
+            <span className="text-xs font-bold text-secondary">
+              決定 {matches.filter((m) => m.status === "decided" || m.status === "closed").length}
+              /{matches.length}試合
+            </span>
+          </div>
           <div className="mt-3">
             <BracketView
               matches={matches}
@@ -355,7 +367,9 @@ export default function TournamentBracketSection({
                   onClick={() => handleAdvance(m)}
                   className="rounded-full border border-app px-3 py-1.5 text-xs font-bold hover:bg-tertiary disabled:opacity-50"
                 >
-                  {advancingId === m.id ? "確定中…" : "勝敗を確定"}
+                  {advancingId === m.id
+                    ? "確定中…"
+                    : `${candidatesById.get(m.candidateAId ?? "")?.name ?? "?"} vs ${candidatesById.get(m.candidateBId ?? "")?.name ?? "?"} を確定`}
                 </button>
               ))}
             </div>

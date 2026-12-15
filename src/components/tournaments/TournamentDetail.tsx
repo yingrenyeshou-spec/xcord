@@ -64,14 +64,14 @@ export default function TournamentDetail() {
 
   if (tError) {
     return (
-      <div className="mx-auto max-w-2xl px-4 py-6">
+      <div className="mx-auto w-full max-w-[1920px] px-4 py-6 sm:px-6 xl:px-10">
         <p className="text-sm text-muted">読み込みに失敗しました</p>
       </div>
     );
   }
   if (!tournament) {
     return (
-      <div className="mx-auto max-w-2xl px-4 py-6">
+      <div className="mx-auto w-full max-w-[1920px] px-4 py-6 sm:px-6 xl:px-10">
         <p className="text-sm text-muted">読み込み中…</p>
       </div>
     );
@@ -81,7 +81,7 @@ export default function TournamentDetail() {
   const approvedCount = approvedCandidates(candidates).length;
 
   return (
-    <div className="mx-auto max-w-2xl px-4 py-4">
+    <div className="mx-auto w-full max-w-[1920px] px-4 py-4 sm:px-6 xl:px-10">
       <button
         type="button"
         onClick={() => {

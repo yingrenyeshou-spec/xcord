@@ -7,6 +7,14 @@ import Link from "next/link";
 import useSWR from "swr";
 import { Camera, Flame } from "lucide-react";
 import Avatar from "@/components/Avatar";
+import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
+
+// 2026-12-15 連続スイープ 0941 B班 新規#1: BeReal 写真は logs/ 配下
+// (自アカウント) のみ描画する (DayLog と同判定。保存済みの dm/・
+// 他アカウント・外部 URL をホーム表示で読み込まない)。
+function isBdrPhotoUrl(url: unknown): url is string {
+  return typeof url === "string" && isAllowedPostImageUrl(url, { allowPrivateFolders: ["logs"] });
+}
 
 const fetcher = async (url: string) => {
   const r = await fetch(url);
@@ -32,7 +40,7 @@ export default function BdrStrip() {
               className="block rounded-full p-[2.5px]"
               style={{ background: mine ? "linear-gradient(135deg,#111,#555)" : "conic-gradient(from 210deg,#f59e0b,#ef4444,#8b5cf6,#f59e0b)" }}
             >
-              {mine ? (
+              {isBdrPhotoUrl(mine?.backUrl) ? (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img src={mine.backUrl} alt="" className="h-14 w-14 rounded-full object-cover ring-2 ring-app" />
               ) : (
@@ -55,7 +63,7 @@ export default function BdrStrip() {
         {friends.slice(0, 12).map((p: any) => (
           <Link key={p.id} href="/log?tab=bdr" className="flex shrink-0 flex-col items-center gap-1">
             <span className="relative block rounded-full p-[2.5px]" style={{ background: "linear-gradient(135deg,#111,#777)" }}>
-              {mine && p.backUrl ? (
+              {mine && isBdrPhotoUrl(p.backUrl) ? (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img src={p.backUrl} alt="" className="h-14 w-14 rounded-full object-cover ring-2 ring-app" />
               ) : (

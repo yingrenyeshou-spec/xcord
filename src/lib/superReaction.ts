@@ -31,7 +31,9 @@ const CUSTOM_EMOJI_RE = /^:([a-zA-Z0-9_]+):$/;
 // スーパーにできるのはUnicode絵文字1文字だけ。カスタム絵文字（:name:）は
 // プレフィックス付きだとAPIの16文字制限に引っかかる場合があるため対象外。
 export function isSuperEligible(emoji: string): boolean {
-  if (!emoji || isSuperEmoji(emoji) || CUSTOM_EMOJI_RE.test(emoji)) return false;
+  // 2026-12-15 連続スイープ 0941 C班 #2: validation.ts と同じく長さ上限を
+  // segmenter より前に掛ける (保存済みの巨大文字列で描画が止まらないように)。
+  if (!emoji || emoji.length > 64 || isSuperEmoji(emoji) || CUSTOM_EMOJI_RE.test(emoji)) return false;
   try {
     // 判定条件は validation.ts の isValidReactionEmoji と同じにする
     // （絵文字基字・国旗・キーキャップ・©®）。

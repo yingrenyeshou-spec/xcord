@@ -14,6 +14,7 @@ import { isRateLimited } from "@/lib/rateLimit";
 import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 import { validateCandidateInput } from "@/lib/tournamentTypes";
 import { shapeCandidate } from "@/lib/tournamentServer";
+import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -92,6 +93,13 @@ export async function POST(req: Request, context: Ctx) {
     imageUrl: body.imageUrl,
   });
   if (!input.ok || !input.value) return NextResponse.json({ error: input.errors.join(" / ") }, { status: 400 });
+  // 2026-12-15 連続スイープ 0941 B班 新規#3: 候補画像は公開判定
+  // (自アカウント ImageKit + Giphy、dm//logs/ 除外) のみ。従来は
+  // validateCandidateInput が任意 http(s)・相対パス・長さ無制限を許し、
+  // ゲスト推薦でも外部 URL を保存・公開 GET・export できた。
+  if (input.value.imageUrl && (input.value.imageUrl.length > 2048 || !isAllowedPostImageUrl(input.value.imageUrl))) {
+    return NextResponse.json({ error: "画像のURLが正しくありません" }, { status: 400 });
+  }
   // 同一人物の重複推薦を防ぐ: 正規化した name + className + grade が一致し
   // status が pending / approved の候補が既にあれば 409。rejected は再推薦可。
   const normName = normalizeCandidateKeyPart(input.value.name);

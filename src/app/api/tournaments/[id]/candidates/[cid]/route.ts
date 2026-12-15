@@ -12,6 +12,7 @@ import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 import { canDeleteCandidate, validateCandidateInput } from "@/lib/tournamentTypes";
 import type { TournamentStatus } from "@/lib/tournamentTypes";
 import { emitTournament, shapeCandidate } from "@/lib/tournamentServer";
+import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 
 type Ctx = { params: Promise<{ id: string; cid: string }> };
 
@@ -61,6 +62,15 @@ export async function PATCH(req: Request, context: Ctx) {
     imageUrl: body.imageUrl,
   });
   if (!input.ok || !input.value) return NextResponse.json({ error: input.errors.join(" / ") }, { status: 400 });
+  // 新規#3: 候補画像は公開判定のみ。既存値のままなら旧 URL でも
+  // 名前等の編集は妨げない (描画側 CandidateList で表示は弾かれる)。
+  if (
+    input.value.imageUrl &&
+    input.value.imageUrl !== candidate.imageUrl &&
+    (input.value.imageUrl.length > 2048 || !isAllowedPostImageUrl(input.value.imageUrl))
+  ) {
+    return NextResponse.json({ error: "画像のURLが正しくありません" }, { status: 400 });
+  }
   // 重複チェック: 正規化した name + className + grade が一致する
   // pending / approved の「自分以外」の候補があれば 409 (推薦時と同じ判定)。
   const normName = normalizeCandidateKeyPart(input.value.name);

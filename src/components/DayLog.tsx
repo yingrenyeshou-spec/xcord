@@ -14,6 +14,14 @@ const fetcher = async (url: string) => {
   return j;
 };
 
+// 2026-12-15 連続スイープ 0941 B班 新規#1: 保存済みメディアも描画前に
+// logs/ 配下 (自アカウント) か検証する。従来は生 URL をそのまま
+// <video>/<img> に入れており、書き込み検証強化前に保存された dm/・
+// 他アカウント・外部 URL がルーム/友達全員のブラウザに読み込まれた。
+function isLogMediaUrl(url: unknown): url is string {
+  return typeof url === "string" && isAllowedPostImageUrl(url, { allowPrivateFolders: ["logs"] });
+}
+
 async function uploadMedia(file: Blob, name: string): Promise<string> {
   const fd = new FormData();
   fd.append("file", file, name);
@@ -175,10 +183,12 @@ function RoomView({ roomId, onLeft }: { roomId: string; onLeft: () => void }) {
             <div className={`mt-2 grid gap-1 overflow-hidden rounded-2xl ${list.length === 1 ? "grid-cols-1" : "grid-cols-2"}`}>
               {list.map((c) => (
                 <figure key={c.id} className="relative aspect-[3/4] bg-black">
-                  {c.mediaType === "video"
-                    ? <video src={c.mediaUrl} className="h-full w-full object-cover" autoPlay muted loop playsInline />
-                    : // eslint-disable-next-line @next/next/no-img-element
-                      <img src={c.mediaUrl} alt="" className="h-full w-full object-cover" />}
+                  {!isLogMediaUrl(c.mediaUrl)
+                    ? <div className="flex h-full w-full items-center justify-center text-xs text-white/60">表示できないメディアです</div>
+                    : c.mediaType === "video"
+                      ? <video src={c.mediaUrl} className="h-full w-full object-cover" autoPlay muted loop playsInline />
+                      : // eslint-disable-next-line @next/next/no-img-element
+                        <img src={c.mediaUrl} alt="" className="h-full w-full object-cover" />}
                   <figcaption className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/70 to-transparent px-2 pb-1.5 pt-6 text-white">
                     <span className="text-xs font-bold">{c.author.displayName}</span>
                     {c.caption && <span className="ml-2 text-xs">{c.caption}</span>}
@@ -419,10 +429,16 @@ function BdrCard({ post, onDelete }: { post: any; onDelete?: () => void }) {
   return (
     <figure className="relative overflow-hidden rounded-3xl bg-black">
       <button type="button" className="block w-full" onClick={() => setSwapped(!swapped)} aria-label="前後を入れ替える">
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={main} alt="" className="aspect-[3/4] w-full object-cover" />
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={sub} alt="" className="absolute left-3 top-3 aspect-[3/4] w-24 rounded-2xl border-2 border-white object-cover" />
+        {isLogMediaUrl(main) ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={main} alt="" className="aspect-[3/4] w-full object-cover" />
+        ) : (
+          <div className="flex aspect-[3/4] w-full items-center justify-center text-xs text-white/60">表示できない写真です</div>
+        )}
+        {isLogMediaUrl(sub) && (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={sub} alt="" className="absolute left-3 top-3 aspect-[3/4] w-24 rounded-2xl border-2 border-white object-cover" />
+        )}
       </button>
       <figcaption className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/70 to-transparent px-3 pb-2 pt-8 text-white">
         <span className="text-sm font-bold">{post.author.displayName}</span>

@@ -563,11 +563,16 @@ model UploadLedger {
   url       String   @unique
   fileId    String?
   folder    String
+  // 2026-12-15 連続スイープ 0941 A #1: 日次総量クォータ用にバイト数を
+  // 記録する。台帳行は参照確認後 (7日掃除) に消えるが、クォータは
+  // 当日分だけ数えるため影響しない。旧行・未記録は 0。
+  size      Int      @default(0)
   attempts  Int      @default(0)
   createdAt DateTime @default(now())
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([createdAt])
+  @@index([userId, createdAt])
 }
 
 // 注意: game_hosted に限り (recipientId, type, entityId) の部分ユニーク

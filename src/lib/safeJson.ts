@@ -11,6 +11,41 @@
 // should catch it with isJsonBodyTooLargeError() and return a 413.
 export const MAX_JSON_BODY_BYTES = 1_048_576; // 1 MiB
 
+// 2026-12-15 連続スイープ 0941 C班 #6: JSON のネスト深さ上限。
+// 深さ50万 (1MB) の JSON.parse は約0.7秒、ai/chat の16MB上限では
+// 深さ800万で十数秒級の CPU を1リクエストで消費した (未認証の
+// ai/search は RL より前にパースする)。正規ペイロードの深さは
+// 高々十数段のため 100 で十分。文字列内の括弧は数えない線形走査で、
+// 上限超過が分かった時点で打ち切る。
+const MAX_JSON_DEPTH = 100;
+
+function exceedsJsonDepth(text: string): boolean {
+  let depth = 0;
+  let inString = false;
+  const re = /["\[\]{}]/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text))) {
+    const c = m[0];
+    if (inString) {
+      if (c === '"') {
+        // 直前の連続バックスラッシュが奇数個ならエスケープされた引用符。
+        let backslashes = 0;
+        for (let i = m.index - 1; i >= 0 && text[i] === "\\"; i--) backslashes++;
+        if (backslashes % 2 === 0) inString = false;
+      }
+      continue;
+    }
+    if (c === '"') inString = true;
+    else if (c === "[" || c === "{") {
+      depth++;
+      if (depth > MAX_JSON_DEPTH) return true;
+    } else if (c === "]" || c === "}") {
+      depth--;
+    }
+  }
+  return false;
+}
+
 export class JsonBodyTooLargeError extends Error {
   readonly status = 413;
   constructor() {
@@ -58,6 +93,8 @@ export async function parseJsonBody(req: Request, maxBytes: number = MAX_JSON_BO
     }
     const text = new TextDecoder().decode(buf);
     if (!text.trim()) return null;
+    // 深すぎるネストは不正 JSON と同じく null (呼び出し側が 400 にする)。
+    if (exceedsJsonDepth(text)) return null;
     return JSON.parse(text);
   } catch (e) {
     if (e instanceof JsonBodyTooLargeError) throw e;

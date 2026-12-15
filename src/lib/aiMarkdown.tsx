@@ -291,6 +291,25 @@ function parseInline(text: string): InlineNode[] {
     closeDoublePos = pos;
     return pos;
   };
+  // 2026-12-15 連続スイープ 0941 C班 #3: 「)」位置も同じ理由でキャッシュ
+  // する (「[a](」の繰り返しで indexOf(")") が二次式になっていた。
+  // Wiki上限5万字で約186ms、長さ2倍で約10倍)。href/inner の slice も
+  // 長さ上限 (isSafeLink の2048字+余白) を slice 前に掛ける。
+  let closeParenFrom = -1;
+  let closeParenPos = -2;
+  const findCloseParen = (from: number): number => {
+    if (
+      closeParenFrom !== -1 &&
+      from >= closeParenFrom &&
+      (closeParenPos === -1 || from <= closeParenPos)
+    ) {
+      return closeParenPos;
+    }
+    const pos = text.indexOf(")", from);
+    closeParenFrom = from;
+    closeParenPos = pos;
+    return pos;
+  };
   const flush = () => {
     if (buf) {
       nodes.push({ kind: "text", text: buf });
@@ -341,8 +360,8 @@ function parseInline(text: string): InlineNode[] {
     if (text.startsWith("![", i)) {
       const closeBracket = findCloseBracket(i + 2);
       if (closeBracket >= i + 2 && text[closeBracket + 1] === "(") {
-        const closeParen = text.indexOf(")", closeBracket + 2);
-        if (closeParen > closeBracket + 2) {
+        const closeParen = findCloseParen(closeBracket + 2);
+        if (closeParen > closeBracket + 2 && closeParen - (closeBracket + 2) <= MAX_LINK_LENGTH + 64) {
           // ![説明](URL "right") の配置指定 (2026-12-14 Wiki MediaWiki化)。
           // right=本文右のサムネイル+キャプション、left=左、center=中央。
           const inner = text.slice(closeBracket + 2, closeParen).trim();
@@ -412,8 +431,8 @@ function parseInline(text: string): InlineNode[] {
     if (text[i] === "[") {
       const closeBracket = findCloseBracket(i + 1);
       if (closeBracket > i + 1 && text[closeBracket + 1] === "(") {
-        const closeParen = text.indexOf(")", closeBracket + 2);
-        if (closeParen > closeBracket + 2) {
+        const closeParen = findCloseParen(closeBracket + 2);
+        if (closeParen > closeBracket + 2 && closeParen - (closeBracket + 2) <= MAX_LINK_LENGTH + 64) {
           const href = text.slice(closeBracket + 2, closeParen).trim();
           if (isSafeLink(href)) {
             flush();

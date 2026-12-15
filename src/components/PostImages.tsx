@@ -87,7 +87,7 @@ export default function PostImages({ images, rounded = "rounded-lg", meta }: { i
   // 漏れる (トラッキングピクセル)。許可ホストは ImageKit + Giphy のみ。
   // 以降このコンポーネント内では images ではなく safeImages を使う
   // (Lightbox へ渡す配列も同じものにし、インデックスのズレを防ぐ)。
-  const safeImages = images.filter(isAllowedPostImageUrl);
+  const safeImages = images.filter((u) => isAllowedPostImageUrl(u));
 
   // 2026-12-15 連続スイープ 0341 #13: 添付が減って openIndex が範囲外に
   // なったら末尾へ clamp し、0枚なら閉じる (従来は範囲外表示のまま残り、

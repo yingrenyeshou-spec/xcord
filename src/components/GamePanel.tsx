@@ -6,7 +6,7 @@
 // ロジックはそのままに、見た目だけを全面リニューアルしている。
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { optimizedImageUrl } from "@/lib/imagekitUrl";
+import { optimizedImageUrl, isAllowedGameDrawingUrl } from "@/lib/imagekitUrl";
 import { useSession } from "next-auth/react";
 import {
   X, Crown, Gamepad2, LogOut, Play, Eye, UserX,
@@ -185,7 +185,11 @@ function AnimationPlayer({
     const t = setInterval(() => setFrameIdx((i) => (i + 1) % frames.length), 500);
     return () => clearInterval(t);
   }, [frames, playing]);
-  if (!frames || frames.length === 0) {
+  // 2026-12-15 連続スイープ 0941 B班 新規#2: 保存済みフレームも描画前に
+  // games/ 配下 PNG か検証する (提出検証強化前に保存された dm/・他
+  // アカウント・外部 URL を全プレイヤーに読み込ませない)。
+  const safeFrames = (frames ?? []).filter((f) => typeof f === "string" && isAllowedGameDrawingUrl(f));
+  if (safeFrames.length === 0) {
     if (!sourceImageUrl) {
       return (
         <div className="rounded-2xl bg-gray-100 p-4 mb-4 text-sm text-gray-500 text-center">
@@ -198,8 +202,8 @@ function AnimationPlayer({
   return (
     <div className="mb-4">
       <img
-        src={optimizedImageUrl(frames[frameIdx], 1200)}
-        alt={`前の人が描いたアニメーション ${frameIdx + 1}/${frames.length}コマ目`}
+        src={optimizedImageUrl(safeFrames[frameIdx % safeFrames.length], 1200)}
+        alt={`前の人が描いたアニメーション ${(frameIdx % safeFrames.length) + 1}/${safeFrames.length}コマ目`}
         className="w-full rounded-2xl border-4 border-white shadow-lg bg-white"
       />
       <div className="flex items-center justify-center gap-2 mt-2">
@@ -211,7 +215,7 @@ function AnimationPlayer({
         >
           {playing ? "⏸ 停止" : "▶ 再生"}
         </button>
-        <span className="text-xs font-bold text-gray-500 tabular-nums">コマ {frameIdx + 1} / {frames.length}</span>
+        <span className="text-xs font-bold text-gray-500 tabular-nums">コマ {(frameIdx % safeFrames.length) + 1} / {safeFrames.length}</span>
       </div>
     </div>
   );
@@ -225,7 +229,8 @@ function SafeGameImage({ src, alt, className }: { src: string; alt: string; clas
   const [failed, setFailed] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
   useEffect(() => { setFailed(false); }, [src]);
-  if (failed) {
+  // 新規#2: games/ 配下 PNG 以外 (dm/・他アカウント・外部) は読み込まない。
+  if (failed || !isAllowedGameDrawingUrl(src)) {
     return (
       <div className="rounded-2xl border-4 border-white shadow-lg bg-white p-6 mb-4 text-center">
         <div className="text-sm font-bold text-gray-500">絵を読み込めませんでした</div>
