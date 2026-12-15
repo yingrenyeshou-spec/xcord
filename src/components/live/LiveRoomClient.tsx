@@ -1,13 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AudioPresets, Room, RoomEvent, Track, VideoPreset, type RemoteTrackPublication, type RemoteVideoTrack } from "livekit-client";
 import { ArrowLeft, BadgeCheck, Bell, BellOff, Camera, CameraOff, Captions, CaptionsOff, Check, Copy, Eye, Gauge, Heart, Mic, MicOff, Radio, RefreshCw, Send, Settings2, Share2, UserCheck, UserPlus, Users, Monitor, X } from "lucide-react";
 import LiveSettingsForm, { type LiveSettingsValues } from "@/components/live/LiveSettingsForm";
 import LiveObsDockPanel from "@/components/live/LiveObsDockPanel";
 import { formatLiveElapsed, liveNameColor } from "@/lib/liveSettings";
-import { CAPTION_SIZES, captionDisplayMs, cleanCaptionText, splitCaptionLines, type CaptionSizeId } from "@/lib/liveCaptions";
+import { CAPTION_SIZES, captionDisplayMs, chooseBestCaptionAlternative, cleanCaptionText, dedupeCaptionOverlap, splitCaptionLines, stabilizeInterim, type CaptionSizeId } from "@/lib/liveCaptions";
 import { getCallDeviceId, setCallDeviceId } from "@/lib/callDevices";
 import { liveSharePath } from "@/lib/liveStreamState";
 import CallDeviceSettings from "@/components/CallDeviceSettings";
@@ -69,6 +69,59 @@ const SCREEN_PUBLISH = {
   degradationPreference: "maintain-resolution" as const,
 };
 
+
+// 字幕表示だけを外部ストアで更新する。interimが頻繁に来ても
+// ページ全体（コメント・映像まわり）を再描画しないため。
+type CaptionSnapshot = { final: string; interim: string };
+let captionSnapshot: CaptionSnapshot = { final: "", interim: "" };
+const captionListeners = new Set<() => void>();
+let captionClearTimer: number | null = null;
+function emitCaption() { captionListeners.forEach((fn) => fn()); }
+function subscribeCaption(fn: () => void) {
+  captionListeners.add(fn);
+  return () => { captionListeners.delete(fn); };
+}
+function getCaptionSnapshot() { return captionSnapshot; }
+function showCaptionSnapshot(finalText: string, interimText: string) {
+  const nextFinal = finalText || captionSnapshot.final;
+  if (nextFinal === captionSnapshot.final && interimText === captionSnapshot.interim) return;
+  captionSnapshot = { final: nextFinal, interim: interimText };
+  if (finalText) {
+    if (captionClearTimer) window.clearTimeout(captionClearTimer);
+    captionClearTimer = window.setTimeout(() => {
+      captionSnapshot = { ...captionSnapshot, final: "" };
+      emitCaption();
+    }, captionDisplayMs(finalText));
+  }
+  emitCaption();
+}
+function clearCaptionInterim() {
+  if (!captionSnapshot.interim) return;
+  captionSnapshot = { ...captionSnapshot, interim: "" };
+  emitCaption();
+}
+
+const CaptionOverlay = memo(function CaptionOverlay({ captionsOn, captionSize }: { captionsOn: boolean; captionSize: CaptionSizeId }) {
+  const { final: captionFinal, interim: captionInterim } = useSyncExternalStore(subscribeCaption, getCaptionSnapshot, getCaptionSnapshot);
+  if (!captionsOn || (!captionFinal && !captionInterim)) return null;
+  const size = CAPTION_SIZES.find((s) => s.id === captionSize) || CAPTION_SIZES[1];
+  const lines = splitCaptionLines(captionFinal || captionInterim, size.maxChars);
+  const isInterimOnly = !captionFinal;
+  return (
+    <div className="pointer-events-none absolute inset-x-0 bottom-4 z-20 flex justify-center px-3 sm:bottom-6">
+      <p aria-live="polite" className={`max-w-[94%] rounded-xl bg-black/75 px-4 py-2 text-center font-black leading-snug tracking-wide ${size.className} ${isInterimOnly ? "text-yellow-100" : "text-white"}`}
+        style={{ textShadow: "0 2px 0 #000, 2px 0 0 #000, -2px 0 0 #000, 0 -2px 0 #000, 2px 2px 0 #000, -2px -2px 0 #000, 0 4px 14px rgba(0,0,0,.9)" }}>
+        {lines.map((line, i) => <span key={i} className="block">{line}</span>)}
+        {captionFinal && captionInterim && (
+          <span className="block text-[0.72em] font-bold text-yellow-100/95">
+            {splitCaptionLines(captionInterim, size.maxChars + 6).join(" ")}
+          </span>
+        )}
+      </p>
+    </div>
+  );
+});
+
 // 経過時間だけを毎秒更新する。以前はページ全体が毎秒再描画され、
 // コメント一覧まで描き直されてカクつきの一因になっていた。
 function LiveElapsed({ startedAt }: { startedAt: string }) {
@@ -95,8 +148,6 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   const [error, setError] = useState("");
   const [loadSlow, setLoadSlow] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [captionFinal, setCaptionFinal] = useState("");
-  const [captionInterim, setCaptionInterim] = useState("");
   const [captionsOn, setCaptionsOn] = useState(true);
   const [captionSize, setCaptionSize] = useState<CaptionSizeId>("m");
   const [captioning, setCaptioning] = useState(false);
@@ -120,7 +171,8 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   const chatPinnedRef = useRef(true);
   const captionsDefaultAppliedRef = useRef(false);
   const recognitionRef = useRef<any>(null);
-  const captionTimerRef = useRef<number | null>(null);
+  const lastCaptionFinalRef = useRef("");
+  const lastCaptionInterimRef = useRef("");
   const captionSeqRef = useRef(0);
   const lastCaptionSeqRef = useRef(0);
   const lastInterimSentRef = useRef(0);
@@ -159,12 +211,11 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   }, [messages, followEvents]);
 
   const showCaption = useCallback((finalText: string, interimText: string) => {
-    if (finalText) {
-      setCaptionFinal(finalText);
-      if (captionTimerRef.current) window.clearTimeout(captionTimerRef.current);
-      captionTimerRef.current = window.setTimeout(() => setCaptionFinal(""), captionDisplayMs(finalText));
-    }
-    setCaptionInterim(interimText);
+    const dedupedFinal = finalText ? dedupeCaptionOverlap(lastCaptionFinalRef.current, finalText) : "";
+    if (dedupedFinal) lastCaptionFinalRef.current = (lastCaptionFinalRef.current + dedupedFinal).slice(-160);
+    const stableInterim = interimText ? stabilizeInterim(lastCaptionInterimRef.current, interimText) : "";
+    lastCaptionInterimRef.current = stableInterim;
+    showCaptionSnapshot(dedupedFinal, stableInterim);
   }, []);
 
   const playFollowSound = useCallback(() => {
@@ -666,7 +717,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     if (restart.timer) window.clearTimeout(restart.timer);
     restart.timer = null; restart.failures = 0;
     recognitionRef.current?.stop(); recognitionRef.current = null;
-    setCaptioning(false); setCaptionInterim("");
+    setCaptioning(false); lastCaptionInterimRef.current = ""; clearCaptionInterim();
   }
 
   async function toggleCaptions() {
@@ -677,34 +728,47 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     if (!roomRef.current) await join("obs");
     if (!roomRef.current) { setError("字幕を送るための接続ができませんでした。先に配信へ接続してください。"); return; }
     const rec = new Ctor();
-    rec.lang = "ja-JP"; rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 3;
+    rec.lang = "ja-JP"; rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 5;
     rec.onresult = (ev: any) => {
       recognitionRestartRef.current.failures = 0;
       let finalRaw = ""; let interimRaw = ""; let confidence: number | undefined;
       for (let i = ev.resultIndex; i < ev.results.length; i++) {
         const result = ev.results[i];
-        // 候補の中で信頼度が一番高いものを採る
-        let best = result[0];
-        for (let j = 1; j < result.length; j++) if ((result[j].confidence || 0) > (best.confidence || 0)) best = result[j];
+        // 信頼度だけでなく、既知用語・直前の文脈・ノイズらしさで候補を選ぶ
+        const alternatives = Array.from({ length: result.length }, (_, j) => ({
+          transcript: result[j].transcript as string,
+          confidence: result[j].confidence as number | undefined,
+        }));
+        const best = chooseBestCaptionAlternative(alternatives, lastCaptionFinalRef.current);
         if (result.isFinal) { finalRaw += best.transcript; confidence = best.confidence; }
         else interimRaw += best.transcript;
       }
-      const finalText = cleanCaptionText(finalRaw, { final: true, confidence });
-      const interimText = cleanCaptionText(interimRaw, { final: false });
+      const cleanedFinal = cleanCaptionText(finalRaw, { final: true, confidence });
+      const finalText = cleanedFinal ? dedupeCaptionOverlap(lastCaptionFinalRef.current, cleanedFinal) : "";
+      const interimText = stabilizeInterim(
+        lastCaptionInterimRef.current,
+        cleanCaptionText(interimRaw, { final: false }),
+      );
       if (!finalText && !interimText) return;
+      const interimChanged = interimText !== lastCaptionInterimRef.current;
       showCaption(finalText, interimText);
       if (finalText) {
         publishCaption(finalText, interimText, true);
       } else {
-        // 途中結果は送りすぎない（150ms間隔）
+        // 途中結果は送りすぎない（100ms間隔・変化したときだけ）
         const now = Date.now();
-        if (now - lastInterimSentRef.current >= 150) { lastInterimSentRef.current = now; publishCaption("", interimText, false); }
+        if (interimChanged && now - lastInterimSentRef.current >= 100) {
+          lastInterimSentRef.current = now;
+          publishCaption("", interimText, false);
+        }
       }
     };
     rec.onerror = (ev: any) => {
       if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
-        setError("マイク許可がないため字幕を出せません。ブラウザのマイク許可を確認してください。");
+        setError("マイク許可がないため字幕を出せません。ブラウザのマイク許可を確認してください。字幕はOSの既定マイクを使います。");
         stopCaptions();
+      } else if (ev.error === "audio-capture") {
+        setError("字幕用マイクが見つかりません。OSの既定マイクを確認してください。再接続を試みます。");
       }
       // no-speech / network / audio-capture は onend 側で再開する
     };
@@ -714,7 +778,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
       // 短時間に何度も落ちる場合は間隔を伸ばす。
       const restart = recognitionRestartRef.current;
       restart.failures += 1;
-      const delay = Math.min(5000, 250 * restart.failures);
+      const delay = Math.min(4000, 200 * restart.failures);
       restart.timer = window.setTimeout(() => {
         if (recognitionRef.current !== rec) return;
         try { rec.start(); } catch { /* 次のonendで再試行 */ }
@@ -958,18 +1022,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
               <p className="rounded-2xl bg-black/70 px-6 py-5 font-extrabold text-white backdrop-blur-sm">音声のみで視聴中</p>
             </div>
           )}
-          {captionsOn && (captionFinal || captionInterim) && (() => {
-            const size = CAPTION_SIZES.find(s => s.id === captionSize) || CAPTION_SIZES[1];
-            const lines = splitCaptionLines(captionFinal || captionInterim, size.maxChars);
-            const isInterimOnly = !captionFinal;
-            return <div className="pointer-events-none absolute inset-x-0 bottom-4 z-20 flex justify-center px-3 sm:bottom-6">
-              <p aria-live="polite" className={`max-w-[94%] rounded-lg bg-black/70 px-4 py-2 text-center font-bold leading-snug ${size.className} ${isInterimOnly ? "text-yellow-100/90" : "text-white"}`}
-                style={{ textShadow: "0 2px 0 #000, 2px 0 0 #000, -2px 0 0 #000, 0 -2px 0 #000, 2px 2px 0 #000, -2px -2px 0 #000, 0 4px 12px rgba(0,0,0,.8)" }}>
-                {lines.map((line, i) => <span key={i} className="block">{line}</span>)}
-                {captionFinal && captionInterim && <span className="block text-[0.72em] font-semibold text-yellow-100/90">{splitCaptionLines(captionInterim, size.maxChars + 6).join(" ")}</span>}
-              </p>
-            </div>;
-          })()}
+          <CaptionOverlay captionsOn={captionsOn} captionSize={captionSize} />
         </div>
         <div className="mt-4 flex flex-wrap items-center gap-1.5">
           {stream.category && <span className="rounded-full bg-rose-600 px-3 py-1 text-xs font-black text-white shadow-md shadow-rose-600/30">{stream.category}</span>}
@@ -1110,7 +1163,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
             <li>OBSで「配信開始」を押す（映像が届くと自動でLIVEになります）</li>
             <li>次の配信に切り替えるときは、先にOBSの「配信終了」を押して接続を切ってください。アプリ側の配信終了後もIngressは削除せず、同じキーを次の配信ルームへ付け替えます</li>
             <li>画質のおすすめ：OBS出力1920×1080・60fps・映像ビットレート9000kbps前後・キーフレーム間隔2秒。LiveKit側は1080p60（8Mbps）を上限に3層で配信します。OBS側の出力が画質の上限です</li>
-            <li>字幕はこの画面で「リアルタイム字幕」を押すと、OBS配信中でもあなたのマイクの声が字幕になります（Chrome推奨）</li>
+            <li>字幕はこの画面で「リアルタイム字幕」を押すと、OBS配信中でもあなたのマイクの声が字幕になります（Chrome推奨）。字幕の音声認識はOSの既定マイクを使うため、外部マイクを使う場合はOS側の既定マイクも合わせてね</li>
           </ol>
           <LiveObsDockPanel streamId={streamId} />
           {!obs ? <button disabled={obsBusy} onClick={() => void fetchObsKey()} className={`mt-3 ${primaryBtnClass}`}>{obsBusy ? "取得中…" : "OBS接続情報を取得"}</button> :

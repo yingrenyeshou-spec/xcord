@@ -346,6 +346,37 @@ section("視聴者画質選択");
   ok("実効画質表示あり", /formatEffectiveQuality/.test(room) && /effectiveQuality/.test(room));
 }
 
+
+/* ---------- 4b. 字幕ロジック ---------- */
+section("字幕ロジック");
+{
+  try {
+    const src = read("src/lib/liveCaptions.ts");
+    const js = ts.transpileModule(src, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText;
+    const mod = { exports: {} };
+    new Function("module", "exports", js)(mod, mod.exports);
+    const c = mod.exports;
+    const cases = [
+      ["辞書補正 テトリス", c.cleanCaptionText("てとりすで全消しした", { final: true }) === "テトリスで全消しした。"],
+      ["辞書補正 xcord/OBS", c.cleanCaptionText("えっくすこーどでおーびーえす配信", { final: true }).includes("xcord")],
+      ["候補選択は既知用語を優先", c.chooseBestCaptionAlternative([
+        { transcript: "てとりす", confidence: 0.62 },
+        { transcript: "テトリス", confidence: 0.58 },
+      ]).transcript === "テトリス"],
+      ["ノイズ断片を落とす", c.cleanCaptionText("あ", { final: true }) === ""],
+      ["句読点 質問", c.cleanCaptionText("これどうすればいいかな", { final: true }).endsWith("？")],
+      ["重複overlap除去", c.dedupeCaptionOverlap("今日はテトリスをやります", "テトリスをやります次はスマブラ") === "次はスマブラ"],
+      ["interimチラつき抑制", c.stabilizeInterim("今日はテトリスをやります", "今日") === "今日はテトリスをやります"],
+      ["2行分割", c.splitCaptionLines("今日はテトリスをやってからスマブラもやります", 12).length === 2],
+      ["表示時間 短文<長文", c.captionDisplayMs("はい") < c.captionDisplayMs("今日はテトリスをやってからスマブラもやります")],
+    ];
+    for (const [name, v] of cases) ok(name, v);
+  } catch (e) { ok("liveCaptions ロジック実行", false, String(e && e.message || e)); }
+  const room = read("src/components/live/LiveRoomClient.tsx");
+  ok("字幕候補5件・候補選択あり", /maxAlternatives = 5/.test(room) && /chooseBestCaptionAlternative/.test(room));
+  ok("字幕表示は外部ストアで再描画を閉じる", /useSyncExternalStore/.test(room) && /CaptionOverlay/.test(room));
+}
+
 /* ---------- 5. 状態遷移の存在確認 ---------- */
 section("状態遷移");
 {
