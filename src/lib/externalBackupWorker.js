@@ -311,31 +311,35 @@ async function loop() {
   if (running || !enabled()) return;
   running = true;
   try {
-    // Prevent duplicate workers when Render scales the web service horizontally.
-    const lock = await prisma.$queryRawUnsafe(`SELECT pg_try_advisory_lock(hashtext('xcord:b2-backup-worker')) AS locked`);
-    if (!lock?.[0]?.locked) return;
+    // Keep the connection-scoped transaction lock for the whole cycle. Unlike
+    // pg_try_advisory_lock, PostgreSQL releases it automatically on commit,
+    // rollback, timeout, or connection loss.
+    await prisma.$transaction(async (tx) => {
+      const lock = await tx.$queryRawUnsafe(`SELECT pg_try_advisory_xact_lock(hashtext('xcord:b2-backup-worker')) AS locked`);
+      if (!lock?.[0]?.locked) return;
 
-    if (!lastSnapshotAt) {
-      await ensureBackupInfrastructure();
-      try {
-        await takeBaselineSnapshot();
-      } catch (err) {
-        console.error(`[backup] baseline snapshot failed: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }
-
-    const uploaded = await uploadPendingEvents();
-    if (uploaded) console.log(`[backup] uploaded ${uploaded} database change events to B2`);
-    await cleanupUploadedEvents();
-
-    if (Date.now() - lastSnapshotAt >= SNAPSHOT_MS) {
-      try {
+      if (!lastSnapshotAt) {
         await ensureBackupInfrastructure();
-        await takeBaselineSnapshot();
-      } catch (err) {
-        console.error(`[backup] periodic snapshot failed: ${err instanceof Error ? err.message : String(err)}`);
+        try {
+          await takeBaselineSnapshot();
+        } catch (err) {
+          console.error(`[backup] baseline snapshot failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
       }
-    }
+
+      const uploaded = await uploadPendingEvents();
+      if (uploaded) console.log(`[backup] uploaded ${uploaded} database change events to B2`);
+      await cleanupUploadedEvents();
+
+      if (Date.now() - lastSnapshotAt >= SNAPSHOT_MS) {
+        try {
+          await ensureBackupInfrastructure();
+          await takeBaselineSnapshot();
+        } catch (err) {
+          console.error(`[backup] periodic snapshot failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+    }, { maxWait: 30000, timeout: 30 * 60 * 1000 });
   } catch (err) {
     console.error(`[backup] worker failed: ${err instanceof Error ? err.message : String(err)}`);
   } finally {
