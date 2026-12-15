@@ -8,6 +8,7 @@ export type TetrisAction =
   | "softDrop"
   | "rotateCW"
   | "rotateCCW"
+  | "rotate180"
   | "hardDrop"
   | "hold"
   | "pause";
@@ -18,6 +19,7 @@ export const TETRIS_ACTION_ORDER: readonly TetrisAction[] = [
   "softDrop",
   "rotateCW",
   "rotateCCW",
+  "rotate180",
   "hardDrop",
   "hold",
   "pause",
@@ -29,6 +31,7 @@ export const TETRIS_ACTION_LABELS: Record<TetrisAction, string> = {
   softDrop: "ソフトドロップ",
   rotateCW: "回転 (時計回り)",
   rotateCCW: "回転 (反時計回り)",
+  rotate180: "180°回転",
   hardDrop: "ハードドロップ",
   hold: "ホールド",
   pause: "一時停止",
@@ -42,6 +45,9 @@ export const DEFAULT_TETRIS_KEYS: TetrisKeyMap = {
   softDrop: ["ArrowDown"],
   rotateCW: ["ArrowUp", "KeyX"],
   rotateCCW: ["KeyZ"],
+  // 180°回転 (2026-12-15)。既定は A (TETR.IO 系の慣習)。既存の
+  // 既定キー (矢印・X・Z・Space・C・Shift・P・Esc) と競合しない。
+  rotate180: ["KeyA"],
   hardDrop: ["Space"],
   hold: ["KeyC", "ShiftLeft", "ShiftRight"],
   pause: ["KeyP", "Escape"],
@@ -72,6 +78,15 @@ export function loadTetrisKeys(): TetrisKeyMap {
       const codes = [...new Set(v.filter((c): c is string => typeof c === "string" && CODE_RE.test(c)))];
       if (codes.length > 0) fallback[a] = codes;
     }
+    // 180°回転は後から追加したアクション。保存済み設定で既定キー (A) を
+    // 他のアクションに割り当てていた人のキーを奪わないよう、重なった分は
+    // rotate180 側から外す (空になっても設定画面から追加できる)。
+    const ownedElsewhere = new Set<string>();
+    for (const a of TETRIS_ACTION_ORDER) {
+      if (a === "rotate180") continue;
+      for (const c of fallback[a]) ownedElsewhere.add(c);
+    }
+    fallback.rotate180 = fallback.rotate180.filter((c) => !ownedElsewhere.has(c));
     return fallback;
   } catch {
     return fallback;
@@ -121,4 +136,102 @@ export function keyLabel(code: string): string {
   if (code.startsWith("Digit")) return code.slice(5);
   if (code.startsWith("Numpad")) return code.slice(6);
   return code;
+}
+
+// ---- ハンドリング設定 (DAS / ARR / ソフトドロップ速度、2026-12-15) ----
+// 既定値は従来の固定値そのまま (DAS 150ms / ARR 33ms / ソフトドロップ
+// 33ms 間隔)。変えた人だけ変わる。保存先はキー設定と同じ localStorage
+// (アカウント同期はキー設定も含め現状なし。既存の仕組みに合わせる)。
+// ARR 0ms = DAS が溜まった瞬間に壁まで即移動、ソフトドロップ 0ms =
+// 押した瞬間に接地位置まで即落下 (どちらも明示的に 0 にした人だけ)。
+
+export interface TetrisHandling {
+  /** 長押しで自動リピートが始まるまでの遅延 (ms)。 */
+  dasMs: number;
+  /** 自動リピートの間隔 (ms)。0 = 壁まで即移動。 */
+  arrMs: number;
+  /** ソフトドロップ 1 マスごとの間隔 (ms)。0 = 接地まで即落下。 */
+  softDropMs: number;
+}
+
+export const DEFAULT_TETRIS_HANDLING: TetrisHandling = {
+  dasMs: 150,
+  arrMs: 33,
+  softDropMs: 33,
+};
+
+export const TETRIS_HANDLING_RANGES: Record<
+  keyof TetrisHandling,
+  { min: number; max: number }
+> = {
+  dasMs: { min: 0, max: 300 },
+  arrMs: { min: 0, max: 100 },
+  softDropMs: { min: 0, max: 100 },
+};
+
+const HANDLING_STORAGE_KEY = "xcord:tetris-handling";
+
+/** 壊れた値・範囲外を既定値と範囲内に丸める。 */
+export function normalizeTetrisHandling(
+  raw: Partial<Record<keyof TetrisHandling, unknown>> | null | undefined,
+): TetrisHandling {
+  const out = { ...DEFAULT_TETRIS_HANDLING };
+  if (!raw || typeof raw !== "object") return out;
+  for (const k of ["dasMs", "arrMs", "softDropMs"] as const) {
+    const v = raw[k];
+    if (typeof v !== "number" || !Number.isFinite(v)) continue;
+    const { min, max } = TETRIS_HANDLING_RANGES[k];
+    out[k] = Math.min(max, Math.max(min, Math.round(v)));
+  }
+  return out;
+}
+
+export function loadTetrisHandling(): TetrisHandling {
+  try {
+    if (typeof localStorage === "undefined") return { ...DEFAULT_TETRIS_HANDLING };
+    const raw = localStorage.getItem(HANDLING_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_TETRIS_HANDLING };
+    return normalizeTetrisHandling(JSON.parse(raw) as Partial<TetrisHandling>);
+  } catch {
+    return { ...DEFAULT_TETRIS_HANDLING };
+  }
+}
+
+export function saveTetrisHandling(h: TetrisHandling): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.setItem(
+      HANDLING_STORAGE_KEY,
+      JSON.stringify(normalizeTetrisHandling(h)),
+    );
+  } catch {
+    /* 保存できなくても動く */
+  }
+}
+
+/**
+ * 長押しリピートで「今フレームに何回分進めるか」を計算する純粋関数。
+ * - 左右移動: delayMs = DAS、intervalMs = ARR。押した瞬間の 1 回は
+ *   呼び出し側が済ませ、最初のリピートは since + DAS、以降 ARR 間隔。
+ * - ソフトドロップ: delayMs = 0、intervalMs = softDropMs。押した瞬間の
+ *   1 マスは呼び出し側が済ませ、以降は押した時刻から一定間隔で落ちる
+ *   (従来の「DAS 150ms 待ってから連続落下」を廃止、2026-12-15)。
+ * last は前回リピートの予定時刻 (初期値は since)。返り値の last を
+ * 次回に渡すことで、フレーム落ちがあっても経過時間ぶんまとめて進む。
+ * intervalMs = 0 は即時 (壁/接地まで)。steps は暴走防止に上限を付ける。
+ */
+export function tetrisRepeatSteps(
+  nowMs: number,
+  sinceMs: number,
+  lastMs: number,
+  delayMs: number,
+  intervalMs: number,
+): { steps: number; last: number } {
+  const firstDue = sinceMs + Math.max(0, delayMs);
+  if (nowMs < firstDue) return { steps: 0, last: lastMs };
+  if (intervalMs <= 0) return { steps: 20, last: nowMs };
+  const nextDue = Math.max(firstDue, lastMs + intervalMs);
+  if (nowMs < nextDue) return { steps: 0, last: lastMs };
+  const steps = Math.min(20, 1 + Math.floor((nowMs - nextDue) / intervalMs));
+  return { steps, last: nextDue + (steps - 1) * intervalMs };
 }

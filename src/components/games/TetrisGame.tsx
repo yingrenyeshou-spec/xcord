@@ -54,15 +54,22 @@ import {
   stopTetrisBgm,
 } from "@/lib/tetrisSound";
 import {
+  DEFAULT_TETRIS_HANDLING,
   DEFAULT_TETRIS_KEYS,
   TETRIS_ACTION_LABELS,
   TETRIS_ACTION_ORDER,
+  TETRIS_HANDLING_RANGES,
   cloneTetrisKeys,
   findKeyOwner,
   keyLabel,
+  loadTetrisHandling,
   loadTetrisKeys,
+  normalizeTetrisHandling,
+  saveTetrisHandling,
   saveTetrisKeys,
+  tetrisRepeatSteps,
   type TetrisAction,
+  type TetrisHandling,
   type TetrisKeyMap,
 } from "@/lib/tetrisKeys";
 
@@ -76,8 +83,8 @@ const CELL = 24;
 const BOARD_W = COLS * CELL; // 240
 const BOARD_H = VISIBLE_ROWS * CELL; // 480
 const MINI = 18; // ホールド / NEXT 欄の 1 マス
-const DAS_MS = 150; // キー長押し: 最初のリピートまでの遅延
-const ARR_MS = 33; // キー長押し: リピート間隔
+// DAS / ARR / ソフトドロップ速度は設定 (tetrisKeys.ts の
+// TetrisHandling、既定 150ms / 33ms / 33ms) に従う。
 const FLASH_MS = 160; // ライン消去フラッシュの長さ
 // 対戦中のスナップショット送信間隔 (契約の 10Hz 上限に合わせる)。
 const VERSUS_SNAPSHOT_MS = 100;
@@ -377,6 +384,10 @@ const [muted, setMutedState] = useState<boolean>(() => isTetrisMuted());
 const [bindings, setBindings] = useState<TetrisKeyMap>(() => loadTetrisKeys());
 const bindingsRef = useRef(bindings);
 bindingsRef.current = bindings;
+// ハンドリング設定 (DAS / ARR / ソフトドロップ速度。localStorage 保存)。
+const [handling, setHandling] = useState<TetrisHandling>(() => loadTetrisHandling());
+const handlingRef = useRef(handling);
+handlingRef.current = handling;
 // BGM の音量 (効果音と別。localStorage に保存)。
 const [bgmVolume, setBgmVolumeState] = useState<number>(() => getTetrisBgmVolume());
 // 設定パネル・ヘルプの開閉。開いている間はゲーム操作を受け付けない。
@@ -633,6 +644,14 @@ if (ok) playTetrisSfx("rotate");
 return ok;
 }, []);
 
+const doRotate180 = useCallback((): boolean => {
+const eng = engineRef.current;
+if (!eng || phaseRef.current!== "playing" || versusLockedRef.current) return false;
+const ok = eng.rotate180();
+if (ok) playTetrisSfx("rotate");
+return ok;
+}, []);
+
 const doSoftDrop = useCallback((): boolean => {
 const eng = engineRef.current;
 if (!eng || phaseRef.current!== "playing" || versusLockedRef.current) return false;
@@ -674,7 +693,15 @@ if (h.lastDir === dx) h.lastDir = h.left? -1: h.right? 1: null;
 const pressDown = useCallback(() => {
 if (versusLockedRef.current) return;
 const now = performance.now();
+// ソフトドロップは押した瞬間から一定速度で落ちる (2026-12-15)。
+// 以前は 1 マス落ちてから DAS 150ms 待って連続落下していた。
+// 速度を 0ms に設定した人だけ、押した瞬間に接地位置まで落ちる
+// (固定はしない。ロックディレイは従来通り)。
+if (handlingRef.current.softDropMs <= 0) {
+while (doSoftDrop()) { /* 接地まで */ }
+} else {
 doSoftDrop();
+}
 heldRef.current.down = { since: now, last: now};
 }, [doSoftDrop]);
 const releaseDown = useCallback(() => {
@@ -691,16 +718,27 @@ if (!eng) return;
 // DAS / ARR の自動リピート (プレイ中のみ。勝敗決定後は凍結)。
 if (phaseRef.current === "playing" && !versusLockedRef.current) {
 const h = heldRef.current;
+const hd = handlingRef.current;
 if (h.lastDir!== null) {
 const held = h.lastDir === -1? h.left: h.right;
-if (held && now - held.since >= DAS_MS && now - held.last >= ARR_MS) {
-if (eng.move(h.lastDir)) playTetrisSfx("move");
-held.last = now;
+if (held) {
+const r = tetrisRepeatSteps(now, held.since, held.last, hd.dasMs, hd.arrMs);
+held.last = r.last;
+let moved = false;
+for (let i = 0; i < r.steps; i++) {
+if (!eng.move(h.lastDir)) break;
+moved = true;
+}
+if (moved) playTetrisSfx("move");
 }
 }
-if (h.down && now - h.down.since >= DAS_MS && now - h.down.last >= ARR_MS) {
-eng.softDrop();
-h.down.last = now;
+if (h.down) {
+// ソフトドロップに DAS は付けない (押した時刻から一定間隔)。
+const r = tetrisRepeatSteps(now, h.down.since, h.down.last, 0, hd.softDropMs);
+h.down.last = r.last;
+for (let i = 0; i < r.steps; i++) {
+if (!eng.softDrop()) break;
+}
 }
 }
 // 重力・固定。LockEvent が返ったときだけ音・フラッシュ・HUD を更新。
@@ -753,6 +791,15 @@ const updateBindings = useCallback((next: TetrisKeyMap) => {
   setBindings(next);
 }, []);
 
+/** ハンドリング設定の更新 (範囲内に丸めて保存つき)。 */
+const updateHandling = useCallback((patch: Partial<TetrisHandling>) => {
+  setHandling((prev) => {
+    const next = normalizeTetrisHandling({ ...prev, ...patch });
+    saveTetrisHandling(next);
+    return next;
+  });
+}, []);
+
 // ---- キーボード (キー設定に従う) ----
 useEffect(() => {
 const onKeyDown = (e: KeyboardEvent) => {
@@ -800,6 +847,7 @@ b.right.includes(e.code) ||
 b.softDrop.includes(e.code) ||
 b.rotateCW.includes(e.code) ||
 b.rotateCCW.includes(e.code) ||
+b.rotate180.includes(e.code) ||
 b.hardDrop.includes(e.code) ||
 b.hold.includes(e.code) ||
 b.pause.includes(e.code)
@@ -812,6 +860,7 @@ else if (b.right.includes(e.code)) pressDir(1);
 else if (b.softDrop.includes(e.code)) pressDown();
 else if (b.rotateCW.includes(e.code)) doRotate(1);
 else if (b.rotateCCW.includes(e.code)) doRotate(-1);
+else if (b.rotate180.includes(e.code)) doRotate180();
 else if (b.hardDrop.includes(e.code)) doHardDrop();
 else if (b.hold.includes(e.code)) doHold();
 else if (b.pause.includes(e.code)) { if (!versusRef.current) togglePause(); }
@@ -842,7 +891,7 @@ window.removeEventListener("keydown", onKeyDown);
 window.removeEventListener("keyup", onKeyUp);
 window.removeEventListener("blur", onBlur);
 };
-}, [pressDir, releaseDir, pressDown, releaseDown, doRotate, doHardDrop, doHold, togglePause, startGame, restart, capturing, settingsOpen, helpOpen, updateBindings]);
+}, [pressDir, releaseDir, pressDown, releaseDown, doRotate, doRotate180, doHardDrop, doHold, togglePause, startGame, restart, capturing, settingsOpen, helpOpen, updateBindings]);
 
 const toggleMute = () => {
 const next =!muted;
@@ -1211,6 +1260,18 @@ className="flex h-12 touch-none select-none items-center justify-center rounded-
 </button>
 <button
 type="button"
+aria-label="180度回転"
+onPointerDown={(e) => {
+e.preventDefault();
+doRotate180();
+}}
+onContextMenu={(e) => e.preventDefault()}
+className="flex h-12 touch-none select-none items-center justify-center rounded-xl bg-white/10 text-lg font-black active:bg-cyan-500"
+>
+⟲⟳
+</button>
+<button
+type="button"
 aria-label="ハードドロップ"
 onPointerDown={(e) => {
 e.preventDefault();
@@ -1229,7 +1290,7 @@ e.preventDefault();
 doHold();
 }}
 onContextMenu={(e) => e.preventDefault()}
-className="col-span-2 flex h-12 touch-none select-none items-center justify-center rounded-xl bg-white/10 text-sm font-black active:bg-cyan-500"
+className="flex h-12 touch-none select-none items-center justify-center rounded-xl bg-white/10 text-sm font-black active:bg-cyan-500"
 >
 ホールド
 </button>
@@ -1295,6 +1356,47 @@ aria-label="BGMの音量"
 />
 <p className="mt-1 text-[11px] leading-relaxed text-white/60">
 0% で BGM オフ。🔊ボタンで効果音と一緒に消せます。
+</p>
+</div>
+{/* ハンドリング設定 (DAS / ARR / ソフトドロップ速度) */}
+<div className="w-full rounded-xl bg-white/5 p-3">
+<div className="flex items-center justify-between">
+<span className="text-sm font-bold">🎚️ 操作感 (DAS / ARR)</span>
+<button
+type="button"
+onClick={() => updateHandling({ ...DEFAULT_TETRIS_HANDLING })}
+className="rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-bold text-white/80 hover:bg-white/20"
+>
+デフォルトに戻す
+</button>
+</div>
+{([
+["dasMs", "DAS (長押しで動き出すまで)", "小さいほど長押しが早く効く"],
+["arrMs", "ARR (動き続ける間隔)", "0ms で壁まで一気に移動"],
+["softDropMs", "ソフトドロップ (1マスの間隔)", "0ms で押した瞬間に接地まで落下"],
+] as const).map(([key, label, hint]) => (
+<div key={key} className="mt-3">
+<div className="flex items-center justify-between text-xs font-bold">
+<span>{label}</span>
+<span className="tabular-nums">
+{handling[key] === 0 && key !== "dasMs" ? "即時 (0ms)" : `${handling[key]}ms`}
+</span>
+</div>
+<input
+type="range"
+min={TETRIS_HANDLING_RANGES[key].min}
+max={TETRIS_HANDLING_RANGES[key].max}
+step={key === "dasMs" ? 5 : 1}
+value={handling[key]}
+onChange={(e) => updateHandling({ [key]: Number(e.target.value) })}
+className="mt-1 w-full"
+aria-label={label}
+/>
+<p className="text-[11px] leading-relaxed text-white/60">{hint}</p>
+</div>
+))}
+<p className="mt-2 text-[11px] leading-relaxed text-white/60">
+デフォルトは DAS 150ms / ARR 33ms / ソフトドロップ 33ms。設定はこの端末に保存されます。
 </p>
 </div>
 {/* キー設定 */}

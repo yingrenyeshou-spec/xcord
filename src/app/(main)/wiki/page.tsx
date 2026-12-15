@@ -1,6 +1,6 @@
 // Wiki 一覧。GET /api/wiki?q=&sort=&category=&limit=&cursor= を読む。
 "use client";
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import useSWR from "swr";
@@ -77,8 +77,13 @@ function WikiListPageInner() {
 
   const filtering = qInput.trim() !== "" || category !== "";
 
+  // 現在の検索条件 (loadMore の応答が古い条件のものか判定する)。
+  const currentKey = buildUrl(q, sort, category);
+  const currentKeyRef = useRef(currentKey);
+  currentKeyRef.current = currentKey;
+
   const { data, error, mutate } = useSWR(
-    buildUrl(q, sort, category),
+    currentKey,
     async (url: string) => {
       const res = await wikiFetcher(url);
       setExtraPages([]);
@@ -86,6 +91,9 @@ function WikiListPageInner() {
       setLoadMoreError(false);
       return res;
     },
+    // タブに戻っただけで再取得すると「もっと見る」で読み込んだ分が消えて
+    // 先頭に戻ってしまうため、フォーカス復帰・再接続での自動再取得は切る。
+    { revalidateOnFocus: false, revalidateOnReconnect: false },
   );
 
   const { data: categoriesData } = useSWR("/api/wiki/categories", wikiFetcher);
@@ -112,8 +120,11 @@ function WikiListPageInner() {
     if (!nextCursor || loadingMore) return;
     setLoadingMore(true);
     setLoadMoreError(false);
+    const requestKey = currentKey;
     try {
       const res = await wikiFetcher(buildUrl(q, sort, category, nextCursor));
+      // 待っている間に検索条件が変わっていたら、古い条件の続きは捨てる。
+      if (currentKeyRef.current !== requestKey) return;
       const more: WikiPageSummary[] = Array.isArray(res?.pages) ? res.pages : [];
       setExtraPages((prev) => [...prev, ...more]);
       setNextCursor(res?.nextCursor ?? null);
@@ -319,9 +330,32 @@ function WikiListPageInner() {
       ) : !data ? (
         <p className="mt-4 text-sm text-muted">読み込み中…</p>
       ) : pages.length === 0 ? (
-        <p className="mt-4 text-sm text-muted">
-          {q || category ? "記事が見つかりませんでした" : "記事がまだありません"}
-        </p>
+        <div className="mt-4 rounded-xl border border-app bg-secondary px-4 py-8 text-center">
+          <p className="text-sm text-muted">
+            {q || category ? "記事が見つかりませんでした" : "記事がまだありません"}
+          </p>
+          {filtering && (
+            <button
+              type="button"
+              onClick={() => {
+                setQInput("");
+                selectCategory("");
+              }}
+              className="mt-3 rounded-full border border-app px-4 py-2 text-sm font-bold hover:bg-tertiary"
+            >
+              絞り込みを解除
+            </button>
+          )}
+          {me && (
+            <Link
+              href={q ? `/wiki/new?title=${encodeURIComponent(q)}` : "/wiki/new"}
+              className="btn-accent ml-2 mt-3 inline-flex items-center gap-1 rounded-full px-4 py-2 text-sm font-bold"
+            >
+              <Plus size={14} />
+              {q ? `「${q}」の記事を作る` : "最初の記事を作る"}
+            </Link>
+          )}
+        </div>
       ) : (
         <>
           <ul className={`mt-3 grid gap-3 ${cardGrid}`}>

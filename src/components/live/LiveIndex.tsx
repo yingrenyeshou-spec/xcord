@@ -6,7 +6,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { BadgeCheck, Eye, Heart, MessageSquare, Radio, RefreshCw, Video } from "lucide-react";
+import { BadgeCheck, ChevronDown, Eye, Heart, MessageSquare, Radio, RefreshCw, Video } from "lucide-react";
 import LiveSettingsForm, { type LiveSettingsValues } from "@/components/live/LiveSettingsForm";
 import { LIVE_CATEGORIES, formatLiveElapsed } from "@/lib/liveSettings";
 
@@ -26,6 +26,8 @@ export default function LiveIndex() {
   const [filter, setFilter] = useState<string>("すべて");
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
+  // 作成フォームは折りたたみ式。見る側が先に配信一覧へ辿り着けるようにする。
+  const [createOpen, setCreateOpen] = useState(false);
   const [error, setError] = useState("");
   const [missingEnv, setMissingEnv] = useState<string[]>([]);
   const [now, setNow] = useState(() => Date.now());
@@ -46,6 +48,9 @@ export default function LiveIndex() {
     const tick = window.setInterval(() => setNow(Date.now()), 1000);
     return () => { window.clearInterval(timer); window.clearInterval(tick); };
   }, [refresh]);
+
+  // 「配信中」は開始済みのものだけ数える (status が starting のものは自分の開始前ルーム)。
+  const liveCount = useMemo(() => streams.filter((s) => s.status !== "starting").length, [streams]);
 
   const visible = useMemo(
     () => (filter === "すべて" ? streams : streams.filter((s) => s.category === filter)),
@@ -82,14 +87,21 @@ export default function LiveIndex() {
             </p>
             <h1 className="text-4xl font-black tracking-tight">ライブ配信</h1>
             <p className="mt-2 text-sm font-semibold text-white/85">
-              {streams.some((s) => s.status !== "starting") ? `いま ${streams.filter((s) => s.status !== "starting").length} 件配信中` : "ゲームも雑談も、リアルタイムで。"}
+              {liveCount > 0 ? `いま ${liveCount} 件配信中` : "ゲームも雑談も、リアルタイムで。"}
             </p>
           </div>
-          <button onClick={() => void refresh()}
-            className="inline-flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-sm font-extrabold text-rose-700 shadow-lg transition hover:bg-rose-50"
-            aria-label="一覧を更新">
-            <RefreshCw size={16} />更新
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button onClick={() => setCreateOpen((v) => !v)}
+              className="inline-flex items-center gap-2 rounded-xl bg-rose-500 px-4 py-2.5 text-sm font-extrabold text-white shadow-lg ring-1 ring-white/30 transition hover:bg-rose-400"
+              aria-expanded={createOpen} aria-controls="live-create-panel">
+              <Video size={16} />配信を始める
+            </button>
+            <button onClick={() => void refresh()}
+              className="inline-flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-sm font-extrabold text-rose-700 shadow-lg transition hover:bg-rose-50"
+              aria-label="一覧を更新">
+              <RefreshCw size={16} />更新
+            </button>
+          </div>
         </div>
       </header>
 
@@ -102,10 +114,19 @@ export default function LiveIndex() {
         </section>
       )}
 
-      <section className={`${panelClass} mb-10 p-5 sm:p-6`}>
+      {error && !createOpen && (
+        <p role="alert" className="mb-6 rounded-xl border-2 border-rose-500/50 bg-rose-500/10 px-4 py-3 text-sm font-bold text-rose-500">{error}</p>
+      )}
+
+      {createOpen && (
+      <section id="live-create-panel" className={`${panelClass} mb-10 p-5 sm:p-6`}>
         <h2 className="mb-5 flex items-center gap-2.5 text-lg font-black text-[var(--text-primary)]">
           <span className="rounded-lg bg-rose-600 p-1.5 text-white"><Video size={18} /></span>
           配信を始める
+          <button type="button" onClick={() => setCreateOpen(false)} aria-label="作成フォームを閉じる"
+            className="ml-auto rounded-lg p-1.5 text-[color-mix(in_srgb,var(--text-primary)_70%,transparent)] hover:bg-[color-mix(in_srgb,var(--text-primary)_10%,transparent)]">
+            <ChevronDown size={18} />
+          </button>
         </h2>
         <LiveSettingsForm
           initial={{ title: "", description: "", category: "雑談", thumbnailUrl: null, tags: [], visibility: "public", chatEnabled: true, captionsDefault: true }}
@@ -115,12 +136,13 @@ export default function LiveIndex() {
         />
         {error && <p role="alert" className="mt-3 text-sm font-bold text-rose-500">{error}</p>}
       </section>
+      )}
 
       <section>
         <div className="mb-4 flex flex-wrap items-center gap-3">
           <h2 className="flex items-center gap-2 text-2xl font-black text-[var(--text-primary)]">
             <Radio size={22} className="text-rose-500" />配信中
-            <span className="rounded-full bg-rose-600 px-2.5 py-0.5 text-sm font-extrabold text-white">{streams.length}</span>
+            <span className="rounded-full bg-rose-600 px-2.5 py-0.5 text-sm font-extrabold text-white">{liveCount}</span>
           </h2>
         </div>
         <div className="mb-5 flex flex-wrap gap-1.5" role="tablist" aria-label="カテゴリで絞り込む">
@@ -144,7 +166,7 @@ export default function LiveIndex() {
             <p className="font-extrabold text-[var(--text-primary)]">
               {streams.length === 0 ? "現在配信中のライブはありません" : `「${filter}」の配信はありません`}
             </p>
-            <p className="mt-1 text-sm font-medium text-[color-mix(in_srgb,var(--text-primary)_65%,transparent)]">上のフォームから最初の配信を始めよう</p>
+            <p className="mt-1 text-sm font-medium text-[color-mix(in_srgb,var(--text-primary)_65%,transparent)]"><button type="button" onClick={() => { setCreateOpen(true); window.scrollTo({ top: 0, behavior: "smooth" }); }} className="underline underline-offset-2 hover:text-rose-500">「配信を始める」から最初の配信を始めよう</button></p>
           </div>
         ) : (
           <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">

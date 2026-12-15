@@ -360,6 +360,31 @@ export const SRS_KICKS_I: ReadonlyArray<
 
 // KICKS[from][to] で直接引く (180 度の欄は空配列)。
 
+// ---- 180°回転のキック表 (2026-12-15 追加) ----
+// ガイドライン SRS に 180°回転は無いため、TETR.IO 系の考え方
+// (まずその場、駄目なら 1 行上へ逃がす) で自前定義する。
+// index = 回転前の rot。盤面座標 (+y = 下)。O ミノは回転しない。
+export const SRS_KICKS_180_JLSTZ: ReadonlyArray<
+  readonly [number, number][]
+> = [
+  // 0 -> 2 / 2 -> 0 (横向き同士): 上への逃げを優先する。
+  [[0, 0], [0, -1], [1, -1], [-1, -1], [1, 0], [-1, 0]],
+  // 1 -> 3 (右向き -> 左向き)
+  [[0, 0], [1, 0], [1, -1], [0, -1], [-1, 0], [-1, -1]],
+  [[0, 0], [0, -1], [1, -1], [-1, -1], [1, 0], [-1, 0]],
+  // 3 -> 1 (左向き -> 右向き)
+  [[0, 0], [-1, 0], [-1, -1], [0, -1], [1, 0], [1, -1]],
+];
+
+export const SRS_KICKS_180_I: ReadonlyArray<readonly [number, number][]> = [
+  // 0 -> 2 / 2 -> 0: I は横向きの行が 1 行ずれるため左右の逃げも試す。
+  [[0, 0], [0, -1], [1, 0], [-1, 0], [1, -1], [-1, -1]],
+  // 1 -> 3 / 3 -> 1: 縦向きの列が 1 列ずれる。
+  [[0, 0], [1, 0], [-1, 0], [0, -1], [1, -1], [-1, -1]],
+  [[0, 0], [0, -1], [1, 0], [-1, 0], [1, -1], [-1, -1]],
+  [[0, 0], [-1, 0], [1, 0], [0, -1], [-1, -1], [1, -1]],
+];
+
 // ---- 決定的乱数 (mulberry32) ----
 export function createSeededRng(seed: number): () => number {
   let a = seed >>> 0;
@@ -382,6 +407,7 @@ const TSPIN_POINTS: Record<string, number> = {
   "mini-0": 400,
   "full-0": 800,
   "mini-1": 200,
+  "mini-2": 400,
   "full-1": 800,
   "full-2": 1200,
   "full-3": 1600,
@@ -519,6 +545,11 @@ export class TetrisEngine {
       this.phase = "over";
       return false;
     }
+    // ガイドライン準拠: 出現直後に可能なら 1 行落として見える位置に出す
+    // (2026-12-15)。以前は隠し行に完全に収まり、最初の重力ステップまで
+    // 見えなかった。1 行下が塞がっている場合は出現位置のまま (ゲーム
+    // オーバー判定は上のスポーン位置の衝突のみで決まる)。
+    if (!this.collides({ ...piece, y: piece.y + 1 })) piece.y += 1;
     this.active = piece;
     this.lastRotate = false;
     this.lastKickIndex = -1;
@@ -595,6 +626,35 @@ export class TetrisEngine {
     return false;
   }
 
+  /** 180°回転 (2026-12-15)。キック表は SRS_KICKS_180_*。
+   * T-Spin 判定では「最後の動作が回転」として扱うが、5 番目キックの
+   * フル昇格 (lastKickIndex === 4) は 90°回転専用の規則なので
+   * ここでは使わず、コーナー判定だけでミニ/フルを決める。 */
+  rotate180(): boolean {
+    if (this.phase !== "playing" || !this.active) return false;
+    const p = this.active;
+    if (p.kind === "O") return false; // O は回転しない
+    const to = ((p.rot + 2) % 4) as RotationState;
+    const kicks =
+      p.kind === "I" ? SRS_KICKS_180_I[p.rot] : SRS_KICKS_180_JLSTZ[p.rot];
+    for (const [kx, ky] of kicks) {
+      const next: ActivePiece = {
+        kind: p.kind,
+        rot: to,
+        x: p.x + kx,
+        y: p.y + ky,
+      };
+      if (!this.collides(next)) {
+        this.active = next;
+        this.lastRotate = true;
+        this.lastKickIndex = -1;
+        if (this.isGrounded()) this.resetLockDelay();
+        return true;
+      }
+    }
+    return false;
+  }
+
   softDrop(): boolean {
     if (this.phase !== "playing" || !this.active) return false;
     const next: ActivePiece = { ...this.active, y: this.active.y + 1 };
@@ -654,12 +714,23 @@ export class TetrisEngine {
       return null;
     }
     if (nowMs >= this.fallAt) {
-      const next: ActivePiece = { ...this.active, y: this.active.y + 1 };
-      if (!this.collides(next)) {
+      // 高レベルでは 1 行あたりの時間が 1 フレーム (約 16ms) より短くなる
+      // (レベル 15 前後で約 7ms)。以前は 1 tick に 1 行しか落とさなかった
+      // ため、レベル 12 以降は本来より遅くなり 20G (即接地) にもならな
+      // かった。経過時間ぶんまとめて落とす (最大 TOTAL_ROWS 行)。
+      // 下限は付けない (レベル 20 では約 0.46ms/行 = 1 フレームで接地する
+      // 20G 相当になる。1ms で丸めると出現から接地まで 2 フレームかかる)。
+      const g = Math.max(0.01, TetrisEngine.gravityMs(this.level));
+      let steps = 0;
+      while (nowMs >= this.fallAt && steps < TOTAL_ROWS) {
+        const next: ActivePiece = { ...this.active, y: this.active.y + 1 };
+        if (this.collides(next)) break;
         this.active = next;
         this.lastRotate = false;
+        this.fallAt += g;
+        steps++;
       }
-      this.fallAt = nowMs + TetrisEngine.gravityMs(this.level);
+      if (steps === 0 || nowMs >= this.fallAt) this.fallAt = nowMs + g;
     }
     return null;
   }
@@ -667,9 +738,9 @@ export class TetrisEngine {
   // ---- T-Spin 判定 (3コーナー法) ----
   // T の中心 (枠の (1,1)) の四隅のうち、壁・床・固定ブロックで
   // 埋まっている数を数える。3 つ以上で T-Spin。
-  // ミニ: front 2 コーナーが埋まり back 2 コーナーが両方とも
-  // 埋まっていない場合 (front 2 のみ = 2 個の場合もミニとする)。
-  // ただし 5 番目のキック (index 4) で回転成功した場合はフル。
+  // フル: front 2 コーナーが両方埋まっている場合。
+  // ミニ: 3 コーナー以上埋まっているが front が 1 つだけの場合。
+  // ただし 5 番目のキック (index 4) で回転成功した場合は常にフル。
   // 判定は「最後の動作が回転であること」が条件。
   private detectTspin(p: ActivePiece): "none" | "mini" | "full" {
     if (p.kind !== "T" || !this.lastRotate) return "none";
@@ -693,15 +764,15 @@ export class TetrisEngine {
     const filledCount = filled.filter(Boolean).length;
     const [f0, f1] = frontIdx[p.rot];
     const frontFilled = filled[f0] && filled[f1];
-    const backIdx = [0, 1, 2, 3].filter((i) => i !== f0 && i !== f1);
-    const backBothFilled = filled[backIdx[0]] && filled[backIdx[1]];
-    if (filledCount >= 3) {
-      if (this.lastKickIndex === 4) return "full";
-      if (frontFilled && !backBothFilled) return "mini";
-      return "full";
-    }
-    if (filledCount === 2 && frontFilled) return "mini";
-    return "none";
+    // ガイドライン: 4 隅のうち 3 つ以上が埋まっていないと T-Spin ではない。
+    // 3 つ以上のとき、front (T の向いている側) の 2 隅が両方埋まっていれば
+    // フル、front が 1 つだけ (back 2 つ + front 1 つ) ならミニ。
+    // 5 番目のキック (index 4) で入った場合は常にフル。
+    // (2026-12-15 修正: 以前はミニ/フルが逆で、典型的な T-Spin Double が
+    //  ミニ扱い (0 点・攻撃 1 行) になり、2 隅だけでもミニ判定されていた。)
+    if (filledCount < 3) return "none";
+    if (this.lastKickIndex === 4) return "full";
+    return frontFilled ? "full" : "mini";
   }
 
   private cornerFilled(x: number, y: number): boolean {

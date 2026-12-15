@@ -130,6 +130,53 @@ const RHYTHM_LEAD_IN_MS = 1000;
 
 type Phase = "select" | "loading" | "playing" | "paused" | "result";
 
+export interface TimingSummary {
+  count: number;
+  meanMs: number;
+  fastCount: number;
+  slowCount: number;
+  /** ずれの分布 (ms)。bins[i] は [edges[i], edges[i+1]) の件数 (最後だけ上限含む)。 */
+  edges: number[];
+  bins: number[];
+}
+
+/** タップずれの向き。|delta| < 5ms はほぼ中心なので表示しない (null)。
+ * delta < 0 = ノーツより早く叩いた (FAST)、delta > 0 = 遅い (SLOW)。 */
+export function timingSide(deltaMs: number): "fast" | "slow" | null {
+  if (!Number.isFinite(deltaMs) || Math.abs(deltaMs) < 5) return null;
+  return deltaMs < 0 ? "fast" : "slow";
+}
+
+/** コンボ節目 (50・100・150…)。演出はフィールド外のコンボ表示だけに留める。 */
+export function isComboMilestone(combo: number): boolean {
+  return combo >= 50 && combo % 50 === 0;
+}
+
+const TIMING_EDGES = [-160, -100, -60, -40, -20, 0, 20, 40, 60, 100, 160];
+
+/** 記録済みタップずれ (tapDeltasRef、直近最大300件) の分布集計。
+ * 表示専用で、判定時刻・保存形式には一切影響しない。 */
+export function summarizeTimingDeltas(deltas: number[]): TimingSummary {
+  const bins = new Array<number>(TIMING_EDGES.length - 1).fill(0);
+  let sum = 0;
+  let fastCount = 0;
+  let slowCount = 0;
+  for (const d of deltas) {
+    if (!Number.isFinite(d)) continue;
+    sum += d;
+    if (d < 0) fastCount++;
+    else if (d > 0) slowCount++;
+    const clamped = Math.max(TIMING_EDGES[0], Math.min(TIMING_EDGES[TIMING_EDGES.length - 1], d));
+    let idx = TIMING_EDGES.length - 2;
+    for (let i = 0; i < TIMING_EDGES.length - 1; i++) {
+      if (clamped < TIMING_EDGES[i + 1]) { idx = i; break; }
+    }
+    bins[idx]++;
+  }
+  const count = bins.reduce((a, b) => a + b, 0);
+  return { count, meanMs: count > 0 ? sum / count : 0, fastCount, slowCount, edges: [...TIMING_EDGES], bins };
+}
+
 interface PlayResult {
   score: number;
   maxCombo: number;
@@ -144,6 +191,8 @@ interface PlayResult {
   isNewBestCombo: boolean;
   /** 更新後のベストコンボ。 */
   bestCombo: number;
+  /** タップずれの分布 (直近最大300タップ分。リザルト表示専用)。 */
+  timing: TimingSummary;
 }
 
 function hexToRgba(hex: string, alpha: number): string {
@@ -537,7 +586,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
   const previewTokenRef = useRef(0);
   const scoreRef = useRef(0);
   const finishedRef = useRef(false);
-  const lastJudgeRef = useRef<{ judge: Judge; at: number } | null>(null);
+  const lastJudgeRef = useRef<{ judge: Judge; at: number; deltaMs: number | null } | null>(null);
   /** ヒット演出 (光の輪・粒子・レーンの光柱)。判定・同期には一切影響しない
    * 見た目だけのリスト。古いものは描画側で捨てる (上限 24 件)。 */
   const hitFxRef = useRef<
@@ -659,7 +708,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
   const bgMvOffsetRef = useRef(0);
   bgMvOffsetRef.current = mvOffsetSec(mvSongId);
 
-  const applyJudge = useCallback((j: Judge, lane?: number, isKey = false) => {
+  const applyJudge = useCallback((j: Judge, lane?: number, isKey = false, deltaMs?: number) => {
     countsRef.current[j]++;
     scoreRef.current += JUDGE_SCORE[j];
     if (j === "bad" || j === "miss") {
@@ -682,7 +731,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
         notifyComboRecord(cs.id, cc.difficulty, cs.title, maxComboRef.current, prevBestComboRef.current);
       }
     }
-    lastJudgeRef.current = { judge: j, at: performance.now() };
+    lastJudgeRef.current = { judge: j, at: performance.now(), deltaMs: deltaMs ?? null };
     // ヒット演出を1つ積む (MISS は出さない。BAD は小さく灰色)。
     if (lane !== undefined && j !== "miss") {
       const fx = hitFxRef.current;
@@ -765,7 +814,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
       const t = nowMs();
       const judge =
         Math.abs(t - note.endTime) <= 160 ? judgeDelta(t - note.endTime) : "miss";
-      applyJudge(judge, lane, keyNoteIdxRef.current.has(idx));
+      applyJudge(judge, lane, keyNoteIdxRef.current.has(idx), judge === "miss" ? undefined : t - note.endTime);
     },
     [applyJudge, nowMs],
   );
@@ -869,6 +918,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
       best,
       isNewBestCombo,
       bestCombo,
+      timing: summarizeTimingDeltas(tapDeltasRef.current),
     });
     setPhase("result");
     // 対戦モード: 結果を親へ送る (親が相手の結果と合わせて表示する)。
@@ -1177,7 +1227,18 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
           (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext)();
       }
       const ctx = hitCtxRef.current;
-      if (ctx.state === "suspended") void ctx.resume();
+      if (ctx.state !== "running") {
+        // 対戦の自動開始などユーザー操作から離れた開始では suspended の
+        // ままのことがある。その状態で WebAudio に繋ぐと曲が無音になる
+        // ため、短く resume を待ち、起きなければ素の <audio> で鳴らす
+        // (出力遅延の補正は付かないが、無音よりは確実に遊べる)。
+        // 音が鳴る前の待ちなので判定クロック・同期には影響しない。
+        await Promise.race([
+          ctx.resume().catch(() => {}),
+          new Promise<void>((r) => window.setTimeout(r, 150)),
+        ]);
+      }
+      if (ctx.state !== "running") throw new Error("AudioContext not running");
       const src = ctx.createMediaElementSource(audio);
       const gain = ctx.createGain();
       gain.gain.value = volume;
@@ -1472,7 +1533,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
 
   /** レーンを叩く (キーボード / タップ / クリック共通)。 */
   const pressLane = useCallback(
-    (lane: number) => {
+    (lane: number, eventTimeStamp?: number) => {
       if (phaseRef.current !== "playing") return;
       pressedRef.current[lane] = performance.now();
       // リードイン中 (音が鳴る前) は判定しない。レーンの光だけ出す。
@@ -1482,7 +1543,17 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
       if (leadInUntilRef.current !== null && performance.now() < leadInUntilRef.current) return;
       const chart = chartRef.current;
       if (!chart) return;
-      const t = nowMs();
+      // 入力イベントが発生した時刻で判定する (2026-12-15)。ハンドラが走る
+      // 時刻は描画やGCで遅れることがあり (最大 1 フレーム以上)、その遅れが
+      // そのまま「遅く叩いた」判定になっていた。e.timeStamp は
+      // performance.now() と同じ時間基準なので、その差を引いて補正する。
+      // 基準が違う環境 (timeStamp が未来・極端に古い) では補正しない。
+      let inputLagMs = 0;
+      if (eventTimeStamp !== undefined) {
+        const lag = performance.now() - eventTimeStamp;
+        if (lag > 0 && lag <= 50) inputLagMs = lag;
+      }
+      const t = nowMs() - inputLagMs;
       let bestIdx = -1;
       let bestAbs = Infinity;
       for (let i = 0; i < chart.notes.length; i++) {
@@ -1507,7 +1578,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
       }
       noteStateRef.current[bestIdx].head = true;
       if (note.type === "hold") activeHoldRef.current[lane] = bestIdx;
-      applyJudge(judge, lane, keyNoteIdxRef.current.has(bestIdx));
+      applyJudge(judge, lane, keyNoteIdxRef.current.has(bestIdx), t - note.time);
       // ヒット音 (タンバリン風シャンシャン音)。ノーツを叩いたときだけ鳴らし、
       // 空振りやミスでは鳴らさない。音量は曲の音量に従い、0 (ミュート) なら
       // playRhythmHitSound 側で何もしない。AudioContext は初回ヒット時に
@@ -1520,6 +1591,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
               .webkitAudioContext;
           hitCtxRef.current = new AC();
         }
+        if (hitCtxRef.current.state === "suspended") void hitCtxRef.current.resume().catch(() => {});
         // 黄色ノーツは通常より強く・明るくシャンと鳴らす (キーポイント)。
         if (keyNoteIdxRef.current.has(bestIdx)) {
           playRhythmKeyNoteSound(hitCtxRef.current, volumeRef.current);
@@ -1783,6 +1855,21 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
           ctx.fillStyle = rainbowRef.current ? rainbowJudgeColor(now) : JUDGE_COLOR[lj.judge];
           ctx.fillText(JUDGE_LABEL[lj.judge], 0, 0);
           ctx.restore();
+          // FAST / SLOW (2026-12-15): 判定文字の真下に小さく1つだけ。
+          // ずれが分かる場合 (タップ・ホールド尾の離し) のみ、|ずれ|<5ms は
+          // 中心として出さない。最新の判定にだけ付くため文字は重ならない。
+          const side = lj.deltaMs !== null ? timingSide(lj.deltaMs) : null;
+          if (side !== null && lj.deltaMs !== null) {
+            ctx.font = "900 15px sans-serif";
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.lineWidth = 4;
+            ctx.strokeStyle = "rgba(5,5,20,0.85)";
+            const sideText = side === "fast" ? `FAST ${Math.round(lj.deltaMs)}ms` : `SLOW +${Math.round(lj.deltaMs)}ms`;
+            ctx.strokeText(sideText, FIELD_W / 2, 196 - rise + 34);
+            ctx.fillStyle = side === "fast" ? "#38bdf8" : "#fb923c";
+            ctx.fillText(sideText, FIELD_W / 2, 196 - rise + 34);
+          }
           ctx.globalAlpha = 1;
         }
       }
@@ -1961,7 +2048,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
         const idx = laneKeys.indexOf(e.key.toLowerCase());
         if (idx >= 0 && !e.repeat) {
           e.preventDefault();
-          pressLane(idx);
+          pressLane(idx, e.timeStamp);
         }
       } else if (phase === "paused" && e.key === "Escape") {
         void resumeGame();
@@ -2911,6 +2998,44 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
             </div>
           ))}
         </div>
+        {/* タイミングずれ分布 (2026-12-15)。記録済みタップずれ
+            (直近最大300件) の表示専用集計で、判定・保存には影響しない。
+            左が早い (FAST)、右が遅い (SLOW)、中央の2本が ±20ms 以内。 */}
+        {result.timing.count >= 10 && (
+          <div className="mb-6 rounded-2xl border border-app bg-white/5 p-4 text-left">
+            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm">
+              <span className="font-black">タイミングのずれ</span>
+              <span className="text-muted">
+                平均 {result.timing.meanMs > 0 ? "+" : ""}{result.timing.meanMs.toFixed(1)}ms
+                （{result.timing.meanMs < -5 ? "早め" : result.timing.meanMs > 5 ? "遅め" : "ほぼ中心"}）
+              </span>
+              <span className="font-bold text-sky-300">FAST {result.timing.fastCount}</span>
+              <span className="font-bold text-orange-300">SLOW {result.timing.slowCount}</span>
+            </div>
+            <div className="mt-3 flex h-20 items-end gap-1" role="img"
+              aria-label={`タイミングずれ分布。平均${result.timing.meanMs.toFixed(1)}ミリ秒、早いタップ${result.timing.fastCount}回、遅いタップ${result.timing.slowCount}回`}>
+              {result.timing.bins.map((c, i) => {
+                const max = Math.max(1, ...result.timing.bins);
+                const center = i === 4 || i === 5;
+                return (
+                  <div key={i} className="flex flex-1 flex-col items-center justify-end gap-1">
+                    <span className="text-[10px] font-bold tabular-nums text-white/60">{c > 0 ? c : ""}</span>
+                    <span
+                      className={`w-full rounded-t ${center ? "bg-emerald-400" : i < 5 ? "bg-sky-400/80" : "bg-orange-400/80"}`}
+                      style={{ height: `${Math.max(c > 0 ? 6 : 2, (c / max) * 56)}px` }}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+            <div className="mt-1 flex justify-between text-[10px] font-bold text-white/50">
+              <span>← 早い -160ms</span>
+              <span>0</span>
+              <span>+160ms 遅い →</span>
+            </div>
+            <p className="mt-1 text-[11px] text-white/45">判定したタップ直近最大300回分の分布（ホールドの尾は含みません）</p>
+          </div>
+        )}
         {/* 遅延調整への導線 (Team B)。結果画面から判定調整の折りたたみを
             開いたまま選曲画面へ戻れる。PERFECT率が低いときは
             Bluetooth の遅れの可能性も添える。 */}
@@ -2934,7 +3059,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
           {tapAdvice !== null && (
             <div className="mt-3 rounded-xl border border-fuchsia-400/40 bg-fuchsia-500/10 px-3 py-2">
               <p className="text-sm font-bold">
-                このプレイのタップは平均{" "}
+                このプレイのタップは中央値で{" "}
                 {tapAdvice.medianDeltaMs > 0 ? `+${tapAdvice.medianDeltaMs}` : tapAdvice.medianDeltaMs}ms
                 {tapAdvice.medianDeltaMs > 0 ? "遅れ" : "早まっ"}ていました。判定調整を{" "}
                 <span className="text-fuchsia-300">
@@ -3047,21 +3172,21 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
           <>
             <span
               key={hud.combo}
-              className={`font-black tabular-nums drop-shadow-[0_2px_6px_rgba(0,0,0,0.8)] ${
-                hud.combo % 50 === 0
-                  ? "text-4xl text-amber-300"
+              className={`font-black tabular-nums ${
+                isComboMilestone(hud.combo)
+                  ? "text-4xl text-amber-300 drop-shadow-[0_0_14px_rgba(251,191,36,0.95)]"
                   : hud.combo >= 100
-                    ? "text-3xl text-fuchsia-300"
-                    : "text-3xl text-white"
+                    ? "text-3xl text-fuchsia-300 drop-shadow-[0_2px_6px_rgba(0,0,0,0.8)]"
+                    : "text-3xl text-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.8)]"
               }`}
               style={{
                 animation:
-                  hud.combo % 50 === 0 ? "superPop 0.35s ease-out" : "countBump 0.16s ease-out",
+                  isComboMilestone(hud.combo) ? "superPop 0.35s ease-out" : "countBump 0.16s ease-out",
               }}
             >
               {hud.combo}
             </span>
-            <span className="ml-1 text-sm font-black text-white/80">COMBO</span>
+            <span className={`ml-1 text-sm font-black ${isComboMilestone(hud.combo) ? "text-amber-300 drop-shadow-[0_0_10px_rgba(251,191,36,0.9)]" : "text-white/80"}`}>COMBO</span>
           </>
         )}
       </div>
@@ -3092,7 +3217,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
             e.currentTarget.setPointerCapture(e.pointerId);
             const lane = laneFromPointer(e);
             pointerLaneRef.current.set(e.pointerId, lane);
-            pressLane(lane);
+            pressLane(lane, e.timeStamp);
           }}
           onPointerUp={(e) => {
             // 押したレーンで離す (離した位置のレーンではない)。
