@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "node server.js",
-    "build": "next build",
+    "build": "prisma generate && next build",
     "start": "node scripts/migrateOnStart.js && node scripts/restoreFromB2.js && node server.js --prod",
     "postinstall": "prisma generate",
     "db:push": "prisma db push",
