@@ -344,6 +344,9 @@ section("視聴者画質選択");
   ok("音声のみで映像track受信停止", /selected === "audio"[\s\S]{0,120}setEnabled\(false\)/.test(room));
   ok("画質選択を保存", /xcord-live-quality/.test(room));
   ok("実効画質表示あり", /formatEffectiveQuality/.test(room) && /effectiveQuality/.test(room));
+  ok("自動画質はDPR1でも1080p層を要求できる", /autoQualityDimensions\([\s\S]{0,150},\s*2\s*,?\s*\)/.test(room));
+  ok("Adaptive StreamのpixelDensityは2", /adaptiveStream:\s*\{\s*pixelDensity:\s*2/.test(room));
+  ok("全画面ボタンと終了操作を表示", /全画面/.test(room) && /閉じる/.test(room) && /toggleVideoFullscreen/.test(room));
 }
 
 
