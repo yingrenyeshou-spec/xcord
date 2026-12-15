@@ -38,7 +38,7 @@ async function fetchChartData(songId: string): Promise<RhythmChartData> {
   if (!Array.isArray(b.keyPoints) || !b.keyPoints.every(isKeyPoint)) {
     throw new Error("rhythm-chart: キーポイントが不正です");
   }
-  return { songId, onsets: b.onsets, keyPoints: b.keyPoints };
+  return { songId, onsets: b.onsets as string | null, keyPoints: b.keyPoints };
 }
 
 /** 対象曲の譜面データを取得する (曲ごとにセッション内キャッシュ)。
