@@ -26,8 +26,13 @@ const SECRET_KEY = process.env.B2_APPLICATION_KEY;
 const ENDPOINT = (process.env.B2_ENDPOINT || "").replace(/\/+$/, "");
 
 let running = false;
+const WORKER_LEASE_KEY = "xcord:b2-backup-worker";
+const WORKER_ID = `${process.pid}:${crypto.randomUUID()}`;
+const WORKER_LEASE_TTL_SECONDS = 300;
+const WORKER_HEARTBEAT_MS = 30_000;
 let lastSnapshotAt = 0;
 let lastCleanupAt = 0;
+let lastMetricsAt = 0;
 
 function enabled() {
   return !!(BUCKET && ACCESS_KEY && SECRET_KEY && ENDPOINT);
@@ -206,6 +211,22 @@ async function cleanupUploadedEvents(force = false) {
   return result.count;
 }
 
+async function logBackupQueueMetrics() {
+  if (Date.now() - lastMetricsAt < CLEANUP_INTERVAL_MS) return;
+  lastMetricsAt = Date.now();
+  try {
+    const [pendingCount, oldestPending, latestUploaded] = await Promise.all([
+      prisma.backupEvent.count({ where: { uploadedAt: null } }),
+      prisma.backupEvent.findFirst({ where: { uploadedAt: null }, orderBy: { changedAt: "asc" }, select: { changedAt: true } }),
+      prisma.backupEvent.findFirst({ where: { uploadedAt: { not: null } }, orderBy: { uploadedAt: "desc" }, select: { uploadedAt: true } }),
+    ]);
+    const oldestAgeSeconds = oldestPending ? Math.max(0, Math.floor((Date.now() - oldestPending.changedAt.getTime()) / 1000)) : 0;
+    console.info(`[backup] queue metrics pending=${pendingCount} oldestPendingAgeSeconds=${oldestAgeSeconds} lastSuccessfulUploadAt=${latestUploaded?.uploadedAt?.toISOString() ?? "never"}`);
+  } catch (err) {
+    console.warn(`[backup] queue metrics unavailable: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
 async function ensureBackupInfrastructure() {
   await prisma.$executeRawUnsafe(`
     CREATE TABLE IF NOT EXISTS "BackupEvent" (
@@ -255,7 +276,7 @@ async function ensureBackupInfrastructure() {
         JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE n.nspname = 'public'
           AND c.relkind = 'r'
-          AND c.relname NOT IN ('BackupEvent', '_prisma_migrations')
+          AND c.relname NOT IN ('BackupEvent', 'BackupWorkerLease', '_prisma_migrations')
       LOOP
         IF NOT EXISTS (
           SELECT 1 FROM pg_trigger tr
@@ -297,7 +318,7 @@ async function takeBaselineSnapshot() {
     FROM information_schema.tables
     WHERE table_schema = 'public'
       AND table_type = 'BASE TABLE'
-      AND table_name NOT IN ('_prisma_migrations', 'BackupEvent')
+      AND table_name NOT IN ('_prisma_migrations', 'BackupEvent', 'BackupWorkerLease')
     ORDER BY table_name
   `);
   for (const t of tables) {
@@ -307,13 +328,66 @@ async function takeBaselineSnapshot() {
   console.log(`[backup] baseline snapshot uploaded (${tables.length} tables)`);
 }
 
+async function ensureWorkerLeaseTable() {
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "BackupWorkerLease" (
+      "key" TEXT PRIMARY KEY,
+      "ownerId" TEXT NOT NULL,
+      "leaseUntil" TIMESTAMPTZ NOT NULL,
+      "updatedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+}
+
+async function acquireWorkerLease() {
+  const rows = await prisma.$queryRawUnsafe(
+    `INSERT INTO "BackupWorkerLease" ("key", "ownerId", "leaseUntil", "updatedAt")
+     VALUES ($1, $2, NOW() + ($3::int * INTERVAL '1 second'), NOW())
+     ON CONFLICT ("key") DO UPDATE
+       SET "ownerId" = EXCLUDED."ownerId",
+           "leaseUntil" = EXCLUDED."leaseUntil",
+           "updatedAt" = NOW()
+       WHERE "BackupWorkerLease"."leaseUntil" < NOW()
+          OR "BackupWorkerLease"."ownerId" = EXCLUDED."ownerId"
+     RETURNING "ownerId"`,
+    WORKER_LEASE_KEY, WORKER_ID, WORKER_LEASE_TTL_SECONDS
+  );
+  return rows.length > 0;
+}
+
+async function renewWorkerLease() {
+  await prisma.$executeRawUnsafe(
+    `UPDATE "BackupWorkerLease"
+     SET "leaseUntil" = NOW() + ($3::int * INTERVAL '1 second'), "updatedAt" = NOW()
+     WHERE "key" = $1 AND "ownerId" = $2`,
+    WORKER_LEASE_KEY, WORKER_ID, WORKER_LEASE_TTL_SECONDS
+  );
+}
+
+async function releaseWorkerLease() {
+  await prisma.$executeRawUnsafe(
+    `DELETE FROM "BackupWorkerLease" WHERE "key" = $1 AND "ownerId" = $2`,
+    WORKER_LEASE_KEY, WORKER_ID
+  );
+}
+
 async function loop() {
   if (running || !enabled()) return;
   running = true;
+  let ownsLease = false;
+  let heartbeat = null;
   try {
-    // Prevent duplicate workers when Render scales the web service horizontally.
-    const lock = await prisma.$queryRawUnsafe(`SELECT pg_try_advisory_lock(hashtext('xcord:b2-backup-worker')) AS locked`);
-    if (!lock?.[0]?.locked) return;
+    await ensureWorkerLeaseTable();
+    ownsLease = await acquireWorkerLease();
+    if (!ownsLease) return;
+
+    // A renewable DB lease avoids pinning a connection in a long transaction.
+    heartbeat = setInterval(() => {
+      void renewWorkerLease().catch((err) => {
+        console.error(`[backup] worker lease renewal failed: ${err instanceof Error ? err.message : String(err)}`);
+      });
+    }, WORKER_HEARTBEAT_MS);
+    if (typeof heartbeat.unref === "function") heartbeat.unref();
 
     if (!lastSnapshotAt) {
       await ensureBackupInfrastructure();
@@ -327,6 +401,7 @@ async function loop() {
     const uploaded = await uploadPendingEvents();
     if (uploaded) console.log(`[backup] uploaded ${uploaded} database change events to B2`);
     await cleanupUploadedEvents();
+    await logBackupQueueMetrics();
 
     if (Date.now() - lastSnapshotAt >= SNAPSHOT_MS) {
       try {
@@ -339,6 +414,11 @@ async function loop() {
   } catch (err) {
     console.error(`[backup] worker failed: ${err instanceof Error ? err.message : String(err)}`);
   } finally {
+    if (heartbeat) clearInterval(heartbeat);
+    if (ownsLease) {
+      try { await releaseWorkerLease(); }
+      catch (err) { console.error(`[backup] worker lease release failed: ${err instanceof Error ? err.message : String(err)}`); }
+    }
     running = false;
   }
 }

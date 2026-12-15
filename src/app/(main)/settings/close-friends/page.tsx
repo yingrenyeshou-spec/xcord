@@ -1,4 +1,5 @@
 "use client";
+import { swrRequestUrl } from "@/lib/swrUrl";
 // 親しい友達 (Close Friends) 管理ページ
 // - 現在指定中の相手を一覧・解除
 // - ユーザー名で検索して追加 (相手には通知されない)
@@ -11,8 +12,8 @@ import { useSession } from "next-auth/react";
 
 // 2026-11-22 1541 #12: 失敗時に throw する。従来は {error} が [] 扱いになり、
   // 一覧取得失敗時に「まだ誰も追加されていません」と誤表示された。
-const fetcher = async (url: string) => {
-  const r = await fetch(url);
+const fetcher = async (key: string | readonly unknown[]) => {
+  const r = await fetch(swrRequestUrl(key));
   if (!r.ok) throw new Error(`読み込みに失敗しました (${r.status})`);
   return r.json();
 };

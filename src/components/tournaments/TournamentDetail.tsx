@@ -85,8 +85,14 @@ export default function TournamentDetail() {
       <button
         type="button"
         onClick={() => {
-          // 共有リンク・直接URLで開いた場合は戻り先が無いため一覧へ。
-          if (typeof window !== "undefined" && window.history.length > 1) router.back();
+          // 履歴長だけでは外部サイトへ戻る可能性があるため、
+          // 同一オリジンから来た場合だけ履歴を戻し、それ以外は一覧へ戻す。
+          const cameFromApp =
+            typeof window !== "undefined" &&
+            window.history.length > 1 &&
+            !!document.referrer &&
+            new URL(document.referrer).origin === window.location.origin;
+          if (cameFromApp) router.back();
           else router.push("/tournaments");
         }}
         className="inline-flex items-center gap-1 text-sm text-muted hover:text-primary"

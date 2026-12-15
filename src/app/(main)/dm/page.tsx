@@ -555,7 +555,7 @@ export default function DMListPage() {
 
   return (
     <div className="flex-1 flex overflow-hidden discord-dm-shell">
-      <aside className="discord-dm-sidebar w-[320px] shrink-0 border-r border-app overflow-y-auto">
+      <aside className="discord-dm-sidebar w-full sm:w-[clamp(240px,30vw,320px)] sm:shrink-0 border-r border-app overflow-y-auto">
         <div className="discord-dm-sidebar-top">
           <div className="discord-dm-search-wrap">
             <Search size={16} className="text-muted shrink-0" />
@@ -751,7 +751,7 @@ export default function DMListPage() {
         </section>
       </aside>
 
-      <div className="flex-1 min-w-0 flex items-center justify-center overflow-y-auto discord-dm-stage">
+      <div className="hidden sm:flex flex-1 min-w-0 items-center justify-center overflow-y-auto discord-dm-stage">
         <h1 className="discord-dm-empty-title">会話を選択してください</h1>
       </div>
 
