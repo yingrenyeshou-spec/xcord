@@ -6,7 +6,9 @@
 ```
 OPENROUTER_API_KEY=""      # https://openrouter.ai/keys (AIメンション/AIチャンネル/AI検索)
 GEMINI_API_KEY=""          # https://aistudio.google.com/app/apikey (AI要約/AI翻訳)
-GROQ_API_KEY=""            # https://console.groq.com/keys (AIメンション/AIチャンネル/AI Studio・音声文字起こし・プロンプトインジェクション検知)
+GROQ_API_KEY=""
+XAI_API_KEY=""           # Grok AI Studio専用 (Responses API)
+XAI_MODEL="grok-4.7"     # 省略可。既定は grok-4.7            # https://console.groq.com/keys (AIメンション/AIチャンネル/AI Studio・音声文字起こし・プロンプトインジェクション検知)
 AI_BOT_USERNAME="xcord"    # 省略可。AIアカウントのユーザー名(@xcord とメンションすると反応)
 ```
 Pollinations AI(画像生成)はAPIキー不要です。
@@ -65,8 +67,17 @@ npm run db:seed
 | 音声メッセージの文字起こし | AIメンション/AIチャンネルの補助コンテキストに自動追加(音声添付がある場合) | Groq Whisper(whisper-large-v3-turbo) |
 | Xcord AI Studio(画像生成) | サイドバー「Xcord AI Studio」→「画像生成」タブ → アイコン/バナー/背景テンプレート生成 | Pollinations AI |
 | Xcord AI Studio(AIチャット・エージェントモード) | サイドバー「Xcord AI Studio」→「AIチャット」タブ → 「おまかせ」「高速モード」「高精度モード」「エージェントモード」「Gemini」の5択から選んで会話。Gemini以外はコード生成対応かつWeb検索・URL取得等のツールを自律的に使うエージェントモードで動作し、複数ファイルは個別ダウンロード/まとめてzipダウンロード可。画像生成モードで画像もチャット内生成可 | OpenRouter(gpt-oss-20b / gemma-4-31b) / Groq(gpt-oss-20b・reasoning低 / gpt-oss-120b・reasoning高 / compound) / Gemini |
+| Xcord AI Studio (Grok) | モデル選択で「Grok 4.7 (xAI)」を選択。Web検索 / X検索 / コード実行は必要な時だけ個別にON。回答に出典とトークン・ツール利用量を表示 | xAI Responses API (Grok 4.7) |
 | AI検索 | 探索ページの「AI検索」トグル | OpenRouter + 簡易RAG(投稿全文検索) |
 | プロンプトインジェクション検知 | AI Studioエージェントモードの `fetch_url` ツールが外部ページを取得した際に本文を自動スクリーニング | Groq Llama Prompt Guard 2(meta-llama/llama-prompt-guard-2-86m) |
+
+### Grok APIの追加設定
+
+- Render等のサーバー環境変数に `XAI_API_KEY` を設定する。`NEXT_PUBLIC_XAI_API_KEY` のようなクライアント公開変数には絶対に設定しない。
+- `XAI_MODEL` は省略可能。既定値は `grok-4.7`。
+- AI StudioのGrok追加機能は既定OFF。Web検索・X検索・コード実行を使うと、xAI側のモデル利用料やツール料金が発生する場合がある。利用前にxAIの最新料金とアカウント上限を確認する。
+- XcordはResponses APIに `store: false` を指定し、会話の全履歴を毎ターン送る。APIキーはサーバー側だけに保持する。検索の出典・入力/出力トークン数・ツール利用数は回答と管理画面に表示・記録する。
+- Web/X検索は年齢に適した内容に限定する。危険物・薬物・ギャンブル・成人向けコンテンツの発見や入手を助ける検索は行わない。
 
 ## 5. 既知の制約・今後の改善候補
 - チャンネルメッセージ(Discord風チャンネル)の自動翻訳には未対応(投稿のみ)。
