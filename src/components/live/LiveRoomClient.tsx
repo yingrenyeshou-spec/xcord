@@ -952,10 +952,12 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
       const target = element as HTMLDivElement & { webkitRequestFullscreen?: () => void };
       if (element.requestFullscreen) {
         await element.requestFullscreen();
+        try { await orientation.lock?.("landscape"); } catch { /* optional on unsupported devices */ }
         return;
       }
       if (target.webkitRequestFullscreen) {
         target.webkitRequestFullscreen();
+        try { await orientation.lock?.("landscape"); } catch { /* optional on unsupported devices */ }
         return;
       }
     } catch {
