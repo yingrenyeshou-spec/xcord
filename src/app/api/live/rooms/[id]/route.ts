@@ -104,7 +104,7 @@ export async function PATCH(req: Request, context: Ctx) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const { id } = await context.params;
-  const stream = await prisma.liveStream.findUnique({ where: { id }, select: { id: true, roomName: true, creatorId: true, status: true, ingressId: true } });
+  const stream = await prisma.liveStream.findUnique({ where: { id }, select: { id: true, roomName: true, creatorId: true, status: true, ingressId: true, archiveEnabled: true } });
   if (!stream) return NextResponse.json({ error: "配信が見つかりません" }, { status: 404 });
   if (stream.creatorId !== session.user.id) return NextResponse.json({ error: "配信者のみ操作できます" }, { status: 403 });
   let body: any;
@@ -118,6 +118,9 @@ export async function PATCH(req: Request, context: Ctx) {
     const parsed = parseLiveSettings(body.settings);
     if (parsed.ok === false) return NextResponse.json({ error: parsed.error }, { status: 400 });
     const settings = parsed.value;
+    if (stream.status !== "starting" && settings.archiveEnabled !== stream.archiveEnabled) {
+      return NextResponse.json({ error: "アーカイブ設定は配信開始前のみ変更できます" }, { status: 409 });
+    }
     if (settings.thumbnailUrl && !isAllowedPostImageUrl(settings.thumbnailUrl)) {
       return NextResponse.json({ error: "サムネイルはアップロードした画像だけ使えます" }, { status: 400 });
     }
@@ -128,10 +131,13 @@ export async function PATCH(req: Request, context: Ctx) {
         visibility: settings.visibility, category: settings.category,
         thumbnailUrl: settings.thumbnailUrl, tags: settings.tags,
         chatEnabled: settings.chatEnabled, captionsDefault: settings.captionsDefault,
+        archiveEnabled: settings.archiveEnabled,
+        archiveStatus: settings.archiveEnabled ? "waiting" : "disabled",
       },
       select: {
         id: true, title: true, description: true, visibility: true, category: true,
         thumbnailUrl: true, tags: true, chatEnabled: true, captionsDefault: true,
+        archiveEnabled: true, archiveStatus: true,
       },
     });
     // 視聴中の画面にも即反映する
