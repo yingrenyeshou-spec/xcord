@@ -7110,6 +7110,22 @@ main > *{ animation:xcPageIn .32s var(--motion-spring) both; }
   isolation: isolate;
   contain: layout paint;
 }
+.xcord-live-room .xcord-live-stage-fullscreen,
+.xcord-live-room .xcord-live-stage:fullscreen {
+  contain: none !important;
+  isolation: auto;
+  width: 100vw !important;
+  height: 100dvh !important;
+  max-width: none !important;
+  border-radius: 0 !important;
+  background: #000;
+  z-index: 99999 !important;
+  touch-action: manipulation;
+}
+.xcord-live-room .xcord-live-stage-fullscreen video,
+.xcord-live-room .xcord-live-stage:fullscreen video {
+  object-fit: contain;
+}
 .xcord-live-room .xcord-live-chat {
   min-width: 0;
 }
@@ -7139,7 +7155,7 @@ main > *{ animation:xcPageIn .32s var(--motion-spring) both; }
     min-height: 40px;
     margin-bottom: 10px;
   }
-  .xcord-live-room .xcord-live-stage {
+  .xcord-live-room .xcord-live-stage:not(.xcord-live-stage-fullscreen) {
     width: 100%;
     border-radius: 14px;
     box-shadow: 0 14px 36px rgba(0,0,0,.22);
