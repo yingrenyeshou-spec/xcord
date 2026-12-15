@@ -317,7 +317,7 @@ export function buildCaptionRecognitionHints(
   const add = (raw: string, boost: number, addReading = false) => {
     const phrase = normalizeCaptionRaw(raw).slice(0, 48);
     if (phrase.length < 2 || seen.has(phrase.toLocaleLowerCase())) return;
-    if (/^[\\s\\p{P}\\p{S}]+$/u.test(phrase)) return;
+    if (/^[\s\p{P}\p{S}]+$/u.test(phrase)) return;
     seen.add(phrase.toLocaleLowerCase());
     out.push({ phrase, boost });
     if (addReading) {
