@@ -404,6 +404,8 @@ section("視聴者画質選択");
   const room = read("src/components/live/LiveRoomClient.tsx");
   ok("音声のみで映像track受信停止", /selected === "audio"[\s\S]{0,120}setEnabled\(false\)/.test(room));
   ok("画質選択を保存", /xcord-live-quality/.test(room));
+  ok("受信音声・映像の低遅延再生ヒントあり",
+    /LIVE_PLAYOUT_DELAY_SECONDS = 0\.15/.test(room) && /setLivePlayoutDelay\(track\)/.test(room));
   ok("実効画質表示あり", /formatEffectiveQuality/.test(room) && /effectiveQuality/.test(room));
 }
 
