@@ -38,9 +38,24 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     return NextResponse.json({ error: "カーソルが不正です" }, { status: 400 });
   }
 
+  // 2026-12-15 日次 低優先: 同一ミリ秒の境界でエントリを落とさないよう、
+  // beforeId を使った複合カーソル (createdAt, id) でページングする。
+  // before のみの旧クライアントは従来通り createdAt < before。
   const entries = await prisma.auditLog.findMany({
-    where: { serverId: params.id, ...(beforeDate ? { createdAt: { lt: beforeDate } } : {}) },
-    orderBy: { createdAt: "desc" },
+    where: {
+      serverId: params.id,
+      ...(beforeDate
+        ? beforeIdParam
+          ? {
+              OR: [
+                { createdAt: { lt: beforeDate } },
+                { createdAt: beforeDate, id: { lt: beforeIdParam } },
+              ],
+            }
+          : { createdAt: { lt: beforeDate } }
+        : {}),
+    },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     take: 51,
     include: { actor: { select: { id: true, username: true, displayName: true, avatarUrl: true } } },
   });

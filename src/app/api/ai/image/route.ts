@@ -7,6 +7,7 @@ import { isRateLimited } from "@/lib/rateLimit";
 import { logger } from "@/lib/logger";
 import { fetchTrustedImage, fetchWithDeadline } from "@/lib/safeRemoteImage";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
+import { checkImageBytes } from "@/lib/uploadValidation";
 
 export const runtime = "nodejs";
 
@@ -171,9 +172,19 @@ export async function POST(req: Request) {
       mimeType = generated.contentType;
     }
 
+    // 2026-12-15 連続スイープ 0141 #14: 保存前にマジック＋寸法上限を
+    // 検査する (Gemini/Pollinations の申告 MIME を信用しない)。
+    // 不一致・非画像・巨大寸法は保存せず 502。
+    const verifiedMime = checkImageBytes(buffer, mimeType);
+    if (!verifiedMime) {
+      return NextResponse.json({ error: "生成された画像を確認できませんでした。少し待ってから、もう一度試してください。" }, { status: 502 });
+    }
+    mimeType = verifiedMime;
+    const ext = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" }[verifiedMime] || "png";
+
     const result = await getImageKit().upload({
       file: buffer,
-      fileName: `ai-${editImage || editImageUrl ? "edited" : template}-${session.user.id}-${Date.now()}.png`,
+      fileName: `ai-${editImage || editImageUrl ? "edited" : template}-${session.user.id}-${Date.now()}.${ext}`,
       folder: "/ai-studio",
       useUniqueFileName: true,
     });

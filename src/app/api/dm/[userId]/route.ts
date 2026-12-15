@@ -4,17 +4,19 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
-import { dmCreateSchema } from "@/lib/validation";
+import { dmPrivateCreateSchema } from "@/lib/validation";
 import { prismaErrorResponse } from "@/lib/apiErrors";
 import { pushDmMessage } from "@/lib/realtimeNotify";
 import { hasActiveTimeout } from "@/lib/timeout";
-import { cancelledHiddenPartnerIds, declinedHiddenPartnerIds, dmHiddenBeforeAt, ensureDMRequest } from "@/lib/dmRequests";
+import { advanceCooldownHiddenBefore, cancelledHiddenPartnerIds, declinedHiddenPartnerIds, dmHiddenBeforeAt, ensureDMRequest, hasIncomingPendingDmRequest } from "@/lib/dmRequests";
+import { isBlockedPair, lockBlockPair } from "@/lib/blockPairLock";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { encrypt } from "@/lib/dmCrypto";
 import { decryptMessage, decryptMessages, getDmExpiresAt, notExpiredWhere } from "@/lib/dmPrivacy";
 import { parseQuery } from "@/lib/messageSearchQuery";
 import { getAttachmentKind } from "@/lib/attachments";
 import { getExcludedAuthorIds } from "@/lib/postAccess";
+import { escapeLikePattern } from "@/lib/likeEscape";
 
 // 引用元 (replyTo) にも期限切れフィルタを付ける (V-M5)。notExpiredWhere() は
 // 呼び出し時の時刻で評価する必要があるため、include は関数化する。
@@ -181,7 +183,7 @@ export async function GET(req: Request, context: { params: Promise<{ userId: str
     // 0 件になっていた。
     const parsed = parseQuery(qParam);
     if (parsed.error) return NextResponse.json({ error: parsed.error }, { status: 400 });
-    const { text, from, since, until, has } = parsed;
+    const { text, quotedText, from, since, until, has } = parsed;
     if (text.length === 0 && !from && !since && !until && !has) return NextResponse.json({ results: [], hasMore: false, nextCursorCreatedAt: null, nextCursorId: null });
     // グループ検索と同じく、from: のユーザーが存在しないときは 400。
     // 1:1 の会話のため、存在するが会話の相手でない from: は
@@ -201,8 +203,8 @@ export async function GET(req: Request, context: { params: Promise<{ userId: str
         where: {
           ...(excludedIds.size > 0 ? { id: { notIn: Array.from(excludedIds) } } : {}),
           OR: [
-            { username: { contains: from, mode: "insensitive" } },
-            { displayName: { contains: from, mode: "insensitive" } },
+            { username: { contains: escapeLikePattern(from), mode: "insensitive" } },
+            { displayName: { contains: escapeLikePattern(from), mode: "insensitive" } },
           ],
         },
         select: { id: true },
@@ -251,14 +253,19 @@ export async function GET(req: Request, context: { params: Promise<{ userId: str
     // メッセージにもヒットさせる（チャンネル検索 2026-12-08 #20 と同型）。
     // 従来は本文のみの includes 判定で、本文が空の画像・GIF・ボイスだけの
     // メッセージは一致し得なかった。
-    const wantsAttachment = needles.length === 1 && /^(画像|写真|添付|イメージ|images?|photos?|pics?|動画|ビデオ|videos?|ファイル|files?)$/i.test(needles[0]);
+    // 2026-12-14 連続スイープ 2341 #24: 引用符で囲んだ "画像" 等は
+    // リテラル検索の意図なので添付検索への変換対象から外す
+    // (チャンネル検索 2341 #50 と同型。parseQuery の quotedText で判別)。
+    const singleQuoted =
+      needles.length === 1 && (quotedText ?? []).some((qt) => qt.toLowerCase() === needles[0]);
+    const wantsAttachment = !singleQuoted && needles.length === 1 && /^(画像|写真|添付|イメージ|images?|photos?|pics?|動画|ビデオ|videos?|ファイル|files?)$/i.test(needles[0]);
     const hasAttachment = (m: any) => (Array.isArray(m.images) && m.images.length > 0) || !!m.imageUrl;
     // 2026-12-10 連続スイープ 0541 #9 [Low]: 「ボイス」「音声」等の検索語は
     // ボイスメッセージにもヒットさせる。ボイスは本文空＋#voice 付き URL で
     // 保存されるため本文検索では一致し得ない（日次 #13 の残り）。
     // 添付全般ではなく #voice 付きのものだけを対象にする（「ボイス」で
     // 画像までヒットしないようにする）。
-    const wantsVoice = needles.length === 1 && /^(ボイス|音声|voice|audio)$/i.test(needles[0]);
+    const wantsVoice = !singleQuoted && needles.length === 1 && /^(ボイス|音声|voice|audio)$/i.test(needles[0]);
     const hasVoice = (m: any) =>
       [...(Array.isArray(m.images) ? m.images : []), ...(m.imageUrl ? [m.imageUrl] : [])].some(
         (u: any) => typeof u === "string" && u.includes("#voice")
@@ -297,7 +304,32 @@ export async function GET(req: Request, context: { params: Promise<{ userId: str
       }
       return true;
     });
-    const results = await withReplyTombstones(matched.slice(0, 50));
+    // 2026-12-14 連続スイープ 2341 #18: スクショ防止ON (自分・相手
+    // どちらか) の会話と消えるメッセージ (expiresAt 付き) は、検索結果
+    // プレビューに本文・添付を出さない (DM一覧プレビュー 2141 #20・
+    // グループ検索と同じ定型文マスク。一致判定自体は従来通り行い、
+    // 該当メッセージは履歴画面で保護モードのまま開ける)。引用元だけが
+    // 消えるメッセージの場合も引用プレビューをマスクする。
+    const screenshotRow = await prisma.dMNotifySetting.findFirst({
+      where: {
+        screenshotProtection: true,
+        OR: [
+          { userId: me, partnerId: other },
+          { userId: other, partnerId: me },
+        ],
+      },
+      select: { userId: true },
+    });
+    const screenshotProtection = !!screenshotRow;
+    const results = (await withReplyTombstones(matched.slice(0, 50))).map((m: any) => {
+      if (screenshotProtection || m.expiresAt) {
+        return { ...m, content: "メッセージ", images: [], imageUrl: null, replyTo: null, hidePreview: true };
+      }
+      if (m.replyTo?.expiresAt) {
+        return { ...m, replyTo: { ...m.replyTo, content: "メッセージ", images: [], hidePreview: true } };
+      }
+      return m;
+    });
     // hasMore: 51件目以降がある場合に加え、窓が満杯（500件）なら一致0件
     // でも true にする（窓より古い一致がまだある可能性がある。
     // チャンネル検索 2026-12-09 連続スイープ 0741 #6 と同型。
@@ -312,6 +344,7 @@ export async function GET(req: Request, context: { params: Promise<{ userId: str
     const nextCursorRow = matched.length > 50 ? results[results.length - 1] : window_[window_.length - 1];
     return NextResponse.json({
       results,
+      screenshotProtection,
       hasMore: matched.length > 50 || window_.length >= 500,
       windowLimited: window_.length >= 500,
       searched: window_.length,
@@ -476,11 +509,30 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
     if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
     throw e;
   }
-  const parsed = dmCreateSchema.safeParse(rawBody ?? null);
+  const parsed = dmPrivateCreateSchema.safeParse(rawBody ?? null);
   if (!parsed.success) return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
   const body = parsed.data;
   const content = body.content;
   const images = body.images;
+  // 2026-12-15 連続スイープ 0541 DM #5: 冪等キー。応答喪失時の
+  // 再送で同じキーが来たら、保存済みの行をそのまま返す (二重送信
+  // 防止)。別相手への同じキー再利用は 409。
+  const clientMessageId = body.clientMessageId || null;
+  if (clientMessageId) {
+    const existingDm = await prisma.directMessage.findUnique({
+      where: { senderId_clientMessageId: { senderId: session.user.id, clientMessageId } },
+      include: {
+        sender: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
+        ...replyInclude(),
+      },
+    });
+    if (existingDm) {
+      if (existingDm.receiverId !== params.userId) {
+        return NextResponse.json({ error: "冪等キーが別の送信で使われています" }, { status: 409 });
+      }
+      return NextResponse.json(decryptMessage({ ...existingDm, reactions: [] }));
+    }
+  }
   const replyToId = body.replyToId || null;
   if (!content.trim() && images.length === 0 && !body.imageUrl) return NextResponse.json({ error: "内容が空です" }, { status: 400 });
 
@@ -508,6 +560,13 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
     if (replyHiddenBefore && replyTarget.createdAt <= replyHiddenBefore) {
       return NextResponse.json({ error: "返信先メッセージが見つかりません" }, { status: 400 });
     }
+    // 2026-12-14 連続スイープ 2141 #16: 承認前 (相手→自分 pending・
+    // 未フォロー) の会話への返信引用を止める。履歴・既読・リアクション
+    // は止まるのに返信だけ素通りし、応答の引用 (replyTo) で承認前
+    // 本文が受信者に読めた。下の Tx 内でも再確認する。
+    if (await hasIncomingPendingDmRequest(session.user.id, params.userId)) {
+      return NextResponse.json({ error: "メッセージ申請の承認が必要です" }, { status: 403 });
+    }
     safeReplyToId = replyTarget.id;
   }
 
@@ -520,12 +579,12 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
   // 先に作る。従来は保存→申請行作成の順で、承認前本文が一瞬
   // 読める窓があり、申請行作成に失敗すると無ゲートのまま200で
   // 恒常公開されていた。ensureDMRequest が失敗したら保存しない。
-  try {
-    await ensureDMRequest(session.user.id, params.userId);
-  } catch (error) {
-    return prismaErrorResponse(error, "dm.request");
-  }
+  // 2026-12-14 連続スイープ 2141 #19: ensure 自体も block-pair
+  // ロック内 Tx で実行する。ロック外だとブロック掃除 (ロック内
+  // cancelled 化) の後に ensure が pending 行を後生えさせ、送信は
+  // 403 でも申請が残って解除後に古い申請・プレビューが復活した。
   let dm;
+  const deferredNotify: Array<() => Promise<void>> = [];
   try {
     // 消えるメッセージ: 送信者のこの会話での設定が > 0 なら expiresAt を付ける。
     // 本文は保存時に暗号化する (空文字は画像のみメッセージのため暗号化しない)。
@@ -535,18 +594,21 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
       // 次点: ブロック競合で通常送信が保存されるのを防ぐ。ブロック
       // ルートと同じペア単位 advisory lock を取り、Tx 内でブロックを
       // 再確認してから作る (ブロック作成と直列化される)。
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"block-pair:" + [session.user.id, params.userId].sort().join(":")}))`;
-      const blockNow = await tx.block.findFirst({
-        where: {
-          OR: [
-            { blockerId: session.user.id, blockedId: params.userId },
-            { blockerId: params.userId, blockedId: session.user.id },
-          ],
-        },
-        select: { id: true },
+      await lockBlockPair(tx, session.user.id, params.userId);
+      if (await isBlockedPair(tx, session.user.id, params.userId)) throw new Error("DM_SEND_BLOCKED");
+      // #16: 返信引用の pending ゲートもロック内 Tx で再確認する
+      // (事前確認後に相手の申請が pending 化する競合対策)。
+      if (safeReplyToId && (await hasIncomingPendingDmRequest(session.user.id, params.userId, tx))) {
+        throw new Error("DM_SEND_REPLY_PENDING");
+      }
+      // #19 (2141): 申請行作成も同じ Tx 内・保存前に行う。失敗すれば
+      // Tx ごとロールバックし、メッセージは保存されない。新規 pending
+      // 通知はコミット後へ遅らせる。
+      const requestRow = await ensureDMRequest(session.user.id, params.userId, {
+        client: tx,
+        deferNotify: (fn) => deferredNotify.push(fn),
       });
-      if (blockNow) throw new Error("DM_SEND_BLOCKED");
-      return tx.directMessage.create({
+      const created = await tx.directMessage.create({
         data: {
           senderId: session.user.id,
           receiverId: params.userId,
@@ -555,20 +617,47 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
           imageUrl: images[0] || body.imageUrl || null,
           images,
           replyToId: safeReplyToId,
+          clientMessageId,
         },
         include: {
           sender: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
           ...replyInclude(),
         },
       });
+      // 0541 DM #1: クールダウン中なら境界を作成時刻まで進める
+      // (同一 Tx。進めないと再承認後にこの本文が相手へ漏れる)。
+      await advanceCooldownHiddenBefore(tx, requestRow, created.createdAt);
+      return created;
     });
   } catch (error: any) {
     if (error?.message === "DM_SEND_BLOCKED") {
       return NextResponse.json({ error: "ブロック関係のためDMを送信できません" }, { status: 403 });
     }
+    if (error?.message === "DM_SEND_REPLY_PENDING") {
+      return NextResponse.json({ error: "メッセージ申請の承認が必要です" }, { status: 403 });
+    }
+    // 0541 DM #5: 同じ冪等キーの並行送信が先に保存していた場合は
+    // その行を返す (ユニーク制約違反を 500 にしない)。
+    if (clientMessageId && error?.code === "P2002") {
+      const existingDm = await prisma.directMessage.findUnique({
+        where: { senderId_clientMessageId: { senderId: session.user.id, clientMessageId } },
+        include: {
+          sender: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
+          ...replyInclude(),
+        },
+      });
+      if (existingDm && existingDm.receiverId === params.userId) {
+        return NextResponse.json(decryptMessage({ ...existingDm, reactions: [] }));
+      }
+      if (existingDm) {
+        return NextResponse.json({ error: "冪等キーが別の送信で使われています" }, { status: 409 });
+      }
+    }
     return prismaErrorResponse(error, "dm.create");
   }
 
+  // Tx コミット後に新規 pending 通知を送る (#19)。
+  for (const fn of deferredNotify) await fn();
   // レスポンスとソケット配信は復号したものを使う (暗号文をクライアントに返さない)。
   const view = decryptMessage({ ...dm, reactions: [] });
   try {

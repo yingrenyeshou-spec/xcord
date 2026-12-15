@@ -2,11 +2,17 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireAdminSession } from "@/lib/requireAdmin";
 import { isRateLimited } from "@/lib/rateLimit";
+import { isSameOriginRequest } from "@/lib/sameOrigin";
 
 // 管理者: バグ報告・要望・問い合わせチケットを対応済みにする。
 // パスワードリセット用の /api/support/[id]/resolve とは別経路で、
 // パスワード入力は不要 (新パスワードを要求しない)。
-export async function POST(_req: Request, context: { params: Promise<{ id: string }> }) {
+export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
+  // 2026-12-15 連続スイープ 0141 #2: resolve と同じく自前で同オリジン確認
+  // (/api/support は公開プレフィックスで middleware の CSRF を素通りする)。
+  if (!isSameOriginRequest(req)) {
+    return NextResponse.json({ error: "オリジンが一致しません" }, { status: 403 });
+  }
   const adminSession = await requireAdminSession();
   if (!adminSession) return NextResponse.json({ error: "権限なし" }, { status: 403 });
   // 2026-12-11 連続スイープ 0941 #9: チケットクローズも 10回/分まで (兄弟 resolve は 5回/時あり)。

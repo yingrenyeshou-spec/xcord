@@ -14,6 +14,12 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-15 連続スイープ 0141 #11: RL を認証直後へ前倒し (従来は認可DB・
+  // ボディ解析の後で、連打が重処理を無制限に叩けた。失敗試行も数える)。
+  // フォロー/解除の連打で通知が蓄積しないよう、10分に20回まで。
+  if (isRateLimited(`follow:${session.user.id}`, 20, 10 * 60_000)) {
+    return NextResponse.json({ error: "フォローの操作が多すぎます。しばらくしてからお試しください" }, { status: 429 });
+  }
   // 2026-12-13 連続スイープ 1541 #40: desired-state 指定を受け付ける。
   // action: "follow" | "unfollow" は冪等で、古い画面から再送しても
   // 反転しない。指定なしは従来どおりトグル (既存クライアント互換)。
@@ -33,15 +39,9 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
     return NextResponse.json({ error: "action が不正です" }, { status: 400 });
   }
 
-  // 2026-11-29 連続スイープ 1541 #23: 対象の解決（404・自己チェック）をレート制限より先に行う。
   const target = await prisma.user.findUnique({ where: { username: params.username.toLowerCase() } });
   if (!target) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
   if (target.id === session.user.id) return NextResponse.json({ error: "自分は不可" }, { status: 400 });
-
-  // フォロー/解除の連打で通知が蓄積しないよう、10分に20回まで。
-  if (isRateLimited(`follow:${session.user.id}`, 20, 10 * 60_000)) {
-    return NextResponse.json({ error: "フォローの操作が多すぎます。しばらくしてからお試しください" }, { status: 429 });
-  }
 
   const existing = await prisma.follow.findUnique({
     where: { followerId_followingId: { followerId: session.user.id, followingId: target.id } },
@@ -57,19 +57,31 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
   const wantsRemove =
     action === "unfollow" || (action === null && (!!existing || (!!pending && target.isPrivate)));
   if (wantsRemove) {
-    if (existing) {
-      try {
-        await prisma.follow.delete({ where: { id: existing.id } });
-      } catch (e: any) {
-        if (e?.code !== "P2025") throw e;
-      }
-      // フォロー解除時: 既読の follow 通知も消す (リアクション解除時と同様)。
-      await prisma.notification.deleteMany({
-        where: { type: "follow", recipientId: target.id, actorId: session.user.id },
+    // 2026-12-14 連続スイープ 2341 #6: 解除も block-pair ロック内の
+    // 単一 Tx で行い、既に解除済みの再送でも掃除 (通知・auto
+    // Friendship・投稿通知購読・申請行) を冪等に再実行する。従来は
+    // 非原子的・ロック外で、途中失敗後の再送は「解除済み」で即返り
+    // 掃除が残ったまま再フォローと競合した。ロックにより再フォロー
+    // (作成側も同じロック) と直列化される。
+    await prisma.$transaction(async (tx) => {
+      await lockBlockPair(tx, session.user.id, target.id);
+      await tx.follow.deleteMany({
+        where: { followerId: session.user.id, followingId: target.id },
+      });
+      await tx.followRequest.deleteMany({
+        where: { requesterId: session.user.id, targetId: target.id, status: "pending" },
+      });
+      // フォロー解除時: follow / follow_request 通知も消す。
+      await tx.notification.deleteMany({
+        where: {
+          type: { in: ["follow", "follow_request"] },
+          recipientId: target.id,
+          actorId: session.user.id,
+        },
       });
       // フォロー解除時、自動成立の Friendship 行も削除する。
       // 手動フレンド (source=manual) はフォローと独立のため残す。
-      await prisma.friendship.deleteMany({
+      await tx.friendship.deleteMany({
         where: {
           OR: [
             { userAId: session.user.id, userBId: target.id },
@@ -79,23 +91,10 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
         },
       });
       // フォロー解除時、解除者の投稿通知購読も消す。
-      await prisma.postNotifySubscription.deleteMany({
+      await tx.postNotifySubscription.deleteMany({
         where: { subscriberId: session.user.id, targetId: target.id },
       });
-      return NextResponse.json({ following: false, requested: false });
-    }
-    if (pending) {
-      try {
-        await prisma.followRequest.delete({ where: { id: pending.id } });
-      } catch (e: any) {
-        if (e?.code !== "P2025") throw e;
-      }
-      await prisma.notification.deleteMany({
-        where: { type: "follow_request", recipientId: target.id, actorId: session.user.id },
-      });
-      return NextResponse.json({ following: false, requested: false });
-    }
-    // unfollow 指定で既に解除済みなら冪等に現状を返す。
+    });
     return NextResponse.json({ following: false, requested: false });
   }
 

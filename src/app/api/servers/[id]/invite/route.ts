@@ -7,6 +7,7 @@ import { isReservedTopLevelPath } from "@/lib/reserved-paths";
 import { checkRateLimited } from "@/lib/rateLimitRedis";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { prismaErrorResponse } from "@/lib/apiErrors";
+import { logAudit } from "@/lib/auditLog";
 
 export async function GET(_: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
@@ -66,6 +67,8 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
     where: { id: params.id },
     data: { inviteCode },
   });
+  // 新しいコード自体は監査ログに残さない (再生成した事実だけ)。
+  await logAudit({ serverId: params.id, actorId: session.user.id, action: "invite.regenerate", targetType: "server", targetId: params.id });
 
   return NextResponse.json({ code: inviteCode });
 }
@@ -120,6 +123,13 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   if (existing && existing.id !== params.id) {
     return NextResponse.json({ error: "このコードは既に使われています" }, { status: 400 });
   }
+  // 2026-12-15 日次 低優先: 期限付き招待コード (ServerInvite) との衝突も見る。
+  // 解決側は ServerInvite を先に引くため、衝突するとバニティリンクが
+  // 別サーバーの招待として解決されてしまう。
+  const existingExtra = await prisma.serverInvite.findUnique({ where: { code }, select: { id: true } });
+  if (existingExtra) {
+    return NextResponse.json({ error: "このコードは既に使われています" }, { status: 400 });
+  }
 
   // #42: 同時設定の競合で P2002 が 500 にならないよう 409 に変換する。
   try {
@@ -127,5 +137,6 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   } catch (err) {
     return prismaErrorResponse(err, "invite:vanity");
   }
+  await logAudit({ serverId: params.id, actorId: session.user.id, action: "invite.vanity", targetType: "server", targetId: params.id, targetName: code });
   return NextResponse.json({ code });
 }

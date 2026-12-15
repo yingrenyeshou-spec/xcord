@@ -30,7 +30,9 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     where: { id },
     include: {
       items: {
-        orderBy: { addedAt: "asc" },
+        // 2026-12-15 連続スイープ 0741 #18: addedAt 同値時の順序不定
+        // 防止にストーリー作成時刻を第2キーにする (一覧と同じ)。
+        orderBy: [{ addedAt: "asc" }, { story: { createdAt: "asc" } }],
         // 2026-12-13 連続スイープ 0741 #12: アイテム上限100件と同じ take。
         take: 100,
         include: { story: { include: { author: { select: { isPrivate: true } } } } },

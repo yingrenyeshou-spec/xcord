@@ -7,9 +7,16 @@ import { pushNotification } from "@/lib/realtimeNotify";
 import { shouldNotify, getNotifyExcludedRecipientIds } from "@/lib/notifyPrefs";
 import { logAudit } from "@/lib/auditLog";
 import { isRateLimited } from "@/lib/rateLimit";
+import { isSameOriginRequest } from "@/lib/sameOrigin";
 
 // 管理者: パスワードリセット実行
 export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
+  // 2026-12-15 連続スイープ 0141 #2: /api/support は公開プレフィックスで
+  // middleware の CSRF チェックを素通りするため、account-switch 系と同じく
+  // 自前で同オリジン確認する (他人のパスワードリセット＋全セッション失効)。
+  if (!isSameOriginRequest(req)) {
+    return NextResponse.json({ error: "オリジンが一致しません" }, { status: 403 });
+  }
   const params = await context.params;
   // C5: JWT クレームではなく DB の isAdmin を再確認する
   const session = await requireAdminSession();

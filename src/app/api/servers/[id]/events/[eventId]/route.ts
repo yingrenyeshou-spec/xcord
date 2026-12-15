@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { hasServerPermission } from "@/lib/permissions";
 import { isRateLimited } from "@/lib/rateLimit";
+import { logAudit } from "@/lib/auditLog";
 
 // DELETE /api/servers/[id]/events/[eventId] → イベントを削除する（作成者 or チャンネル管理権限者）
 export async function DELETE(_req: Request, context: { params: Promise<{ id: string; eventId: string }> }) {
@@ -31,5 +32,6 @@ export async function DELETE(_req: Request, context: { params: Promise<{ id: str
   if (!canManage) return NextResponse.json({ error: "権限がありません" }, { status: 403 });
 
   await prisma.scheduledEvent.delete({ where: { id: params.eventId } });
+  await logAudit({ serverId: params.id, actorId: session.user.id, action: "event.delete", targetType: "event", targetId: params.eventId, targetName: event.name });
   return NextResponse.json({ ok: true });
 }

@@ -2,6 +2,7 @@
 
 import { forwardRef, useEffect, useId, useImperativeHandle, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
+import { useSession } from "next-auth/react";
 import { Hash } from "lucide-react";
 import { CHAT_COMMANDS, type ChatCommandMeta } from "@/lib/chatCommands";
 import { ALL_EMOJIS } from "./EmojiPicker";
@@ -195,6 +196,10 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
   }: MentionInputProps,
   ref
 ) {
+  // 2026-12-15 連続スイープ 0341 #20: 最近使ったハッシュタグは
+  // アカウント別に引く (切替後に前アカウントのタグを出さない)。
+  const { data: session } = useSession();
+  const recentHashtagUserId: string | null = session?.user?.id ?? null;
   const inputRef = useRef<HTMLInputElement | HTMLTextAreaElement>(null);
   const wrapperRef = useRef<HTMLDivElement>(null);
   const activeMentionRef = useRef("");
@@ -410,22 +415,42 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
   const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement | HTMLInputElement>) => {
     if (!onFiles) return;
     const files = Array.from(event.clipboardData?.files || []);
-    if (files.length > 0) {
-      event.preventDefault();
-      onFiles(files);
+    if (files.length === 0) return;
+    event.preventDefault();
+    // 2026-12-15 連続スイープ 0341 #18: 画像+テキスト同時ペーストで
+    // テキストが消えていた。ファイルは親へ渡しつつ、テキストは
+    // カーソル位置へ挿入する (文字数クランプも通す)。
+    const text = event.clipboardData?.getData("text/plain") || "";
+    if (text) {
+      const input = inputRef.current;
+      const start = input?.selectionStart ?? value.length;
+      const end = input?.selectionEnd ?? value.length;
+      const next = clampMaxLength(value.slice(0, start) + text + value.slice(end));
+      onChange(next);
+      requestAnimationFrame(() => {
+        const position = Math.min(start + text.length, next.length);
+        input?.focus();
+        input?.setSelectionRange(position, position);
+        updateSuggestions(next, position);
+      });
     }
+    onFiles(files);
   };
   const handleDrop = (event: React.DragEvent<HTMLTextAreaElement | HTMLInputElement>) => {
     if (!onFiles) return;
     const files = Array.from(event.dataTransfer?.files || []);
     if (files.length > 0) {
       event.preventDefault();
+      // 2026-12-15 0341 #18: コンポーザー全体の drop ハンドラへ
+      // バブルして二重添付にならないよう止める。
+      event.stopPropagation();
       onFiles(files);
     }
   };
   const handleDragOver = (event: React.DragEvent<HTMLTextAreaElement | HTMLInputElement>) => {
     if (onFiles && Array.from(event.dataTransfer?.types || []).includes("Files")) {
       event.preventDefault();
+      event.stopPropagation();
     }
   };
 
@@ -545,7 +570,7 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
   const hashtagResults = useMemo<HashtagSuggestion[]>(() => {
     if (mode !== "hashtag" || query === null) return [];
     const q = query.toLowerCase();
-    const recent = filterHashtagCandidates(getRecentHashtags(), q).map((tag) => ({ tag, recent: true }));
+    const recent = filterHashtagCandidates(getRecentHashtags(recentHashtagUserId), q).map((tag) => ({ tag, recent: true }));
     const trendingList = trendingHashtags?.trending ?? [];
     const trending = filterHashtagCandidates(
       trendingList.map((t) => t.tag),
@@ -557,7 +582,7 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
         postCount: trendingList.find((t) => t.tag === tag)?.postCount,
       }));
     return [...recent, ...trending].slice(0, 8);
-  }, [mode, query, trendingHashtags]);
+  }, [mode, query, trendingHashtags, recentHashtagUserId]);
 
   // :絵文字 候補: 既に取得済みのサーバー絵文字一覧をクライアント側で前方一致フィルタするだけなので即時表示できる
   const emojiResults = useMemo(() => {

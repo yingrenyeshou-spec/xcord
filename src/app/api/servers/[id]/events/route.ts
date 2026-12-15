@@ -5,6 +5,8 @@ import { prisma } from "@/lib/prisma";
 import { hasServerPermission, canViewChannel } from "@/lib/permissions";
 import { isRateLimited } from "@/lib/rateLimit";
 import { safeText } from "@/lib/validation";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
+import { logAudit } from "@/lib/auditLog";
 
 const MAX_EVENTS_PER_SERVER = 50;
 
@@ -36,7 +38,7 @@ export async function GET(_req: Request, context: { params: Promise<{ id: string
     orderBy: { startsAt: "asc" },
     include: {
       createdBy: { select: { id: true, username: true, displayName: true } },
-      channel: { select: { id: true, name: true, isPrivate: true, allowedRoles: { select: { roleId: true } }, allowedMembers: { select: { serverMemberId: true } } } },
+      channel: { select: { id: true, name: true, isPrivate: true, allowedRoles: { select: { roleId: true, canView: true } }, allowedMembers: { select: { serverMemberId: true, canView: true } } } },
       rsvps: { select: { userId: true, status: true } },
     },
   });
@@ -69,11 +71,26 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-15 連続スイープ 0141 #11: RL を認証直後へ前倒し (従来は認可DB・
+  // ボディ解析の後で、連打が重処理を無制限に叩けた。失敗試行も数える)。
+  // イベントは1サーバー50件まで（絵文字50件・カテゴリ50件と同水準）。
+  // 作成の連打もユーザー単位1分に10回まで（ロール作成と同じ isRateLimited）。
+  if (isRateLimited(`event:create:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "イベントの作成回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const membership = await getMembership(params.id, session.user.id);
   if (!membership) return NextResponse.json({ error: "サーバーのメンバーではありません" }, { status: 403 });
   if (!membership.canManage) return NextResponse.json({ error: "権限がありません" }, { status: 403 });
 
-  const body = await req.json().catch(() => ({}));
+  // 2026-12-15 連続スイープ 0141 #1: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413。
+  // チャンク転送でも上限が効く)。不正 JSON・空ボディは従来通り {} 扱い。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   const name = typeof body.name === "string" ? body.name.trim().slice(0, 100) : "";
   const description = typeof body.description === "string" ? body.description.trim().slice(0, 500) : null;
   if (name && !safeText(100).safeParse(name).success) {
@@ -99,18 +116,27 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     channelId = channel.id;
   }
 
-  // イベントは1サーバー50件まで（絵文字50件・カテゴリ50件と同水準）。
-  // 作成の連打もユーザー単位1分に10回まで（ロール作成と同じ isRateLimited）。
-  if (isRateLimited(`event:create:${session.user.id}`, 10, 60_000)) {
-    return NextResponse.json({ error: "イベントの作成回数が多すぎます。少し待ってください" }, { status: 429 });
-  }
-  const eventCount = await prisma.scheduledEvent.count({ where: { serverId: params.id } });
-  if (eventCount >= MAX_EVENTS_PER_SERVER) {
+  // 2026-12-15 日次 #13: 上限は「未終了」イベント数で数える。従来は終了済みも
+  // 数えていたため、累計50件で新規作成が永久に止まった (一覧GETは終了2時間超を
+  // 隠すので画面上は空でも400)。数える範囲は一覧GETと同じ窓に揃える。
+  // 件数チェック→作成の競合もサーバー単位のアドバイザリロックで直列化する。
+  const cutoff = new Date(Date.now() - 2 * 60 * 60 * 1000);
+  const event = await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`events:${params.id}`}))`;
+    const eventCount = await tx.scheduledEvent.count({
+      where: {
+        serverId: params.id,
+        OR: [{ endsAt: { gte: cutoff } }, { endsAt: null, startsAt: { gte: cutoff } }],
+      },
+    });
+    if (eventCount >= MAX_EVENTS_PER_SERVER) return null;
+    return tx.scheduledEvent.create({
+      data: { serverId: params.id, channelId, name, description: description || null, startsAt, endsAt, createdById: session.user.id },
+    });
+  });
+  if (!event) {
     return NextResponse.json({ error: `イベントは1サーバーにつき最大${MAX_EVENTS_PER_SERVER}件までです` }, { status: 400 });
   }
-
-  const event = await prisma.scheduledEvent.create({
-    data: { serverId: params.id, channelId, name, description: description || null, startsAt, endsAt, createdById: session.user.id },
-  });
+  await logAudit({ serverId: params.id, actorId: session.user.id, action: "event.create", targetType: "event", targetId: event.id, targetName: event.name });
   return NextResponse.json({ ok: true, event });
 }

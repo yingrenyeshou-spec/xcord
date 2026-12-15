@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
+import { escapeLikePattern } from "@/lib/likeEscape";
 
 // まだ参加していない公開サーバーの一覧 (Discord の「サーバーを探す」相当)。
 // P2-4: 検索・並べ替え・ページングを追加した。
@@ -37,7 +38,7 @@ export async function GET(req: Request) {
     isPublic: true,
     id: { notIn: joinedIds.length ? joinedIds : undefined },
     ...(q
-      ? { OR: [{ name: { contains: q, mode: "insensitive" } }, { description: { contains: q, mode: "insensitive" } }] }
+      ? { OR: [{ name: { contains: escapeLikePattern(q), mode: "insensitive" } }, { description: { contains: escapeLikePattern(q), mode: "insensitive" } }] }
       : {}),
   };
 
@@ -50,7 +51,19 @@ export async function GET(req: Request) {
         : { createdAt: "desc" },
     skip: (page - 1) * limit,
     take: limit,
-    include: {
+    // 2026-12-15 日次 #3: 表示用フィールドだけに絞る。従来は select 無しで
+    // inviteCode (恒久招待コード) と blockedWords が非メンバーにも丸ごと
+    // 返っていた (後から非公開化しても漏れたコードで参加できた)。
+    select: {
+      id: true,
+      name: true,
+      description: true,
+      iconUrl: true,
+      bannerUrl: true,
+      accentColor: true,
+      isPublic: true,
+      ownerId: true,
+      createdAt: true,
       owner: { select: { username: true, displayName: true } },
       _count: { select: { members: true, channels: true } },
     },

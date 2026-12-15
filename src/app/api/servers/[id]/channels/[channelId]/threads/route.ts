@@ -8,7 +8,8 @@ import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { safeText } from "@/lib/validation";
 import { checkVerificationLevel, findBlockedWord } from "@/lib/serverSafety";
 import { notifyChannelMentions, notifyPlainChannelMessage } from "@/lib/channelMentions";
-import { getChannelAudience } from "@/lib/channelAudience";
+import { canUseSpecialMention, getChannelAudience } from "@/lib/channelAudience";
+import { createWithSlowmode, slowmodeRemainSeconds } from "@/lib/channelSlowmode";
 import { pushChannelMessage, pushUnreadChanged } from "@/lib/realtimeNotify";
 
 // スレッド（B-49）。スレッドは Channel 行そのもの（threadOfId 付き）で、
@@ -49,11 +50,17 @@ export async function GET(req: Request, context: { params: Promise<{ id: string;
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-15 連続スイープ 0141 #12: GET に 30回/分の RL (認可DBより前)。
+  if (isRateLimited(`thread-list:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const parent = await getParent(params.id, params.channelId, session.user.id);
   if ("error" in parent) return NextResponse.json({ error: parent.error }, { status: parent.status });
   // 2026-12-08 日次 #16: ページングなしで全件返していた。50 件ずつ＋ hasMore。
+  // 2026-12-15 連続スイープ 0141 #12: offset=1e21 級は OFFSET 範囲エラーで
+  // 500 になる恐れがあるため 1万にクランプする。
   const offsetRaw = Number(new URL(req.url).searchParams.get("offset") || "0");
-  const offset = Number.isFinite(offsetRaw) && offsetRaw > 0 ? Math.floor(offsetRaw) : 0;
+  const offset = Number.isFinite(offsetRaw) && offsetRaw > 0 ? Math.min(10000, Math.floor(offsetRaw)) : 0;
   const threads = await prisma.channel.findMany({
     where: { serverId: params.id, threadOfId: params.channelId },
     orderBy: [{ archivedAt: "asc" }, { createdAt: "desc" }],
@@ -91,6 +98,16 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   if (!canSendInChannel(parent.channel, { isOwner: parent.isOwner, roles: parent.myRoles, serverMemberId: parent.member.id })) {
     return NextResponse.json({ error: "このチャンネルでは投稿できません" }, { status: 403 });
   }
+  // 2026-12-15 日次スイープ #9: お知らせチャンネルでは MANAGE_MESSAGES
+  // 保持者 (オーナー含む) のみスレッドを作成できる。従来は一般メンバーが
+  // スレッドを作って自由投稿でき、親へシステムメッセージも投稿されるため
+  // 告知制限 (messages/route.ts) の迂回になっていた。
+  if (
+    parent.channel.isAnnouncement &&
+    !hasServerPermission("MANAGE_MESSAGES", { isOwner: parent.isOwner, roles: parent.myRoles })
+  ) {
+    return NextResponse.json({ error: "お知らせチャンネルでは管理者のみスレッドを作成できます" }, { status: 403 });
+  }
   if (parent.member.timeoutUntil && new Date(parent.member.timeoutUntil) > new Date()) {
     return NextResponse.json({ error: "タイムアウト中はスレッドを作成できません" }, { status: 403 });
   }
@@ -127,32 +144,98 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     if (!bypassBlockedWords && (findBlockedWord(title, parent.server.blockedWords) || findBlockedWord(postBody, parent.server.blockedWords))) {
       return NextResponse.json({ error: "このサーバーでは使用できない言葉が含まれています" }, { status: 403 });
     }
-    const thread = await prisma.channel.create({
-      data: {
-        serverId: params.id,
-        name: title,
-        type: "text",
-        categoryId: null,
-        position: 0,
-        threadOfId: params.channelId,
-        createdById: session.user.id,
-        // 2026-11-24 日次 #1: 親チャンネルの非公開設定を継承する。
-        // 指定しないと既定の公開行になり、非公開チャンネル内の投稿が
-        // 全サーバーメンバーに丸見えになる。
-        isPrivate: parent.channel.isPrivate,
-        allowedRoles: parent.channel.allowedRoles.length
-          ? { create: parent.channel.allowedRoles.map((r) => ({ roleId: r.roleId, allow: r.allow, deny: r.deny })) }
-          : undefined,
-        allowedMembers: parent.channel.allowedMembers.length
-          ? { create: parent.channel.allowedMembers.map((m) => ({ serverMemberId: m.serverMemberId, allow: m.allow, deny: m.deny })) }
-          : undefined,
-      },
-    });
-    const firstMessage = await prisma.channelMessage.create({
-      data: { channelId: thread.id, userId: session.user.id, content: postBody },
-      select: rootMessageSelect,
-    });
-    await prisma.channel.update({ where: { id: thread.id }, data: { rootMessageId: firstMessage.id } });
+    // 2026-12-15 日次スイープ #10: フォーラム投稿にも通常送信と同じ
+    // スローモード＋全体メンション制限を通す。従来はどちらも無く、
+    // スローモード6時間のフォーラムでも @everyone を連打できた。
+    // スローモードの起点は「親フォーラム配下で最後に自分が作った投稿」
+    // (スレッド作成時刻)。免除は通常送信と同じオーナー／
+    // MANAGE_MESSAGES 保持者。
+    const forumSlowmodeSeconds = parent.channel.slowmodeSeconds ?? 0;
+    const forumSlowmodeBypass =
+      parent.isOwner || hasServerPermission("MANAGE_MESSAGES", { isOwner: false, roles: parent.myRoles });
+    const findLastForumPostAt = async (client: any): Promise<Date | null> => {
+      const last = await client.channel.findFirst({
+        where: { threadOfId: params.channelId, createdById: session.user.id },
+        orderBy: { createdAt: "desc" },
+        select: { createdAt: true },
+      });
+      return last?.createdAt ?? null;
+    };
+    if (forumSlowmodeSeconds > 0 && !forumSlowmodeBypass) {
+      const lastAt = await findLastForumPostAt(prisma);
+      if (lastAt) {
+        const remain = slowmodeRemainSeconds(forumSlowmodeSeconds, lastAt);
+        if (remain > 0) return NextResponse.json({ error: `スローモード中です。あと${remain}秒待ってください` }, { status: 429 });
+      }
+    }
+    // 全体メンションは通常送信と同じバケット (サーバー・送信者ごとに
+    // 10分に5回)。タイトル＋本文が通知対象のため両方を見る。
+    {
+      const rlLower = `${title}\n${postBody}`.toLowerCase();
+      const rlUsesSpecial =
+        /(^|[^a-z0-9_])@everyone(?![a-z0-9_])/.test(rlLower) || /(^|[^a-z0-9_])@here(?![a-z0-9_])/.test(rlLower);
+      if (
+        rlUsesSpecial &&
+        (await canUseSpecialMention(params.id, session.user.id, parent.server.ownerId)) &&
+        isRateLimited(`special-mention:${params.id}:${session.user.id}`, 5, 10 * 60_000)
+      ) {
+        return NextResponse.json({ error: "全体メンションは10分に5回までです。少し待ってください" }, { status: 429 });
+      }
+    }
+    const createForumPost = async (client: any) => {
+      const thread = await client.channel.create({
+        data: {
+          serverId: params.id,
+          name: title,
+          type: "text",
+          categoryId: null,
+          position: 0,
+          threadOfId: params.channelId,
+          createdById: session.user.id,
+          // 2026-11-24 日次 #1: 親チャンネルの非公開設定を継承する。
+          // 指定しないと既定の公開行になり、非公開チャンネル内の投稿が
+          // 全サーバーメンバーに丸見えになる。
+          isPrivate: parent.channel.isPrivate,
+          // 2026-12-15 日次スイープ #10: 投稿内の返信にもフォーラムの
+          // スローモードを効かせるため継承する (従来は既定0で返信が
+          // 無制限だった)。
+          slowmodeSeconds: forumSlowmodeSeconds,
+          allowedRoles: parent.channel.allowedRoles.length
+            ? { create: parent.channel.allowedRoles.map((r) => ({ roleId: r.roleId, canView: r.canView, allow: r.allow, deny: r.deny })) }
+            : undefined,
+          allowedMembers: parent.channel.allowedMembers.length
+            ? { create: parent.channel.allowedMembers.map((m) => ({ serverMemberId: m.serverMemberId, canView: m.canView, allow: m.allow, deny: m.deny })) }
+            : undefined,
+        },
+      });
+      const firstMessage = await client.channelMessage.create({
+        data: { channelId: thread.id, userId: session.user.id, content: postBody },
+        select: rootMessageSelect,
+      });
+      await client.channel.update({ where: { id: thread.id }, data: { rootMessageId: firstMessage.id } });
+      return { thread, firstMessage };
+    };
+    // 2026-12-15 日次スイープ低優先: スローモード対象時は判定と作成を
+    // advisory lock 内で原子化する。それ以外もスレッド＋初投稿＋
+    // rootMessageId を1トランザクションにし、途中失敗で空スレッドを
+    // 残さない。
+    let thread: any;
+    let firstMessage: any;
+    if (forumSlowmodeSeconds > 0 && !forumSlowmodeBypass) {
+      const outcome = await createWithSlowmode({
+        channelId: params.channelId,
+        userId: session.user.id,
+        slowmodeSeconds: forumSlowmodeSeconds,
+        findLastAt: findLastForumPostAt,
+        create: createForumPost,
+      });
+      if (outcome.ok === false) {
+        return NextResponse.json({ error: `スローモード中です。あと${outcome.remain}秒待ってください` }, { status: 429 });
+      }
+      ({ thread, firstMessage } = outcome.value);
+    } else {
+      ({ thread, firstMessage } = await prisma.$transaction((tx) => createForumPost(tx)));
+    }
     // 2026-12-13 連続スイープ 1541 #8: フォーラム初投稿も通常送信と同じく
     // メンション通知・平文バナー・未読更新を送る (従来は一切無かった)。
     // タイトルもメンション抽出対象に含める。
@@ -211,16 +294,20 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     name = message.content.trim().slice(0, 40) || "スレッド";
   }
   // #19: 同じ元メッセージのスレッドが既にあれば新規作成せずそれを返す。
-  const existing = await prisma.channel.findFirst({
-    where: { threadOfId: params.channelId, rootMessageId: message.id },
-    include: {
-      rootMessage: { select: rootMessageSelect },
-      _count: { select: { messages: true } },
-      messages: { orderBy: { createdAt: "desc" }, take: 1, select: { createdAt: true } },
-    },
-  });
-  if (existing) {
-    return NextResponse.json({
+  // 2026-12-15 日次スイープ低優先: 確認と作成を元メッセージ単位の
+  // advisory lock 内で原子化する (従来は非原子で、並行作成が両方
+  // 「既存なし」を見てスレッドが重複した)。
+  const findExisting = (client: any) =>
+    client.channel.findFirst({
+      where: { threadOfId: params.channelId, rootMessageId: message.id },
+      include: {
+        rootMessage: { select: rootMessageSelect },
+        _count: { select: { messages: true } },
+        messages: { orderBy: { createdAt: "desc" }, take: 1, select: { createdAt: true } },
+      },
+    });
+  const existingResponse = (existing: any) =>
+    NextResponse.json({
       id: existing.id,
       name: existing.name,
       createdAt: existing.createdAt,
@@ -230,34 +317,43 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
       messageCount: existing._count.messages,
       lastMessageAt: existing.messages[0]?.createdAt || null,
     });
-  }
-  const thread = await prisma.channel.create({
-    data: {
-      serverId: params.id,
-      name,
-      type: "text",
-      categoryId: null,
-      position: 0,
-      threadOfId: params.channelId,
-      rootMessageId: message.id,
-      createdById: session.user.id,
-      // 2026-11-24 日次 #1: 親チャンネルの非公開設定を継承する（フォーラム投稿と同じ）。
-      isPrivate: parent.channel.isPrivate,
-      allowedRoles: parent.channel.allowedRoles.length
-        ? { create: parent.channel.allowedRoles.map((r) => ({ roleId: r.roleId, allow: r.allow, deny: r.deny })) }
-        : undefined,
-      allowedMembers: parent.channel.allowedMembers.length
-        ? { create: parent.channel.allowedMembers.map((m) => ({ serverMemberId: m.serverMemberId, allow: m.allow, deny: m.deny })) }
-        : undefined,
-    },
+  const existing = await findExisting(prisma);
+  if (existing) return existingResponse(existing);
+  const outcome = await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"thread-create:" + message.id}))`;
+    const raced = await findExisting(tx);
+    if (raced) return { existing: raced, thread: null as any };
+    const thread = await tx.channel.create({
+      data: {
+        serverId: params.id,
+        name,
+        type: "text",
+        categoryId: null,
+        position: 0,
+        threadOfId: params.channelId,
+        rootMessageId: message.id,
+        createdById: session.user.id,
+        // 2026-11-24 日次 #1: 親チャンネルの非公開設定を継承する（フォーラム投稿と同じ）。
+        isPrivate: parent.channel.isPrivate,
+        allowedRoles: parent.channel.allowedRoles.length
+          ? { create: parent.channel.allowedRoles.map((r) => ({ roleId: r.roleId, canView: r.canView, allow: r.allow, deny: r.deny })) }
+          : undefined,
+        allowedMembers: parent.channel.allowedMembers.length
+          ? { create: parent.channel.allowedMembers.map((m) => ({ serverMemberId: m.serverMemberId, canView: m.canView, allow: m.allow, deny: m.deny })) }
+          : undefined,
+      },
+    });
+    // スレッド内と親チャンネルに作成の記録を残す（Discord と同じ）。
+    await tx.channelMessage.createMany({
+      data: [
+        { channelId: thread.id, userId: session.user.id, content: "スレッドを作成しました", isSystem: true },
+        { channelId: params.channelId, userId: session.user.id, content: `スレッド「${name}」を作成しました`, isSystem: true },
+      ],
+    });
+    return { existing: null as any, thread };
   });
-  // スレッド内と親チャンネルに作成の記録を残す（Discord と同じ）。
-  await prisma.channelMessage.createMany({
-    data: [
-      { channelId: thread.id, userId: session.user.id, content: "スレッドを作成しました", isSystem: true },
-      { channelId: params.channelId, userId: session.user.id, content: `スレッド「${name}」を作成しました`, isSystem: true },
-    ],
-  });
+  if (outcome.existing) return existingResponse(outcome.existing);
+  const thread = outcome.thread;
   const rootMessage = await prisma.channelMessage.findUnique({ where: { id: message.id }, select: rootMessageSelect });
   return NextResponse.json({
     id: thread.id,

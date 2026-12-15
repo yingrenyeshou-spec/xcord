@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { canManageMessagesInChannel, hasServerPermission } from "@/lib/permissions";
+import { canManageMessagesInChannel, canViewChannel, hasServerPermission } from "@/lib/permissions";
 import { canUseSpecialMention } from "@/lib/channelAudience";
 import { findBlockedWord } from "@/lib/serverSafety";
 import { dmSchema } from "@/lib/validation";
@@ -22,6 +22,7 @@ async function getContext(msgId: string) {
           threadOfId: true,
           rootMessageId: true,
           archivedAt: true,
+          isPrivate: true,
           allowedRoles: true,
           allowedMembers: true,
           server: { select: { ownerId: true, blockedWords: true } },
@@ -45,21 +46,33 @@ function mentionContentOf(msg: MsgContext, content: string): string {
     : content;
 }
 
+// 2026-12-15 日次スイープ #7: 編集・削除・ピン留めの冒頭で
+// メンバーシップ＋canViewChannel を必須化する (リアクション route と
+// 同型)。従来は確認が無く、サーバーを抜けた／閲覧権を剥奪された
+// 投稿者が自分の旧メッセージを編集 (メンション通知の再発行込み)・
+// 削除・ピン留めし続けられた。
+async function getMemberView(msg: MsgContext, userId: string) {
+  const isOwner = msg.channel.server.ownerId === userId;
+  const member = await prisma.serverMember.findUnique({
+    where: { userId_serverId: { userId, serverId: msg.channel.serverId } },
+    include: { roles: { include: { role: true } } },
+  });
+  if (!member) return null;
+  const roles = member.roles.map((r) => r.role);
+  if (!canViewChannel(msg.channel, { isOwner, roles, serverMemberId: member.id })) return null;
+  return { member, roles, isOwner };
+}
+
+type MemberView = NonNullable<Awaited<ReturnType<typeof getMemberView>>>;
+
 // チャンネルごとの MANAGE_MESSAGES 上書き (拒否>許可>サーバー権限) を見る。
 // 従来はサーバー権限のみの判定で、上書きで拒否されたメンバーが API 直叩きで
 // 他人のメッセージを削除/ピン留めでき、逆に許可されたメンバーは 403 になっていた。
 // 送信側 (POST) と同じ canManageMessagesInChannel を使う。
-async function canManageMessages(msg: MsgContext, userId: string) {
-  const serverId = msg.channel.serverId;
-  const isOwner = msg.channel.server.ownerId === userId;
-  const member = await prisma.serverMember.findUnique({
-    where: { userId_serverId: { userId, serverId } },
-    include: { roles: { include: { role: true } } },
-  });
-  const roles = member?.roles.map((r) => r.role) || [];
+function canManageMessages(msg: MsgContext, view: MemberView) {
   return canManageMessagesInChannel(
     { allowedRoles: msg.channel.allowedRoles, allowedMembers: msg.channel.allowedMembers },
-    { isOwner, roles, serverMemberId: member?.id ?? null }
+    { isOwner: view.isOwner, roles: view.roles, serverMemberId: view.member.id }
   );
 }
 
@@ -76,7 +89,15 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   }
 
   const msg = await getContext(params.msgId);
-  if (!msg) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+  // 2026-12-14 連続スイープ 2341 #9: URL の channelId とメッセージの
+  // 所属チャンネルが食い違う場合は 404。従来は検証が無く、別 channelId
+  // で編集・削除するとメンション掃除が別チャンネル宛に走り、プレビュー・
+  // 未読・赤バッジが残った (ピン留めの配信先も別チャンネルになっていた)。
+  if (!msg || msg.channelId !== params.id) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+  // 2026-12-15 日次スイープ #7: メンバーシップ＋閲覧権が無ければ
+  // 編集・ピン留めとも不可。
+  const view = await getMemberView(msg, session.user.id);
+  if (!view) return NextResponse.json({ error: "アクセス権がありません" }, { status: 403 });
 
   // 2026-12-08 日次 #26: 巨大ボディをそのまま読まない（1MB 上限・413）。
   let body: any = null;
@@ -89,7 +110,7 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   if (!body || typeof body !== "object") return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
 
   if (typeof body.pinned === "boolean") {
-    const allowed = msg.userId === session.user.id || (await canManageMessages(msg, session.user.id));
+    const allowed = msg.userId === session.user.id || canManageMessages(msg, view);
     if (!allowed) return NextResponse.json({ error: "権限がありません" }, { status: 403 });
     // 2026-11-24 日次 #5: アーカイブ済みスレッドは読み取り専用。編集と同じく
     // ピン留めの付け外しもできない（従来はこの分岐が早期 return し素通りしていた）。
@@ -98,13 +119,35 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     }
     // 日次 11-17 #16: ピン留めは 1 チャンネルにつき 50 件まで (Discord と同じ)。
     // 既にピン留め済みのメッセージの再設定は件数に含めない。
-    if (body.pinned && !msg.pinned) {
-      const pinnedCount = await prisma.channelMessage.count({ where: { channelId: msg.channelId, pinned: true } });
-      if (pinnedCount >= 50) {
+    // 2026-12-15 日次スイープ低優先: 件数判定と更新をチャンネル単位の
+    // advisory lock 内で原子化する (従来は非原子で、並行ピン留めが
+    // 全て 49 件時点の判定を通過して 50 件を超えられた)。
+    let updated;
+    try {
+      updated = await prisma.$transaction(async (tx) => {
+        if (body.pinned) {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"channel-pin:" + msg.channelId}))`;
+          const current = await tx.channelMessage.findUnique({
+            where: { id: params.msgId },
+            select: { pinned: true, channelId: true },
+          });
+          if (!current || current.channelId !== params.id) throw new Error("PIN_NOT_FOUND");
+          if (!current.pinned) {
+            const pinnedCount = await tx.channelMessage.count({ where: { channelId: msg.channelId, pinned: true } });
+            if (pinnedCount >= 50) throw new Error("PIN_LIMIT");
+          }
+        }
+        return tx.channelMessage.update({ where: { id: params.msgId }, data: { pinned: body.pinned } });
+      });
+    } catch (e: any) {
+      if (e?.message === "PIN_LIMIT") {
         return NextResponse.json({ error: "ピン留めは1チャンネルにつき50件までです" }, { status: 400 });
       }
+      if (e?.message === "PIN_NOT_FOUND" || e?.code === "P2025") {
+        return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+      }
+      throw e;
     }
-    const updated = await prisma.channelMessage.update({ where: { id: params.msgId }, data: { pinned: body.pinned } });
     // 2026-11-23 RT-P0-1: ピン留め切替を他クライアントへライブ配信する。
     pushChannelMessageEdited(updated, params.id);
     return NextResponse.json(updated);
@@ -126,15 +169,14 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   // 編集で全て迂回でき、@everyone を後付けして全体通知を連打できた。
   {
     const serverId = msg.channel.serverId;
-    const isOwner = msg.channel.server.ownerId === session.user.id;
-    const member = await prisma.serverMember.findUnique({
-      where: { userId_serverId: { userId: session.user.id, serverId } },
-      include: { roles: { include: { role: true } } },
-    });
-    if (member?.timeoutUntil && new Date(member.timeoutUntil) > new Date()) {
+    const isOwner = view.isOwner;
+    // 2026-12-15 日次スイープ #7: member は冒頭の getMemberView で
+    // 必須化済み (従来は member null でもタイムアウト判定を素通りした)。
+    const member = view.member;
+    if (member.timeoutUntil && new Date(member.timeoutUntil) > new Date()) {
       return NextResponse.json({ error: "タイムアウト中はメッセージを送信できません" }, { status: 403 });
     }
-    const roles = member?.roles.map((r) => r.role) || [];
+    const roles = view.roles;
     const bypass = isOwner || hasServerPermission("MANAGE_MESSAGES", { isOwner: false, roles });
     if (!bypass && msg.channel.server.blockedWords?.length && findBlockedWord(content, msg.channel.server.blockedWords)) {
       return NextResponse.json({ error: "このサーバーでは使用できない言葉が含まれています" }, { status: 403 });
@@ -228,9 +270,13 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   }
 
   const msg = await getContext(params.msgId);
-  if (!msg) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+  // 2026-12-14 連続スイープ 2341 #9: PATCH と同じ channelId 一致確認。
+  if (!msg || msg.channelId !== params.id) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+  // 2026-12-15 日次スイープ #7: メンバーシップ＋閲覧権が無ければ削除不可。
+  const view = await getMemberView(msg, session.user.id);
+  if (!view) return NextResponse.json({ error: "アクセス権がありません" }, { status: 403 });
 
-  const allowed = msg.userId === session.user.id || (await canManageMessages(msg, session.user.id));
+  const allowed = msg.userId === session.user.id || canManageMessages(msg, view);
   if (!allowed) return NextResponse.json({ error: "権限がありません" }, { status: 403 });
 
   // 2026-11-24 日次 #5: アーカイブ済みスレッドのメッセージは削除できない（編集と同じ禁止）。

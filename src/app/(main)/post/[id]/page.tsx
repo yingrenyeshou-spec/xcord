@@ -338,10 +338,19 @@ export default function PostThreadPage() {
       if (payload.postId === postId && typeof payload.replies === "number") {
         mutate();
       }
+      // 2026-12-15 連続スイープ 0341 #10: スレッド外の投稿の件数まで
+      // 無条件に貯めていたため、サイトのどこかでいいねされるたびに
+      // 詳細全体が再描画され liveCounts も無限に増えていた。表示中の
+      // スレッド内 (threadPostIdsRef) の投稿だけ更新する。件数の無い
+      // ペイロード (replies のみ) や同値の再送でも再描画しない。
+      if (!threadPostIdsRef.current.has(payload.postId)) return;
+      if (typeof payload.likes !== "number" && typeof payload.reposts !== "number") return;
       setLiveCounts((prev) => {
-        const next = { ...(prev[payload.postId] || {}) };
+        const cur = prev[payload.postId];
+        const next = { ...(cur || {}) };
         if (typeof payload.likes === "number") next.likes = payload.likes;
         if (typeof payload.reposts === "number") next.reposts = payload.reposts;
+        if (cur && cur.likes === next.likes && cur.reposts === next.reposts) return prev;
         return { ...prev, [payload.postId]: next };
       });
     };
@@ -419,6 +428,30 @@ export default function PostThreadPage() {
     }
     return list.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
   }, [allReplies, replySort, liveCounts]);
+  // 2026-12-15 連続スイープ 0341 #11: 返信一覧の段階表示。従来は
+  // 初回最大100件＋「もっと見る」で読み込んだ全件が DOM 常駐し、
+  // 各 PostCard がタイマー・interval・SWR を保持し続けていた。
+  // 先頭 30 件だけ描画し、末尾センチネルが見えたら 30 件ずつ増やす
+  // (手動ボタンも併設)。投稿・並び順が変わったら先頭に戻す。
+  const REPLY_RENDER_CHUNK = 30;
+  const [visibleReplyCount, setVisibleReplyCount] = useState(REPLY_RENDER_CHUNK);
+  useEffect(() => { setVisibleReplyCount(REPLY_RENDER_CHUNK); }, [postId, replySort]);
+  const replySentinelRef = useRef<HTMLDivElement | null>(null);
+  const hasHiddenRenderedReplies = visibleReplyCount < sortedReplies.length;
+  useEffect(() => {
+    const el = replySentinelRef.current;
+    if (!el || !hasHiddenRenderedReplies || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0].isIntersecting) {
+          setVisibleReplyCount((c) => c + REPLY_RENDER_CHUNK);
+        }
+      },
+      { rootMargin: "800px" }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [hasHiddenRenderedReplies, visibleReplyCount, sortedReplies.length]);
   // 2026-11-21 B8 #6: 深い階層の返信の追加読み込み。API は
   // ?repliesParentId=<親ID> でその親の子返信だけを返す（50件ずつ）。
   const cappedIds = useMemo(
@@ -631,7 +664,7 @@ export default function PostThreadPage() {
         )}
         {sortedReplies.length > 0 && (
           <div className="reply-scroll-list">
-            {sortedReplies.map((r: any, i: number) => (
+            {sortedReplies.slice(0, visibleReplyCount).map((r: any, i: number) => (
               <div key={r.id} className="reply-scroll-item">
                 <PostCard post={r} onDelete={() => { setExtraReplies((prev) => prev.filter((x: any) => x.id !== r.id)); mutate(); }} index={i} />
                 {cappedIds.has(r.id) && childCursors[r.id] !== null && (
@@ -643,6 +676,16 @@ export default function PostThreadPage() {
                 )}
               </div>
             ))}
+          </div>
+        )}
+        {hasHiddenRenderedReplies && (
+          <div ref={replySentinelRef} className="p-4 text-center">
+            <button
+              onClick={() => setVisibleReplyCount((c) => c + REPLY_RENDER_CHUNK)}
+              className="btn"
+            >
+              返信をさらに表示（残り{sortedReplies.length - visibleReplyCount}件）
+            </button>
           </div>
         )}
         {nextRepliesCursor && (

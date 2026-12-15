@@ -742,11 +742,19 @@ function VideoItem({
     const wasBookmarked = bookmarked;
     setBookmarked(!wasBookmarked);
     try {
-      const res = await fetch(`/api/posts/${post.id}/bookmark`, { method: "POST" });
+      // 2026-12-15 連続スイープ 0741 #17: desired-state を送り、
+      // 応答の bookmarked を正とする (PostCard と同じ)。
+      const res = await fetch(`/api/posts/${post.id}/bookmark`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ bookmarked: !wasBookmarked }),
+      });
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
         setBookmarked(wasBookmarked);
         alert(data.error || "ブックマークに失敗しました");
+      } else if (typeof data?.bookmarked === "boolean") {
+        setBookmarked(data.bookmarked);
       }
     } catch {
       setBookmarked(wasBookmarked);

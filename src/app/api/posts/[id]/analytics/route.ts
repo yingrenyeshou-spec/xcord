@@ -21,7 +21,9 @@ export async function GET(_: Request, context: { params: Promise<{ id: string }>
       authorId: true,
       createdAt: true,
       viewCount: true,
-      _count: { select: { reposts: true, replies: true } },
+      // 2026-12-15 連続スイープ 0341 #7: _count.replies はゴミ箱入りの
+      // 返信も数えるため使わない (下で deletedAt: null で数え直す)。
+      _count: { select: { reposts: true } },
     },
   });
   if (!post) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
@@ -30,7 +32,7 @@ export async function GET(_: Request, context: { params: Promise<{ id: string }>
   if (post.authorId !== session.user.id && !isAdmin) {
     return NextResponse.json({ error: "この投稿の分析は投稿者だけが見られます" }, { status: 403 });
   }
-  const [likes, bookmarks, reactionGroups] = await Promise.all([
+  const [likes, bookmarks, reactionGroups, replies] = await Promise.all([
     prisma.postReaction.count({ where: { postId: params.id, emoji: "❤️" } }),
     prisma.bookmark.count({ where: { postId: params.id } }),
     prisma.postReaction.groupBy({
@@ -40,13 +42,16 @@ export async function GET(_: Request, context: { params: Promise<{ id: string }>
       orderBy: { _count: { emoji: "desc" } },
       take: 5,
     }),
+    // prisma.post.count は拡張 (src/lib/prisma.ts) が deletedAt: null を
+    // 足すため、ゴミ箱入り返信を数えない。
+    prisma.post.count({ where: { parentId: params.id } }),
   ]);
-  const engagements = likes + post._count.reposts + post._count.replies + bookmarks;
+  const engagements = likes + post._count.reposts + replies + bookmarks;
   return NextResponse.json({
     viewCount: post.viewCount || 0,
     likes,
     reposts: post._count.reposts,
-    replies: post._count.replies,
+    replies,
     bookmarks,
     engagements,
     engagementRate: post.viewCount > 0 ? Math.round((engagements / post.viewCount) * 1000) / 10 : 0,

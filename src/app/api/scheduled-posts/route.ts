@@ -66,6 +66,19 @@ export async function POST(req: Request) {
     if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
     throw e;
   }
+  // 2026-12-15 連続スイープ 0341 #4: 予約作成の冪等キー。応答が届かず
+  // 再送された場合は既存の予約を返す (日時が近づいてリードタイム判定に
+  // 引っかかる前に返すため、他の検証より先に照合する)。
+  const clientRequestId =
+    typeof body.clientRequestId === "string" && /^[A-Za-z0-9_-]{8,128}$/.test(body.clientRequestId)
+      ? body.clientRequestId
+      : null;
+  if (clientRequestId) {
+    const existing = await prisma.scheduledPost.findFirst({
+      where: { authorId: me, clientRequestId },
+    }).catch(() => null);
+    if (existing) return NextResponse.json({ ok: true, post: existing });
+  }
   // 2026-11-20 19:41 #13: 500 字超は無言で切り詰めず 400 にする
   // (通常投稿の postCreateSchema と同じ)。切り詰めると末尾が欠けた
   // 本文で予約・公開されてしまい投稿者が気づかないため。
@@ -205,13 +218,21 @@ export async function POST(req: Request) {
           const countInTx = await tx.scheduledPost.count({ where: { authorId: me } });
           if (countInTx >= MAX_ACTIVE) return null;
           return tx.scheduledPost.create({
-            data: { authorId: me, content, images, attachmentMeta, visibility, replyPolicy, quotePostId, quoteMode, isSensitive, scheduledAt },
+            data: { authorId: me, content, images, attachmentMeta, visibility, replyPolicy, quotePostId, quoteMode, isSensitive, scheduledAt, clientRequestId },
           });
         },
         { isolationLevel: "Serializable" }
       );
       break;
     } catch (e: any) {
+      // 2026-12-15 連続スイープ 0341 #4: 並行再送の冪等キー競合は
+      // 先に作られた予約を成功として返す。
+      if (e?.code === "P2002" && clientRequestId) {
+        const existing = await prisma.scheduledPost.findFirst({
+          where: { authorId: me, clientRequestId },
+        }).catch(() => null);
+        if (existing) return NextResponse.json({ ok: true, post: existing });
+      }
       if (e?.code === "P2034" && attempt < 2) continue;
       if (e?.code === "P2034") return NextResponse.json({ error: "混雑しています。もう一度お試しください" }, { status: 409 });
       throw e;

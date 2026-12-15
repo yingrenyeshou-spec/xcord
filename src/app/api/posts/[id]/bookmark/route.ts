@@ -41,6 +41,22 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   if (body && typeof body === "object" && "folder" in body && typeof body.folder !== "string") {
     return NextResponse.json({ error: "フォルダ名は文字列で入力してください" }, { status: 400 });
   }
+  // 2026-12-15 連続スイープ 0741 #17: desired-state 化。{ bookmarked }
+  // を送ると「その状態にする」冪等操作になり、並行トグルで意図と応答が
+  // ずれない。folder 指定は bookmarked:true を含意する。未指定は従来の
+  // トグル (ロック内で再確認するため並行でも直列に反転する)。
+  if (body && typeof body === "object" && "bookmarked" in body && typeof body.bookmarked !== "boolean") {
+    return NextResponse.json({ error: "bookmarked は真偽値で入力してください" }, { status: 400 });
+  }
+  if (typeof body?.folder === "string" && body?.bookmarked === false) {
+    return NextResponse.json({ error: "フォルダ指定とブックマーク解除は同時に指定できません" }, { status: 400 });
+  }
+  const hasFolder = typeof body?.folder === "string";
+  const desired: boolean | undefined = hasFolder
+    ? true
+    : typeof body?.bookmarked === "boolean"
+      ? body.bookmarked
+      : undefined;
   const folderRaw = typeof body?.folder === "string" ? body.folder.trim() : "";
   if (folderRaw.length > 30) {
     return NextResponse.json({ error: "フォルダ名は30文字までです" }, { status: 400 });
@@ -65,61 +81,64 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     if (!parsed.success) return NextResponse.json({ error: "フォルダ名に制御文字は使用できません" }, { status: 400 });
     folder = parsed.data;
   }
-  const existing = await prisma.bookmark.findUnique({ where: { userId_postId: { userId, postId } } });
-  if (existing) {
-    // フォルダ指定付きの呼び出しは「フォルダ移動」で、解除はしない
-    if (typeof body?.folder === "string") {
-      if (existing.folder !== folder) {
-        // 2026-12-13 連続スイープ 0341 #18: 別タブで解除済みだと update が
-        // P2025 の 500 になっていたため updateMany にし、0件なら実際の
-        // 状態 (解除済み) を返す。
-        const moved = await prisma.bookmark.updateMany({ where: { id: existing.id }, data: { folder } });
-        if (moved.count === 0) return NextResponse.json({ bookmarked: false });
-      }
-      return NextResponse.json({ bookmarked: true, folder });
-    }
-    // 解除は自分の既存データを消すだけで情報を漏らさないため、ゲートなしで許可する
-    // 2026-12-13 連続スイープ 0341 #18: 2タブ同時解除で片方が P2025 の
-    // 500 になっていたため deleteMany にする (0件でも解除済みとして扱う)。
-    await prisma.bookmark.deleteMany({ where: { id: existing.id } });
-    return NextResponse.json({ bookmarked: false });
-  }
-
-  // 2026-11-20 19:41 #6: タイムアウト中はブックマークできない (解除・フォルダ移動は
-  // 自分の既存データの操作なのでゲートなしで許可する。上記の if (existing) 分岐を参照)。
-  if (await hasActiveTimeout(userId)) {
-    return NextResponse.json({ error: "タイムアウト中はブックマークできません" }, { status: 403 });
-  }
-
-  // P0-2: 作成前に投稿の存在・可視性（鍵アカ/visibility/ブロック/ミュート）を確認する。
-  // 従来は投稿の存在確認すらなく、見られないはずの投稿も保存できていた。
-  const post = await prisma.post.findUnique({
-    where: { id: postId },
-    include: { author: { select: { isPrivate: true } } },
-  });
-  if (!post) return NextResponse.json({ error: "投稿が見つかりません" }, { status: 404 });
-  // 2026-11-20 19:41 #16: JWT の isAdmin クレームは降格後も最大 30 日残るため、
-  // 管理者判定は DB で再確認する (詳細 GET と同じ)。
-  const isAdmin = session.user.isAdmin ? !!(await requireAdminSession()) : false;
-  const allowed = await canInteractWithPost({
-    meId: userId,
-    isAdmin,
-    authorId: post.authorId,
-    visibility: post.visibility,
-    authorPrivate: post.author?.isPrivate,
-  });
-  if (!allowed) return NextResponse.json({ error: "この投稿は表示できません" }, { status: 403 });
-
-  // 2026-12-12 連続スイープ 2341 #36: ブックマーク総数に上限を付ける。
-  // 従来は無制限で、フォルダ件数 API の全件走査も無制限に重くなった。
-  // 上限チェック→作成のレースを防ぐためユーザー単位のアドバイザリ
-  // ロックで直列化し、ロック内で既存確認と件数を数え直す
-  // (リスト作成と同じ方式)。解除・フォルダ移動は上限の対象外
-  // (上の existing 分岐で処理済み)。
+  // 2026-12-15 連続スイープ 0741 #17: 既存確認・解除・フォルダ移動・
+  // 作成をすべてユーザー単位アドバイザリロック内の単一 Tx で行う。
+  // 従来は既存確認がロック外で、同時トグルが両方作成側に倒れて両方
+  // bookmarked:true を返したり、フォルダ並行指定で後発応答が指定
+  // フォルダでも実フォルダは先発のままだった。応答の folder は常に
+  // DB 上の実フォルダを返す。
+  // 2026-12-12 連続スイープ 2341 #36: ブックマーク総数上限 (10,000件)
+  // の件数確認も同じロック内で数え直す。解除・フォルダ移動・
+  // desired:true で既存の場合は上限・タイムアウト・可視性の対象外
+  // (自分の既存データの操作。従来の分岐と同じ)。
   const BOOKMARK_LIMIT = 10000;
+  let result: { bookmarked: boolean; folder?: string };
   try {
-    await prisma.$transaction(async (tx) => {
+    result = await prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"bookmark-create:" + userId}))`;
+      const existing = await tx.bookmark.findUnique({
+        where: { userId_postId: { userId, postId } },
+        select: { id: true, folder: true },
+      });
+      if (existing) {
+        if (hasFolder) {
+          if (existing.folder !== folder) {
+            const updated = await tx.bookmark.update({
+              where: { id: existing.id },
+              data: { folder },
+              select: { folder: true },
+            });
+            return { bookmarked: true, folder: updated.folder };
+          }
+          return { bookmarked: true, folder: existing.folder };
+        }
+        if (desired === true) return { bookmarked: true, folder: existing.folder };
+        // desired:false、または従来トグル (既存あり = 解除)。
+        await tx.bookmark.deleteMany({ where: { id: existing.id } });
+        return { bookmarked: false };
+      }
+      if (desired === false) return { bookmarked: false };
+      // ここから新規作成。タイムアウト・可視性はロック内で判定する
+      // (判定と作成の間に並行操作が割り込まない。読み取りは通常の
+      // prisma 経由で、ロック対象の行には触れない)。
+      // 2026-11-20 19:41 #6: タイムアウト中はブックマークできない。
+      if (await hasActiveTimeout(userId)) throw new Error("BOOKMARK_TIMEOUT");
+      // P0-2: 作成前に投稿の存在・可視性を確認する。
+      const post = await prisma.post.findUnique({
+        where: { id: postId },
+        include: { author: { select: { isPrivate: true } } },
+      });
+      if (!post) throw new Error("POST_NOT_FOUND");
+      // 2026-11-20 19:41 #16: 管理者判定は DB で再確認する。
+      const isAdmin = session.user.isAdmin ? !!(await requireAdminSession()) : false;
+      const allowed = await canInteractWithPost({
+        meId: userId,
+        isAdmin,
+        authorId: post.authorId,
+        visibility: post.visibility,
+        authorPrivate: post.author?.isPrivate,
+      });
+      if (!allowed) throw new Error("POST_GONE");
       // 可視性チェック後に削除・限定化された投稿を保存しないよう
       // 投稿行をロックして判定時の状態と一致するか確認する。
       const lockedPost = await tx.$queryRaw<{ deletedAt: Date | null; visibility: string; authorId: string }[]>`
@@ -128,22 +147,25 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
       if (lockedPost.length === 0 || lockedPost[0].deletedAt || lockedPost[0].visibility !== post.visibility || lockedPost[0].authorId !== post.authorId) {
         throw new Error("POST_GONE");
       }
-      const already = await tx.bookmark.findUnique({
+      const count = await tx.bookmark.count({ where: { userId } });
+      if (count >= BOOKMARK_LIMIT) throw new Error("BOOKMARK_LIMIT");
+      // 17:41 11-16 #1: 並行 POST でも P2002 で 500 にならないよう upsert。
+      // folder 指定時は update 側でも指定フォルダへ寄せ、実フォルダを返す。
+      const created = await tx.bookmark.upsert({
         where: { userId_postId: { userId, postId } },
-        select: { id: true },
-      });
-      if (!already) {
-        const count = await tx.bookmark.count({ where: { userId } });
-        if (count >= BOOKMARK_LIMIT) throw new Error("BOOKMARK_LIMIT");
-      }
-      // 17:41 11-16 #1: 並行 POST でも P2002 で 500 にならないよう upsert する。
-      await tx.bookmark.upsert({
-        where: { userId_postId: { userId, postId } },
-        update: {},
+        update: hasFolder ? { folder } : {},
         create: { userId, postId, folder },
+        select: { folder: true },
       });
+      return { bookmarked: true, folder: created.folder };
     });
   } catch (err: any) {
+    if (err?.message === "BOOKMARK_TIMEOUT") {
+      return NextResponse.json({ error: "タイムアウト中はブックマークできません" }, { status: 403 });
+    }
+    if (err?.message === "POST_NOT_FOUND") {
+      return NextResponse.json({ error: "投稿が見つかりません" }, { status: 404 });
+    }
     if (err?.message === "POST_GONE") {
       return NextResponse.json({ error: "この投稿は表示できません" }, { status: 403 });
     }
@@ -152,5 +174,5 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     }
     throw err;
   }
-  return NextResponse.json({ bookmarked: true, folder });
+  return NextResponse.json(result);
 }

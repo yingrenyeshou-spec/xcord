@@ -21,9 +21,14 @@ type Props = {
   onClose: () => void;
   sourceType?: ForwardSourceType;
   sourceId?: string;
+  // 2026-12-15 連続スイープ 0541 #10: スクショ防止中のグループ画面から
+  // 開いた場合、本文プレビュー・転送先一覧も本体と同じくぼかす
+  // (未指定の DM/チャンネル呼び出しは従来どおり)。
+  screenshotProtection?: boolean;
+  windowHidden?: boolean;
 };
 
-export default function ForwardMessageModal({ serverId, message, onClose, sourceType, sourceId }: Props) {
+export default function ForwardMessageModal({ serverId, message, onClose, sourceType, sourceId, screenshotProtection, windowHidden }: Props) {
   const resolvedSourceType: ForwardSourceType = sourceType ?? "channel";
   const resolvedSourceId: string = sourceId ?? message.channelId ?? "";
   const { data: session } = useSession();
@@ -102,7 +107,7 @@ export default function ForwardMessageModal({ serverId, message, onClose, source
   return (
     <div className="modal-overlay fixed inset-0 z-50 flex items-center justify-center px-3" role="dialog" aria-modal="true">
       <div className="absolute inset-0 bg-black/60" onClick={onClose} />
-      <div ref={panelRef} tabIndex={-1} className="modal-panel relative w-full max-w-md bg-secondary border border-app rounded-xl shadow-2xl overflow-hidden">
+      <div ref={panelRef} tabIndex={-1} className={`modal-panel relative w-full max-w-md bg-secondary border border-app rounded-xl shadow-2xl overflow-hidden ${screenshotProtection ? "select-none" : ""}`} style={screenshotProtection && windowHidden ? { filter: "blur(10px)" } : undefined} onContextMenu={screenshotProtection ? (e) => e.preventDefault() : undefined}>
         <div className="flex items-center justify-between p-3 border-b border-app">
           <div className="font-bold flex items-center gap-2"><Forward size={16} /> メッセージを転送</div>
           <button onClick={onClose} className="text-muted hover:text-primary" aria-label="閉じる"><X size={18} /></button>

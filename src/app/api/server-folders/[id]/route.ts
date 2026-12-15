@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { prismaErrorResponse } from "@/lib/apiErrors";
 import { safeText } from "@/lib/validation";
 import { isRateLimited } from "@/lib/rateLimit";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 // P2-4: フォルダ 1 件の名前変更・削除。すべて所有者 (自分) のみ。
 // 削除時は中のサーバーの folderId が SetNull で未分類に戻る。
@@ -17,11 +18,15 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
   }
   const { id } = await params;
   let body: any = null;
+  // 2026-12-15 連続スイープ 0141 #1: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413)。
+  // 不正 JSON・空ボディ (null) は従来通り 400。
   try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
+    body = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
   }
+  if (!body) return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
   const name = String(body?.name || "").trim().slice(0, 30);
   if (!name) return NextResponse.json({ error: "フォルダ名が必要です" }, { status: 400 });
   // 2026-11-27 連続スイープ #28: POST と同じ制御文字チェックを PATCH にも適用する。

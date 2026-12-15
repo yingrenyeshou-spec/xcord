@@ -161,15 +161,25 @@ async function computeTrending(now: number): Promise<TrendingInternal[]> {
 // 投稿者別内訳から公開用の集計を作る。excluded に入っている投稿者は
 // 件数・スコア・多様性のすべてから除く (2026-11-21 B2: トレンドが
 // ブロック/ミュートを無視する問題の修正)。
-function toPublicEntries(internal: TrendingInternal[], excluded?: Set<string>, mutedWords?: string[], hiddenPostIds?: Set<string>): TrendingEntry[] {
+// 2026-12-15 連続スイープ 0741 #21: ミュートワードはタグ用 (# を剥がした
+// 形) と本文用 (入力そのまま) を分離する。従来は # 剥がし配列を本文
+// 照合にも使っていたため、"#cat" のミュートで本文中の cat / category
+// を含む投稿の寄与まで除外されていた。
+function toPublicEntries(
+  internal: TrendingInternal[],
+  excluded?: Set<string>,
+  mutedTagWords?: string[],
+  hiddenPostIds?: Set<string>,
+  mutedBodyWords?: string[]
+): TrendingEntry[] {
   const out: TrendingEntry[] = [];
   for (const e of internal) {
     // 2026-12-13 連続スイープ 0741 #34: ミュートワードに当たるタグは
     // 出さない (ミュートワード自体がタグ名の場合含む。本文の部分一致と
     // 同じく、タグ名がミュートワードを含む場合も隠す)。
-    if (mutedWords && mutedWords.length > 0) {
+    if (mutedTagWords && mutedTagWords.length > 0) {
       const tagLower = e.tag.toLowerCase();
-      if (mutedWords.some((w) => w && tagLower.includes(w))) continue;
+      if (mutedTagWords.some((w) => w && tagLower.includes(w))) continue;
     }
     let rawScore = 0;
     let postCount = 0;
@@ -184,7 +194,7 @@ function toPublicEntries(internal: TrendingInternal[], excluded?: Set<string>, m
       const hasPostFilters =
         (hiddenPostIds && hiddenPostIds.size > 0) ||
         (excluded && excluded.size > 0) ||
-        (mutedWords && mutedWords.length > 0);
+        (mutedBodyWords && mutedBodyWords.length > 0);
       if (hasPostFilters) {
         const kept = v.posts.filter(
           (post) =>
@@ -193,7 +203,8 @@ function toPublicEntries(internal: TrendingInternal[], excluded?: Set<string>, m
             // 引用者を含む寄与者の誰かが除外対象なら引く (#34)。
             !(excluded && post.contributorIds.some((id) => excluded.has(id))) &&
             // 本文にミュートワードがある投稿の寄与を引く (#40)。
-            !(mutedWords && mutedWords.some((w) => w && post.text.includes(w)))
+            // 本文照合は入力そのまま ("#cat" は "#cat" にだけ当たる。#21)。
+            !(mutedBodyWords && mutedBodyWords.some((w) => w && post.text.includes(w)))
         );
         if (kept.length === 0) continue;
         hourly = BUCKETS.map(() => 0);
@@ -255,7 +266,8 @@ export async function GET(req: Request) {
   // 2026-12-13 連続スイープ 0741 #34: 「興味なし」(feedHide 作者単位) も
   // 除外に加え、ミュートワードに当たるタグ自体も出さない。
   let excluded: Set<string> | undefined;
-  let mutedWords: string[] | undefined;
+  let mutedTagWords: string[] | undefined;
+  let mutedBodyWords: string[] | undefined;
   let hiddenPostIds: Set<string> | undefined;
   if (meId) {
     const [excludedIds, hides, mutedWordRows] = await Promise.all([
@@ -269,11 +281,12 @@ export async function GET(req: Request) {
       if (h.authorId) excluded.add(h.authorId);
       if (h.postId) hiddenPostIds.add(h.postId);
     }
-    mutedWords = mutedWordRows
-      .map((w) => w.word.trim().toLowerCase().replace(/^[#＃]/, ""))
-      .filter(Boolean);
+    // 2026-12-15 連続スイープ 0741 #21: タグ用は # 剥がし、本文用は
+    // 入力そのまま (小文字化のみ) に分離する。
+    mutedBodyWords = mutedWordRows.map((w) => w.word.trim().toLowerCase()).filter(Boolean);
+    mutedTagWords = mutedBodyWords.map((w) => w.replace(/^[#＃]/, "")).filter(Boolean);
   }
-  const trending = toPublicEntries(internal, excluded, mutedWords, hiddenPostIds);
+  const trending = toPublicEntries(internal, excluded, mutedTagWords, hiddenPostIds, mutedBodyWords);
 
   return NextResponse.json({ trending: trending.slice(0, limit), meId: meId || null });
 }

@@ -5,12 +5,13 @@ import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { pushNotification, pushGroupMessage, pushUnreadChanged } from "@/lib/realtimeNotify";
 import { extractMentions } from "@/lib/mentions";
-import { dmCreateSchema } from "@/lib/validation";
+import { dmPrivateCreateSchema } from "@/lib/validation";
 import { hasActiveTimeout } from "@/lib/timeout";
 import { encrypt } from "@/lib/dmCrypto";
 import { decryptMessages, notExpiredWhere } from "@/lib/dmPrivacy";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { getBidirectionalBlockedIds } from "@/lib/blockPairLock";
+import { getClientIp } from "@/lib/clientIp";
 
 const userSelect = { id: true, username: true, displayName: true, avatarUrl: true } as const;
 // 引用元 (replyTo) にも期限切れフィルタを付ける (1:1 DM の V-M5 と同じ)。
@@ -202,6 +203,15 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-15 連続スイープ 0941 A #3: チャンネル送信と同じく試行 RL を
+  // 認証直後・DB 照会前に置く (失敗試行でも枠を消費する)。既存の
+  // 送信間隔 RL (group-msg 10回/10秒) は維持する。
+  if (
+    isRateLimited(`group-msg:attempt:user:${session.user.id}`, 30, 10_000) ||
+    isRateLimited(`group-msg:attempt:ip:${getClientIp(req.headers)}`, 90, 10_000)
+  ) {
+    return NextResponse.json({ error: "メッセージの送信間隔が短すぎます" }, { status: 429 });
+  }
   if (!(await ensureMember(params.id, session.user.id))) {
     return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
   }
@@ -223,10 +233,10 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     throw e;
   }
   if (!body || typeof body !== "object") return NextResponse.json({ error: "JSONが不正です" }, { status: 400 });
-  // 編集・1:1 DM と同じ dmCreateSchema で検証する (制御文字チェック付き)。
+  // 編集・1:1 DM と同じ dmPrivateCreateSchema で検証する (制御文字チェック付き)。
   // 従来は slice(0, 2000) のみで、制御文字入りの本文が保存できてしまった。
   // images は同スキーマ内の imageUrlsSchema で検証される (B7: http(s)・最大 4 件)。
-  const parsed = dmCreateSchema.safeParse(body);
+  const parsed = dmPrivateCreateSchema.safeParse(body);
   if (!parsed.success) return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
   const content = parsed.data.content;
   const images: string[] = parsed.data.images;
@@ -329,9 +339,11 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     where: { id: params.id },
     select: { name: true, members: { select: { userId: true, notifyLevel: true, screenshotProtection: true, user: { select: { username: true } } } } },
   });
-  // グループDMには「全員へ通知」の特別な仕組みがないため、@everyone/@hereは通常のメンションと
-  // 同一視しない(Discordのサーバーチャンネルと同じ扱いに揃える)
-  const mentionedUsernames = new Set(extractMentions(content, { specialMentionsEnabled: true }));
+  // 2026-12-15 連続スイープ 0541 #13: グループDMには「全員へ通知」の
+  // 特別な仕組みがないため、@everyone/@here は通常の @username として
+  // 扱う (username が everyone/here のメンバーへもメンション通知できる。
+  // mentions.ts の設計意図どおり。チャンネル/投稿の特殊扱いは不変)。
+  const mentionedUsernames = new Set(extractMentions(content, { specialMentionsEnabled: false }));
   // 2026-12-13 連続スイープ 0541 #15: 返信先の送信者はメンション扱いにする
   // (チャンネル側 channelMentions.ts と同じ)。従来は本文中の @username
   // しか見ず、「メンションのみ」設定の相手へ返信しても通知されなかった。

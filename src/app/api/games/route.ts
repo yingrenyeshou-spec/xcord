@@ -15,6 +15,7 @@ import {
   serializeGameForViewer,
   serializeGamePublic,
 } from "@/lib/gameApi";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 // 伝言ゲームの作成とチャンネル内のゲーム一覧。遊び自体 (参加・開始・提出) は
 // Socket.IO の game:* イベントが主経路で、REST は作成と状態取得を担う。
@@ -61,7 +62,15 @@ export async function POST(req: Request) {
   if (isRateLimited(`game:create:${userId}`, 5, 60 * 60 * 1000)) {
     return NextResponse.json({ error: "ゲームの作成回数が多すぎます。しばらく待ってからお試しください" }, { status: 429 });
   }
-  const body = await req.json().catch(() => ({}));
+  // 2026-12-15 連続スイープ 0141 #1: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413。
+  // チャンク転送でも上限が効く)。不正 JSON・空ボディは従来通り {} 扱い。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   const parsed = gameCreateSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: "入力が不正です (チャンネル・1ステップの秒数 30/60/90・人数 2〜30 を確認してください)" }, { status: 400 });

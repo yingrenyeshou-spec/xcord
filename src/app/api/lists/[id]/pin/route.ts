@@ -15,6 +15,12 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const meId = session.user.id;
   const { id } = await params;
+  // 2026-12-15 連続スイープ 0741 #23: 試行レート制限は最大1MBの
+  // ボディパース前に置く。従来は制限超過でも毎回パースしていた。
+  // 切替自体の本制限 (10回/分) は従来通り後段で消費する。
+  if (isRateLimited(`list-pin-attempt:${meId}`, 30, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
   // 2026-12-12 日次 #13: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413)。
   // DM リアクションルートと同じ方式。パース失敗時は {} 扱いで下の
   // pinned 不足 400 に流す (従来の .catch(() => ({})) と同じ)。
@@ -34,11 +40,6 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   // pinnedListIds から外すだけなので可視性チェックを飛ばす。従来は
   // ピン後に所有者をブロック (または非公開化・削除) すると 404 で
   // 外せず、固定枠を消費し続けた。リスト自体は変更しない。
-  // 2026-12-13: DB 照会 (リスト・ブロック・可視性) の前に試行用
-  // レート制限を付ける。切替自体の本制限 (10回/分) は従来通り後段で消費する。
-  if (isRateLimited(`list-pin-attempt:${meId}`, 30, 60_000)) {
-    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
-  }
   const isAdmin = session.user.isAdmin ? !!(await requireAdminSession()) : false;
   if (pinned) {
     const list = await prisma.userList.findUnique({ where: { id }, include: { owner: { select: { isPrivate: true } } } });
@@ -56,6 +57,15 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
         },
       });
       if (blocked) return NextResponse.json({ error: "リストが見つかりません" }, { status: 404 });
+      // 2026-12-14 連続スイープ 2341 #20: ミュートした所有者の公開
+      // リストはピン留め一覧 (me/lists/pinned) で除外され表示されない
+      // ため、ピン自体を認めると固定枠だけ消費して解除に到達できない。
+      // ブロックと同じく 404 で弾く (存在を漏らさない)。
+      const muted = await prisma.mute.findUnique({
+        where: { muterId_mutedId: { muterId: meId, mutedId: list.ownerId } },
+        select: { id: true },
+      });
+      if (muted) return NextResponse.json({ error: "リストが見つかりません" }, { status: 404 });
       // 2026-12-13 連続スイープ 0741 #28: 鍵アカウント所有者の公開リストは
       // フォロワー (・管理者) 以外はピンできない (詳細と同じ判定)。
       if (!(await canViewListOwner({ meId, ownerId: list.ownerId, ownerPrivate: list.owner?.isPrivate, isAdmin }))) {
@@ -101,6 +111,13 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
           select: { id: true },
         });
         if (blocked) return { error: "リストが見つかりません" as const, status: 404 as const };
+        // 2026-12-14 連続スイープ 2341 #20: ミュート判定もロック後
+        // Tx 内で再判定する (判定後にミュートされた場合の死んだピン防止)。
+        const muted = await tx.mute.findUnique({
+          where: { muterId_mutedId: { muterId: meId, mutedId: fresh.ownerId } },
+          select: { id: true },
+        });
+        if (muted) return { error: "リストが見つかりません" as const, status: 404 as const };
         if (fresh.owner?.isPrivate && !isAdmin) {
           const following = await tx.follow.findUnique({
             where: { followerId_followingId: { followerId: meId, followingId: fresh.ownerId } },
@@ -130,11 +147,24 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
           })
         ).map((b) => (b.blockerId === meId ? b.blockedId : b.blockerId))
       );
+      // 2026-12-14 連続スイープ 2341 #20: 所有者をミュートした
+      // リストのピンも死んだ id として掃除する (ピン留め一覧で
+      // 除外されるのに固定枠を消費し続けないため。解除操作でも
+      // ここを通るため、既存の死んだピンも外せる)。
+      const mutedOwners = new Set(
+        (
+          await tx.mute.findMany({
+            where: { muterId: meId },
+            select: { mutedId: true },
+          })
+        ).map((m) => m.mutedId)
+      );
       cleaned = current.filter((x) => {
         const l = byId.get(x);
         if (!l) return false;
         if (l.ownerId !== meId && !l.isPublic) return false;
         if (l.ownerId !== meId && blockedOwners.has(l.ownerId)) return false;
+        if (l.ownerId !== meId && mutedOwners.has(l.ownerId)) return false;
         if (l.ownerId !== meId && l.owner?.isPrivate && followingIds && !followingIds.has(l.ownerId)) return false;
         return true;
       });

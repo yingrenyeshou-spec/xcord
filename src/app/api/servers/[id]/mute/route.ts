@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 const LEVELS = new Set(["all", "mentions", "none"]);
 
@@ -21,7 +22,15 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     select: { id: true, notifyLevel: true },
   });
   if (!member) return NextResponse.json({ error: "このサーバーのメンバーではありません" }, { status: 403 });
-  const body = await req.json().catch(() => ({}));
+  // 2026-12-15 連続スイープ 0141 #1: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413。
+  // チャンク転送でも上限が効く)。不正 JSON・空ボディは従来通り {} 扱い。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   const data: any = {};
   if (typeof body.notifyLevel === "string" && LEVELS.has(body.notifyLevel)) data.notifyLevel = body.notifyLevel;
   if (typeof body.muted === "boolean") data.muted = body.muted;

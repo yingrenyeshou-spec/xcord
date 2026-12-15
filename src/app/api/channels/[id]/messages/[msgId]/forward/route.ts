@@ -12,6 +12,8 @@ import { getChannelNotifyLevels, canPushMention, canPushPlain } from "@/lib/chan
 import { checkVerificationLevel, findBlockedWord } from "@/lib/serverSafety";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { forwardToDm, forwardToGroup } from "@/lib/messageForward";
+import { findRoleMentionMatches } from "@/lib/channelMentions";
+import { createWithSlowmode, lastOwnMessageAt, slowmodeRemainSeconds } from "@/lib/channelSlowmode";
 
 // POST /api/channels/[id]/messages/[msgId]/forward  body: { channelId } | { userId } | { groupId }
 // メッセージを同じサーバー内の別チャンネルへ転送する（本文・添付を複写し、
@@ -166,14 +168,15 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     return NextResponse.json({ error: "メッセージの送信間隔が短すぎます" }, { status: 429 });
   }
   // スローモード：通常送信と同じ制限（サーバーオーナー・メッセージ管理権限は対象外）。
-  if (target.slowmodeSeconds > 0) {
-    const bypass = isOwner || hasServerPermission("MANAGE_MESSAGES", { isOwner: false, roles });
-    if (!bypass) {
-      const last = await prisma.channelMessage.findFirst({ where: { channelId: targetChannelId, userId: me }, orderBy: { createdAt: "desc" }, select: { createdAt: true } });
-      if (last) {
-        const remain = Math.ceil(target.slowmodeSeconds - (Date.now() - new Date(last.createdAt).getTime()) / 1000);
-        if (remain > 0) return NextResponse.json({ error: `スローモード中です。あと${remain}秒待ってください` }, { status: 429 });
-      }
+  // 2026-12-15 日次スイープ低優先: ここは fast-path。作成直前に
+  // advisory lock 内で再判定し、通常送信と混ぜた並行送信も直列化する
+  // (channelSlowmode.createWithSlowmode、ロックキーは通常送信と共通)。
+  const slowmodeBypass = isOwner || hasServerPermission("MANAGE_MESSAGES", { isOwner: false, roles });
+  if (target.slowmodeSeconds > 0 && !slowmodeBypass) {
+    const lastAt = await lastOwnMessageAt(prisma, targetChannelId, me);
+    if (lastAt) {
+      const remain = slowmodeRemainSeconds(target.slowmodeSeconds, lastAt);
+      if (remain > 0) return NextResponse.json({ error: `スローモード中です。あと${remain}秒待ってください` }, { status: 429 });
     }
   }
 
@@ -193,26 +196,43 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     }
   }
 
-  const msg = await prisma.channelMessage.create({
-    data: {
-      content,
-      imageUrl: source.imageUrl,
-      images: source.images,
-      channelId: targetChannelId,
-      userId: me,
-      forwardedFromId: source.id,
-    },
-    include: {
-      user: { select: { id: true, username: true, displayName: true, avatarUrl: true, avatarDecoration: true, badges: true, isAdmin: true, createdAt: true, bannerUrl: true, customStatus: true, accentColor: true, bio: true } },
-      forwardedFrom: {
-        select: {
-          id: true, content: true, channelId: true,
-          user: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
-          channel: { select: { id: true, name: true } },
+  const createMsg = (client: any) =>
+    client.channelMessage.create({
+      data: {
+        content,
+        imageUrl: source.imageUrl,
+        images: source.images,
+        channelId: targetChannelId,
+        userId: me,
+        forwardedFromId: source.id,
+      },
+      include: {
+        user: { select: { id: true, username: true, displayName: true, avatarUrl: true, avatarDecoration: true, badges: true, isAdmin: true, createdAt: true, bannerUrl: true, customStatus: true, accentColor: true, bio: true } },
+        forwardedFrom: {
+          select: {
+            id: true, content: true, channelId: true,
+            user: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
+            channel: { select: { id: true, name: true } },
+          },
         },
       },
-    },
-  });
+    });
+  let msg: Awaited<ReturnType<typeof createMsg>>;
+  if (target.slowmodeSeconds > 0 && !slowmodeBypass) {
+    const outcome = await createWithSlowmode({
+      channelId: targetChannelId,
+      userId: me,
+      slowmodeSeconds: target.slowmodeSeconds,
+      findLastAt: (tx) => lastOwnMessageAt(tx, targetChannelId, me),
+      create: createMsg,
+    });
+    if (outcome.ok === false) {
+      return NextResponse.json({ error: `スローモード中です。あと${outcome.remain}秒待ってください` }, { status: 429 });
+    }
+    msg = outcome.value;
+  } else {
+    msg = await createMsg(prisma);
+  }
 
   const audience = await getChannelAudience(targetChannelId);
   const audienceIds = (audience?.memberUserIds ?? []).filter((id) => id !== me);
@@ -232,16 +252,19 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     for (const u of users) candidateIds.add(u.id);
   }
   // B-50: @ロール名のメンション（mentionable なロールのみ）。
+  // 2026-12-15 連続スイープ 0741 #10: 通常送信と同じ直前境界判定＋
+  // 空白・ハイフン入りロール名対応のリテラル照合。
   {
-    const tokens = Array.from(content.matchAll(/@([\p{L}\p{N}_]{1,30})/gu)).map((m) => m[1].toLowerCase());
-    const uniqueTokens = Array.from(new Set(tokens)).filter((t) => t !== "everyone" && t !== "here");
-    if (uniqueTokens.length > 0) {
+    if (content.includes("@")) {
       const mentionableRoles = await prisma.role.findMany({
         where: { serverId: target.serverId, mentionable: true, isEveryone: false },
         select: { id: true, name: true },
       });
+      const matchedNames = new Set(
+        findRoleMentionMatches(content, mentionableRoles.map((r) => r.name)).map((h) => h.name),
+      );
       const matchedRoleIds = mentionableRoles
-        .filter((r) => uniqueTokens.includes(r.name.toLowerCase()))
+        .filter((r) => matchedNames.has(r.name.toLowerCase()))
         .map((r) => r.id);
       if (matchedRoleIds.length > 0) {
         const roleMembers = await prisma.serverMemberRole.findMany({

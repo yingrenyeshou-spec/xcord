@@ -45,6 +45,12 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-15 連続スイープ 0141 #11: RL を認証直後へ前倒し (従来は認可DB・
+  // ボディ解析の後で、連打が重処理を無制限に叩けた。失敗試行も数える)。
+  // カテゴリは1サーバー50件まで。作成の連打も1分に10回まで。
+  if (isRateLimited(`category:create:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "カテゴリの作成回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const check = await ensureCanManage(params.id, session.user.id);
   if (!check.ok) return NextResponse.json({ error: check.error }, { status: check.status });
 
@@ -61,19 +67,21 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   if (!safeText(40).safeParse(name).success) {
     return NextResponse.json({ error: "カテゴリ名に制御文字は使用できません" }, { status: 400 });
   }
-  // カテゴリは1サーバー50件まで。作成の連打も1分に10回まで。
-  if (isRateLimited(`category:create:${session.user.id}`, 10, 60_000)) {
-    return NextResponse.json({ error: "カテゴリの作成回数が多すぎます。少し待ってください" }, { status: 429 });
-  }
-  const categoryCount = await prisma.category.count({ where: { serverId: params.id } });
-  if (categoryCount >= MAX_CATEGORIES_PER_SERVER) {
+  // 2026-12-15 日次 低優先: 50件上限のチェック→作成と position 採番を
+  // サーバー単位のアドバイザリロックで直列化する (同時作成で上限超過・
+  // position 重複しないように。チャンネル作成と同じ方式)。
+  const category = await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`categories:${params.id}`}))`;
+    const categoryCount = await tx.category.count({ where: { serverId: params.id } });
+    if (categoryCount >= MAX_CATEGORIES_PER_SERVER) return null;
+    const maxPos = await tx.category.aggregate({ where: { serverId: params.id }, _max: { position: true } });
+    return tx.category.create({
+      data: { serverId: params.id, name, position: (maxPos._max.position ?? 0) + 1 },
+    });
+  });
+  if (!category) {
     return NextResponse.json({ error: `カテゴリは1サーバーにつき最大${MAX_CATEGORIES_PER_SERVER}個までです` }, { status: 400 });
   }
-
-  const maxPos = await prisma.category.aggregate({ where: { serverId: params.id }, _max: { position: true } });
-  const category = await prisma.category.create({
-    data: { serverId: params.id, name, position: (maxPos._max.position ?? 0) + 1 },
-  });
   pushServerEvent(params.id, "server:category-update", { action: "created", category });
   await logAudit({ serverId: params.id, actorId: session.user.id, action: "category.create", targetType: "category", targetId: category.id, targetName: category.name });
   return NextResponse.json(category);

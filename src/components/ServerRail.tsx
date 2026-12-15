@@ -81,6 +81,7 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
   // タッチ端末には右クリックが無いため、長押しが唯一の入口になる。
   const longPressTimer = useRef<any>(null);
   const suppressClickUntilRef = useRef(0);
+  const longPressFiredRef = useRef(false);
   const cancelLongPress = () => {
     if (longPressTimer.current) { window.clearTimeout(longPressTimer.current); longPressTimer.current = null; }
   };
@@ -89,11 +90,22 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
     if (!touch) return;
     const { clientX: x, clientY: y } = touch;
     cancelLongPress();
+    longPressFiredRef.current = false;
     longPressTimer.current = window.setTimeout(() => {
+      longPressFiredRef.current = true;
       // 長押し後に発生する合成クリックでサーバーが開かないようにする
       suppressClickUntilRef.current = Date.now() + 700;
       setServerMenu({ x, y, server });
     }, 500);
+  };
+  // 2026-12-15 日次 #20: 抑制期限はタイマー発火時 (500ms) の +700ms 固定
+  // だったため、合計1.2秒超長押しして離すと合成クリックが通り遷移していた。
+  // 指を離した時点で抑制期限を再設定する (メニューが開いた場合のみ。
+  // 通常タップのクリックは止めない)。
+  const endLongPress = () => {
+    cancelLongPress();
+    if (longPressFiredRef.current) suppressClickUntilRef.current = Date.now() + 700;
+    longPressFiredRef.current = false;
   };
   // 折りたたんだフォルダ (Discord式のフォルダアイコン)。localStorage に保存する。
   const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(() => {
@@ -130,8 +142,11 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
   useEffect(() => {
     const folderList: any[] = Array.isArray(folders) ? folders : [];
     const ordered: any[] = Array.isArray(servers) ? servers : [];
+    // 2026-12-15 日次 #16: フォルダ取得が遅い/失敗した間、未知 folderId の
+    // サーバーがどこにも入らず消えていた。未分類に寄せる (表示側も同じ)。
+    const knownFolderIds = new Set(folderList.map((f: any) => f.id));
     serverOrderRef.current = [
-      ...ordered.filter((s: any) => !s.folderId).map((s: any) => s.id),
+      ...ordered.filter((s: any) => !s.folderId || !knownFolderIds.has(s.folderId)).map((s: any) => s.id),
       ...folderList.flatMap((f: any) => ordered.filter((s: any) => s.folderId === f.id).map((s: any) => s.id)),
     ];
   });
@@ -234,8 +249,11 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
   // P2-4: フォルダごとにグループ化して表示する (未分類が先頭、その後にフォルダを
   // 作成順で)。並び順は API 側で position 昇順に揃えてある。
   const folderList: any[] = Array.isArray(folders) ? folders : [];
+  // 2026-12-15 日次 #16: 未知 folderId (フォルダ取得遅延/失敗・削除済み) の
+  // サーバーは未分類セクションに出す。取得が済めば本来のフォルダへ移る。
+  const knownFolderIds = new Set(folderList.map((f: any) => f.id));
   const sections: { folderId: string | null; label: string | null; items: any[] }[] = [
-    { folderId: null, label: null, items: orderedServers.filter((s: any) => !s.folderId) },
+    { folderId: null, label: null, items: orderedServers.filter((s: any) => !s.folderId || !knownFolderIds.has(s.folderId)) },
     ...folderList.map((f: any) => ({
       folderId: f.id,
       label: f.name,
@@ -342,8 +360,8 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
         onContextMenu={(e) => { e.preventDefault(); setServerMenu({ x: e.clientX, y: e.clientY, server: s }); }}
         onTouchStart={(e) => startLongPress(e, s)}
         onTouchMove={cancelLongPress}
-        onTouchEnd={cancelLongPress}
-        onTouchCancel={cancelLongPress}>
+        onTouchEnd={endLongPress}
+        onTouchCancel={endLongPress}>
         <span className="server-rail-pill" />
         <Tooltip label={s.name} side="right">
           {/* PERF-1207-A: prefetch は付けない (既定の自動プリフェッチ + 下の

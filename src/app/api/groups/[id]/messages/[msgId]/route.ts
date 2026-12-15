@@ -4,7 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { decrypt, encrypt } from "@/lib/dmCrypto";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
-import { dmCreateSchema } from "@/lib/validation";
+import { dmPrivateCreateSchema } from "@/lib/validation";
 import { notExpiredWhere } from "@/lib/dmPrivacy";
 import { hasActiveTimeout } from "@/lib/timeout";
 import { pushGroupMessageDeleted, pushGroupMessageEdited, pushNotification } from "@/lib/realtimeNotify";
@@ -84,9 +84,9 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     throw e;
   }
   if (raw === null) return NextResponse.json({ error: "JSONが不正です" }, { status: 400 });
-  // DM の作成・編集と同じ dmCreateSchema で検証する (制御文字チェック付き)。
+  // DM の作成・編集と同じ dmPrivateCreateSchema で検証する (制御文字チェック付き)。
   // 編集経由で制御文字入りの本文を保存できないようにする。
-  const parsed = dmCreateSchema.safeParse(raw);
+  const parsed = dmPrivateCreateSchema.safeParse(raw);
   if (!parsed.success) return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
   const content = parsed.data.content;
   // 2026-11-24 1341 #9: 本文だけ空にする編集は、元メッセージに画像が残る
@@ -139,8 +139,8 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   // (通常送信と同じ判定: メンバー・ブロック/ミュート・notifyLevel "none" 除外、
   // 消える/スクショ防止は定型文)。失敗しても編集自体は成功させる。
   try {
-    const oldMentioned = new Set(extractMentions(decrypt(msg.content), { specialMentionsEnabled: true }));
-    const addedUsernames = extractMentions(newContent, { specialMentionsEnabled: true }).filter((u) => !oldMentioned.has(u));
+    const oldMentioned = new Set(extractMentions(decrypt(msg.content), { specialMentionsEnabled: false }));
+    const addedUsernames = extractMentions(newContent, { specialMentionsEnabled: false }).filter((u) => !oldMentioned.has(u));
     if (addedUsernames.length > 0) {
       const conversation = await prisma.groupConversation.findUnique({
         where: { id: params.id },

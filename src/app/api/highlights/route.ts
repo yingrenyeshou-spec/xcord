@@ -50,7 +50,9 @@ export async function GET(req: Request) {
     take: 50,
     include: {
       items: {
-        orderBy: { addedAt: "asc" },
+        // 2026-12-15 連続スイープ 0741 #18: addedAt 同値 (旧データ) の
+        // 順序不定を防ぐためストーリー作成時刻を第2キーにする。
+        orderBy: [{ addedAt: "asc" }, { story: { createdAt: "asc" } }],
         take: 100,
         include: {
           story: {
@@ -134,19 +136,38 @@ export async function POST(req: Request) {
       const count = await tx.storyHighlight.count({ where: { ownerId: session.user.id } });
       if (count >= 50) throw new Error("HIGHLIGHT_LIMIT");
       // 自分のストーリーだけを入れられる (他人のストーリー id を混ぜても無視される)。
+      // 2026-12-15 連続スイープ 0741 #18: 順序は入力 (選択) 順に明示
+      // 整列する。従来は orderBy 無しの取得順がそのまま表示順・カバー
+      // になっていた。重複 id は先勝ちで除く。addedAt も 1ms ずつ
+      // ずらして付け、表示側の addedAt 順が選択順と一致することを
+      // 保証する (全件同値だと順序不定になる)。
       const ownStories = await tx.story.findMany({
         where: { id: { in: parsed.data.storyIds }, authorId: session.user.id },
         select: { id: true },
       });
-      if (ownStories.length === 0) throw new Error("HIGHLIGHT_NO_STORY");
+      const ownIds = new Set(ownStories.map((s) => s.id));
+      const orderedIds = [...new Set(parsed.data.storyIds)].filter((id) => ownIds.has(id));
+      if (orderedIds.length === 0) throw new Error("HIGHLIGHT_NO_STORY");
+      const baseAddedAt = Date.now();
       return tx.storyHighlight.create({
         data: {
           ownerId: session.user.id,
           title: parsed.data.title,
-          coverStoryId: ownStories[0].id,
-          items: { create: ownStories.map((s) => ({ storyId: s.id })) },
+          // カバーは選択順の先頭で保証する。
+          coverStoryId: orderedIds[0],
+          items: {
+            create: orderedIds.map((storyId, i) => ({
+              storyId,
+              addedAt: new Date(baseAddedAt + i),
+            })),
+          },
         },
-        include: { items: { include: { story: true } } },
+        include: {
+          items: {
+            orderBy: [{ addedAt: "asc" }, { story: { createdAt: "asc" } }],
+            include: { story: true },
+          },
+        },
       });
     });
   } catch (err: any) {

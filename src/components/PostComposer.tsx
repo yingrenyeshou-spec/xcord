@@ -27,6 +27,8 @@ import { uploadAttachments, fileSignature } from "@/lib/upload";
 // しない (サーバーと判定がずれないようにするため)。
 import { forbiddenControlChars } from "@/lib/validation";
 import { recordRecentHashtags } from "@/lib/recentHashtags";
+import { clearClientRequestId, resolveClientRequestId, type ClientRequestIdSlot } from "@/lib/clientRequestId";
+import { extractMentions } from "@/lib/mentions";
 import { type AttachmentMeta } from "@/lib/videoLimits";
 // 2026-11-26 アカウント同期 Team C: 投稿下書きを /api/account/draft にも繋ぐ
 // (loadDraft で開いた時に復元、saveDraft で入力時にデバウンス保存)。
@@ -350,6 +352,19 @@ export default function PostComposer({
   // 従来は別々の ref + loading state 頼みで、同 tick の連打
   // (予約確定直後の Ctrl+Enter 等) で通常投稿と予約が両方送れた。
   const sendLockRef = useRef(false);
+  // 2026-12-15 連続スイープ 0341 #4: 作成の冪等キー保持。応答が届かず
+  // 再送しても同じキーで二重投稿にならない。成功したら捨てる。
+  const mainRequestIdRef = useRef<ClientRequestIdSlot>(null);
+  const extraRequestIdRefs = useRef(new Map<string, { current: ClientRequestIdSlot }>());
+  const scheduleRequestIdRef = useRef<ClientRequestIdSlot>(null);
+  const extraRequestIdSlot = (extraId: string) => {
+    let slot = extraRequestIdRefs.current.get(extraId);
+    if (!slot) {
+      slot = { current: null };
+      extraRequestIdRefs.current.set(extraId, slot);
+    }
+    return slot;
+  };
   // 2026-12-14 連続スイープ 1941 #3: 同時マウント同期の実体。
   // トップレベル (返信・引用でない) インスタンス同士だけが対象。
   const syncSeqRef = useRef(0);
@@ -904,9 +919,43 @@ export default function PostComposer({
       // 2026-11-23 日次 #9: スレッド追加の再試行 (本文なし・追加分のみ) も送れるようにする。
       (extras.some((ex) => ex.content.trim() || ex.images.length > 0) && !!resumeThreadId));
 
+  // 2026-12-15 連続スイープ 0341 #17: 返信制限「メンションされた
+  // アカウント」なのに本文にメンションが無いと、サーバーは
+  // PostMention 行のある人だけ返信可のため誰も返信できない。
+  // @everyone/@here は PostMention にならないので除外して数える。
+  const mentionedReplyNoMention =
+    replyPolicy === "mentioned" &&
+    extractMentions(expandedContent, { specialMentionsEnabled: true }).length === 0;
+
+  // 2026-12-15 連続スイープ 0341 #19: 投票削除は入力がある場合だけ
+  // 確認する (誤タップ1回で質問・選択肢が消え、自動下書きにも
+  // 上書き保存されて復旧できなかった。空の投票はそのまま消す)。
+  const pollHasInput =
+    !!poll &&
+    (poll.question.trim().length > 0 ||
+      poll.options.some((o) => o.trim().length > 0) ||
+      poll.options.length > DEFAULT_POLL.options.length ||
+      poll.durationHours !== DEFAULT_POLL.durationHours ||
+      poll.multiSelect !== DEFAULT_POLL.multiSelect);
+  const removePollWithConfirm = () => {
+    // 2026-12-15 0341 #14: 送信中は投票削除も止める (削除しても
+    // スナップショットの投票が投稿されるため)。
+    if (loading) return;
+    if (pollHasInput && !window.confirm("投票を削除しますか？入力した質問・選択肢は消えます。")) return;
+    setPoll(null);
+  };
+
   // GIF ピッカーで選んだ GIF を画像添付として追加する（最大4件）。
   // 2026-12-08 1141 #10: target.index 付きならスレッド追加分へ付ける。
   const addGif = (gif: { url: string; title: string }, target?: { index: number }) => {
+    // 2026-12-15 連続スイープ 0341 #14: 送信中は添付開始を断る
+    // (完了が typedDuringSend 判定の後だとモーダルが閉じて添付が消える)。
+    if (sendLockRef.current) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "送信中です。完了後に再度お試しください", kind: "discord" } }));
+      setShowGif(false);
+      setExtraGifIndex(null);
+      return;
+    }
     // 2026-12-12 連続スイープ 1941 #10: アップロード中は GIF 追加を断る
     // (先に枠を埋めるとアップロード完了分が切り捨てられるため。ボタン側の
     // 完了時残り枠チェックと二重に守る)。
@@ -961,6 +1010,12 @@ export default function PostComposer({
   // 2026-11-23 日次 #8: 画像ペースト／ドラッグ＆ドロップで添付する
   // (MentionInput の onFiles から呼ばれる。ImageUploadButton と同じ経路)。
   const handlePastedFiles = async (files: File[], target?: { index: number } | null) => {
+    // 2026-12-15 連続スイープ 0341 #14: 送信中のペースト／ドロップも
+    // 断る (アップロード完了が送信完了判定の後だと添付が消えるため)。
+    if (sendLockRef.current) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "送信中です。完了後に再度お試しください", kind: "discord" } }));
+      return;
+    }
     // 2026-12-12 連続スイープ 0341 #4: アップロード中のペースト／ドロップは
     // 断る (ImageUploadButton の uploadingRef／loading disabled と同型)。
     // 2回目が1回目と同じ古い images を見て各4枚まで上げ、完了時の
@@ -1681,16 +1736,19 @@ export default function PostComposer({
       if (isThreadResume) {
         data = { id: snap.resumeThreadId };
       } else {
+        const mainPayload = { content: finalContent, images: snap.images, visibility: effectiveVisibility, replyPolicy: snap.replyPolicy, isSensitive: snap.isSensitive, parentId: parentId || null, quotePostId: snap.quoteId, quoteMode: snap.quoteId ? snap.quoteMode : "none", poll: pollPayload, consumeDraftId: snap.consumeDraftId || snap.autoDraftId, attachmentMeta: buildAttachmentMetaWithAlt(snap.images, snap.attachmentMeta, snap.altByUrl) };
+        const mainSignature = JSON.stringify(mainPayload);
         const res = await fetch("/api/posts", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ content: finalContent, images: snap.images, visibility: effectiveVisibility, replyPolicy: snap.replyPolicy, isSensitive: snap.isSensitive, parentId: parentId || null, quotePostId: snap.quoteId, quoteMode: snap.quoteId ? snap.quoteMode : "none", poll: pollPayload, consumeDraftId: snap.consumeDraftId || snap.autoDraftId, attachmentMeta: buildAttachmentMetaWithAlt(snap.images, snap.attachmentMeta, snap.altByUrl) }),
+          body: JSON.stringify({ ...mainPayload, clientRequestId: resolveClientRequestId(mainRequestIdRef, mainSignature) }),
         });
         data = await res.json().catch(() => ({}));
         if (!res.ok) {
           alert(data.error || "投稿に失敗しました。時間をおいて再度お試しください");
           return;
         }
+        clearClientRequestId(mainRequestIdRef, mainSignature);
       }
       // 2026-11-24 1941 #13: 投稿成功が確定したここで初めて自動保存タイマーを
       // 破棄し世代を進める (1141 #7 の意図はそのまま)。失敗時の return では
@@ -1715,7 +1773,8 @@ export default function PostComposer({
       if (leftoverDraftId) {
         fetch(`/api/drafts?ids=${encodeURIComponent(leftoverDraftId)}`, { method: "DELETE" }).catch(() => {});
       }
-      const { _notif, ...post } = data;
+      // 2026-12-15 連続スイープ 0341 #2: サーバーは _notif を返さない。
+      const post = data;
       // スレッド追加：2件目以降を前の投稿への返信として順に投稿する。
       // 途中で失敗した場合はそこで止め（それまでの投稿は残る）、投稿できな
       // かった分は入力欄に残して再試行できるようにする。成功した分だけ消す。
@@ -1734,12 +1793,15 @@ export default function PostComposer({
           break;
         }
         try {
+          const extraPayload = { content: exContent, images: ex.images, visibility: effectiveVisibility, replyPolicy: snap.replyPolicy, isSensitive: snap.isSensitive, parentId: threadParentId, attachmentMeta: buildAttachmentMetaWithAlt(ex.images, ex.attachmentMeta || [], ex.altByUrl || {}) };
+          const extraSignature = JSON.stringify(extraPayload);
+          const extraSlot = extraRequestIdSlot(ex.id);
           const r = await fetch("/api/posts", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             // 2026-11-17 19:41 連続スイープ #3: 追加分にもセンシティブと
             // 添付メタ (alt 混ぜ済み) を送る。メイン送信と同じ形。
-            body: JSON.stringify({ content: exContent, images: ex.images, visibility: effectiveVisibility, replyPolicy: snap.replyPolicy, isSensitive: snap.isSensitive, parentId: threadParentId, attachmentMeta: buildAttachmentMetaWithAlt(ex.images, ex.attachmentMeta || [], ex.altByUrl || {}) }),
+            body: JSON.stringify({ ...extraPayload, clientRequestId: resolveClientRequestId(extraSlot, extraSignature) }),
           });
           const d = await r.json().catch(() => ({}));
           if (!r.ok) {
@@ -1747,6 +1809,7 @@ export default function PostComposer({
             failedIndex = i;
             break;
           }
+          clearClientRequestId(extraSlot, extraSignature);
           threadParentId = d.id;
         } catch {
           window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "スレッドの続きの投稿に失敗しました。", kind: "discord" } }));
@@ -1814,10 +1877,10 @@ export default function PostComposer({
       // 2026-12-07 日次 #7: 投稿に成功した分のハッシュタグを最近使った
       // タグとして記録する (ハッシュタグ補完の候補元)。失敗した追加分の
       // タグは投稿されていないため記録しない。
-      recordRecentHashtags(finalContent);
+      recordRecentHashtags(finalContent, userId);
       for (let i = 0; i < snap.extras.length; i++) {
         if (failedIndex !== -1 && i >= failedIndex) break;
-        recordRecentHashtags(snap.extras[i].content);
+        recordRecentHashtags(snap.extras[i].content, userId);
       }
       playUiSound("send");
       // 2026-12-04 1141 #11: スレッド再試行の成功時も onPosted を呼ぶ
@@ -1905,16 +1968,19 @@ export default function PostComposer({
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "展開後の文字数が500字を超えています。短くしてから予約してください。", kind: "discord" } }));
         return;
       }
+      const schedulePayload = { content: finalContent, images: snap.images, visibility: effectiveVisibility, replyPolicy: snap.replyPolicy, isSensitive: snap.isSensitive, quotePostId: snap.quoteId, quoteMode: snap.quoteId ? snap.quoteMode : "none", scheduledAt: new Date(snap.scheduledAt).toISOString(), attachmentMeta: buildAttachmentMetaWithAlt(snap.images, snap.attachmentMeta, snap.altByUrl) };
+      const scheduleSignature = JSON.stringify(schedulePayload);
       const res = await fetch("/api/scheduled-posts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: finalContent, images: snap.images, visibility: effectiveVisibility, replyPolicy: snap.replyPolicy, isSensitive: snap.isSensitive, quotePostId: snap.quoteId, quoteMode: snap.quoteId ? snap.quoteMode : "none", scheduledAt: new Date(snap.scheduledAt).toISOString(), attachmentMeta: buildAttachmentMetaWithAlt(snap.images, snap.attachmentMeta, snap.altByUrl) }),
+        body: JSON.stringify({ ...schedulePayload, clientRequestId: resolveClientRequestId(scheduleRequestIdRef, scheduleSignature) }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: data.error || "予約に失敗しました。", kind: "discord" } }));
         return;
       }
+      clearClientRequestId(scheduleRequestIdRef, scheduleSignature);
       // 2026-11-24 1941 #13: 予約成功が確定したここで初めて自動保存タイマーを
       // 破棄し世代を進める (1141 #7 の意図はそのまま)。失敗時の return では
       // タイマーが残るため、自動下書きは次回入力を待たず 8 秒後に再保存される。
@@ -1938,6 +2004,9 @@ export default function PostComposer({
       if (draftIdsToDelete.length > 0) {
         fetch(`/api/drafts?ids=${encodeURIComponent(draftIdsToDelete.join(","))}`, { method: "DELETE" }).catch(() => {});
       }
+      // 2026-12-15 連続スイープ 0341 #20: 予約成功時も最近使った
+      // ハッシュタグに記録する (従来は通常投稿だけだった)。
+      recordRecentHashtags(finalContent, userId);
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: `予約しました（${new Date(snap.scheduledAt).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}）`, kind: "discord" } }));
     } catch (error) {
       console.error("[PostComposer] schedule failed", error);
@@ -1959,6 +2028,20 @@ export default function PostComposer({
       className={`x-composer ${compact ? "x-composer-compact" : ""}`}
       onFocusCapture={claimActiveComposer}
       onPointerDownCapture={claimActiveComposer}
+      // 2026-12-15 連続スイープ 0341 #18: ドロップ受け付けを
+      // textarea だけでなくコンポーザー全体にする (外すとブラウザが
+      // ファイルを開いてしまう)。textarea・追加分カード上の
+      // ドロップはそちらで stopPropagation して対象を分ける。
+      onDragOver={(e) => {
+        if (Array.from(e.dataTransfer?.types || []).includes("Files")) e.preventDefault();
+      }}
+      onDrop={(e) => {
+        const files = Array.from(e.dataTransfer?.files || []);
+        if (files.length > 0) {
+          e.preventDefault();
+          void handlePastedFiles(files);
+        }
+      }}
     >
       {/* ===== 左: アバター ===== */}
       <div className="x-composer-avatar">
@@ -1975,6 +2058,11 @@ export default function PostComposer({
       <div className="x-composer-body">
 
         {/* 公開範囲ピル(Xの「全員が返信できます」相当。常時表示) */}
+        {/* 2026-12-15 連続スイープ 0341 #14: 送信中は公開範囲・返信制限・
+            センシティブ・下書き操作を止める (送信は開始時スナップショット
+            のため、変えても今の投稿には反映されず誤解を招く。本文入力は
+            typedDuringSend で保持されるため止めない)。 */}
+        <fieldset disabled={loading} className="contents border-0 p-0 m-0 min-w-0">
         <div className="x-composer-audience flex-wrap">
           <VisibilityPicker value={effectiveVisibility} onChange={(v) => { settingsTouchedRef.current = true; setVisibility(v); }} compact maxVisibility={maxVisibility} />
           <ReplyPolicyPicker value={replyPolicy} onChange={(v) => { settingsTouchedRef.current = true; setReplyPolicy(v); }} compact />
@@ -1996,6 +2084,14 @@ export default function PostComposer({
             />
           )}
         </div>
+        </fieldset>
+        {/* 2026-12-15 連続スイープ 0341 #17: メンション無しの
+            「メンションされたアカウント」制限は誰も返信できないため警告。 */}
+        {mentionedReplyNoMention && (
+          <div className="mt-1 text-[11px] text-amber-400">
+            返信できるのはメンションされたアカウントだけですが、本文にメンションがありません。このままだと誰も返信できません。
+          </div>
+        )}
 
         {/* テキスト入力 */}
         <MentionInput
@@ -2032,6 +2128,7 @@ export default function PostComposer({
                   )}
                   <button
                     type="button"
+                    disabled={loading}
                     onClick={() => {
                       const removed = images[i];
                       // 2026-11-24 1941 #14: 外した添付の署名も消す (選び直せるように)。
@@ -2045,7 +2142,7 @@ export default function PostComposer({
                       const remainingMeta = attachmentMeta.filter((m) => m.url !== removed);
                       if (!hasMovVideo(remainingImages, remainingMeta, extras)) setVideoWarning(null);
                     }}
-                    className="absolute top-2 right-2 w-7 h-7 rounded-full bg-black/70 text-white flex items-center justify-center opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
+                    className="absolute top-2 right-2 w-7 h-7 rounded-full bg-black/70 text-white flex items-center justify-center opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity disabled:opacity-40"
                     aria-label="添付ファイルを削除"
                   >
                     <X size={14} />
@@ -2082,6 +2179,7 @@ export default function PostComposer({
                   即時保存して下書き側の引用状態を消す。 */}
               <button
                 type="button"
+                disabled={loading}
                 onClick={() => {
                   quoteRemovedRef.current = true;
                   setQuoteDraft(null);
@@ -2107,7 +2205,7 @@ export default function PostComposer({
             {quotedImages.length > 0 && (
               <div className="mt-1.5 flex gap-1">
                 {["normal","image-only"].map(m => (
-                  <button key={m} type="button" onClick={() => setQuoteMode(m as any)}
+                  <button key={m} type="button" disabled={loading} onClick={() => setQuoteMode(m as any)}
                     className={`text-[11px] px-2.5 py-1 rounded-full border transition-colors ${quoteMode === m ? "border-[var(--accent)] text-[var(--accent)]" : "border-app text-muted hover:text-primary"}`}>
                     {m === "normal" ? "通常引用" : "画像のみ"}
                   </button>
@@ -2120,16 +2218,39 @@ export default function PostComposer({
         {/* 投票エディタ */}
         {poll && (
           <div className="mt-2">
-            <PollComposer value={poll} onChange={setPoll} onClose={() => setPoll(null)} />
+            <PollComposer value={poll} onChange={setPoll} onClose={removePollWithConfirm} />
           </div>
         )}
 
         {/* スレッド追加の投稿（2件目以降） */}
         {extras.map((ex, i) => (
-          <div key={ex.id} className="mt-2 rounded-2xl border border-app p-3">
+          <div
+            key={ex.id}
+            className="mt-2 rounded-2xl border border-app p-3"
+            // 2026-12-15 0341 #18: 追加分カード全体もドロップ先にする
+            // (textarea 外に落としてもブラウザがファイルを開かない)。
+            onDragOver={(e) => {
+              if (Array.from(e.dataTransfer?.types || []).includes("Files")) {
+                e.preventDefault();
+                e.stopPropagation();
+              }
+            }}
+            onDrop={(e) => {
+              const files = Array.from(e.dataTransfer?.files || []);
+              if (files.length > 0) {
+                e.preventDefault();
+                e.stopPropagation();
+                void handlePastedFiles(files, { index: i });
+              }
+            }}
+          >
             <div className="flex items-center justify-between mb-1">
               <span className="text-xs text-muted">{i + 2}件目</span>
-              <button type="button" onClick={() => {
+              <span className="flex items-center gap-1">
+              {/* 2026-12-15 連続スイープ 0341 #16: 追加分にも文字数リング
+                  (メインと同じ展開後トリム長)。 */}
+              <CharCountRing length={(expandedExtras[i] ?? ex.content).trim().length} max={500} />
+              <button type="button" disabled={loading} onClick={() => {
                 // O-7: 書きかけがある追加分は確認なしに消さない (空の追加分は
                 // 失うものがないためそのまま消す)。
                 if ((ex.content.trim() || ex.images.length > 0) && !window.confirm("この投稿を削除しますか？書いた内容は消えます。")) return;
@@ -2147,9 +2268,10 @@ export default function PostComposer({
                   return next;
                 });
                 forgetExtraSignatureMap(ex.id);
-              }} className="text-muted hover:text-primary flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full" title="この投稿を削除" aria-label="この投稿を削除">
+              }} className="text-muted hover:text-primary flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full disabled:opacity-40" title="この投稿を削除" aria-label="この投稿を削除">
                 <X size={14} />
               </button>
+              </span>
             </div>
             <MentionInput
               multiline
@@ -2204,7 +2326,7 @@ export default function PostComposer({
                   );
                 }}
                 signatureMap={getExtraSignatureMap(ex.id)}
-                disabled={uploadingCount > 0}
+                disabled={uploadingCount > 0 || loading}
                 onUploadingChange={handleExtraUploadingChange}
                 onMeta={(meta) => {
                   // 2026-12-13 連続スイープ 1941 #14: 削除済みの追加分の
@@ -2225,7 +2347,7 @@ export default function PostComposer({
               <button
                 type="button"
                 onClick={() => setExtraGifIndex(extraGifIndex === i ? null : i)}
-                disabled={ex.images.length >= 4 || uploadingCount > 0}
+                disabled={ex.images.length >= 4 || uploadingCount > 0 || loading}
                 className="x-tool-btn"
                 title={ex.images.length >= 4 ? "画像は4枚までです" : "GIFを追加"}
                 aria-label="GIFを追加"
@@ -2279,7 +2401,7 @@ export default function PostComposer({
               // 2026-11-23 日次 #7: 本体の大きなプレビューと 2 重になるため、
               // ツールバー側の 80px サムネイル列は出さない。
               showPreview={false}
-              disabled={!!poll || uploadingCount > 0}
+              disabled={!!poll || uploadingCount > 0 || loading}
               onUploadingChange={handleMainUploadingChange}
               title={poll ? "投票付きの投稿に画像は付けられません" : undefined}
               onMeta={(meta) => setAttachmentMeta((prev) => [...prev, ...meta])}
@@ -2292,7 +2414,7 @@ export default function PostComposer({
               <button
                 type="button"
                 onClick={() => setShowGif((v) => !v)}
-                disabled={!!poll || images.length >= 4 || uploadingCount > 0}
+                disabled={!!poll || images.length >= 4 || uploadingCount > 0 || loading}
                 className="x-tool-btn"
                 title={poll ? "投票付きの投稿にGIFは付けられません" : images.length >= 4 ? "画像は4枚までです" : "GIFを追加"}
                 aria-label="GIFを追加"
@@ -2310,8 +2432,8 @@ export default function PostComposer({
                 // 閉じる (開いたまま投票→GIF選択で作りかけの投票が消えるのを防ぐ)。
                 // GIF ボタンは投票があると disabled なので、閉じておけば addGif に
                 // 投票付きで到達する経路は残らない。addGif 側のトースト拒否はガード。
-                onClick={() => { setShowGif(false); setPoll(poll ? null : { ...DEFAULT_POLL }); }}
-                disabled={images.length > 0 || mainUploadingCount > 0}
+                onClick={() => { setShowGif(false); if (poll) removePollWithConfirm(); else setPoll({ ...DEFAULT_POLL }); }}
+                disabled={images.length > 0 || mainUploadingCount > 0 || loading}
                 className={`x-tool-btn x-tool-poll ${poll ? "active" : ""}`}
                 title={mainUploadingCount > 0 ? "アップロード中は投票を追加できません" : images.length > 0 ? "画像付きの投稿に投票は付けられません" : poll ? "投票を削除" : "投票を追加"}
               >
@@ -2345,7 +2467,7 @@ export default function PostComposer({
                 <button
                   type="button"
                   onClick={() => setShowSchedule((v) => !v)}
-                  disabled={(!content.trim() && images.length === 0) || !!poll || extras.length > 0 || uploadingCount > 0}
+                  disabled={(!content.trim() && images.length === 0) || !!poll || extras.length > 0 || uploadingCount > 0 || loading}
                   className="x-tool-btn"
                   title={poll ? "投票付きの投稿は予約できません" : extras.length > 0 ? "スレッド追加中は予約できません" : "予約投稿"}
                 >

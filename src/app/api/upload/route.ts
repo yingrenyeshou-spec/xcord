@@ -7,6 +7,7 @@ import { videoPosterUrl } from "@/lib/imagekitUrl";
 import { isRateLimited } from "@/lib/rateLimit";
 import { logger } from "@/lib/logger";
 import { validateUploadFile } from "@/lib/uploadValidation";
+import { prisma } from "@/lib/prisma";
 
 // 投稿/アイコン/DM/チャンネル画像を ImageKit にアップロードし、URLだけを返す
 // (DBには画像本体ではなくこのURLを保存する)
@@ -225,6 +226,19 @@ export async function POST(req: Request) {
       // 2026-11-26 1341 #1 (Team C): fileId も返す。DB には URL しか保存
       // されない現状では削除時に URL から逆引きするが、将来 fileId 列が
       // 追加されれば (要マイグレーション) こちらを保存して直接削除できる。
+      // 2026-12-15 連続スイープ 0541 DM #6: アップロード台帳へ記録する。
+      // 送らなかった添付は server.js の定期掃除が未参照のまま7日で消す。
+      // 台帳テーブル未着地 (マイグレーション前) でもアップロード自体は
+      // 成功させるため best-effort。
+      try {
+        await prisma.uploadLedger.create({
+          data: { userId: session.user.id, url: result.url, fileId: result.fileId ?? null, folder },
+        });
+      } catch (ledgerErr) {
+        logger.warn("upload ledger record failed", {
+          message: ledgerErr instanceof Error ? ledgerErr.message : String(ledgerErr),
+        });
+      }
       return NextResponse.json({ url: result.url, posterUrl, fileId: result.fileId });
     } catch (err) {
       if (err instanceof UploadTimeoutError) {

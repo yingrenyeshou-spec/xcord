@@ -10,7 +10,7 @@ import { canViewChannel, canSendInChannel } from "@/lib/permissions";
 import { maybeGenerateAiChannelReply } from "@/lib/aiChannelReply";
 import { pushChannelMessage, pushNotification, pushUnreadChanged } from "@/lib/realtimeNotify";
 import { getChannelAudience, canUseSpecialMention } from "@/lib/channelAudience";
-import { orderMentionCandidateIds } from "@/lib/channelMentions";
+import { findRoleMentionMatches, orderMentionCandidateIds } from "@/lib/channelMentions";
 import { hasServerPermission } from "@/lib/permissions";
 import { dmCreateSchema } from "@/lib/validation";
 import { checkVerificationLevel, findBlockedWord } from "@/lib/serverSafety";
@@ -18,6 +18,9 @@ import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { getAttachmentKind } from "@/lib/attachments";
 import { parseQuery } from "@/lib/messageSearchQuery";
 import { getExcludedAuthorIds } from "@/lib/postAccess";
+import { createWithSlowmode, lastOwnMessageAt, slowmodeRemainSeconds } from "@/lib/channelSlowmode";
+import { escapeLikePattern } from "@/lib/likeEscape";
+import { getClientIp } from "@/lib/clientIp";
 
 const forwardedFromInclude = {
   forwardedFrom: {
@@ -35,8 +38,8 @@ const forwardedFromInclude = {
           name: true,
           serverId: true,
           isPrivate: true,
-          allowedRoles: { select: { roleId: true } },
-          allowedMembers: { select: { serverMemberId: true } },
+          allowedRoles: { select: { roleId: true, canView: true } },
+          allowedMembers: { select: { serverMemberId: true, canView: true } },
           server: { select: { ownerId: true } },
         },
       },
@@ -254,8 +257,8 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
           // 存在確認のオラクルにしない (投稿検索 2341 #39 と同じ)。
           ...(blockedIds.length > 0 ? { id: { notIn: blockedIds } } : {}),
           OR: [
-            { username: { contains: fromName, mode: "insensitive" } },
-            { displayName: { contains: fromName, mode: "insensitive" } },
+            { username: { contains: escapeLikePattern(fromName), mode: "insensitive" } },
+            { displayName: { contains: escapeLikePattern(fromName), mode: "insensitive" } },
           ],
         },
         select: { id: true },
@@ -280,10 +283,10 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
         // 2026-12-13 連続スイープ 1541 #66: 各キーワードを AND で判定
         // (従来は空白結合のフレーズ一致)。
         ...(searchTerms.length > 0
-          ? { AND: searchTerms.map((t) => ({ content: { contains: t, mode: "insensitive" as const } })) }
+          ? { AND: searchTerms.map((t) => ({ content: { contains: escapeLikePattern(t), mode: "insensitive" as const } })) }
           : {}),
         ...(fromName
-          ? { user: { OR: [{ username: { contains: fromName, mode: "insensitive" } }, { displayName: { contains: fromName, mode: "insensitive" } }] } }
+          ? { user: { OR: [{ username: { contains: escapeLikePattern(fromName), mode: "insensitive" } }, { displayName: { contains: escapeLikePattern(fromName), mode: "insensitive" } }] } }
           : {}),
         userId: { notIn: blockedIds },
         // 2026-12-12 日次 検索 #5: since:/until:（before:/after: は別名）は
@@ -411,6 +414,17 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-15 連続スイープ 0941 A #3: 試行 RL を認証直後・DB 照会前に
+  // 置く (DM 送信の dm:attempt と同型)。従来は ensureMember 等の照会を
+  // 通った後で初めて送信間隔 RL に当たり、不存在・非メンバーへの
+  // 連打は枠を消費せず DB を叩き続けられた。既存の送信間隔 RL
+  // (channel-msg 8回/10秒) はそのまま維持する。
+  if (
+    isRateLimited(`channel-msg:attempt:user:${session.user.id}`, 30, 10_000) ||
+    isRateLimited(`channel-msg:attempt:ip:${getClientIp(req.headers)}`, 90, 10_000)
+  ) {
+    return NextResponse.json({ error: "メッセージの送信間隔が短すぎます" }, { status: 429 });
+  }
   const access = await ensureMember(params.id, session.user.id);
   if (!access.ok) return NextResponse.json({ error: "このチャンネルへのアクセス権がありません" }, { status: 403 });
   // B-49: アーカイブ済みスレッドには投稿できない（読むだけ）。
@@ -453,16 +467,19 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
 
   // スローモード：このチャンネルで設定された間隔より早く連投できない
   // （サーバーオーナー・メッセージ管理権限は対象外）。
+  // 2026-12-15 日次スイープ低優先: ここは fast-path の事前判定。
+  // 並行送信が全てここを通過できないよう、作成直前に advisory lock
+  // 内で再判定する (channelSlowmode.createWithSlowmode)。
   const ch = await prisma.channel.findUnique({ where: { id: params.id }, select: { slowmodeSeconds: true, server: { select: { ownerId: true } } } });
-  if (ch && ch.slowmodeSeconds > 0) {
-    const roles = (access.member?.roles || []).map((r: any) => r.role);
-    const bypass = ch.server.ownerId === session.user.id || hasServerPermission("MANAGE_MESSAGES", { isOwner: false, roles });
-    if (!bypass) {
-      const last = await prisma.channelMessage.findFirst({ where: { channelId: params.id, userId: session.user.id }, orderBy: { createdAt: "desc" }, select: { createdAt: true } });
-      if (last) {
-        const remain = Math.ceil(ch.slowmodeSeconds - (Date.now() - new Date(last.createdAt).getTime()) / 1000);
-        if (remain > 0) return NextResponse.json({ error: `スローモード中です。あと${remain}秒待ってください` }, { status: 429 });
-      }
+  const slowmodeSeconds = ch?.slowmodeSeconds ?? 0;
+  const slowmodeBypass =
+    !ch || ch.server.ownerId === session.user.id ||
+    hasServerPermission("MANAGE_MESSAGES", { isOwner: false, roles: (access.member?.roles || []).map((r: any) => r.role) });
+  if (slowmodeSeconds > 0 && !slowmodeBypass) {
+    const lastAt = await lastOwnMessageAt(prisma, params.id, session.user.id);
+    if (lastAt) {
+      const remain = slowmodeRemainSeconds(slowmodeSeconds, lastAt);
+      if (remain > 0) return NextResponse.json({ error: `スローモード中です。あと${remain}秒待ってください` }, { status: 429 });
     }
   }
 
@@ -518,21 +535,40 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     safeReplyToId = replyTarget.id;
   }
 
-  const msg = await prisma.channelMessage.create({
-    data: {
-      content,
-      imageUrl: images[0] || singleImageUrl || null,
-      images,
+  const createMsg = (client: any) =>
+    client.channelMessage.create({
+      data: {
+        content,
+        imageUrl: images[0] || singleImageUrl || null,
+        images,
+        channelId: params.id,
+        userId: session.user.id,
+        replyToId: safeReplyToId,
+      },
+      include: {
+        user: { select: { id: true, username: true, displayName: true, avatarUrl: true, avatarDecoration: true, badges: true, isAdmin: true, isBot: true } },
+        channel: { select: { name: true, server: { select: { id: true, name: true } } } },
+        ...replyInclude,
+      },
+    });
+  // 2026-12-15 日次スイープ低優先: スローモード対象時は判定と作成を
+  // advisory lock 内で原子化する (並行送信の素通り防止)。
+  let msg: Awaited<ReturnType<typeof createMsg>>;
+  if (slowmodeSeconds > 0 && !slowmodeBypass) {
+    const outcome = await createWithSlowmode({
       channelId: params.id,
       userId: session.user.id,
-      replyToId: safeReplyToId,
-    },
-    include: {
-      user: { select: { id: true, username: true, displayName: true, avatarUrl: true, avatarDecoration: true, badges: true, isAdmin: true, isBot: true } },
-      channel: { select: { name: true, server: { select: { id: true, name: true } } } },
-      ...replyInclude,
-    },
-  });
+      slowmodeSeconds,
+      findLastAt: (tx) => lastOwnMessageAt(tx, params.id, session.user.id),
+      create: createMsg,
+    });
+    if (outcome.ok === false) {
+      return NextResponse.json({ error: `スローモード中です。あと${outcome.remain}秒待ってください` }, { status: 429 });
+    }
+    msg = outcome.value;
+  } else {
+    msg = await createMsg(prisma);
+  }
 
   const contextLabel = `${msg.channel.server.name} ・ #${msg.channel.name}`;
   const preview = content.slice(0, 80);
@@ -561,14 +597,17 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   // 下の usesEveryone 経路で扱うためここでは除外する。
   const roleMembersByName = new Map<string, { id: string; username: string }[]>();
   {
-    const tokens = Array.from(content.matchAll(/@([\p{L}\p{N}_]{1,30})/gu)).map((m) => m[1].toLowerCase());
-    const uniqueTokens = Array.from(new Set(tokens)).filter((t) => t !== "everyone" && t !== "here");
-    if (uniqueTokens.length > 0) {
+    // 2026-12-15 連続スイープ 0741 #10: 直前境界判定＋空白・ハイフン
+    // 入りロール名対応のリテラル照合 (channelMentions と共有)。
+    if (content.includes("@")) {
       const mentionableRoles = await prisma.role.findMany({
         where: { serverId: access.serverId, mentionable: true, isEveryone: false },
         select: { id: true, name: true },
       });
-      const matchedRoles = mentionableRoles.filter((r) => uniqueTokens.includes(r.name.toLowerCase()));
+      const matchedNames = new Set(
+        findRoleMentionMatches(content, mentionableRoles.map((r) => r.name)).map((h) => h.name),
+      );
+      const matchedRoles = mentionableRoles.filter((r) => matchedNames.has(r.name.toLowerCase()));
       if (matchedRoles.length > 0) {
         const roleMembers = await prisma.serverMemberRole.findMany({
           where: { roleId: { in: matchedRoles.map((r) => r.id) } },
@@ -758,14 +797,9 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const result = { ...msgOut, reactions: [] as any[] };
   // DBに保存できたメッセージだけを配信し、送信者・他メンバー・別端末で同時に反映する。
   pushChannelMessage(result, params.id);
-  return NextResponse.json({
-    ...result,
-    _notif: {
-      serverId: access.serverId,
-      channelId: params.id,
-      contextLabel,
-      preview,
-      recipients: mentionedTargets.map((u) => u.id),
-    },
-  });
+  // 2026-12-15 日次スイープ #11: 通知メタ (メンション通知の受信者ID一覧)
+  // をレスポンスに含めない。ブロック／ミュート・通知設定フィルタ通過後の
+  // 一覧のため、@everyone のたびに「自分をブロック／ミュートしていない人」
+  // が送信者に分かっていた (投稿側 0341 #2 と同じ修正)。
+  return NextResponse.json(result);
 }

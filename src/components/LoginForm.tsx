@@ -25,6 +25,8 @@ export default function LoginForm({ isAddMode = false }: { isAddMode?: boolean }
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [switchingUsername, setSwitchingUsername] = useState("");
+  // 2026-12-15 連続スイープ 0741 #8: 端末削除中の行を無効化する。
+  const [removingUsername, setRemovingUsername] = useState("");
   const [savedAccounts, setSavedAccounts] = useState<SavedAccount[]>([]);
   const [recoveryCandidate, setRecoveryCandidate] = useState<{ username: string; image?: string | null } | null>(null);
 
@@ -107,7 +109,8 @@ export default function LoginForm({ isAddMode = false }: { isAddMode?: boolean }
   const quickSwitch = async (accountUsername: string) => {
     // 2026-12-13 日次 #低c: 切替中の二重タップで activate を二重に
     // 走らせない (トークンのローテーション競合を防ぐ)。
-    if (switchingUsername) return;
+    // #8: 削除中の行へのタップも activate×revoke 競合になるため弾く。
+    if (switchingUsername || removingUsername) return;
     setError("");
     setSwitchingUsername(accountUsername);
     const result = await activateSavedAccount(accountUsername);
@@ -130,14 +133,31 @@ export default function LoginForm({ isAddMode = false }: { isAddMode?: boolean }
     window.location.href = "/home";
   };
 
-  const forgetAccount = (accountUsername: string) => {
+  const forgetAccount = async (accountUsername: string) => {
     // 2026-12-06 日次 #13: 削除前に確認する。removeSavedAccount は
     // localStorage の削除に加えサーバー側の切替トークンも revoke するため、
     // 誤タップ1回でワンタップ切り替えが恒久的に消えてしまう。
+    if (removingUsername || switchingUsername) return;
     if (!window.confirm("保存済みアカウントを削除しますか？次回からパスワード入力が必要になります。")) return;
-    removeSavedAccount(accountUsername);
-    setSavedAccounts(readSavedAccounts());
-    if (username === accountUsername) setUsername("");
+    // 2026-12-15 連続スイープ 0741 #8: await してから一覧を更新し、
+    // 失敗を表示する。従来は未 await で成功しても行が残って見え、
+    // 失敗は無言、削除直後のタップで activate と revoke が競合した。
+    setRemovingUsername(accountUsername);
+    setError("");
+    try {
+      const ok = await removeSavedAccount(accountUsername);
+      setSavedAccounts(readSavedAccounts());
+      if (ok) {
+        if (username === accountUsername) setUsername("");
+      } else {
+        setError("端末からの削除に失敗しました。通信状態を確認してからもう一度お試しください");
+      }
+    } catch {
+      setSavedAccounts(readSavedAccounts());
+      setError("端末からの削除に失敗しました。通信状態を確認してからもう一度お試しください");
+    } finally {
+      setRemovingUsername("");
+    }
   };
 
   return (
@@ -183,7 +203,7 @@ export default function LoginForm({ isAddMode = false }: { isAddMode?: boolean }
                     <button
                       type="button"
                       onClick={() => (tokenStatus === "valid" ? quickSwitch(account.username) : setUsername(account.username))}
-                      disabled={switchingUsername !== ""}
+                      disabled={switchingUsername !== "" || removingUsername !== ""}
                       className="flex min-w-0 flex-1 items-center gap-3 text-left"
                     >
                       <div className="w-10 h-10 rounded-full accent-bg overflow-hidden flex items-center justify-center text-white font-bold shrink-0">
@@ -195,7 +215,7 @@ export default function LoginForm({ isAddMode = false }: { isAddMode?: boolean }
                         <div className="text-xs text-muted truncate">
                           @{account.username}
                           {tokenStatus === "valid" ? (
-                            <span className="ml-1.5 accent">・{isSwitching ? "切り替え中…" : "タップでログイン"}</span>
+                            <span className="ml-1.5 accent">・{removingUsername === account.username ? "削除中…" : isSwitching ? "切り替え中…" : "タップでログイン"}</span>
                           ) : tokenStatus === "expired" ? (
                             <span className="ml-1.5">・期限切れ：パスワードが必要</span>
                           ) : (
@@ -204,8 +224,8 @@ export default function LoginForm({ isAddMode = false }: { isAddMode?: boolean }
                         </div>
                       </div>
                     </button>
-                    <button type="button" onClick={() => forgetAccount(account.username)} className="text-xs text-muted hover:text-red-400 shrink-0">
-                      削除
+                    <button type="button" onClick={() => void forgetAccount(account.username)} disabled={removingUsername !== "" || switchingUsername !== ""} className="text-xs text-muted hover:text-red-400 shrink-0 disabled:opacity-50">
+                      {removingUsername === account.username ? "削除中…" : "削除"}
                     </button>
                   </div>
                 );

@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { prismaErrorResponse } from "@/lib/apiErrors";
 import { safeText } from "@/lib/validation";
 import { isRateLimited } from "@/lib/rateLimit";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 // P2-4: サーバーフォルダ (ユーザー単位)。
 // GET: 自分のフォルダ一覧 (作成順)。POST { name }: 作成 (同名は 400)。
@@ -27,11 +28,15 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
   }
   let body: any = null;
+  // 2026-12-15 連続スイープ 0141 #1: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413)。
+  // 不正 JSON・空ボディ (null) は従来通り 400。
   try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
+    body = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
   }
+  if (!body) return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
   const name = String(body?.name || "").trim().slice(0, 30);
   if (!name) return NextResponse.json({ error: "フォルダ名が必要です" }, { status: 400 });
   if (!safeText(30).safeParse(name).success) {

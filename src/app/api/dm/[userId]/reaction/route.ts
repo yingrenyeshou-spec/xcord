@@ -7,7 +7,11 @@ import { notExpiredWhere } from "@/lib/dmPrivacy";
 import { isRateLimited } from "@/lib/rateLimit";
 import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 import { isValidReactionEmoji } from "@/lib/validation";
-import { isSuperEmoji, SUPER_DAILY_LIMIT } from "@/lib/superReaction";
+import { baseEmoji, isSuperEmoji, SUPER_DAILY_LIMIT } from "@/lib/superReaction";
+
+// 2026-12-15 連続スイープ 0541 DM #4: 1メッセージあたりの
+// リアクション種類数の上限 (グループ版・Discord と同じ 20 種類)。
+const MAX_REACTION_KINDS = 20;
 import { checkSuperDailyLimit, lockSuperReactionUser, recordSuperReactionUsage } from "@/lib/superReactionServer";
 import { hasActiveTimeout } from "@/lib/timeout";
 import { cancelledHiddenPartnerIds, declinedHiddenPartnerIds, dmHiddenBeforeAt } from "@/lib/dmRequests";
@@ -121,29 +125,61 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
     // 2026-12-13 連続スイープ 1941 #17: 判定と作成を advisory lock 内で
     // 直列化する (投稿リアクションと同じキー。従来は非原子で並行送信が
     // 全て判定を通過できた)。
-    try {
-      if (isSuperEmoji(emoji)) {
-        const outcome = await prisma.$transaction(async (tx) => {
-          await lockSuperReactionUser(tx, userId);
+    // 2026-12-15 連続スイープ 0541 DM #4: 種類数上限 (20) と
+    // カスタム絵文字の実在確認も同じ Tx 内で行う (グループ版と同型)。
+    // 実在確認はピッカーの範囲 = 自分が参加しているサーバーの
+    // ServerEmoji。存在しない :name: は付けられない (解除は従来通り)。
+    const customMatch = /^:([A-Za-z0-9_]+):$/.exec(baseEmoji(emoji));
+    let created = false;
+    for (let attempt = 0; attempt < 3 && !created; attempt++) {
+      try {
+        await prisma.$transaction(async (tx) => {
+          if (isSuperEmoji(emoji)) await lockSuperReactionUser(tx, userId);
           const already = await tx.dMReaction.findUnique({
             where: { userId_messageId_emoji: { userId, messageId, emoji } },
             select: { id: true },
           });
-          if (already) return "exists" as const;
-          if (!(await checkSuperDailyLimit(userId, tx))) return "limit" as const;
+          if (already) return;
+          if (customMatch) {
+            const memberships = await tx.serverMember.findMany({
+              where: { userId },
+              select: { serverId: true },
+            });
+            const found = memberships.length
+              ? await tx.serverEmoji.findFirst({
+                  where: { name: customMatch[1], serverId: { in: memberships.map((m) => m.serverId) } },
+                  select: { id: true },
+                })
+              : null;
+            if (!found) throw new Error("CUSTOM_EMOJI_NOT_FOUND");
+          }
+          const kinds = await tx.dMReaction.groupBy({ by: ["emoji"], where: { messageId } });
+          if (!kinds.some((k) => k.emoji === emoji) && kinds.length >= MAX_REACTION_KINDS) {
+            throw new Error("REACTION_KIND_LIMIT");
+          }
+          if (isSuperEmoji(emoji) && !(await checkSuperDailyLimit(userId, tx))) {
+            throw new Error("SUPER_DAILY_LIMIT");
+          }
           await tx.dMReaction.create({ data: { userId, messageId, emoji } });
-          await recordSuperReactionUsage(tx, userId, "dm", messageId);
-          return "created" as const;
-        });
-        if (outcome === "limit") {
+          if (isSuperEmoji(emoji)) await recordSuperReactionUsage(tx, userId, "dm", messageId);
+        }, { isolationLevel: "Serializable" });
+        created = true;
+      } catch (e: any) {
+        if (e?.message === "SUPER_DAILY_LIMIT") {
           return NextResponse.json({ error: `スーパーリアクションは1日${SUPER_DAILY_LIMIT}回までです` }, { status: 429 });
         }
-      } else {
-        await prisma.dMReaction.create({ data: { userId, messageId, emoji } });
+        if (e?.message === "CUSTOM_EMOJI_NOT_FOUND") {
+          return NextResponse.json({ error: "絵文字が見つかりません" }, { status: 400 });
+        }
+        if (e?.message === "REACTION_KIND_LIMIT") {
+          return NextResponse.json({ error: `リアクションは1メッセージにつき${MAX_REACTION_KINDS}種類までです` }, { status: 400 });
+        }
+        // 並走したリアクションが先に付けられていた場合は現状 (付与済み) を返す。
+        if (e?.code === "P2002") { created = true; break; }
+        if (e?.code === "P2003") return NextResponse.json({ error: "メッセージが見つかりません" }, { status: 404 });
+        if (e?.code === "P2034" && attempt < 2) continue;
+        throw e;
       }
-    } catch (e: any) {
-      // 並走したリアクションが先に付けられていた場合は現状 (付与済み) を返す。
-      if (e?.code !== "P2002") throw e;
     }
     reacted = true;
   }

@@ -7,6 +7,8 @@ import { prisma } from "@/lib/prisma";
 import { hasServerPermission } from "@/lib/permissions";
 import { isRateLimited } from "@/lib/rateLimit";
 import { safeText } from "@/lib/validation";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
+import { logAudit } from "@/lib/auditLog";
 
 // Bot 管理 API（B-53）。サーバーごとに Bot を作る。Bot は専用の User 行
 // （isBot=true、ログイン不可のランダムパスワード）を持ち、サーバーの
@@ -57,7 +59,15 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   if (isRateLimited(`bot:create:${session.user.id}`, 10, 60_000)) {
     return NextResponse.json({ error: "Bot の作成回数が多すぎます。少し待ってください" }, { status: 429 });
   }
-  const body = await req.json().catch(() => ({}));
+  // 2026-12-15 連続スイープ 0141 #1: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413。
+  // チャンク転送でも上限が効く)。不正 JSON・空ボディは従来通り {} 扱い。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   const name = String(body.name || "").trim().slice(0, 80);
   if (!name) return NextResponse.json({ error: "Bot の名前は必須です" }, { status: 400 });
   if (!safeText(80).safeParse(name).success) {
@@ -106,6 +116,8 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
       creator: { select: { id: true, username: true, displayName: true } },
     },
   });
+  // トークンは監査ログにも残さない。
+  await logAudit({ serverId: params.id, actorId: session.user.id, action: "bot.create", targetType: "bot", targetId: bot.id, targetName: bot.name, details: { botUserId: botUser.id } });
   // 平文トークンはこのレスポンスでのみ返す (一覧では二度と表示されない)。
   const { tokenHash: _tokenHash, ...botPublic } = bot;
   return NextResponse.json({ ...botPublic, token: rawToken }, { status: 201 });

@@ -7,6 +7,7 @@ import { getExcludedAuthorIds } from "@/lib/postAccess";
 import { getFollowingIds } from "@/lib/visibility";
 import { publicListOwnerWhere } from "@/lib/listAccess";
 import { requireAdminSession } from "@/lib/requireAdmin";
+import { escapeLikePattern } from "@/lib/likeEscape";
 
 // GET /api/lists/public — 公開リストの一覧（発見用）。
 // ブロック関係にある所有者のリストは出さない。
@@ -32,6 +33,11 @@ export async function GET(req: Request) {
   // 従来は黙って 1 ページ目を hasMore: true 付きで返し直していた
   // （フォロー一覧の 1541 #29 と同じ対応）。
   if (cursorParam && Number.isNaN(Date.parse(cursorParam))) {
+    return NextResponse.json({ error: "カーソルが不正です" }, { status: 400 });
+  }
+  // 2026-12-15 連続スイープ 0741 #24: cursorId 単独指定は 400
+  // (無言無視で先頭ページを返さない。通知一覧と同型)。
+  if (!cursorParam && cursorIdParam) {
     return NextResponse.json({ error: "カーソルが不正です" }, { status: 400 });
   }
   const blocks = await prisma.block.findMany({
@@ -63,8 +69,8 @@ export async function GET(req: Request) {
           ? [
               {
                 OR: [
-                  { name: { contains: q, mode: "insensitive" as const } },
-                  { description: { contains: q, mode: "insensitive" as const } },
+                  { name: { contains: escapeLikePattern(q), mode: "insensitive" as const } },
+                  { description: { contains: escapeLikePattern(q), mode: "insensitive" as const } },
                 ],
               },
             ]

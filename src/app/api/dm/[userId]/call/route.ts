@@ -483,7 +483,15 @@ export async function PATCH(req: Request, context: { params: Promise<{ userId: s
       // - それ以外の未応答終了: missed (不在着信。2026-11-22 1341 #4 の
       //   completed / cancelled → missed 変換を含む)
       if (current.answeredAt) {
-        resolvedStatus = "completed";
+        // 2026-12-15 連続スイープ 0541 #16: 応答直後 (90秒以内) に
+        // マイク取得失敗等で failed 終了した場合は completed にしない
+        // (接続できていないのに「通話完了」履歴になっていた)。
+        // それ以外の応答済み終了は従来どおり completed。
+        const answeredAgeMs = Date.now() - new Date(current.answeredAt).getTime();
+        resolvedStatus =
+          finalStatus === "failed" && answeredAgeMs >= 0 && answeredAgeMs < 90 * 1000
+            ? "failed"
+            : "completed";
       } else if (meId === current.toId && finalStatus === "declined") {
         resolvedStatus = "declined";
       } else if (meId === current.fromId && finalStatus === "failed") {

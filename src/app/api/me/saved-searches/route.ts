@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { safeText } from "@/lib/validation";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
+import { normalizeSavedSearchQuery } from "@/lib/savedSearchQuery";
 
 // GET /api/me/saved-searches → 保存した検索一覧（新しい順）
 export async function GET() {
@@ -47,7 +48,9 @@ export async function POST(req: Request) {
   // 2026-12-07 連続スイープ 2341 #23: 内部の空白も1つの半角スペースに
   // 潰してから保存する（"a  b" と "a b"・全角スペース違いの二重保存を
   // 防ぐ。\s には全角スペース U+3000 も含まれる）。
-  const query = rawQuery.toLowerCase().replace(/\s+/g, " ");
+  // 2026-12-15 連続スイープ 0741 #22: ただし引用符内の空白は保持する
+  // (フレーズ検索の意味が変わるため。探索ページの判定と共有関数)。
+  const query = normalizeSavedSearchQuery(rawQuery);
   if (!query) return NextResponse.json({ error: "検索語が必要です" }, { status: 400 });
   // 2026-11-27 連続スイープ #30: query に safeText(200) を適用する (既存の長さ上限 200 に合わせる)。
   if (!safeText(200).safeParse(query).success) {

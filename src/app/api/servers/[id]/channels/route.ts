@@ -7,6 +7,7 @@ import { logAudit } from "@/lib/auditLog";
 import { hasServerPermission } from "@/lib/permissions";
 import { pushServerEvent } from "@/lib/realtimeNotify";
 import { channelNameSchema } from "@/lib/validation";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 // 2026-11-27 0941 #4: サーバーあたりのチャンネル上限 (Discord は 500 件)。
 // リストメンバー追加 (10回/分＋500人上限) と同じ書き方。
@@ -36,7 +37,15 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     }
   }
 
-  const body = await req.json().catch(() => null);
+  // 2026-12-15 連続スイープ 0141 #1: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413)。
+  // 不正 JSON・空ボディは従来通り null 扱い。
+  let body: any;
+  try {
+    body = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   if (!body || typeof body !== "object") return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
   const name = String(body.name || "").slice(0, 40).trim();
   if (name && !channelNameSchema.safeParse(name).success) return NextResponse.json({ error: "名前が不正です" }, { status: 400 });
@@ -50,8 +59,11 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   if (!name) return NextResponse.json({ error: "名前が必要" }, { status: 400 });
   const categoryId = typeof body.categoryId === "string" ? body.categoryId : null;
   const isPrivate = body.isPrivate === true;
-  const allowedRoleIds: string[] = Array.isArray(body.allowedRoleIds) ? body.allowedRoleIds.filter((x: unknown) => typeof x === "string") : [];
-  const allowedMemberIds: string[] = Array.isArray(body.allowedMemberIds) ? body.allowedMemberIds.filter((x: unknown) => typeof x === "string") : [];
+  // 2026-12-15 日次 低優先: 重複IDは検証側だけ unique 化され作成には元配列が
+  // 渡っていたため、非公開チャンネル作成で unique 制約違反の未捕捉 500 になった。
+  // 最初から重複を除く。
+  const allowedRoleIds: string[] = Array.isArray(body.allowedRoleIds) ? [...new Set(body.allowedRoleIds.filter((x: unknown): x is string => typeof x === "string") as string[])] : [];
+  const allowedMemberIds: string[] = Array.isArray(body.allowedMemberIds) ? [...new Set(body.allowedMemberIds.filter((x: unknown): x is string => typeof x === "string") as string[])] : [];
   // 2026-11-27 0941 #4: 許可リストの配列にも上限を付ける (無制限だと巨大な in: クエリになる)。
   if (allowedRoleIds.length > MAX_ALLOWED_IDS || allowedMemberIds.length > MAX_ALLOWED_IDS) {
     return NextResponse.json({ error: "許可するロール・メンバーはそれぞれ 100 件までです" }, { status: 400 });
@@ -99,8 +111,9 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
         categoryId,
         isPrivate,
         position: (maxChannelPos._max.position ?? -1) + 1,
-        allowedRoles: isPrivate && allowedRoleIds.length ? { create: allowedRoleIds.map((roleId) => ({ roleId })) } : undefined,
-        allowedMembers: isPrivate && allowedMemberIds.length ? { create: allowedMemberIds.map((serverMemberId) => ({ serverMemberId })) } : undefined,
+        // 作成時の許可リストは閲覧許可 (canView=true) を明示する (日次 #1)。
+        allowedRoles: isPrivate && allowedRoleIds.length ? { create: allowedRoleIds.map((roleId) => ({ roleId, canView: true })) } : undefined,
+        allowedMembers: isPrivate && allowedMemberIds.length ? { create: allowedMemberIds.map((serverMemberId) => ({ serverMemberId, canView: true })) } : undefined,
       },
       include: { allowedRoles: true, allowedMembers: true },
     });

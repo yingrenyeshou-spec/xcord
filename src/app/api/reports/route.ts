@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { safeText } from "@/lib/validation";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 const TARGET_TYPES = new Set(["post", "user", "channel_message"]);
 const REASONS = new Set(["スパム", "嫌がらせ・いじめ", "不適切なコンテンツ", "なりすまし", "その他"]);
@@ -18,7 +19,15 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "通報の送信回数が多すぎます。しばらく待ってください" }, { status: 429 });
   }
 
-  const body = await req.json().catch(() => ({}));
+  // 2026-12-15 連続スイープ 0141 #1: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413。
+  // チャンク転送でも上限が効く)。不正 JSON・空ボディは従来通り {} 扱い。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   const targetType = typeof body.targetType === "string" ? body.targetType : "";
   const targetId = typeof body.targetId === "string" ? body.targetId : "";
   const reason = typeof body.reason === "string" ? body.reason : "";

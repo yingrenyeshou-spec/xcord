@@ -38,21 +38,27 @@ export async function GET(req: Request) {
   const limitParam = Number.parseInt(searchParams.get("limit") || "", 10);
   const offsetParam = Number.parseInt(searchParams.get("offset") || "", 10);
   const listLimit = Number.isFinite(limitParam) ? Math.min(200, Math.max(1, limitParam)) : 200;
-  const listOffset = Number.isFinite(offsetParam) ? Math.max(0, offsetParam) : 0;
+  // 2026-12-15 連続スイープ 0941 A #4-4: offset にも上限を付ける
+  // (reactions/engagements の 10000 と同型)。従来は offset=999999999
+  // 級の skip がそのまま DB に渡っていた。
+  const listOffset = Number.isFinite(offsetParam) ? Math.min(10_000, Math.max(0, offsetParam)) : 0;
 
   // P0-7 (F2): 従来は DM 全履歴を無制限に取得して JS で相手ごとに重複除去していた。
   // 会話相手を groupBy で列挙し、相手ごとに最新 1 件だけを取る（履歴の件数に比例しない）。
   // 未読件数も groupBy 集計で取る。レスポンスの形は従来通り
   // [{ partner, lastMessage, unreadCount, isPinned }]。
   const [sentPartners, receivedPartners, unreadGroups, callFrom, callTo, me, mutedSettings, mutes, blocks, follows] = await Promise.all([
+    // 2026-12-15 連続スイープ 0541 DM #3: 相手列挙・ランキングにも
+    // 期限切れ除外を入れる。従来は期限切れだけの会話が第1ページを
+    // 埋め、表示行が200件未満になって古い会話へ辿れなかった。
     prisma.directMessage.groupBy({
       by: ["receiverId"],
-      where: { senderId: uid },
+      where: { senderId: uid, AND: [notExpiredWhere()] },
       _max: { createdAt: true },
     }),
     prisma.directMessage.groupBy({
       by: ["senderId"],
-      where: { receiverId: uid },
+      where: { receiverId: uid, AND: [notExpiredWhere()] },
       _max: { createdAt: true },
     }),
     prisma.directMessage.groupBy({
@@ -149,12 +155,19 @@ export async function GET(req: Request) {
   for (const g of sentPartners) {
     if (g._max.createdAt) lastActivityByPartner.set(g.receiverId, g._max.createdAt.getTime());
   }
+  // 0541 DM #3: 境界 (hiddenBeforeAt) 以前の相手分・通話は活動として
+  // 数えない。境界以前しか無い相手は表示行が作られないため、
+  // ランキングに残るとページを埋めて古い会話へ辿れなくなる。
   for (const g of receivedPartners) {
     if (!g._max.createdAt) continue;
+    const hiddenBefore = hiddenBeforeByPartner.get(g.senderId);
+    if (hiddenBefore && g._max.createdAt <= hiddenBefore) continue;
     const prev = lastActivityByPartner.get(g.senderId) || 0;
     if (g._max.createdAt.getTime() > prev) lastActivityByPartner.set(g.senderId, g._max.createdAt.getTime());
   }
   for (const [partnerId, at] of latestCallAtByPartner) {
+    const hiddenBefore = hiddenBeforeByPartner.get(partnerId);
+    if (hiddenBefore && at <= hiddenBefore) continue;
     const prev = lastActivityByPartner.get(partnerId) || 0;
     if (at.getTime() > prev) lastActivityByPartner.set(partnerId, at.getTime());
   }
@@ -167,7 +180,10 @@ export async function GET(req: Request) {
     (id) => !blockedPartnerIds.has(id) && !cancelledHiddenSet.has(id)
       && (followedPartnerIds.has(id) || (!pendingSenderSetForCalls.has(id) && !declinedHiddenSet.has(id)))
   );
-  const rankedPartnerIds = Array.from(new Set([...allVisiblePartnerIds, ...callPartnerIds])).sort(
+  const rankedPartnerIds = Array.from(new Set([...allVisiblePartnerIds, ...callPartnerIds]))
+    // 0541 DM #3: 期限切れ・境界以前しか無い相手 (表示行なし) は除く。
+    .filter((id) => lastActivityByPartner.has(id))
+    .sort(
     (a, b) => (lastActivityByPartner.get(b) || 0) - (lastActivityByPartner.get(a) || 0)
   );
   const pinnedSet = new Set(pinnedDmIds);
@@ -420,5 +436,10 @@ export async function GET(req: Request) {
   const cappedResult = [...pinnedResult, ...unpinnedResult].sort(
     (a, b) => new Date(b.lastMessage.createdAt).getTime() - new Date(a.lastMessage.createdAt).getTime()
   );
-  return NextResponse.json(cappedResult);
+  // 0541 DM #3: 続きの有無をヘッダで返す (配列形は互換維持)。
+  // クライアントは「200件未満＝続きなし」判定だけに頼らない。
+  const hasMore = rankedUnpinned.length > listOffset + listLimit;
+  return NextResponse.json(cappedResult, {
+    headers: { "X-Dm-Has-More": hasMore ? "1" : "0" },
+  });
 }

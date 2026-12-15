@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
 import { Camera, Plus, Users, Copy, Trash2, LogOut, ChevronLeft, ChevronRight, Video, RefreshCw } from "lucide-react";
 import { jstDayKey, jstHour } from "@/lib/dayLog";
+import { isAllowedPostImageUrl, optimizedImageUrl } from "@/lib/imagekitUrl";
 
 const fetcher = async (url: string) => {
   const r = await fetch(url);
@@ -366,9 +367,13 @@ function Bdr() {
                 {data.teasers.map((t: any) => (
                   <button key={t.id} type="button" onClick={() => setCapture(true)}
                     className="relative aspect-[3/4] overflow-hidden rounded-3xl bg-neutral-800 text-left">
-                    {t.author?.avatarUrl && (
+                    {t.author?.avatarUrl && isAllowedPostImageUrl(t.author.avatarUrl) && (
+                      // 2026-12-15 連続スイープ 0141 #13: 旧行の任意ホスト
+                      // URL を全員のブラウザに GET させないよう、Avatar 部品と
+                      // 同じ allowlist 描画ガードを通す (ぼかし背景なので
+                      // 縮小変換も付ける)。
                       // eslint-disable-next-line @next/next/no-img-element
-                      <img src={t.author.avatarUrl} alt="" className="absolute inset-0 h-full w-full scale-150 object-cover blur-2xl" />
+                      <img src={optimizedImageUrl(t.author.avatarUrl, 400)} alt="" className="absolute inset-0 h-full w-full scale-150 object-cover blur-2xl" />
                     )}
                     <span className="absolute inset-0 bg-black/35" />
                     <span className="absolute inset-x-0 bottom-0 p-3 text-white">

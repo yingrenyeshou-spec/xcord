@@ -37,6 +37,12 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-15 連続スイープ 0141 #11: RL を認証直後へ前倒し (従来は認可DB・
+  // ボディ解析の後で、連打が重処理を無制限に叩けた。失敗試行も数える)。
+  // ロールは1サーバー250件まで (Discord と同じ上限)。作成の連打も1分に10回まで。
+  if (isRateLimited(`role:create:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "ロールの作成回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
 
   const server = await prisma.server.findUnique({ where: { id: params.id } });
   if (!server) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
@@ -66,10 +72,6 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   }
   if (name.toLowerCase() === "@everyone") {
     return NextResponse.json({ error: "@everyone はシステム予約名です" }, { status: 400 });
-  }
-  // ロールは1サーバー250件まで (Discord と同じ上限)。作成の連打も1分に10回まで。
-  if (isRateLimited(`role:create:${session.user.id}`, 10, 60_000)) {
-    return NextResponse.json({ error: "ロールの作成回数が多すぎます。少し待ってください" }, { status: 429 });
   }
   const roleCount = await prisma.role.count({ where: { serverId: params.id } });
   if (roleCount >= MAX_ROLES_PER_SERVER) {

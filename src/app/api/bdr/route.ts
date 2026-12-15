@@ -4,10 +4,11 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
-import { imageUrlSchema } from "@/lib/validation";
-import { pushNotification } from "@/lib/realtimeNotify";
+import { logImageUrlSchema } from "@/lib/validation";
+import { pushNotification, notifyNotificationsRemoved } from "@/lib/realtimeNotify";
+import { filterNotifiable, getNotifyExcludedRecipientIds } from "@/lib/notifyPrefs";
 import {
-  jstDayKey, bdrPromptAt, bdrOnTime, bdrSceneLabel, bdrStreak, shiftDayKey,
+  jstDayKey, jstDayStart, bdrPromptAt, bdrOnTime, bdrSceneLabel, bdrStreak, shiftDayKey,
   LOG_CLIP_MAX_CAPTION, logMemberSelect,
 } from "@/lib/dayLog";
 
@@ -31,6 +32,9 @@ async function blockedIds(meId: string): Promise<Set<string>> {
   const blocks = await prisma.block.findMany({
     where: { OR: [{ blockerId: meId }, { blockedId: meId }] },
     select: { blockerId: true, blockedId: true },
+    // 2026-12-15 連続スイープ 0141 #7: 無上限取得を止める (friendIds の
+    // 500件より緩い 1000件。ブロック関係がこれを超える通常利用はない)。
+    take: 1000,
   });
   return new Set(blocks.map((b) => (b.blockerId === meId ? b.blockedId : b.blockerId)));
 }
@@ -49,6 +53,10 @@ export async function GET() {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const meId = session.user.id;
+  // 2026-12-15 連続スイープ 0141 #7: 5クエリを叩く GET に 30回/分の RL。
+  if (isRateLimited(`bdr:get:${meId}`, 30, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const now = new Date();
   const dayKey = jstDayKey(now);
   const promptAt = bdrPromptAt(dayKey);
@@ -113,8 +121,8 @@ export async function POST(req: Request) {
     if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "大きすぎます" }, { status: 413 });
     throw e;
   }
-  const front = imageUrlSchema.safeParse(body?.frontUrl);
-  const back = imageUrlSchema.safeParse(body?.backUrl);
+  const front = logImageUrlSchema.safeParse(body?.frontUrl);
+  const back = logImageUrlSchema.safeParse(body?.backUrl);
   if (!front.success || !back.success) return NextResponse.json({ error: "写真を確認してください" }, { status: 400 });
   const now = new Date();
   const dayKey = jstDayKey(now);
@@ -135,14 +143,41 @@ export async function POST(req: Request) {
   });
 
   // その日の初投稿だけ友達に知らせる (撮り直しでは鳴らさない)。
+  // 2026-12-14 連続スイープ 2341 #10: 削除→再投稿でも当日1回まで。
+  // 従来は existing が消えれば何度でも再通知でき、削除と再投稿の
+  // 繰り返しで通知スパムになった。当日キー付きの1回制限 (プロセス内)
+  // と、当日既に bdr_post 行がある受信者の除外 (再起動後も効く分) を
+  // 併用する。DELETE は未読行を消すため、既読行だけでは印にならない。
   if (!existing) {
     try {
-      const [ids, excluded, me] = await Promise.all([
+      const [ids, me] = await Promise.all([
         friendIds(meId),
-        blockedIds(meId),
         prisma.user.findUnique({ where: { id: meId }, select: { id: true, username: true, displayName: true, avatarUrl: true, isVerified: true, isAdmin: true } }),
       ]);
-      const targets = ids.filter((id) => !excluded.has(id)).slice(0, 200);
+      // 2026-12-14 連続スイープ 2341 #10: 双方向ブロック＋受信者が
+      // 投稿者をミュートしている場合は送らない (従来はブロックのみ)。
+      // 通知設定 (notifyPosts) OFF の受信者も filterNotifiable で外す。
+      const excluded = await getNotifyExcludedRecipientIds(meId, ids);
+      let targets = ids.filter((id) => !excluded.has(id)).slice(0, 200);
+      targets = await filterNotifiable(targets, "bdr_post");
+      if (targets.length) {
+        const already = await prisma.notification.findMany({
+          where: {
+            type: "bdr_post",
+            actorId: meId,
+            recipientId: { in: targets },
+            createdAt: { gte: jstDayStart(dayKey) },
+          },
+          select: { recipientId: true },
+        });
+        const alreadyIds = new Set(already.map((r) => r.recipientId));
+        targets = targets.filter((id) => !alreadyIds.has(id));
+      }
+      // 宛先が確定してから同期的に当日1回分を消費する (await を挟まない
+      // ため並行 POST でも片方だけが通る)。宛先ゼロの日は消費しない。
+      if (targets.length && isRateLimited(`bdr:notify:${meId}:${dayKey}`, 1, 24 * 60 * 60_000)) {
+        targets = [];
+      }
       if (targets.length) {
         await prisma.notification.createMany({
           data: targets.map((recipientId) => ({
@@ -167,8 +202,35 @@ export async function POST(req: Request) {
 export async function DELETE() {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  const meId = session.user.id;
+  // 2026-12-15 連続スイープ 0941 A #4-2: 取り消し DELETE に RL が無く、
+  // deleteMany + 通知掃除 (最大500件) を無制限に連打できた。
+  // 作成側 (30回/時) より緩い 30回/10分で通常の取り消しは壊れない。
+  if (isRateLimited(`bdr:delete:${meId}`, 30, 10 * 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
+  const dayKey = jstDayKey(new Date());
   await prisma.bdrPost.deleteMany({
-    where: { authorId: session.user.id, dayKey: jstDayKey(new Date()) },
+    where: { authorId: meId, dayKey },
   });
+  // 2026-12-14 連続スイープ 2341 #10: 取り消した投稿の未読 bdr_post
+  // 通知行も消す。従来は行が残り、消したはずの投稿への通知が未読に
+  // 残り続けた。既読行は当日再通知の印として残す (POST 側参照)。
+  try {
+    const unread = await prisma.notification.findMany({
+      where: {
+        type: "bdr_post",
+        actorId: meId,
+        read: false,
+        createdAt: { gte: jstDayStart(dayKey) },
+      },
+      select: { id: true, recipientId: true },
+      take: 500,
+    });
+    if (unread.length) {
+      await prisma.notification.deleteMany({ where: { id: { in: unread.map((r) => r.id) } } });
+      notifyNotificationsRemoved(Array.from(new Set(unread.map((r) => r.recipientId))));
+    }
+  } catch { /* 通知掃除の失敗で取り消しを失敗にしない */ }
   return NextResponse.json({ ok: true });
 }

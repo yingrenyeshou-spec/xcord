@@ -3,6 +3,7 @@ import { getAiUsageOverview, saveAiSettings } from "@/lib/aiProviderRouter";
 import { requireAdminSession } from "@/lib/requireAdmin";
 import { logAudit } from "@/lib/auditLog";
 import type { AiProvider } from "@/lib/ai";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 async function requireAdmin() {
   // C5: JWT クレームではなく DB の isAdmin を再確認する
@@ -32,7 +33,15 @@ export async function PATCH(req: Request) {
   const session = await requireAdmin();
   if (!session) return NextResponse.json({ error: "権限がありません" }, { status: 403 });
 
-  const body = await req.json().catch(() => ({}));
+  // 2026-12-15 連続スイープ 0141 #1: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413。
+  // チャンク転送でも上限が効く)。不正 JSON・空ボディは従来通り {} 扱い。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   const patch: Parameters<typeof saveAiSettings>[0] = {};
   const ignored: string[] = [];
   // "key" in body は body が文字列・数値・null だと投げるため、オブジェクトだけを対象にする。

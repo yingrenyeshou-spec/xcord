@@ -5,7 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { logAudit } from "@/lib/auditLog";
 import { hasServerPermission, topRolePosition } from "@/lib/permissions";
 import { pushServerEvent, pushServerMemberRemoved, pushUserEvent } from "@/lib/realtimeNotify";
-import { isRateLimited } from "@/lib/rateLimit";
+import { checkRateLimited, isRateLimited } from "@/lib/rateLimit";
 import { removeStageSpeakerFromServer } from "@/lib/stage";
 
 // メンバーをキック(サーバーから削除。再参加は可能)。自分自身を対象にした場合は「サーバーから退出」になる。
@@ -13,6 +13,14 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-15 連続スイープ 0141 #11: RL 前倒し。ただし「自分自身の退出は
+  // 制限しない」設計を守るため、ここでは数えない確認 (checkRateLimited)
+  // だけ行い、上限到達済みなら認可DBの前に 429 にする。カウント自体は
+  // isSelf 判定後の従来位置で行う (退出では枠を消費しない。上限到達済みの
+  // 間だけ退出も最大60秒止まる点は許容する)。
+  if (checkRateLimited(`member:kick:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "キックの回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
 
   const server = await prisma.server.findUnique({ where: { id: params.id } });
   if (!server) return NextResponse.json({ error: "見つかりません" }, { status: 404 });

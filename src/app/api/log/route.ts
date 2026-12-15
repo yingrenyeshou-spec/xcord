@@ -4,18 +4,23 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
-import { newInviteCode, jstDayKey, jstDayStart, logMemberSelect } from "@/lib/dayLog";
+import { newInviteCode, jstDayKey, jstDayStart, logMemberSelect, LOG_ROOM_MAX_MEMBERS } from "@/lib/dayLog";
 
 // GET: 自分が入っているルーム一覧 (今日の件数つき)
 export async function GET() {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const meId = session.user.id;
+  // 2026-12-15 連続スイープ 0141 #7: GET に 30回/分の RL。
+  if (isRateLimited(`log:get:${meId}`, 30, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const todayStart = jstDayStart(jstDayKey(new Date()));
   const rooms = await prisma.logRoom.findMany({
     where: { members: { some: { userId: meId } } },
     include: {
-      members: { include: { user: { select: logMemberSelect } }, orderBy: { joinedAt: "asc" } },
+      // 2026-12-15 連続スイープ 0141 #7: メンバー include に上限 (参加上限と同数)。
+      members: { include: { user: { select: logMemberSelect } }, orderBy: { joinedAt: "asc" }, take: LOG_ROOM_MAX_MEMBERS },
       _count: { select: { clips: { where: { slotAt: { gte: todayStart } } } } },
     },
     orderBy: { updatedAt: "desc" },

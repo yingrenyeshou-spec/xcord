@@ -6,12 +6,21 @@ import { useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 import { Copy, Check, RefreshCcw } from "lucide-react";
 
-const fetcher = (url: string) => fetch(url).then((r) => r.json());
+// 2026-12-15 日次 #5: 非 OK を throw する。従来は 403 等の { error } が
+// そのまま data に入り、BAN/絵文字/ロール/招待タブの .map が落ちていた。
+const fetcher = async (url: string) => {
+  const r = await fetch(url);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error((data as any)?.error || `取得に失敗しました (${r.status})`);
+  return data;
+};
 
 export default function ServerSettingsInvitesTab({ serverId, isOwner }: { serverId: string; isOwner: boolean }) {
   // フォーカス復帰時の再検証で編集中のバニティ入力が上書きされないようにする。
-  const { data, mutate } = useSWR(`/api/servers/${serverId}/invite`, fetcher, { revalidateOnFocus: false });
-  const { data: extraInvites, mutate: mutateExtraInvites } = useSWR(`/api/servers/${serverId}/invites`, fetcher);
+  const { data, error: inviteLoadError, mutate } = useSWR(`/api/servers/${serverId}/invite`, fetcher, { revalidateOnFocus: false });
+  const { data: rawExtraInvites, error: extraInvitesError, mutate: mutateExtraInvites } = useSWR(`/api/servers/${serverId}/invites`, fetcher);
+  // 2026-12-15 日次 #5: 非配列 (エラー形) が来ても .map で落とさない。
+  const extraInvites: any[] = Array.isArray(rawExtraInvites) ? rawExtraInvites : [];
   const [copied, setCopied] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
   const [error, setError] = useState("");
@@ -133,12 +142,13 @@ export default function ServerSettingsInvitesTab({ serverId, isOwner }: { server
           <div className="mt-1 text-sm text-muted">このリンクを知っている人は誰でもサーバーに参加できます。</div>
         </div>
         <div className="flex items-stretch gap-2">
-          <input className="input min-w-0 flex-1 font-mono text-sm" readOnly value={link || "読み込み中..."} />
+          <input className="input min-w-0 flex-1 font-mono text-sm" readOnly value={link || (inviteLoadError ? "取得できませんでした" : "読み込み中...")} />
           <button onClick={copy} className="btn-ghost border border-app px-3 shrink-0" aria-label="招待リンクをコピー">
             {copied ? <Check size={16} className="text-green-400" /> : <Copy size={16} />}
           </button>
         </div>
       </div>
+      {inviteLoadError && <div className="text-xs text-red-400">{inviteLoadError instanceof Error ? inviteLoadError.message : "招待リンクの取得に失敗しました"}</div>}
       {isOwner && (
         <button onClick={regenerate} disabled={regenerating} className="btn-ghost border border-app text-sm flex items-center gap-1.5">
           <RefreshCcw size={14} className={regenerating ? "animate-spin" : ""} /> リンクを再生成
@@ -196,11 +206,12 @@ export default function ServerSettingsInvitesTab({ serverId, isOwner }: { server
           </div>
         )}
         {inviteError && <div className="text-xs text-red-400">{inviteError}</div>}
+        {extraInvitesError && <div className="text-xs text-red-400">{extraInvitesError instanceof Error ? extraInvitesError.message : "追加招待コードの取得に失敗しました"}</div>}
         <div className="space-y-2">
-          {(!extraInvites || extraInvites.length === 0) && (
+          {!extraInvitesError && extraInvites.length === 0 && (
             <div className="text-xs text-muted">発行済みの追加招待コードはありません</div>
           )}
-          {extraInvites?.map((inv: any) => {
+          {extraInvites.map((inv: any) => {
             const expired = inv.expiresAt && new Date(inv.expiresAt) <= new Date();
             const exhausted = inv.maxUses !== null && inv.uses >= inv.maxUses;
             return (

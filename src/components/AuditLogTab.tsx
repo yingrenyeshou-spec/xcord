@@ -9,9 +9,13 @@ export default function AuditLogTab({ serverId }: { serverId: string }) {
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(false);
 
-  const load = async (before?: string | null) => {
+  const load = async (before?: string | null, beforeId?: string | null) => {
     setLoading(true);
-    const res = await fetch(`/api/servers/${serverId}/audit-log${before ? `?before=${encodeURIComponent(before)}` : ""}`);
+    // 同一ミリ秒境界で落とさないよう beforeId も送る (複合カーソル)。
+    const qs = before
+      ? `?before=${encodeURIComponent(before)}${beforeId ? `&beforeId=${encodeURIComponent(beforeId)}` : ""}`
+      : "";
+    const res = await fetch(`/api/servers/${serverId}/audit-log${qs}`);
     const data = await res.json().catch(() => ({}));
     setEntries((prev) => (before ? [...prev, ...(data.entries || [])] : data.entries || []));
     setHasMore(!!data.hasMore);
@@ -57,7 +61,7 @@ export default function AuditLogTab({ serverId }: { serverId: string }) {
       {hasMore && (
         <button
           className="btn-ghost border border-app text-sm w-full"
-          onClick={() => load(entries[entries.length - 1].createdAt)}
+          onClick={() => load(entries[entries.length - 1].createdAt, entries[entries.length - 1].id)}
           disabled={loading}
         >さらに古い記録を読み込む</button>
       )}

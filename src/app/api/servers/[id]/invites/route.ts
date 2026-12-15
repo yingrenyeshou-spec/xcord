@@ -1,6 +1,6 @@
 // F6: 期限付き・回数制限付きの招待コード (複数発行)。
 // 従来の Server.inviteCode (サーバーごとに 1 つの恒久コード) はそのまま残し、
-// こちらは追加発行分。GET はメンバー、作成・削除はオーナーのみ。
+// こちらは追加発行分。GET はオーナー／MANAGE_SERVER、作成・削除はオーナーのみ。
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -10,6 +10,7 @@ import { generateAvailableServerInviteCode } from "@/lib/server-invites";
 import { checkRateLimited } from "@/lib/rateLimitRedis";
 import { isRateLimited } from "@/lib/rateLimit";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
+import { hasServerPermission } from "@/lib/permissions";
 
 const inviteSelect = {
   id: true,
@@ -27,11 +28,21 @@ async function getMembership(serverId: string, userId: string) {
     select: {
       id: true,
       ownerId: true,
-      members: { where: { userId }, select: { id: true } },
+      members: {
+        where: { userId },
+        select: { id: true, roles: { select: { role: { select: { permissions: true } } } } },
+      },
     },
   });
   if (!server || server.members.length === 0) return null;
-  return { ...server, isOwner: server.ownerId === userId };
+  const isOwner = server.ownerId === userId;
+  const roles = server.members[0].roles.map((r) => r.role);
+  return {
+    ...server,
+    isOwner,
+    // 2026-12-15 日次 #3: 招待一覧の閲覧は管理権限者に寄せる。
+    canManage: isOwner || hasServerPermission("MANAGE_SERVER", { isOwner: false, roles }),
+  };
 }
 
 export async function GET(_: Request, context: { params: Promise<{ id: string }> }) {
@@ -40,6 +51,9 @@ export async function GET(_: Request, context: { params: Promise<{ id: string }>
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const membership = await getMembership(params.id, session.user.id);
   if (!membership) return NextResponse.json({ error: "このサーバーのメンバーではありません" }, { status: 403 });
+  // 2026-12-15 日次 #3: 作成はオーナー限定なのに閲覧は全メンバー可で、
+  // 有効な招待コード一覧が一般メンバーに漏れていた。
+  if (!membership.canManage) return NextResponse.json({ error: "権限がありません" }, { status: 403 });
 
   // 2026-12-07 blitz 1741 #4: 件数上限も回数制限も無く、期限切れ招待も
   // 返し続けていた。take: 100・30回/分・期限切れ除外を付ける

@@ -18,7 +18,7 @@ import { getIllitBgmEnabled, setIllitBgmEnabled, getIllitBgmSong, setIllitBgmSon
 import { MUSIC_ARTISTS, getMusicSongsByArtist, isMusicSongPlayable, playableMusicSongs, type MusicArtistId } from "@/lib/musicLibrary";
 import { jacketStyle, CoverImage } from "@/components/SongCover";
 import { AVATAR_DECORATION_IDS, AVATAR_DECORATION_LABELS, BADGE_META, EQUIPPABLE_BADGE_IDS, MAX_EQUIPPED_BADGES } from "@/lib/badges";
-import { SavedAccount, readSavedAccounts, removeSavedAccount, renameSavedAccount, saveAccount, activateSavedAccount, ensureSwitchToken, ensureSwitchTokenDetailed, switchAccountWithPassword, getSwitchTokenStatus } from "@/lib/savedAccounts";
+import { SavedAccount, readSavedAccounts, removeSavedAccount, renameSavedAccount, saveAccount, activateSavedAccount, ensureSwitchToken, ensureSwitchTokenDetailed, switchAccountWithPassword, getSwitchTokenStatus, reissueSwitchTokenAfterCredentialChange } from "@/lib/savedAccounts";
 import Avatar from "@/components/Avatar";
 import { isValidAccentColor } from "@/lib/validation";
 import { setActivityHidden } from "@/lib/activity";
@@ -1152,7 +1152,28 @@ export default function SettingsPage() {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) setMsg(data.error || "変更失敗");
       else {
-        setMsg("パスワードを変更しました");
+        // 2026-12-14 連続スイープ 2341 #1: パスワード変更で全端末の
+        // プッシュ購読が削除されるため、現端末の購読だけ再登録する
+        // (ローカル購読が無い端末では何もしない)。
+        await import("@/lib/pushClient")
+          .then((m) => m.transferPushToCurrentUser())
+          .catch(() => false);
+        // 2026-12-15 連続スイープ 0741 #5: サーバーは変更時に未使用
+        // 復旧コードと切替トークンを全削除するため、表示中の復旧
+        // コードを消し、切替トークンを再発行する。従来は失効済み
+        // コードが有効表示のまま残り、それを頼って削除すると復旧
+        // 不能になった。
+        setRecoveryCode(null);
+        setRecoveryCodeExpiresAt(null);
+        const reissued = me?.username
+          ? await reissueSwitchTokenAfterCredentialChange({ username: me.username, displayName: me.displayName, avatarUrl: me.avatarUrl }).catch(() => false)
+          : false;
+        setSavedAccounts(readSavedAccounts());
+        setMsg(
+          reissued
+            ? "パスワードを変更しました。発行済みの復旧コードは失効したため、必要なら再発行してください"
+            : "パスワードを変更しました。発行済みの復旧コードは失効しました。切替トークンの再発行に失敗したため、次回の切り替えではパスワード入力が必要な場合があります"
+        );
         setPasswordCurrentPassword("");
         setNewPassword("");
         setNewPassword2("");

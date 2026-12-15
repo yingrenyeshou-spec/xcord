@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { hasServerPermission } from "@/lib/permissions";
 import { isRateLimited } from "@/lib/rateLimit";
+import { logAudit } from "@/lib/auditLog";
 
 export async function DELETE(_: Request, context: { params: Promise<{ id: string; emojiId: string }> }) {
   const params = await context.params;
@@ -28,9 +29,10 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
     }
   }
 
-  const emoji = await prisma.serverEmoji.findUnique({ where: { id: params.emojiId }, select: { serverId: true } });
+  const emoji = await prisma.serverEmoji.findUnique({ where: { id: params.emojiId }, select: { serverId: true, name: true } });
   if (!emoji || emoji.serverId !== params.id) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
 
   await prisma.serverEmoji.delete({ where: { id: params.emojiId } });
+  await logAudit({ serverId: params.id, actorId: session.user.id, action: "emoji.delete", targetType: "emoji", targetId: params.emojiId, targetName: `:${emoji.name}:` });
   return NextResponse.json({ ok: true });
 }

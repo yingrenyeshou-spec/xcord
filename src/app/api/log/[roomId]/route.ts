@@ -4,8 +4,8 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
-import { imageUrlSchema } from "@/lib/validation";
-import { jstDayKey, jstDayStart, jstHourSlot, isValidDayKey, LOG_CLIP_MAX_CAPTION, logMemberSelect } from "@/lib/dayLog";
+import { logImageUrlSchema } from "@/lib/validation";
+import { jstDayKey, jstDayStart, jstHourSlot, isValidDayKey, LOG_CLIP_MAX_CAPTION, logMemberSelect, LOG_ROOM_MAX_MEMBERS } from "@/lib/dayLog";
 
 async function requireMember(roomId: string, meId: string) {
   return prisma.logRoomMember.findUnique({
@@ -19,6 +19,10 @@ export async function GET(req: Request, { params }: { params: Promise<{ roomId: 
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const meId = session.user.id;
+  // 2026-12-15 連続スイープ 0141 #7: GET に 30回/分の RL (認可DBより前)。
+  if (isRateLimited(`log-room:get:${meId}`, 30, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const { roomId } = await params;
   if (!(await requireMember(roomId, meId))) return NextResponse.json({ error: "参加していません" }, { status: 403 });
   const url = new URL(req.url);
@@ -29,7 +33,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ roomId: 
   const [room, clips] = await Promise.all([
     prisma.logRoom.findUnique({
       where: { id: roomId },
-      include: { members: { include: { user: { select: logMemberSelect } }, orderBy: { joinedAt: "asc" } } },
+      // 2026-12-15 連続スイープ 0141 #7: メンバー include に上限 (参加上限と同数)。
+      include: { members: { include: { user: { select: logMemberSelect } }, orderBy: { joinedAt: "asc" }, take: LOG_ROOM_MAX_MEMBERS } },
     }),
     prisma.logClip.findMany({
       where: { roomId, slotAt: { gte: start, lt: end } },
@@ -69,7 +74,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ roomId:
     if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "大きすぎます" }, { status: 413 });
     throw e;
   }
-  const media = imageUrlSchema.safeParse(body?.mediaUrl);
+  const media = logImageUrlSchema.safeParse(body?.mediaUrl);
   if (!media.success) return NextResponse.json({ error: "メディアを確認してください" }, { status: 400 });
   const mediaType = body?.mediaType === "image" ? "image" : "video";
   const caption = typeof body?.caption === "string" ? body.caption.trim().slice(0, LOG_CLIP_MAX_CAPTION) || null : null;
@@ -88,20 +93,34 @@ export async function DELETE(_req: Request, { params }: { params: Promise<{ room
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const meId = session.user.id;
+  // 2026-12-15 連続スイープ 0941 A #4-1: 退出 DELETE に RL が無く、
+  // 不存在ルームへの連打でも毎回 DB を引けた (GET/POST/クリップ削除
+  // には RL あり)。あわせてメンバー全件 include (take なし) をやめ、
+  // 参加確認・残人数・譲渡先だけを引く。
+  if (isRateLimited(`log-room:leave:${meId}`, 30, 10 * 60_000)) {
+    return NextResponse.json({ error: "多すぎます" }, { status: 429 });
+  }
   const { roomId } = await params;
   const room = await prisma.logRoom.findUnique({
     where: { id: roomId },
-    include: { members: { orderBy: { joinedAt: "asc" }, select: { userId: true } } },
+    select: { ownerId: true },
   });
-  if (!room || !room.members.some((m) => m.userId === meId)) {
+  if (!room || !(await requireMember(roomId, meId))) {
     return NextResponse.json({ error: "参加していません" }, { status: 403 });
   }
-  const rest = room.members.filter((m) => m.userId !== meId);
-  if (rest.length === 0) {
+  const memberCount = await prisma.logRoomMember.count({ where: { roomId } });
+  if (memberCount <= 1) {
     await prisma.logRoom.delete({ where: { id: roomId } });
   } else {
     if (room.ownerId === meId) {
-      await prisma.logRoom.update({ where: { id: roomId }, data: { ownerId: rest[0].userId } });
+      const oldest = await prisma.logRoomMember.findFirst({
+        where: { roomId, userId: { not: meId } },
+        orderBy: { joinedAt: "asc" },
+        select: { userId: true },
+      });
+      if (oldest) {
+        await prisma.logRoom.update({ where: { id: roomId }, data: { ownerId: oldest.userId } });
+      }
     }
     await prisma.logRoomMember.delete({ where: { roomId_userId: { roomId, userId: meId } } });
   }

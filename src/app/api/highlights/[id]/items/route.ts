@@ -101,7 +101,9 @@ export async function DELETE(req: Request, { params }: { params: Promise<{ id: s
     if (current?.coverStoryId === storyId) {
       const next = await tx.storyHighlightItem.findFirst({
         where: { highlightId: id },
-        orderBy: { addedAt: "asc" },
+        // 2026-12-15 連続スイープ 0741 #18: カバー付け替え先も
+        // 表示順 (addedAt → ストーリー作成時刻) の先頭に揃える。
+        orderBy: [{ addedAt: "asc" }, { story: { createdAt: "asc" } }],
         select: { storyId: true },
       });
       await tx.storyHighlight.update({ where: { id }, data: { coverStoryId: next?.storyId ?? null } });

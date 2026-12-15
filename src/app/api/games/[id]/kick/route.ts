@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { cancelGameServer, loadGame, maybeAdvanceGame, pushGameState } from "@/lib/gameApi";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 // キックの REST 版。ソケット (game:kick) が切れているときでもロビーから
 // 蹴れるようにする。離脱ルートと同じ扱い: 対象の leftAt を立て、ホストが
@@ -15,7 +16,13 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const userId = session.user.id;
   const { id } = await context.params;
   let body: any = {};
-  try { body = await req.json(); } catch { body = {}; }
+  // 2026-12-15 連続スイープ 0141 #1: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413)。
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   const targetId = typeof body.userId === "string" ? body.userId : "";
   const game = await loadGame(id);
   if (!game) return NextResponse.json({ error: "not-found" }, { status: 404 });

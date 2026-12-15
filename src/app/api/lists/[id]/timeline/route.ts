@@ -126,6 +126,11 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   if (cursorParam && Number.isNaN(Date.parse(cursorParam))) {
     return NextResponse.json({ error: "カーソルが不正です" }, { status: 400 });
   }
+  // 2026-12-15 連続スイープ 0741 #24: cursorId 単独指定は 400
+  // (無言無視で先頭ページを返さない。通知一覧と同型)。
+  if (!cursorParam && cursorIdParam) {
+    return NextResponse.json({ error: "カーソルが不正です" }, { status: 400 });
+  }
 
   const list = await prisma.userList.findUnique({
     where: { id },

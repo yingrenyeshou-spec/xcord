@@ -55,6 +55,10 @@ export async function GET(req: Request, context: { params: Promise<{ username: s
   if (!canView) return NextResponse.json({ days: 0 });
 
   // JST の日付だけを DISTINCT で取る（自作投稿＋リポスト）。
+  // 2026-12-15 連続スイープ 0741 #7: createdAt は naive TIMESTAMP
+  // (UTC 壁時計) のため、まず AT TIME ZONE 'UTC' で timestamptz 化
+  // してから Asia/Tokyo へ変換する。直接 AT TIME ZONE 'Asia/Tokyo'
+  // だと UTC 壁時計を東京時刻と解釈し日付境界が 9 時間ずれる。
   // 2026-12-13 連続スイープ 2341 #6: 投稿タブと同じ可視性・除外で
   // 数える。従来は visibility 条件が無く、「自分のみ」投稿だけでも
   // 活動日が漏れた。自作は visibility (public / followers は
@@ -63,7 +67,7 @@ export async function GET(req: Request, context: { params: Promise<{ username: s
   // ブロック/ミュート除外・feedHide を DB 側 EXISTS で判定する。
   const viewerId = meId ?? "";
   const rows = await prisma.$queryRaw<Array<{ d: Date | string }>>(Prisma.sql`
-    SELECT DISTINCT (p."createdAt" AT TIME ZONE 'Asia/Tokyo')::date AS d
+    SELECT DISTINCT ((p."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Tokyo')::date AS d
     FROM "Post" p
     WHERE p."authorId" = ${user.id} AND p."deletedAt" IS NULL
       AND (
@@ -80,7 +84,7 @@ export async function GET(req: Request, context: { params: Promise<{ username: s
         SELECT 1 FROM "FeedHide" h
         WHERE h."userId" = ${viewerId} AND h."postId" = p."id")
     UNION
-    SELECT DISTINCT (r."createdAt" AT TIME ZONE 'Asia/Tokyo')::date AS d
+    SELECT DISTINCT ((r."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Tokyo')::date AS d
     FROM "Repost" r
     JOIN "Post" p ON p."id" = r."postId"
     JOIN "User" au ON au."id" = p."authorId"

@@ -44,7 +44,10 @@ export default function BookmarksPage() {
   // nextCursorId } を返す (サーバー駆動の hasMore)。旧形式の配列も両対応する。
   const posts: any[] | undefined = Array.isArray(bookmarksData) ? bookmarksData : bookmarksData?.posts;
   const serverHasMore: boolean | undefined = Array.isArray(bookmarksData) ? undefined : bookmarksData?.hasMore;
-  const { data: folders, mutate: mutateFolders } = useSWR("/api/bookmarks/folders", fetcher);
+  // 2026-12-15 連続スイープ 0741 #19: フォルダ一覧の取得失敗を
+  // 無言にしない (error を読んで表示＋再試行。429 で無限リトライ
+  // しないよう shouldRetryOnError: false)。
+  const { data: folders, error: foldersError, mutate: mutateFolders } = useSWR("/api/bookmarks/folders", fetcher, { shouldRetryOnError: false });
   useScrollMemory(scrollRef, "bookmarks", !!posts);
 
   // 2026-11-23 19:41 #7: 他所での削除・編集をライブ反映する (プロフィールと
@@ -145,6 +148,10 @@ export default function BookmarksPage() {
   const folderNames: string[] = [
     ...(folders || []).map((f: any) => f.folder as string),
     ...extraFolders,
+    // 2026-12-15 連続スイープ 0741 #19: フォルダ一覧取得失敗中でも
+    // 現在絞り込み中のフォルダのチップだけは残す (消えると絞り込み
+    // 中であること自体が見えなくなる)。
+    ...(folder !== "all" ? [folder] : []),
   ].filter((v, i, a) => a.indexOf(v) === i);
   const folderLabel = (f: string) => (f === "default" ? "未分類" : f);
 
@@ -181,10 +188,12 @@ export default function BookmarksPage() {
         // 2026-12-13 連続スイープ 1541 #71: 追加ページ分 (extraPosts) にも
         // 移動を反映する。従来は1ページ目だけ再取得するため、追加分の
         // セレクト表示が古いまま・絞り込み中フォルダから外れても残っていた。
+        // 2026-12-15 連続スイープ 0741 #17: 応答の実フォルダを正とする。
+        const actualFolder = typeof data?.folder === "string" ? data.folder : target;
         setExtraPosts((prev) =>
-          folder !== "all" && target !== folder
+          folder !== "all" && actualFolder !== folder
             ? prev.filter((p: any) => p.id !== postId)
-            : prev.map((p: any) => (p.id === postId ? { ...p, bookmarkFolder: target } : p))
+            : prev.map((p: any) => (p.id === postId ? { ...p, bookmarkFolder: actualFolder } : p))
         );
         await mutate();
         await mutateFolders();
@@ -252,7 +261,7 @@ export default function BookmarksPage() {
                 onClick={() => setFolder(f)}
                 className={`text-xs px-2.5 py-1 rounded-full border transition-colors ${folder === f ? "accent-bg text-white border-transparent" : "border-app text-muted hover:bg-tertiary"}`}
               >
-                {folderLabel(f)} ({(folders || []).find((x: any) => x.folder === f)?.count ?? 0})
+                {folderLabel(f)}{(folders || []).find((x: any) => x.folder === f) ? ` (${(folders || []).find((x: any) => x.folder === f)?.count ?? 0})` : ""}
               </button>
             ))}
             {showNewFolder ? (
@@ -277,6 +286,12 @@ export default function BookmarksPage() {
               </button>
             )}
           </div>
+          {foldersError && (
+            <div className="mt-2 flex items-center gap-2 text-xs text-muted">
+              <span>フォルダ一覧を読み込めませんでした</span>
+              <button onClick={() => mutateFolders()} className="px-2 py-0.5 rounded-full border border-app hover:bg-tertiary">再試行</button>
+            </div>
+          )}
         </header>
 
         {bookmarksError && (
@@ -330,12 +345,20 @@ export default function BookmarksPage() {
               <span className="shrink-0">フォルダ:</span>
               <select
                 value={p.bookmarkFolder || "default"}
-                disabled={movingPostIds.has(p.id)}
+                // 2026-12-15 連続スイープ 0741 #19: フォルダ一覧取得
+                // 失敗中は移動先が欠けたまま操作させない。
+                disabled={movingPostIds.has(p.id) || !!foldersError}
                 onChange={(e) => moveToFolder(p.id, e.target.value)}
                 className="bg-tertiary rounded-full px-2 py-1 text-xs outline-none"
                 aria-label="ブックマークのフォルダ"
               >
                 <option value="default">未分類</option>
+                {/* 2026-12-15 連続スイープ 0741 #19: 現在のフォルダが
+                    一覧に無い (取得失敗等) 場合も option を保証する
+                    (無いと表示が未分類に化ける)。 */}
+                {p.bookmarkFolder && p.bookmarkFolder !== "default" && !folderNames.includes(p.bookmarkFolder) && (
+                  <option value={p.bookmarkFolder}>{p.bookmarkFolder}</option>
+                )}
                 {folderNames.filter((f) => f !== "default").map((f) => (
                   <option key={f} value={f}>{f}</option>
                 ))}

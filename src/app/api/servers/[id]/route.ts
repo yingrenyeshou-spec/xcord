@@ -126,7 +126,16 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
       }
     : {};
 
-  return NextResponse.json({ ...server, channels: visibleChannels, threads: visibleThreads, members: shapedMembers, totalChannels, ...totals });
+  // 2026-12-15 日次 #3: inviteCode / blockedWords はオーナーまたは
+  // MANAGE_SERVER 保持者にだけ返す (一覧・発見と同型。一般メンバーが
+  // 詳細を叩くだけで恒久招待コードとブロックワード一覧を取れた)。
+  const { inviteCode, blockedWords, ...serverPublic } = server;
+  const canSeeSettings = isOwner || hasServerPermission("MANAGE_SERVER", { isOwner: false, roles: myRoles });
+  return NextResponse.json({
+    ...serverPublic,
+    ...(canSeeSettings ? { inviteCode, blockedWords } : {}),
+    channels: visibleChannels, threads: visibleThreads, members: shapedMembers, totalChannels, ...totals,
+  });
 }
 
 // サーバー設定の変更(名前・アイコン・説明・公開設定。オーナー、またはMANAGE_SERVER権限を持つメンバー)
@@ -134,6 +143,12 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-15 連続スイープ 0141 #11: RL を認証直後へ前倒し (従来は認可DB・
+  // ボディ解析の後で、連打が重処理を無制限に叩けた。失敗試行も数える)。
+  // #31: サーバー設定 PATCH の連打を防ぐ (ユーザー単位 10回/分)。
+  if (isRateLimited(`server:update:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "設定の変更回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
 
   const server = await prisma.server.findUnique({ where: { id: params.id } });
   if (!server) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
@@ -248,11 +263,6 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
 
   if (Object.keys(data).length === 0) {
     return NextResponse.json({ error: "変更する項目がありません" }, { status: 400 });
-  }
-
-  // #31: サーバー設定 PATCH の連打を防ぐ (ユーザー単位 10回/分)。
-  if (isRateLimited(`server:update:${session.user.id}`, 10, 60_000)) {
-    return NextResponse.json({ error: "設定の変更回数が多すぎます。少し待ってください" }, { status: 429 });
   }
 
   const updated = await prisma.server.update({

@@ -31,33 +31,55 @@ export async function GET() {
     return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
   }
 
-  const [serverStates, channelStates, mentionStates, replyStates, memberships] = await Promise.all([
-    prisma.serverReadState.findMany({ where: { userId: me }, select: { serverId: true, lastReadAt: true } }),
-    prisma.channelReadState.findMany({ where: { userId: me }, select: { channelId: true, lastReadAt: true, muted: true, notifyLevel: true } }),
-    prisma.mentionReadState.findMany({ where: { userId: me }, select: { channelId: true, serverId: true, count: true, read: true, lastSeenAt: true } }),
+  // 2026-12-14 連続スイープ 2341 #16: 所属を先に取り、既読状態は
+  // 所属サーバー分だけに限定する。従来は脱退済みサーバー・チャンネルの
+  // 行や既読メンションまで毎回全件返していた (60秒ポーリングで増え続ける)。
+  const memberships = await prisma.serverMember.findMany({
+    where: { userId: me },
+    select: {
+      id: true,
+      serverId: true,
+      joinedAt: true,
+      muted: true,
+      notifyLevel: true,
+      server: { select: { ownerId: true } },
+      roles: { select: { role: { select: { id: true, permissions: true } } } },
+    },
+  });
+  const memberByServer = new Map(memberships.map((m) => [m.serverId, m]));
+  const serverIds = memberships.map((m) => m.serverId);
+  // 2026-12-15 連続スイープ 0741 #15: 上限 (take) で切り捨てる照会には
+  // 全て決定的な orderBy を付ける。従来は server/channel 状態が無順序で、
+  // 上限超過時に欠ける行が不定 (未読復活・ミュート無効化) だった。
+  // 優先度: ミュート行 (表示・抑制に必須) → 最近既読した行 → ID 順。
+  const [serverStates, channelStates, mentionStates, replyStates] = await Promise.all([
+    prisma.serverReadState.findMany({
+      where: { userId: me, serverId: { in: serverIds } },
+      select: { serverId: true, lastReadAt: true },
+      orderBy: [{ lastReadAt: "desc" }, { serverId: "asc" }],
+      take: 1000,
+    }),
+    prisma.channelReadState.findMany({
+      where: { userId: me, channel: { serverId: { in: serverIds } } },
+      select: { channelId: true, lastReadAt: true, muted: true, notifyLevel: true },
+      orderBy: [{ muted: "desc" }, { lastReadAt: "desc" }, { channelId: "asc" }],
+      take: 10000,
+    }),
+    // メンションは未読のみ (既読行はバッジにも一覧にも使わない)。
+    prisma.mentionReadState.findMany({
+      where: { userId: me, read: false, serverId: { in: serverIds } },
+      select: { channelId: true, serverId: true, count: true, read: true, lastSeenAt: true },
+      orderBy: [{ lastSeenAt: "desc" }, { channelId: "asc" }],
+      take: 5000,
+    }),
     prisma.postReplyNotifState.findMany({
       where: { userId: me, read: false },
-      orderBy: { lastSeenAt: "desc" },
+      orderBy: [{ lastSeenAt: "desc" }, { postId: "asc" }],
       // 2026-12-13 連続スイープ 1541 #14: 未使用に近い配列が無制限だったため上限を付ける。
       take: 50,
       select: { postId: true, count: true, lastActorName: true, lastSeenAt: true, read: true },
     }),
-    prisma.serverMember.findMany({
-      where: { userId: me },
-      select: {
-        id: true,
-        serverId: true,
-        joinedAt: true,
-        muted: true,
-        notifyLevel: true,
-        server: { select: { ownerId: true } },
-        roles: { select: { role: { select: { id: true, permissions: true } } } },
-      },
-    }),
   ]);
-
-  const memberByServer = new Map(memberships.map((m) => [m.serverId, m]));
-  const serverIds = memberships.map((m) => m.serverId);
   const channels = serverIds.length
     ? await prisma.channel.findMany({
         where: { serverId: { in: serverIds } },
@@ -66,8 +88,8 @@ export async function GET() {
           serverId: true,
           type: true,
           isPrivate: true,
-          allowedRoles: { select: { roleId: true } },
-          allowedMembers: { select: { serverMemberId: true } },
+          allowedRoles: { select: { roleId: true, canView: true } },
+          allowedMembers: { select: { serverMemberId: true, canView: true } },
         },
       })
     : [];
@@ -93,6 +115,12 @@ export async function GET() {
 
   // P0-10: 従来は閲覧可能チャンネルごとに count を 1 回ずつ発行していた（N+1）。
   // しきい値（チャンネルごとの既読位置）付きの集計クエリ 1 回に置き換える。
+  // 2026-12-15 日次スイープ #6: 未読集計の起点 (実効既読位置) を
+  // channels[].lastReadAt として返す。従来は {channelId, count} だけで、
+  // クライアントの「新着」区切り・未読先頭ジャンプ (initialReadAt) が
+  // 常に null になり死んでいた。起点は集計と同じ定義 (チャンネル行 →
+  // サーバー行 → 参加日時) にし、件数と区切り位置を一致させる。
+  const sinceByChannel = new Map<string, number>();
   const unreadByChannel = await countChannelUnread(
     me,
     viewable.map((ch) => {
@@ -105,6 +133,7 @@ export async function GET() {
         channelSince && channelSince > 0
           ? channelSince
           : serverLastRead.get(ch.serverId) ?? new Date(m.joinedAt as Date).getTime();
+      sinceByChannel.set(ch.id, since);
       return { channelId: ch.id, since: new Date(since) };
     })
   );
@@ -140,7 +169,11 @@ export async function GET() {
       count,
       mentions: mentionByServer.get(serverId) ?? 0,
     })),
-    channels: Array.from(unreadPerChannel.entries()).map(([channelId, count]) => ({ channelId, count })),
+    channels: Array.from(unreadPerChannel.entries()).map(([channelId, count]) => ({
+      channelId,
+      count,
+      lastReadAt: sinceByChannel.has(channelId) ? new Date(sinceByChannel.get(channelId)!).toISOString() : null,
+    })),
     // 2026-12-13 連続スイープ 1541 #14: mentions 配列にもミュート判定を
     // 付ける (mentionByServer と同じ isChannelMentionHidden)。
     mentions: mentionStates.filter((m) => viewableIds.has(m.channelId) && !isChannelMentionHidden(m.channelId, m.serverId)),
@@ -193,21 +226,67 @@ export async function POST(req: Request) {
   // 2026-12-13 連続スイープ 2341 #27: 未来の lastReadAt を通すと、
   // その時刻まで新着が未読にならなくなっていた。現在時刻へクランプし、
   // 通常の既読化 (メンション既読化込み) として扱う。
-  const requestedRaw = typeof body.lastReadAt === "string" && !Number.isNaN(Date.parse(body.lastReadAt)) ? new Date(body.lastReadAt) : null;
+  // 2026-12-14 連続スイープ 2341 #14: 解析不能な lastReadAt (非文字列・
+  // 不正な日時文字列) は 400。従来は null に化けて「現在時刻で既読化」
+  // として処理され、巻き戻しのつもりが全既読になっていた。
+  if (
+    body.lastReadAt !== undefined &&
+    body.lastReadAt !== null &&
+    (typeof body.lastReadAt !== "string" || Number.isNaN(Date.parse(body.lastReadAt)))
+  ) {
+    return NextResponse.json({ error: "lastReadAt が不正です" }, { status: 400 });
+  }
+  const requestedRaw = typeof body.lastReadAt === "string" ? new Date(body.lastReadAt) : null;
   const requestedAt = requestedRaw && requestedRaw.getTime() < now.getTime() ? requestedRaw : null;
   const channelReadAt = requestedAt ?? now;
 
   const ops: any[] = [];
+  // 2026-12-15 連続スイープ 0741 #11: サーバー全体既読でサーバー既読
+  // 位置 (ServerReadState) は進めない。GET のフォールバック起点に
+  // 使われるため、進めると閲覧不可チャンネル (行を作らない) の
+  // 未読まで、ロール再付与後に消えたままになる。閲覧可能な
+  // テキスト系チャンネルには全て個別行を作るのでバッジは消える。
+  let serverMarkAllDone = false;
   // サーバーだけが指定された場合は「サーバー全体を既読にする」。配下のチャンネルの既読位置も進める
   // (チャンネルごとの既読位置が残っていると、サーバーを既読にしても赤バッジが消えないため)
   if (serverId && !channelId) {
     const member = await prisma.serverMember.findUnique({
       where: { userId_serverId: { userId: me, serverId: serverId } },
-      select: { id: true },
+      select: {
+        id: true,
+        server: { select: { ownerId: true } },
+        roles: { select: { role: { select: { id: true, permissions: true } } } },
+      },
     });
     if (!member) return NextResponse.json({ error: "このサーバーのメンバーではありません" }, { status: 403 });
-    const chs = await prisma.channel.findMany({ where: { serverId: serverId }, select: { id: true } });
-    const ids = chs.map((c) => c.id);
+    serverMarkAllDone = true;
+    // 2026-12-15 連続スイープ 0741 #11: 既読化は canViewChannel を
+    // 通過するテキスト系チャンネルのみ (GET 側の絞り込みと対称)。
+    // 従来は閲覧不可の非公開チャンネルまで既読行＋メンション既読化
+    // していたため、ロール剥奪中の全体既読で再付与後も未読が消えた。
+    // ボイス/ステージはテキスト未読が無いため対象外。
+    const chs = await prisma.channel.findMany({
+      where: { serverId: serverId },
+      select: {
+        id: true,
+        type: true,
+        isPrivate: true,
+        allowedRoles: { select: { roleId: true, canView: true } },
+        allowedMembers: { select: { serverMemberId: true, canView: true } },
+      },
+    });
+    const ids = chs
+      .filter(
+        (ch) =>
+          ch.type !== "voice" &&
+          ch.type !== "stage" &&
+          canViewChannel(ch, {
+            isOwner: member.server.ownerId === me,
+            roles: member.roles.map((r) => r.role),
+            serverMemberId: member.id,
+          }),
+      )
+      .map((c) => c.id);
     if (ids.length) {
       ops.push(prisma.channelReadState.updateMany({ where: { userId: me, channelId: { in: ids } }, data: { lastReadAt: now } }));
       ops.push(prisma.channelReadState.createMany({
@@ -239,8 +318,8 @@ export async function POST(req: Request) {
       select: {
         serverId: true,
         isPrivate: true,
-        allowedRoles: { select: { roleId: true } },
-        allowedMembers: { select: { serverMemberId: true } },
+        allowedRoles: { select: { roleId: true, canView: true } },
+        allowedMembers: { select: { serverMemberId: true, canView: true } },
         server: { select: { ownerId: true } },
       },
     });
@@ -255,7 +334,7 @@ export async function POST(req: Request) {
     }
     readChannel = ch;
   }
-  if (serverId && (!readChannel || serverId === readChannel.serverId)) {
+  if (serverId && !serverMarkAllDone && (!readChannel || serverId === readChannel.serverId)) {
     ops.push(prisma.serverReadState.upsert({
       where: { userId_serverId: { userId: me, serverId: serverId } },
       update: { lastReadAt: now },

@@ -7,6 +7,7 @@ import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { safeHref } from "@/lib/safeHref";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import { isRateLimited } from "@/lib/rateLimit";
+import { logAudit } from "@/lib/auditLog";
 
 // Nitro相当の絵文字枠拡張を全員に無料開放(30→50)
 const MAX_EMOJI_PER_SERVER = 50;
@@ -89,5 +90,6 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const emoji = await prisma.serverEmoji.create({
     data: { name, imageUrl, serverId: params.id, creatorId: session.user.id, animated },
   });
+  await logAudit({ serverId: params.id, actorId: session.user.id, action: "emoji.create", targetType: "emoji", targetId: emoji.id, targetName: `:${emoji.name}:` });
   return NextResponse.json(emoji);
 }

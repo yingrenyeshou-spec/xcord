@@ -10,8 +10,13 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
-  // 2026-11-29 連続スイープ 1541 #23: 対象の解決（404・自己チェック）をレート制限より先に行う。
-  // 従来は存在しないユーザー名への試行でも枠を消費していた。
+  // 2026-12-15 連続スイープ 0141 #11: RL を認証直後へ前倒し (従来は認可DB・
+  // ボディ解析の後で、連打が重処理を無制限に叩けた。失敗試行も数える)。
+  // 2026-11-23 設定班 0741 #19: ブロック／解除の連打にレート制限を付ける
+  // (フォローと同じ 20回/10分。トグル式のため解除側も同じ枠で数える)。
+  if (isRateLimited(`block:${session.user.id}`, 20, 10 * 60_000)) {
+    return NextResponse.json({ error: "ブロックの回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
   // 2026-11-26 日次 #15: 解除専用の意図を受け付ける。action が
   // "unblock" のときは解除だけを行い、既に解除済みなら何も作らない
   // （冪等）。指定がなければ従来どおりトグル動作（他画面の互換用）。
@@ -37,12 +42,6 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
   const target = await prisma.user.findUnique({ where: { username: params.username.toLowerCase() } });
   if (!target) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
   if (target.id === session.user.id) return NextResponse.json({ error: "自分は不可" }, { status: 400 });
-  // 2026-11-23 設定班 0741 #19: ブロック／解除の連打にレート制限を付ける
-  // (フォローと同じ 20回/10分。トグル式のため解除側も同じ枠で数える)。
-  if (isRateLimited(`block:${session.user.id}`, 20, 10 * 60_000)) {
-    return NextResponse.json({ error: "ブロックの回数が多すぎます。少し待ってください" }, { status: 429 });
-  }
-
   // 2026-12-13 連続スイープ 0741 #3: ブロック行の作成/削除と後段の
   // 掃除 (フォロー・Friendship・DM申請・通知・返信グループ等) を
   // 単一トランザクションで行う。従来は非原子的で、途中失敗で500でも

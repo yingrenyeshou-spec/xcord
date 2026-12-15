@@ -73,9 +73,16 @@ export async function POST(req: Request) {
       if (!sid) throw new Error("SWITCH_TOKEN_NO_SESSION");
       const loginSession = await tx.loginSession.findUnique({
         where: { id: sid },
-        select: { userId: true },
+        select: { userId: true, deviceId: true },
       });
       if (!loginSession || loginSession.userId !== userId) throw new Error("SWITCH_TOKEN_NO_SESSION");
+      // 2026-12-15 連続スイープ 0741 #1: 発行先 deviceId は現在の
+      // ログインセッションの端末と一致必須。従来はヘッダーの任意
+      // deviceId で発行でき、盗んだ JWT で別 deviceId のトークンを
+      // 作ると端末単位のログアウト (me/sessions) の失効をすり抜けて
+      // activate で再侵入できた。deviceId 無しセッション (旧ログイン)
+      // も一致を確認できないため発行しない (再ログインで紐付く)。
+      if (loginSession.deviceId !== deviceId) throw new Error("SWITCH_TOKEN_NO_SESSION");
       const user = await tx.user.findUnique({ where: { id: userId }, select: { username: true } });
       if (!user) throw new Error("SWITCH_TOKEN_NO_SESSION");
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"switch-token:" + userId + ":" + deviceId}))`;

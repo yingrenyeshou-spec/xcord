@@ -18,6 +18,8 @@ import VoiceMessageRecorder from "@/components/VoiceMessageRecorder";
 import GifPicker from "@/components/GifPicker";
 import AttachmentGrid from "@/components/AttachmentGrid";
 import ReactionBar, { aggregateReactions } from "@/components/ReactionBar";
+// 2026-12-14: リアクション追加はホバー/タップ時の操作行内ピッカーだけ。
+const EmojiPicker = dynamic(() => import("@/components/EmojiPicker"), { ssr: false });
 import { ReplyComposerBanner, ReplyReference } from "@/components/ChatReply";
 import Avatar from "@/components/Avatar";
 import GroupSettingsModal from "@/components/GroupSettingsModal";
@@ -92,7 +94,7 @@ function searchResultAttachmentLabel(r: any): string {
 // 2026-12-11 連続スイープ 1341 #9: ピン留めされたメッセージの一覧
 // (チャンネル画面の PinnedMessagesModal と同型)。行クリックで該当メッセージへ
 // ジャンプし、×ボタンでピン留めを外す。
-function PinnedMessagesModal({ groupId, meId, isGroupAdmin, onClose, onJump, onUnpin, screenshotProtection }: { groupId: string; meId?: string; isGroupAdmin?: boolean; onClose: () => void; onJump?: (messageId: string) => void; onUnpin?: (message: any) => Promise<void> | void; screenshotProtection?: boolean }) {
+function PinnedMessagesModal({ groupId, meId, isGroupAdmin, onClose, onJump, onUnpin, screenshotProtection, windowHidden }: { groupId: string; meId?: string; isGroupAdmin?: boolean; onClose: () => void; onJump?: (messageId: string) => void; onUnpin?: (message: any) => Promise<void> | void; screenshotProtection?: boolean; windowHidden?: boolean }) {
   const { data: pinned, error: pinnedLoadError, mutate } = useSWR(`/api/groups/${groupId}/messages/pinned`, fetcher);
   // 2026-12-13 日次 低優先c: fetcher は !ok で throw するためエラーは
   // SWR の error に入る。読み込み中 (pinned undefined) と合わせて表示し、
@@ -111,7 +113,8 @@ function PinnedMessagesModal({ groupId, meId, isGroupAdmin, onClose, onJump, onU
         </div>
         {/* 2026-12-14 連続スイープ 2141 #5: ピン一覧も保護モード
             (誰か1人でもON) では選択・右クリックを止める。 */}
-        <div className={`overflow-y-auto flex-1 space-y-3 ${screenshotProtection ? "select-none" : ""}`} onContextMenu={screenshotProtection ? (e) => e.preventDefault() : undefined}>
+        {/* 2026-12-15 連続スイープ 0541 #10: 本体と同じくウィンドウ非表示時はぼかす。 */}
+        <div className={`overflow-y-auto flex-1 space-y-3 ${screenshotProtection ? "select-none" : ""}`} style={screenshotProtection && windowHidden ? { filter: "blur(10px)" } : undefined} onContextMenu={screenshotProtection ? (e) => e.preventDefault() : undefined}>
           {pinnedError && <div className="text-sm text-red-400">{pinnedError}</div>}
           {!pinnedError && pinned === undefined && <div className="text-sm text-muted">読み込み中…</div>}
           {!pinnedError && pinned?.length === 0 && <div className="text-sm text-muted">ピン留めされたメッセージはありません</div>}
@@ -128,7 +131,7 @@ function PinnedMessagesModal({ groupId, meId, isGroupAdmin, onClose, onJump, onU
                     添付クリック (拡大・再生) で行ジャンプが発火しないよう
                     バブリングを止める。 */}
                 <div onClick={(e) => e.stopPropagation()}>
-                  <AttachmentGrid urls={m.images?.length ? m.images : m.imageUrl ? [m.imageUrl] : []} maxSize={180} />
+                  <AttachmentGrid urls={m.images?.length ? m.images : m.imageUrl ? [m.imageUrl] : []} maxSize={180} allowPrivateFolders={["dm"]} />
                 </div>
               </div>
               {/* 2026-12-12 連続スイープ 0541 グループ #11: 解除ボタンは
@@ -1947,16 +1950,19 @@ function GroupChatPageInner() {
                           {m.replyTo && <ReplyReference message={m.replyTo} mine={isMine} onClick={m.replyTo.deleted || m.replyTo.expired ? undefined : () => jumpToReply(m.replyTo.id)} />}
                           {m.content && <div className="message-content"><MentionText content={m.content} edited={!!m.editedAt} /></div>}
                           {/* 2026-12-07 blitz #4: imageUrl 単体のメッセージ（API直叩き等）も描画する。DM画面と同じフォールバック。 */}
-                          <AttachmentGrid urls={m.images?.length ? m.images : m.imageUrl ? [m.imageUrl] : []} maxSize={180} />
+                          <AttachmentGrid urls={m.images?.length ? m.images : m.imageUrl ? [m.imageUrl] : []} maxSize={180} allowPrivateFolders={["dm"]} />
                           <div className={`text-[10px] mt-1 ${isMine ? "text-white/70" : "text-muted"}`}>
                             {formatClockTime(m.createdAt)}
                           </div>
-                          <ReactionBar reactions={aggregateReactions(m.reactions, meId)} onToggle={(emoji) => react(m.id, emoji)} groupMessageId={m.id} />
+                          <ReactionBar reactions={aggregateReactions(m.reactions, meId)} onToggle={(emoji) => react(m.id, emoji)} groupMessageId={m.id} showAddButton={false} />
                         </>
                       )}
                     </div>
                     {!isEditing && (
                       <div className={activeActionsId === m.id ? "flex items-center gap-1" : "hidden group-hover:flex items-center gap-1"}>
+                        <span className="message-action-emoji-picker is-compact" onClick={(e) => e.stopPropagation()}>
+                          <EmojiPicker align={isMine ? "right" : "left"} onSelect={(emoji) => react(m.id, emoji)} />
+                        </span>
                         <button onClick={() => beginReply(m)} className="text-muted hover:text-primary p-1" title="返信"><CornerUpLeft size={12} /></button>
                         {/* 2026-12-09 日次 #7: 転送 (チャンネル画面のコンテキストメニューと同型)。 */}
                         <button onClick={() => setForwardMessage(m)} className="text-muted hover:text-primary p-1" title="転送する"><Forward size={12} /></button>
@@ -2047,8 +2053,9 @@ function GroupChatPageInner() {
         )}
       </div>
 
+      {/* 0541 #10: メンバー欄も本体カラム外のため個別にぼかす。 */}
       {showMembers && (
-        <aside className="w-64 bg-secondary border-l border-app p-3 overflow-y-auto">
+        <aside className={`w-64 bg-secondary border-l border-app p-3 overflow-y-auto ${screenshotProtection ? "select-none" : ""}`} style={screenshotProtection && windowHidden ? { filter: "blur(10px)" } : undefined} onContextMenu={screenshotProtection ? (e) => e.preventDefault() : undefined}>
           <div className="text-xs text-muted uppercase mb-2">メンバー — {group?.members?.length || 0}</div>
           <div className="relative mb-2">
             <Search size={14} className="absolute left-2 top-1/2 -translate-y-1/2 text-muted pointer-events-none" />
@@ -2113,6 +2120,7 @@ function GroupChatPageInner() {
           onJump={(messageId) => { setShowPinned(false); void jumpToReply(messageId); }}
           onUnpin={(m) => togglePin(m)}
           screenshotProtection={screenshotProtection}
+          windowHidden={windowHidden}
         />
       )}
 
@@ -2141,6 +2149,8 @@ function GroupChatPageInner() {
           sourceId={groupId}
           message={forwardMessage}
           onClose={() => setForwardMessage(null)}
+          screenshotProtection={screenshotProtection}
+          windowHidden={windowHidden}
         />
       )}
     </div>

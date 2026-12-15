@@ -10,8 +10,13 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
-  // 2026-11-29 連続スイープ 1541 #23: 対象の解決（404・自己チェック）をレート制限より先に行う。
-  // 従来は存在しないユーザー名への試行でも枠を消費していた。
+  // 2026-12-15 連続スイープ 0141 #11: RL を認証直後へ前倒し (従来は認可DB・
+  // ボディ解析の後で、連打が重処理を無制限に叩けた。失敗試行も数える)。
+  // 2026-11-23 設定班 0741 #19: ミュート／解除の連打にレート制限を付ける
+  // (フォロー・ブロックと同じ 20回/10分)。
+  if (isRateLimited(`mute:${session.user.id}`, 20, 10 * 60_000)) {
+    return NextResponse.json({ error: "ミュートの回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
   // 2026-11-26 日次 #15: 解除専用の意図を受け付ける。action が
   // "unmute" のときは解除だけを行い、既に解除済みなら何も作らない
   // （冪等）。指定がなければ従来どおりトグル動作（他画面の互換用）。
@@ -35,12 +40,6 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
   const target = await prisma.user.findUnique({ where: { username: params.username.toLowerCase() } });
   if (!target) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
   if (target.id === session.user.id) return NextResponse.json({ error: "自分は不可" }, { status: 400 });
-  // 2026-11-23 設定班 0741 #19: ミュート／解除の連打にレート制限を付ける
-  // (フォロー・ブロックと同じ 20回/10分)。
-  if (isRateLimited(`mute:${session.user.id}`, 20, 10 * 60_000)) {
-    return NextResponse.json({ error: "ミュートの回数が多すぎます。少し待ってください" }, { status: 429 });
-  }
-
   // 2026-12-13 連続スイープ 2341 #16: ミュート／解除と通知掃除を
   // ペア単位ロック内の単一 Tx で行う。従来は掃除が逐次・非原子的で、
   // 解除と競合すると解除後の通知まで消え、掃除失敗時の再送
@@ -116,7 +115,7 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
         where: {
           recipientId: session.user.id,
           actorId: target.id,
-          type: { in: ["like", "reaction", "repost", "mention", "follow", "game_hosted", "group_invite", "group_admin_promoted", "group_admin_demoted", "group_owner_transferred", "group_call_started", "group_call_ended", "friend_accepted"] },
+          type: { in: ["like", "reaction", "repost", "mention", "follow", "game_hosted", "group_invite", "group_admin_promoted", "group_admin_demoted", "group_owner_transferred", "group_call_started", "group_call_ended", "friend_accepted", "bdr_post"] },
         },
       });
       if (newlyCreated) {

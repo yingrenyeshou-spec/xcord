@@ -115,7 +115,12 @@ export default function DMListPage() {
         return;
       }
       setExtraDms((prev) => [...prev, ...d]);
-      setExtraDmsHasMore(d.filter((c: any) => !c.isPinned).length >= 200);
+      // 2026-12-15 連続スイープ 0541 DM #3: 続きの有無はサーバーの
+      // X-Dm-Has-More を優先する (件数判定は旧サーバー向けフォールバック)。
+      const hasMoreHeader = r.headers.get("x-dm-has-more");
+      setExtraDmsHasMore(
+        hasMoreHeader !== null ? hasMoreHeader === "1" : d.filter((c: any) => !c.isPinned).length >= 200
+      );
     } catch {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "DM一覧の読み込みに失敗しました", kind: "discord" } }));
     } finally {

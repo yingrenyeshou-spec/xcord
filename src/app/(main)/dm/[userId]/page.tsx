@@ -15,6 +15,8 @@ import VoiceMessageRecorder from "@/components/VoiceMessageRecorder";
 import GifPicker from "@/components/GifPicker";
 import AttachmentGrid from "@/components/AttachmentGrid";
 import ReactionBar, { aggregateReactions } from "@/components/ReactionBar";
+// 2026-12-14: リアクション追加はホバー/タップ時のアクションバー内ピッカーだけ。
+const EmojiPicker = dynamic(() => import("@/components/EmojiPicker"), { ssr: false });
 import { ReplyComposerBanner, ReplyReference } from "@/components/ChatReply";
 import { startOutgoingCall, isCallActive } from "@/components/GlobalCallManager";
 import Avatar from "@/components/Avatar";
@@ -388,6 +390,10 @@ export default function DMChatPage() {
   const deletingRef = useRef<Set<string>>(new Set());
   // 送信中ガード: Enter 連打で同じメッセージを 2 通送らない (投稿コンポーザーと同じ方式)。
   const sendingRef = useRef(false);
+  // 2026-12-15 連続スイープ 0541 DM #5: 冪等キー。応答喪失時の
+  // 再送で同じ内容なら同じキーを使い、二重送信を防ぐ。内容が
+  // 変わったら新しいキーにする。成功したら破棄する。
+  const pendingClientMessageRef = useRef<{ key: string; signature: string } | null>(null);
   // 2026-11-24 1341 #5: 送信世代カウンタ。送信成功で進め、録音開始時の世代と
   // 違えばその録音のアップロード完了 (onRecorded) を破棄する。送信後に完了した
   // アップロードが次のメッセージの添付として残るのを防ぐ。
@@ -1423,14 +1429,27 @@ export default function DMChatPage() {
     const notifySendFailed = (message?: string) => {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: message || "メッセージの送信に失敗しました", kind: "discord" } }));
     };
+    const signature = JSON.stringify([sentOtherId, finalText, sentImages, sentReplyToId]);
+    if (!pendingClientMessageRef.current || pendingClientMessageRef.current.signature !== signature) {
+      const key =
+        typeof crypto !== "undefined" && "randomUUID" in crypto
+          ? crypto.randomUUID().replace(/-/g, "")
+          : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 14)}`;
+      pendingClientMessageRef.current = { key, signature };
+    }
+    const clientMessageId = pendingClientMessageRef.current.key;
     try {
       const res = await fetch(`/api/dm/${otherId}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: finalText, images, replyToId: replyTo?.id || null }),
+        body: JSON.stringify({ content: finalText, images, replyToId: replyTo?.id || null, clientMessageId }),
       });
       const msg = await res.json().catch(() => ({}));
       if (res.ok) {
+        // 0541 DM #5: 成功したら冪等キーを破棄する (次の送信は別キー)。
+        if (pendingClientMessageRef.current?.key === clientMessageId) {
+          pendingClientMessageRef.current = null;
+        }
         // 送信済みの下書きは保存分からも消す (往復中に切替していた
         // 場合、戻ったときに送信済み本文が復元されないように)。
         if (sentOtherId) draftsRef.current.delete(sentOtherId);
@@ -2467,9 +2486,9 @@ export default function DMChatPage() {
                     <div className="relative group/message">
                       {!isEditing && (
                         <div className="message-actions-bar right-0 top-0">
-                          <button onClick={() => react(m.id, "👍")} className="message-action-btn" title="リアクション" aria-label="リアクション">
-                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10" /><path d="M8 14s1.5 2 4 2 4-2 4-2" /><line x1="9" y1="9" x2="9.01" y2="9" /><line x1="15" y1="9" x2="15.01" y2="9" /></svg>
-                          </button>
+                          <span className="message-action-emoji-picker" onClick={(e) => e.stopPropagation()}>
+                            <EmojiPicker align="right" onSelect={(emoji) => react(m.id, emoji)} />
+                          </span>
                           <button onClick={() => beginReply(m)} className="message-action-btn" title="返信" aria-label="返信"><CornerUpLeft size={16} /></button>
                           {/* 2026-12-09 日次 #7: DMメッセージの転送（DM・グループDMへ）。 */}
                           <button onClick={() => setForwardMessage(m)} className="message-action-btn" title="転送" aria-label="転送"><Forward size={16} /></button>
@@ -2515,13 +2534,13 @@ export default function DMChatPage() {
                                 <MentionText content={m.content} edited={!!m.editedAt} />
                               </div>
                             )}
-                            <AttachmentGrid urls={imageUrls} maxSize={220} protectedMode={screenshotProtection} watermarkText={watermarkText} />
+                            <AttachmentGrid urls={imageUrls} maxSize={220} protectedMode={screenshotProtection} watermarkText={watermarkText} allowPrivateFolders={["dm"]} />
                             {!startsBlock && (
                               <div className="discord-message-foot">
                                 <span title={new Date(m.createdAt).toLocaleString("ja-JP")}>{formatClockTime(m.createdAt)}</span>
                               </div>
                             )}
-                            <ReactionBar reactions={reactions} onToggle={(emoji) => react(m.id, emoji)} dmMessageId={m.id} />
+                            <ReactionBar reactions={reactions} onToggle={(emoji) => react(m.id, emoji)} dmMessageId={m.id} showAddButton={false} />
                           </>
                         )}
                       </div>

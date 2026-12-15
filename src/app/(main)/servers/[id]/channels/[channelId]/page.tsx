@@ -987,7 +987,7 @@ export default function ChannelPage() {
                 autoFocus
                 value={newCategoryName}
                 onChange={(e) => setNewCategoryName(e.target.value.slice(0, 50))}
-                onKeyDown={(e) => { if (e.key === "Enter") submitAddCategory(); if (e.key === "Escape") { setShowAddCategory(false); setNewCategoryName(""); } }}
+                onKeyDown={(e) => { if (e.nativeEvent.isComposing) return; if (e.key === "Enter") submitAddCategory(); if (e.key === "Escape") { setShowAddCategory(false); setNewCategoryName(""); } }}
                 placeholder="カテゴリ名"
                 className="input flex-1 min-w-0 py-1 text-sm"
               />
@@ -1446,7 +1446,7 @@ function CategoryGroup({ category, channels, serverId, channelId, canManage, onA
               value={renameValue}
               onChange={(e) => setRenameValue(e.target.value.slice(0, 50))}
               onClick={(e) => e.stopPropagation()}
-              onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Enter") saveRename(); if (e.key === "Escape") { setRenaming(false); setRenameValue(category.name); } }}
+              onKeyDown={(e) => { e.stopPropagation(); if (e.nativeEvent.isComposing) return; if (e.key === "Enter") saveRename(); if (e.key === "Escape") { setRenaming(false); setRenameValue(category.name); } }}
               onBlur={() => { setRenaming(false); setRenameValue(category.name); }}
               className="input min-w-0 flex-1 py-0.5 px-1.5 text-xs"
             />
@@ -1641,7 +1641,7 @@ function ChannelRow({ channel, serverId, channelId, canManage, categories, onMut
             autoFocus
             value={renameValue}
             onChange={(e) => setRenameValue(e.target.value.slice(0, 50))}
-            onKeyDown={(e) => { if (e.key === "Enter") saveRename(); if (e.key === "Escape") { setRenaming(false); setRenameValue(channel.name); } }}
+            onKeyDown={(e) => { if (e.nativeEvent.isComposing) return; if (e.key === "Enter") saveRename(); if (e.key === "Escape") { setRenaming(false); setRenameValue(channel.name); } }}
             className="input flex-1 min-w-0 py-1 text-sm"
           />
           <button onClick={saveRename} disabled={!renameValue.trim()} className="text-xs px-2 py-1 rounded accent-bg text-white disabled:opacity-50 shrink-0">保存</button>
@@ -1866,8 +1866,10 @@ function ChannelRow({ channel, serverId, channelId, canManage, categories, onMut
 // OFF(非公開)時に閲覧を許可するロール・メンバーを個別に選べる。
 function ChannelPrivacyModal({ channel, serverId, serverRoles, serverMembers, onClose, onSaved }: any) {
   const [isPrivate, setIsPrivate] = useState<boolean>(!!channel.isPrivate);
-  const [roleIds, setRoleIds] = useState<Set<string>>(new Set((channel.allowedRoles || []).map((a: any) => a.roleId)));
-  const [memberIds, setMemberIds] = useState<Set<string>>(new Set((channel.allowedMembers || []).map((a: any) => a.serverMemberId)));
+  // 2026-12-15 日次 #1: 上書きだけの行 (canView=false) は閲覧許可ではない。
+  // 全行を初期チェックにすると、開いて保存するだけで閲覧権が付いてしまう。
+  const [roleIds, setRoleIds] = useState<Set<string>>(new Set((channel.allowedRoles || []).filter((a: any) => a.canView !== false).map((a: any) => a.roleId)));
+  const [memberIds, setMemberIds] = useState<Set<string>>(new Set((channel.allowedMembers || []).filter((a: any) => a.canView !== false).map((a: any) => a.serverMemberId)));
   const [saving, setSaving] = useState(false);
   // B-52: チャンネルごとの権限上書き（ロール単位。送信・管理のみ）。
   // 値："" = 未設定（サーバー権限に従う）/ "allow" = 許可 / "deny" = 拒否。
@@ -2010,7 +2012,8 @@ function ChannelSettingsModal({ channel, serverId, onClose, onSaved }: any) {
   const [slowmodeSeconds, setSlowmodeSeconds] = useState<number>(channel.slowmodeSeconds || 0);
   const [isNsfw, setIsNsfw] = useState<boolean>(!!channel.isNsfw);
   const [isAnnouncement, setIsAnnouncement] = useState<boolean>(!!channel.isAnnouncement);
-  const [userLimit, setUserLimit] = useState<number>(channel.userLimit || 0);
+  // 0541 #18: 既存の50/99人設定も実効上限25人として表示する。
+  const [userLimit, setUserLimit] = useState<number>(Math.min(25, channel.userLimit || 0));
   const [saving, setSaving] = useState(false);
 
   const save = async () => {
@@ -2050,7 +2053,7 @@ function ChannelSettingsModal({ channel, serverId, onClose, onSaved }: any) {
           <div>
             <label className="text-sm text-muted">人数制限</label>
             <select className="input mt-1" value={userLimit} onChange={(e) => setUserLimit(Number(e.target.value))}>
-              {[[0, "制限なし"], [2, "2人"], [5, "5人"], [10, "10人"], [25, "25人"], [50, "50人"], [99, "99人"]].map(([v, label]) => (
+              {[[0, "最大25人"], [2, "2人"], [5, "5人"], [10, "10人"], [25, "25人"]].map(([v, label]) => (
                 <option key={v} value={v}>{label}</option>
               ))}
             </select>
@@ -2536,7 +2539,7 @@ function TextChannelPanel({
   };
   // D4: messages が未取得の間はスケルトンを出す。通信失敗時は
   // SWR の error を見てスケルトンを出しっぱなしにしない。
-  const { data: messages, error: messagesLoadError, mutate } = useSWR(`/api/channels/${channelId}/messages`, fetcher, {
+  const { data: messages, error: messagesLoadError, isValidating: messagesValidating, mutate } = useSWR(`/api/channels/${channelId}/messages`, fetcher, {
     // Socket.IOを主経路にし、HTTPはフォールバック同期にする (15秒→30秒→60秒)。
     refreshInterval: 60000,
     revalidateOnFocus: true,
@@ -2622,6 +2625,12 @@ function TextChannelPanel({
   const initialReadAtRef = useRef<string | null>(initialReadAt);
   const restoredScrollKeyRef = useRef<string | null>(null);
   const hasMarkedReadRef = useRef(false);
+  // 2026-12-15 日次 #15: 取得開始時のチャンネルと現在値を比べ、切替後に
+  // 届いた旧チャンネルの応答を捨てるための現在値。
+  const channelIdRef = useRef(channelId);
+  channelIdRef.current = channelId;
+  // 2026-12-15 日次 #18: hasMoreHistory の初回判定済みチャンネル。
+  const historyInitialCheckedRef = useRef<string | null>(null);
   // 「未読にする」で付けた既読抑制：未読のままにしておく間、スクロール監視や
   // 新着による自動既読を止める。最下部から離れる・最新へジャンプ・送信で解除する。
   const suppressAutoMarkRef = useRef(false);
@@ -2775,23 +2784,48 @@ function TextChannelPanel({
     if (hasMarkedReadRef.current || !channelId) return;
     hasMarkedReadRef.current = true;
     setChannelReadCommitted(true);
+    const targetChannelId = channelId;
     // クライアント側キャッシュを即時更新して未読バッジを消す(8秒ポーリング待ち不要)
+    // 2026-12-15 日次 #19: 失敗時に巻き戻せるよう更新前の件数を控える。
+    let prevCount: number | undefined;
     mutateReadStates((prev: any) => {
       if (!prev) return prev;
+      prevCount = (prev.channels || []).find((c: any) => c.channelId === targetChannelId)?.count;
       return {
         ...prev,
         channels: (prev.channels || []).map((c: any) =>
-          c.channelId === channelId ? { ...c, count: 0 } : c
+          c.channelId === targetChannelId ? { ...c, count: 0 } : c
         ),
       };
     }, { revalidate: false });
     fetch("/api/read-states", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ channelId }),
-    }).then(() => {
+      body: JSON.stringify({ channelId: targetChannelId }),
+    }).then((res) => {
+      // 2026-12-15 日次 #19: HTTP エラーも失敗として扱う。従来は 500 でも
+      // 成功扱いで hasMarkedReadRef が残り、二度と再送されなかった。
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       onSeen?.();
       mutateReadStates(); // サーバー確定値で再同期
-    }).catch(() => { hasMarkedReadRef.current = false; });
+    }).catch(() => {
+      if (channelIdRef.current === targetChannelId) {
+        hasMarkedReadRef.current = false;
+        setChannelReadCommitted(false);
+      }
+      // 楽観更新を巻き戻し、サーバー確定値でも再同期する。
+      if (prevCount !== undefined) {
+        mutateReadStates((prev: any) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            channels: (prev.channels || []).map((c: any) =>
+              c.channelId === targetChannelId ? { ...c, count: prevCount } : c
+            ),
+          };
+        }, { revalidate: false });
+      }
+      mutateReadStates();
+    });
   };
 
   useEffect(() => {
@@ -2829,10 +2863,16 @@ function TextChannelPanel({
     setSearchQuery("");
   }, [channelId, initialReadAt]);
 
-  // 最初の取得が 50 件未満なら、それ以上古いメッセージは無い。
+  // 2026-12-15 日次 #18: 初回取得が50件未満なら過去は無い。判定は
+  // チャンネルごとの初回だけ (従来は削除で49件になるたび発火し、
+  // 再検証で50件に戻っても過去ログが二度と読めなくなっていた)。
+  // キャッシュ表示中の再検証完了を待ってから判定する。
   useEffect(() => {
-    if (messages && messages.length < 50) setHasMoreHistory(false);
-  }, [messages]);
+    if (!Array.isArray(messages) || messagesValidating) return;
+    if (historyInitialCheckedRef.current === channelId) return;
+    historyInitialCheckedRef.current = channelId;
+    if (messages.length < 50) setHasMoreHistory(false);
+  }, [messages, messagesValidating, channelId]);
 
   useEffect(() => {
     const s = getSocket();
@@ -3082,6 +3122,8 @@ function TextChannelPanel({
   // が未読を見つけるまで繰り返し呼ぶため。base を渡すとその一覧の先頭から辿る）。
   const loadMoreHistory = async (base?: any[]): Promise<any[]> => {
     if (!messages?.length || loadingMore || !hasMoreHistory) return [];
+    // 2026-12-15 日次 #15: 取得中にチャンネルを切り替えたら応答を捨てる。
+    const reqChannelId = channelId;
     setLoadingMore(true);
     const viewport = messagesViewportRef.current;
     const prevHeight = viewport?.scrollHeight || 0;
@@ -3090,8 +3132,9 @@ function TextChannelPanel({
       const merged = base ?? [...olderMessages, ...messages];
       const oldest = merged[0];
       const older = await fetcher(
-        `/api/channels/${channelId}/messages?before=${encodeURIComponent(oldest.createdAt)}&beforeId=${oldest.id}`
+        `/api/channels/${reqChannelId}/messages?before=${encodeURIComponent(oldest.createdAt)}&beforeId=${oldest.id}`
       );
+      if (channelIdRef.current !== reqChannelId) return [];
       if (!Array.isArray(older)) return [];
       if (older.length < 50) setHasMoreHistory(false);
       if (older.length === 0) return [];
@@ -3100,11 +3143,11 @@ function TextChannelPanel({
       if (fresh.length === 0) return [];
       setOlderMessages((prev) => [...fresh, ...prev]);
       requestAnimationFrame(() => {
-        if (viewport) viewport.scrollTop = prevTop + (viewport.scrollHeight - prevHeight);
+        if (viewport && channelIdRef.current === reqChannelId) viewport.scrollTop = prevTop + (viewport.scrollHeight - prevHeight);
       });
       return fresh;
     } finally {
-      setLoadingMore(false);
+      if (channelIdRef.current === reqChannelId) setLoadingMore(false);
     }
   };
 
@@ -3420,11 +3463,15 @@ function TextChannelPanel({
     const replyFailedAt = replyJumpFailedRef.current.get(replyId);
     if (jumpFetchingRef.current || (replyFailedAt !== undefined && Date.now() - replyFailedAt < 30_000)) return;
     jumpFetchingRef.current = true;
+    // 2026-12-15 日次 #15: 取得中にチャンネルを切り替えたら応答を捨てる。
+    const reqChannelId = channelId;
     void (async () => {
       try {
-        const res = await fetch(`/api/channels/${channelId}/messages?around=${encodeURIComponent(replyId)}`);
+        const res = await fetch(`/api/channels/${reqChannelId}/messages?around=${encodeURIComponent(replyId)}`);
+        if (channelIdRef.current !== reqChannelId) return;
         if (!res.ok) { replyJumpFailedRef.current.set(replyId, Date.now()); toastJumpFailed(); return; }
         const around = await res.json().catch(() => []);
+        if (channelIdRef.current !== reqChannelId) return;
         if (!Array.isArray(around) || around.length === 0 || !around.some((m: any) => m.id === replyId)) {
           replyJumpFailedRef.current.set(replyId, Date.now());
           toastJumpFailed();
@@ -3440,12 +3487,13 @@ function TextChannelPanel({
           return all;
         });
         replyJumpFailedRef.current.delete(replyId);
-        requestAnimationFrame(() => { requestAnimationFrame(scrollToReply); });
+        requestAnimationFrame(() => { if (channelIdRef.current === reqChannelId) requestAnimationFrame(scrollToReply); });
       } catch {
+        if (channelIdRef.current !== reqChannelId) return;
         replyJumpFailedRef.current.set(replyId, Date.now());
         toastJumpFailed();
       } finally {
-        jumpFetchingRef.current = false;
+        if (channelIdRef.current === reqChannelId) jumpFetchingRef.current = false;
       }
     })();
   };
@@ -3467,11 +3515,15 @@ function TextChannelPanel({
     }
     if (jumpFetchingRef.current) return;
     jumpFetchingRef.current = true;
+    // 2026-12-15 日次 #15: 取得中にチャンネルを切り替えたら応答を捨てる。
+    const reqChannelId = channelId;
     void (async () => {
       try {
-        const res = await fetch(`/api/channels/${channelId}/messages?around=${encodeURIComponent(targetId)}`);
+        const res = await fetch(`/api/channels/${reqChannelId}/messages?around=${encodeURIComponent(targetId)}`);
+        if (channelIdRef.current !== reqChannelId) return;
         if (!res.ok) { jumpFailedRef.current = Date.now(); toastJumpFailed(); return; }
         const around = await res.json().catch(() => []);
+        if (channelIdRef.current !== reqChannelId) return;
         if (!Array.isArray(around) || around.length === 0 || !around.some((m: any) => m.id === targetId)) {
           jumpFailedRef.current = Date.now();
           toastJumpFailed();
@@ -3487,13 +3539,14 @@ function TextChannelPanel({
           return all;
         });
       } catch {
+        if (channelIdRef.current !== reqChannelId) return;
         jumpFailedRef.current = Date.now();
         toastJumpFailed();
       } finally {
-        jumpFetchingRef.current = false;
+        if (channelIdRef.current === reqChannelId) jumpFetchingRef.current = false;
       }
     })();
-  }, [messages?.length, olderMessages.length]);
+  }, [messages?.length, olderMessages.length, channelId]);
 
   // スマホ(hover非対応端末)では、常時表示だとメッセージ一覧が操作ボタンだらけでギチギチに
   // なってしまうため、タップしたメッセージだけピン留め・編集などのバーを開く。
@@ -3507,12 +3560,16 @@ function TextChannelPanel({
     if (!messages) return messages;
     if (!Array.isArray(messages)) return [];
     if (!olderMessages.length) return messages;
-    const seen = new Set<string>();
-    const out: any[] = [];
-    for (const m of [...olderMessages, ...messages]) {
-      if (!seen.has(m.id)) { seen.add(m.id); out.push(m); }
-    }
-    return out;
+    // 2026-12-15 日次 #14: around 取得分が最新50件と重なると、古いコピーが
+    // 本来の位置より前に表示され編集・ピン状態も古い方が勝っていた。
+    // id 重複は messages (最新) 側を優先し、createdAt→id で全体を並べ直す。
+    const byId = new Map<string, any>();
+    for (const m of olderMessages) byId.set(m.id, m);
+    for (const m of messages) byId.set(m.id, m);
+    return [...byId.values()].sort((a: any, b: any) => {
+      const d = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+      return d !== 0 ? d : (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    });
   })();
   const searchError = !Array.isArray(searchResults) && (searchResults as any)?.error ? String((searchResults as any).error) : searchLoadError ? "検索に失敗しました" : null;
   const list = showSearch && debouncedSearchQuery.trim() ? searchList : mergedMessages;
@@ -3762,7 +3819,7 @@ function TextChannelPanel({
                 {isEditing ? (
                   <div className="flex gap-2 mt-1">
                     <textarea className="input flex-1" rows={Math.min(8, Math.max(1, editText.split("\n").length))} value={editText} onChange={(e) => setEditText(e.target.value)}
-                      onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); saveEdit(); } if (e.key === "Escape") setEditingId(null); }} autoFocus data-editing-message />
+                      onKeyDown={(e) => { if (e.nativeEvent.isComposing) return; if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); saveEdit(); } if (e.key === "Escape") setEditingId(null); }} autoFocus data-editing-message />
                     <button className="btn text-sm" onClick={saveEdit}>保存</button>
                     <button className="btn-ghost text-sm" onClick={() => setEditingId(null)}>キャンセル</button>
                   </div>
@@ -3775,7 +3832,7 @@ function TextChannelPanel({
                   </div>
                 )}
                 <AttachmentGrid urls={m.images} maxSize={360} />
-                <ReactionBar reactions={reactions} onToggle={(emoji) => react(m.id, emoji)} />
+                <ReactionBar reactions={reactions} onToggle={(emoji) => react(m.id, emoji)} showAddButton={false} />
                 {!isEditing && !m.isSystem && (
                   <div className="message-actions-bar" role="toolbar" aria-label="メッセージの操作" onClick={(e) => e.stopPropagation()}>
                     {/* N-11 (C班 2026-11-24): ツールバー直置きのクイックリアクション行（本家と同じく1タップで反応）。 */}
@@ -4245,7 +4302,7 @@ function VoiceChannelPanel({
           {channel?.isNsfw && <span className="shrink-0 rounded bg-red-500/20 text-red-400 text-[10px] font-bold px-1.5 py-0.5">NSFW</span>}
           {channel?.isAnnouncement && <span className="shrink-0 rounded bg-tertiary text-muted text-[10px] font-bold px-1.5 py-0.5">お知らせ</span>}
           {channel?.topic && <span className="hidden lg:inline text-xs text-muted truncate" title={channel.topic}>{channel.topic}</span>}
-          <span className="text-muted text-sm ml-2 shrink-0">{participantCount}人が参加中{channel?.userLimit ? ` / 上限${channel.userLimit}人` : ""}{isThisChannel ? `・通話中 ${formatCallDuration(callElapsedSec)}` : ""}</span>
+          <span className="text-muted text-sm ml-2 shrink-0">{participantCount}人が参加中{` / 上限${channel?.userLimit ? Math.min(25, channel.userLimit) : 25}人`}{isThisChannel ? `・通話中 ${formatCallDuration(callElapsedSec)}` : ""}</span>
           <div className="relative ml-auto">
             <Tooltip label="通知設定" side="bottom">
               <button onClick={() => setShowNotifMenu((v) => !v)} className={`header-icon-btn ${showNotifMenu ? "is-active" : ""}`} aria-label="通知設定">
@@ -4475,7 +4532,7 @@ function VoiceChatSidebar({
   };
   // D4: messages が未取得の間はスケルトンを出す。通信失敗時は
   // SWR の error を見てスケルトンを出しっぱなしにしない。
-  const { data: messages, error: messagesLoadError, mutate } = useSWR(`/api/channels/${channelId}/messages`, fetcher, {
+  const { data: messages, error: messagesLoadError, isValidating: messagesValidating, mutate } = useSWR(`/api/channels/${channelId}/messages`, fetcher, {
     // Socket.IOがプロキシや再接続の影響で一時的に使えない場合でも、開いているチャンネルは短時間で追随する。
     // 無料プランのサーバーへの負荷を抑えるため、ポーリング間隔は 2.5秒 → 10秒 → 30秒 → 60秒に緩めた。
     refreshInterval: 60000,
@@ -4572,6 +4629,12 @@ function VoiceChatSidebar({
   // markChannelRead と同じ POST。こちらは初期既読時刻の prop が無いため、
   // 3秒スロットルで重複送信を抑え、メッセージ到着のたびに呼ぶ。
   const lastMarkedAtRef = useRef(0);
+  // 2026-12-15 日次 #15: 取得開始時のチャンネルと現在値を比べ、切替後に
+  // 届いた旧チャンネルの応答を捨てるための現在値。
+  const channelIdRef = useRef(channelId);
+  channelIdRef.current = channelId;
+  // 2026-12-15 日次 #18: hasMoreHistory の初回判定済みチャンネル。
+  const historyInitialCheckedRef = useRef<string | null>(null);
   // ブロックしたユーザーのメッセージのうち、表示するを選んだもの。
   const [revealedBlockedIds, setRevealedBlockedIds] = useState<Set<string>>(new Set());
   const markChannelRead = () => {
@@ -4580,19 +4643,40 @@ function VoiceChatSidebar({
     const now = Date.now();
     if (now - lastMarkedAtRef.current < 3000) return;
     lastMarkedAtRef.current = now;
+    const targetChannelId = channelId;
+    // 2026-12-15 日次 #19: 失敗時に巻き戻せるよう更新前の件数を控える。
+    let prevCount: number | undefined;
     mutateReadStates?.((prev: any) => {
       if (!prev) return prev;
+      prevCount = (prev.channels || []).find((c: any) => c.channelId === targetChannelId)?.count;
       return {
         ...prev,
         channels: (prev.channels || []).map((c: any) =>
-          c.channelId === channelId ? { ...c, count: 0 } : c
+          c.channelId === targetChannelId ? { ...c, count: 0 } : c
         ),
       };
     }, { revalidate: false });
     fetch("/api/read-states", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ channelId }),
-    }).then(() => { mutateReadStates?.(); }).catch(() => { lastMarkedAtRef.current = 0; });
+      body: JSON.stringify({ channelId: targetChannelId }),
+    }).then((res) => {
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      mutateReadStates?.();
+    }).catch(() => {
+      if (channelIdRef.current === targetChannelId) lastMarkedAtRef.current = 0;
+      if (prevCount !== undefined) {
+        mutateReadStates?.((prev: any) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            channels: (prev.channels || []).map((c: any) =>
+              c.channelId === targetChannelId ? { ...c, count: prevCount } : c
+            ),
+          };
+        }, { revalidate: false });
+      }
+      mutateReadStates?.();
+    });
   };
   useEffect(() => {
     lastMarkedAtRef.current = 0;
@@ -4623,6 +4707,16 @@ function VoiceChatSidebar({
     setShowSearch(false);
     setSearchQuery("");
   }, [channelId]);
+  // 2026-12-15 日次 #18: 初回取得が50件未満なら過去は無い。判定は
+  // チャンネルごとの初回だけ (従来は削除で49件になるたび発火し、
+  // 再検証で50件に戻っても過去ログが二度と読めなくなっていた)。
+  // キャッシュ表示中の再検証完了を待ってから判定する。
+  useEffect(() => {
+    if (!Array.isArray(messages) || messagesValidating) return;
+    if (historyInitialCheckedRef.current === channelId) return;
+    historyInitialCheckedRef.current = channelId;
+    if (messages.length < 50) setHasMoreHistory(false);
+  }, [messages, messagesValidating, channelId]);
   // 2026-12-13 日次 #25: メッセージ数が変わるたび無条件に既読化すると、
   // 過去ログを読んでいる最中の新着や非表示タブでも未読が消えていた。
   // 最下部付近かつ表示中のときだけ既読化する (テキスト側 onNew と同じ)。
@@ -4923,6 +5017,8 @@ function VoiceChatSidebar({
   // 先頭から取ると同じページを繰り返し取得してしまう）。
   const loadMoreHistory = async () => {
     if (!messages?.length || loadingMore || !hasMoreHistory) return;
+    // 2026-12-15 日次 #15: 取得中にチャンネルを切り替えたら応答を捨てる。
+    const reqChannelId = channelId;
     setLoadingMore(true);
     const viewport = messagesViewportRef.current;
     const prevHeight = viewport?.scrollHeight || 0;
@@ -4934,8 +5030,9 @@ function VoiceChatSidebar({
       ];
       const oldest = merged[0];
       const older = await fetcher(
-        `/api/channels/${channelId}/messages?before=${encodeURIComponent(oldest.createdAt)}&beforeId=${oldest.id}`
+        `/api/channels/${reqChannelId}/messages?before=${encodeURIComponent(oldest.createdAt)}&beforeId=${oldest.id}`
       );
+      if (channelIdRef.current !== reqChannelId) return;
       if (!Array.isArray(older)) return;
       if (older.length < 50) setHasMoreHistory(false);
       if (older.length === 0) return;
@@ -4944,10 +5041,10 @@ function VoiceChatSidebar({
       if (fresh.length === 0) return;
       setOlderMessages((prev) => [...fresh, ...prev]);
       requestAnimationFrame(() => {
-        if (viewport) viewport.scrollTop = prevTop + (viewport.scrollHeight - prevHeight);
+        if (viewport && channelIdRef.current === reqChannelId) viewport.scrollTop = prevTop + (viewport.scrollHeight - prevHeight);
       });
     } finally {
-      setLoadingMore(false);
+      if (channelIdRef.current === reqChannelId) setLoadingMore(false);
     }
   };
 
@@ -4964,11 +5061,15 @@ function VoiceChatSidebar({
     const replyFailedAt = replyJumpFailedRef.current.get(replyId);
     if (jumpFetchingRef.current || (replyFailedAt !== undefined && Date.now() - replyFailedAt < 30_000)) return;
     jumpFetchingRef.current = true;
+    // 2026-12-15 日次 #15: 取得中にチャンネルを切り替えたら応答を捨てる。
+    const reqChannelId = channelId;
     void (async () => {
       try {
-        const res = await fetch(`/api/channels/${channelId}/messages?around=${encodeURIComponent(replyId)}`);
+        const res = await fetch(`/api/channels/${reqChannelId}/messages?around=${encodeURIComponent(replyId)}`);
+        if (channelIdRef.current !== reqChannelId) return;
         if (!res.ok) { replyJumpFailedRef.current.set(replyId, Date.now()); toastJumpFailed(); return; }
         const around = await res.json().catch(() => []);
+        if (channelIdRef.current !== reqChannelId) return;
         if (!Array.isArray(around) || around.length === 0 || !around.some((m: any) => m.id === replyId)) {
           replyJumpFailedRef.current.set(replyId, Date.now());
           toastJumpFailed();
@@ -4984,12 +5085,13 @@ function VoiceChatSidebar({
           return all;
         });
         replyJumpFailedRef.current.delete(replyId);
-        requestAnimationFrame(() => { requestAnimationFrame(scrollToReply); });
+        requestAnimationFrame(() => { if (channelIdRef.current === reqChannelId) requestAnimationFrame(scrollToReply); });
       } catch {
+        if (channelIdRef.current !== reqChannelId) return;
         replyJumpFailedRef.current.set(replyId, Date.now());
         toastJumpFailed();
       } finally {
-        jumpFetchingRef.current = false;
+        if (channelIdRef.current === reqChannelId) jumpFetchingRef.current = false;
       }
     })();
   };
@@ -5010,11 +5112,15 @@ function VoiceChatSidebar({
     }
     if (jumpFetchingRef.current) return;
     jumpFetchingRef.current = true;
+    // 2026-12-15 日次 #15: 取得中にチャンネルを切り替えたら応答を捨てる。
+    const reqChannelId = channelId;
     void (async () => {
       try {
-        const res = await fetch(`/api/channels/${channelId}/messages?around=${encodeURIComponent(targetId)}`);
+        const res = await fetch(`/api/channels/${reqChannelId}/messages?around=${encodeURIComponent(targetId)}`);
+        if (channelIdRef.current !== reqChannelId) return;
         if (!res.ok) { jumpFailedRef.current = Date.now(); toastJumpFailed(); return; }
         const around = await res.json().catch(() => []);
+        if (channelIdRef.current !== reqChannelId) return;
         if (!Array.isArray(around) || around.length === 0 || !around.some((m: any) => m.id === targetId)) {
           jumpFailedRef.current = Date.now();
           toastJumpFailed();
@@ -5030,13 +5136,14 @@ function VoiceChatSidebar({
           return all;
         });
       } catch {
+        if (channelIdRef.current !== reqChannelId) return;
         jumpFailedRef.current = Date.now();
         toastJumpFailed();
       } finally {
-        jumpFetchingRef.current = false;
+        if (channelIdRef.current === reqChannelId) jumpFetchingRef.current = false;
       }
     })();
-  }, [messages?.length, olderMessages.length]);
+  }, [messages?.length, olderMessages.length, channelId]);
 
   const handleTextChange = (v: string) => {
     setText(v);
@@ -5309,12 +5416,16 @@ function VoiceChatSidebar({
     if (!messages) return messages;
     if (!Array.isArray(messages)) return [];
     if (!olderMessages.length) return messages;
-    const seen = new Set<string>();
-    const out: any[] = [];
-    for (const m of [...olderMessages, ...messages]) {
-      if (!seen.has(m.id)) { seen.add(m.id); out.push(m); }
-    }
-    return out;
+    // 2026-12-15 日次 #14: around 取得分が最新50件と重なると、古いコピーが
+    // 本来の位置より前に表示され編集・ピン状態も古い方が勝っていた。
+    // id 重複は messages (最新) 側を優先し、createdAt→id で全体を並べ直す。
+    const byId = new Map<string, any>();
+    for (const m of olderMessages) byId.set(m.id, m);
+    for (const m of messages) byId.set(m.id, m);
+    return [...byId.values()].sort((a: any, b: any) => {
+      const d = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+      return d !== 0 ? d : (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    });
   })();
   const searchError = !Array.isArray(searchResults) && (searchResults as any)?.error ? String((searchResults as any).error) : searchLoadError ? "検索に失敗しました" : null;
   const list = showSearch && debouncedSearchQuery.trim() ? searchList : mergedMessages;
@@ -5474,7 +5585,7 @@ function VoiceChatSidebar({
                 {isEditing ? (
                   <div className="flex gap-1.5 mt-1">
                     <textarea className="input flex-1 text-sm" rows={Math.min(8, Math.max(1, editText.split("\n").length))} value={editText} onChange={(e) => setEditText(e.target.value)}
-                      onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); saveEdit(); } if (e.key === "Escape") setEditingId(null); }} autoFocus data-editing-message />
+                      onKeyDown={(e) => { if (e.nativeEvent.isComposing) return; if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); saveEdit(); } if (e.key === "Escape") setEditingId(null); }} autoFocus data-editing-message />
                     <button className="btn text-xs" onClick={saveEdit}>保存</button>
                     <button className="btn-ghost text-xs" onClick={() => setEditingId(null)}>キャンセル</button>
                   </div>
@@ -5485,7 +5596,7 @@ function VoiceChatSidebar({
                   </div>
                 )}
                 <AttachmentGrid urls={m.images} maxSize={280} />
-                <ReactionBar reactions={reactions} onToggle={(emoji) => react(m.id, emoji)} />
+                <ReactionBar reactions={reactions} onToggle={(emoji) => react(m.id, emoji)} showAddButton={false} />
                 {!isEditing && !m.isSystem && (
                   <div className="message-actions-bar" role="toolbar" aria-label="メッセージの操作" onClick={(e) => e.stopPropagation()}>
                     {/* N-11 (C班 2026-11-24): ツールバー直置きのクイックリアクション行（本家と同じく1タップで反応）。 */}

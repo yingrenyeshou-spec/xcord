@@ -46,6 +46,7 @@ export default function MobileServerStrip({ uiMode = "hybrid" }: { uiMode?: stri
   // DM 一覧と同型の長押し (500ms)。
   const longPressTimer = useRef<any>(null);
   const suppressClickUntilRef = useRef(0);
+  const longPressFiredRef = useRef(false);
   const cancelLongPress = () => {
     if (longPressTimer.current) { window.clearTimeout(longPressTimer.current); longPressTimer.current = null; }
   };
@@ -54,11 +55,22 @@ export default function MobileServerStrip({ uiMode = "hybrid" }: { uiMode?: stri
     if (!touch) return;
     const { clientX: x, clientY: y } = touch;
     cancelLongPress();
+    longPressFiredRef.current = false;
     longPressTimer.current = window.setTimeout(() => {
+      longPressFiredRef.current = true;
       // 長押し後に発生する合成クリックでサーバーが開かないようにする
       suppressClickUntilRef.current = Date.now() + 700;
       setServerMenu({ x, y, server });
     }, 500);
+  };
+  // 2026-12-15 日次 #20: 抑制期限はタイマー発火時 (500ms) の +700ms 固定
+  // だったため、合計1.2秒超長押しして離すと合成クリックが通り遷移していた。
+  // 指を離した時点で抑制期限を再設定する (メニューが開いた場合のみ。
+  // 通常タップのクリックは止めない)。
+  const endLongPress = () => {
+    cancelLongPress();
+    if (longPressFiredRef.current) suppressClickUntilRef.current = Date.now() + 700;
+    longPressFiredRef.current = false;
   };
   const serverNotifyLevel = (serverId: string) =>
     (rs?.mutes?.servers || []).find((m: any) => m.serverId === serverId)?.notifyLevel || "all";
@@ -156,8 +168,8 @@ export default function MobileServerStrip({ uiMode = "hybrid" }: { uiMode?: stri
               title={s.name}
               onTouchStart={(e) => startLongPress(e, s)}
               onTouchMove={cancelLongPress}
-              onTouchEnd={cancelLongPress}
-              onTouchCancel={cancelLongPress}
+              onTouchEnd={endLongPress}
+              onTouchCancel={endLongPress}
               onClick={(e) => { if (Date.now() < suppressClickUntilRef.current) e.preventDefault(); }}
             >
               <span

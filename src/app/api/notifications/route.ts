@@ -54,7 +54,7 @@ async function countUnreadNotifications(me: string): Promise<number> {
       }),
       prisma.channel.findMany({
         where: { id: { in: mentionChannelIds } },
-        select: { id: true, serverId: true, isPrivate: true, allowedRoles: { select: { roleId: true } }, allowedMembers: { select: { serverMemberId: true } } },
+        select: { id: true, serverId: true, isPrivate: true, allowedRoles: { select: { roleId: true, canView: true } }, allowedMembers: { select: { serverMemberId: true, canView: true } } },
       }),
     ]);
     const memberByServerId = new Map(myMemberships.map((m) => [m.serverId, m]));
@@ -428,6 +428,12 @@ export async function GET(req: Request) {
   if (cursorParam && Number.isNaN(Date.parse(cursorParam))) {
     return NextResponse.json({ error: "カーソルが不正です" }, { status: 400 });
   }
+  // 2026-12-14 連続スイープ 2341 #13: cursorId だけの指定 (cursor 無し・
+  // 空文字含む) は replyCursorId 単独と同じく 400。従来は無言で無視され
+  // 先頭ページが返っていた。
+  if (!cursorParam && cursorIdParam) {
+    return NextResponse.json({ error: "カーソルが不正です" }, { status: 400 });
+  }
   // 2026-12-10 連続スイープ 0741 #14: 返信グループ専用カーソル
   // (?replyCursor=ISO日時・?replyCursorId=postId)。通知行のカーソルとは
   // 独立に進む。空文字で送られた場合はクライアントがその側を読み切った
@@ -643,7 +649,7 @@ export async function GET(req: Request) {
       mentionChannelIds.length
         ? prisma.channel.findMany({
             where: { id: { in: mentionChannelIds } },
-            select: { id: true, serverId: true, isPrivate: true, allowedRoles: { select: { roleId: true } }, allowedMembers: { select: { serverMemberId: true } } },
+            select: { id: true, serverId: true, isPrivate: true, allowedRoles: { select: { roleId: true, canView: true } }, allowedMembers: { select: { serverMemberId: true, canView: true } } },
           })
         : [],
     ]);

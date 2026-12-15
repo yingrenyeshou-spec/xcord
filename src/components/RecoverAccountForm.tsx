@@ -4,7 +4,7 @@ import { optimizedAvatarUrl } from "@/lib/imagekitUrl";
 import { signIn } from "next-auth/react";
 import Link from "next/link";
 import { AlertTriangle, Check, LockKeyhole, UserRound } from "lucide-react";
-import { readSavedAccounts, ensureDeviceId } from "@/lib/savedAccounts";
+import { readSavedAccounts, ensureDeviceId, reissueSwitchTokenAfterCredentialChange, saveAccount } from "@/lib/savedAccounts";
 import { transferPushToCurrentUser } from "@/lib/pushClient";
 import { LogoMark } from "@/components/Logo";
 
@@ -91,6 +91,13 @@ export default function RecoverAccountForm() {
       ensureDeviceId();
     const login = await signIn("credentials", { username: candidate.username, password, redirect: false });
       if (login?.error) {
+        // 2026-12-15 連続スイープ 0741 #5: 使用済み復旧コードの
+        // 入力を消し、旧アカウントの失効済み切替トークンを保存行
+        // から破棄する (有効表示のまま残さない)。
+        setRecoveryCode("");
+        if (readSavedAccounts().some((a) => a.username === candidate.username)) {
+          saveAccount({ username: candidate.username, switchToken: "", switchTokenStatus: "missing" });
+        }
         setError("復旧は完了しましたが、自動ログインに失敗しました。ログイン画面から新しいパスワードで入ってください。");
         setSaving(false);
         return;
@@ -99,6 +106,16 @@ export default function RecoverAccountForm() {
       // プッシュ購読を復旧したアカウントへ付け替える。失敗しても
       // 復旧は止めない。
       await transferPushToCurrentUser().catch(() => false);
+      // 2026-12-15 連続スイープ 0741 #5: 復旧で旧切替トークンは
+      // 失効しているため破棄して再発行し、使用済み復旧コードの
+      // 入力も消す。失敗しても復旧自体は成功扱い (missing として
+      // 次回表示時に再発行される)。
+      setRecoveryCode("");
+      await reissueSwitchTokenAfterCredentialChange({
+        username: candidate.username,
+        displayName: displayName.trim() || candidate.username,
+        avatarUrl,
+      }).catch(() => false);
       setDone(true);
       setTimeout(() => { window.location.href = "/home"; }, 800); // 2026-12-13 日次 #16: 前アカウントのSWRキャッシュ残留防止のため全リロード
     } catch {

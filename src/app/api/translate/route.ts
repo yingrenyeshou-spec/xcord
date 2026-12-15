@@ -16,6 +16,7 @@ import { createHash } from "crypto";
 import { authOptions } from "@/lib/auth";
 import { isRateLimited } from "@/lib/rateLimit";
 import { fetchWithDeadline } from "@/lib/safeRemoteImage";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 const MYMEMORY_BASE = "https://api.mymemory.translated.net";
 const GOOGLE_BASE = "https://translate.googleapis.com/translate_a/single";
@@ -158,7 +159,15 @@ export async function POST(req: Request) {
   if (isRateLimited(`translate:${session.user.id}`, 30, 60_000)) {
     return NextResponse.json({ error: "翻訳回数が多すぎます" }, { status: 429 });
   }
-  const body = await req.json().catch(() => ({}));
+  // 2026-12-15 連続スイープ 0141 #1: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413。
+  // チャンク転送でも上限が効く)。不正 JSON・空ボディは従来通り {} 扱い。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   const text = typeof body?.text === "string" ? body.text : "";
   if (!text.trim() || text.length > MAX_TEXT_LEN) {
     return NextResponse.json({ error: "翻訳できないテキストです" }, { status: 400 });

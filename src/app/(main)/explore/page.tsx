@@ -8,6 +8,7 @@ import UserBadge from "@/components/UserBadge";
 import { useScrollMemory } from "@/hooks/useScrollMemory";
 import { useSession } from "next-auth/react";
 import { Hash, TrendingUp, Sparkles, Loader2, BookmarkPlus, X } from "lucide-react";
+import { normalizeSavedSearchQuery } from "@/lib/savedSearchQuery";
 
 // 2026-11-20 07:41 #4: !r.ok 時に throw する (429 等の {error} を
 // 配列として扱ってクラッシュするのを防ぐ。SWR の error で表示する)。
@@ -294,7 +295,9 @@ export default function ExplorePage() {
   // 2026-12-07 連続スイープ 2341 #23: 保存済み判定は内部の空白も潰して
   // 比較する（"a  b" と "a b"・全角スペース違いを同一視する。サーバー側と
   // 同じ正規化。\s には全角スペース U+3000 も含まれる）。
-  const normalizeQuery = (s: string) => s.trim().toLowerCase().replace(/\s+/g, " ");
+  // 2026-12-15 連続スイープ 0741 #22: 引用符内の空白は保持する
+  // (サーバーと共有関数。"a  b" と "a b" は別検索として保存できる)。
+  const normalizeQuery = normalizeSavedSearchQuery;
   const isSaved = q.trim() ? savedSearches.some((sv: any) => normalizeQuery(String(sv.query || "")) === normalizeQuery(q)) : false;
   const trending = trendingData?.trending || [];
   const scrollRef = useRef<HTMLDivElement>(null);

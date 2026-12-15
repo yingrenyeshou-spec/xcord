@@ -52,7 +52,10 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     // 非有限値（position: 1e999 → JSON パースで Infinity）は Prisma の Int 更新で 500 になるため 400 にする。
     // 1.5 のような有限値は従来通り floor される。
     if (!Number.isFinite(body.position)) return NextResponse.json({ error: "位置が不正です" }, { status: 400 });
-    data.position = body.position;
+    // 2026-12-15 連続スイープ 0141 #5: 有限でも 3000000000 級は Prisma の
+    // Int (32bit) を溢れて未捕捉 500 になる。0〜10000 にクランプする
+    // (後段で兄弟件数に合わせて再採番されるため実害なし)。
+    data.position = Math.max(0, Math.min(10000, Math.floor(body.position)));
   }
 
   // カテゴリ編集の連打も作成と同じくユーザー単位1分に10回まで。

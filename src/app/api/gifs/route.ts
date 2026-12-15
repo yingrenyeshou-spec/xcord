@@ -18,7 +18,15 @@ const cache = new Map<string, { at: number; ttl: number; data: { gifs: GifItem[]
 
 function mapGif(g: any): GifItem | null {
   const images = g?.images || {};
-  const full = images.fixed_height?.url || images.original?.url || "";
+  // 2026-12-15 連続スイープ 0141 #9: 原寸 (original) は返さない。
+  // 保存・描画側 allowlist (isAllowedGiphyMediaUrl) は縮小
+  // レンディションのみ許可するため、fixed 系で代替する。
+  const full =
+    images.fixed_height?.url ||
+    images.fixed_width?.url ||
+    images.fixed_height_small?.url ||
+    images.fixed_width_small?.url ||
+    "";
   const thumb = images.fixed_width_small?.url || full;
   if (!full || typeof g?.id !== "string") return null;
   return { id: g.id, title: typeof g.title === "string" ? g.title : "", url: full, thumb };

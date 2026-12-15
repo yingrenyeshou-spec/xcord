@@ -34,7 +34,16 @@ export async function POST(req: NextRequest) {
   const raw = body?.switchToken;
   if (typeof raw !== "string" || raw.length < 20) return NextResponse.json({ error: "復帰トークンが必要です" }, { status: 400 });
   const hash = createHash("sha256").update(raw).digest("hex");
-  const record = await prisma.accountSwitchToken.findUnique({ where: { tokenHash: hash }, include: { user: true } }).catch(() => null);
+  // 2026-12-15 連続スイープ 0741 #6: DB 障害を catch で null に
+  // 潰すと 401「期限切れ」になり、クライアントが有効な保存トークンを
+  // 破棄してしまう (savedAccounts.ts は 401 でのみ破棄)。取得失敗は
+  // 500 にしてトークンを残し、再試行できるようにする。
+  let record;
+  try {
+    record = await prisma.accountSwitchToken.findUnique({ where: { tokenHash: hash }, include: { user: true } });
+  } catch {
+    return NextResponse.json({ error: "切り替えに失敗しました。もう一度お試しください" }, { status: 500 });
+  }
   if (!record || record.expiresAt <= new Date()) return NextResponse.json({ error: "このアカウントのログインは期限切れです。パスワードを入力してください" }, { status: 401 });
   const requestedDeviceId = typeof body?.deviceId === "string" ? body.deviceId.trim().slice(0, 120) : "";
   // deviceId が null のレコードの扱い (厳格化):

@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { prismaErrorResponse } from "@/lib/apiErrors";
 import { nextServerPosition } from "@/lib/serverPosition";
 import { isRateLimited } from "@/lib/rateLimit";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 // P2-4: サーバー 1 件のフォルダ割り当て (自分の membership だけ)。
 // PATCH { folderId: string | null } — null で未分類に戻す。
@@ -17,11 +18,15 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
   }
   const { id: serverId } = await params;
   let body: any = null;
+  // 2026-12-15 連続スイープ 0141 #1: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413)。
+  // 不正 JSON・空ボディ (null) は従来通り 400。
   try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
+    body = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
   }
+  if (!body) return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
   const folderId = body?.folderId === null || body?.folderId === undefined ? null : String(body.folderId);
   const member = await prisma.serverMember.findUnique({
     where: { userId_serverId: { userId: session.user.id, serverId } },

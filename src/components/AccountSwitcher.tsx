@@ -32,6 +32,8 @@ export default function AccountSwitcher({
   const [open, setOpen] = useState(false);
   const [accounts, setAccounts] = useState<SavedAccount[]>([]);
   const [switching, setSwitching] = useState("");
+  // 2026-12-15 連続スイープ 0741 #8: 端末削除中の行を無効化する。
+  const [removing, setRemoving] = useState("");
   const [error, setError] = useState("");
   // 切り替え失敗の種類（401=期限切れ / 403=別端末）と対象ユーザー名。
   // 期限切れ・別端末のときはパスワードでのログインへ誘導するリンクを出す。
@@ -75,7 +77,8 @@ export default function AccountSwitcher({
   const switchTo = async (username: string) => {
     // 2026-12-13 日次 #低c: 切替中の二重タップで activate を二重に
     // 走らせない (トークンのローテーション競合を防ぐ)。
-    if (switching) return;
+    // #8: 削除中の行へのタップも activate×revoke 競合になるため弾く。
+    if (switching || removing) return;
     setError("");
     setErrorKind("");
     setErrorUsername("");
@@ -103,13 +106,35 @@ export default function AccountSwitcher({
     window.location.href = "/home";
   };
 
-  const forget = (username: string) => {
+  const forget = async (username: string) => {
     // 2026-12-06 日次 #13: 削除前に確認する。removeSavedAccount は
     // localStorage の削除に加えサーバー側の切替トークンも revoke するため、
     // 誤タップ1回でワンタップ切り替えが恒久的に消えてしまう。
+    if (removing || switching) return;
     if (!window.confirm("保存済みアカウントを削除しますか？次回からパスワード入力が必要になります。")) return;
-    removeSavedAccount(username);
-    setAccounts(readSavedAccounts());
+    // 2026-12-15 連続スイープ 0741 #8: await してから一覧を更新し、
+    // 失敗を表示する。従来は未 await で成功しても行が残って見え、
+    // 失敗は無言、削除直後のタップで activate と revoke が競合した。
+    setRemoving(username);
+    setError("");
+    setErrorKind("");
+    setErrorUsername("");
+    try {
+      const ok = await removeSavedAccount(username);
+      setAccounts(readSavedAccounts());
+      if (!ok) {
+        setError("端末からの削除に失敗しました。通信状態を確認してからもう一度お試しください");
+        setErrorKind("generic");
+        setErrorUsername(username);
+      }
+    } catch {
+      setAccounts(readSavedAccounts());
+      setError("端末からの削除に失敗しました。通信状態を確認してからもう一度お試しください");
+      setErrorKind("generic");
+      setErrorUsername(username);
+    } finally {
+      setRemoving("");
+    }
   };
 
   // ログアウト: 先に保存済みアカウントを削除してからサーバー側の
@@ -181,7 +206,7 @@ export default function AccountSwitcher({
               <button
                 type="button"
                 onClick={() => (tokenStatus === "valid" ? switchTo(a.username) : (window.location.href = `/login?add=1&username=${encodeURIComponent(a.username)}`))}
-                disabled={switching !== ""}
+                disabled={switching !== "" || removing !== ""}
                 className="flex flex-1 min-w-0 items-center gap-3 px-2 py-2 rounded-xl hover:bg-tertiary transition-colors text-left disabled:opacity-50"
               >
                 <Avatar src={a.avatarUrl} name={a.displayName || a.username} size={38} className="shrink-0" />
@@ -190,7 +215,7 @@ export default function AccountSwitcher({
                   <span className="block text-muted text-xs truncate">
                     @{a.username}
                     {tokenStatus === "valid"
-                      ? (switching === a.username ? " ・切り替え中…" : " ・タップで切り替え")
+                      ? (removing === a.username ? " ・削除中…" : switching === a.username ? " ・切り替え中…" : " ・タップで切り替え")
                       : tokenStatus === "expired"
                         ? " ・期限切れ・タップしてパスワードでログイン"
                         : " ・未発行・タップしてパスワードでログイン"}
@@ -199,11 +224,12 @@ export default function AccountSwitcher({
               </button>
               <button
                 type="button"
-                onClick={() => forget(a.username)}
-                className="text-xs text-muted hover:text-red-400 shrink-0 px-1"
+                onClick={() => void forget(a.username)}
+                disabled={removing !== "" || switching !== ""}
+                className="text-xs text-muted hover:text-red-400 shrink-0 px-1 disabled:opacity-50"
                 title="この端末から削除"
               >
-                削除
+                {removing === a.username ? "削除中…" : "削除"}
               </button>
             </div>
             );

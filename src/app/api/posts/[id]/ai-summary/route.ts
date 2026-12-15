@@ -10,6 +10,7 @@ import { getClientIp } from "@/lib/clientIp";
 import { reserveAiAnonUsage, AI_ANON_DAILY_LIMIT, AI_ANON_MONTHLY_LIMIT } from "@/lib/aiAnonCap";
 import { requireAdminSession } from "@/lib/requireAdmin";
 import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
+import { postSummarySourceHash } from "@/lib/postContentHash";
 
 // ツイート詳細の「AI要約」ボタン。本文・返信数・添付有無をまとめてGeminiに投げて要約する。
 // 同じ投稿への2回目以降のリクエストはDBキャッシュ(PostAiSummary)を返すだけにして、
@@ -68,7 +69,11 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
 
   if (!force) {
     const cached = await prisma.postAiSummary.findUnique({ where: { postId: post.id } });
-    if (cached) return NextResponse.json({ summary: cached.summary, cached: true });
+    // 2026-12-15 連続スイープ 0341 #6: sourceHash 付きキャッシュは現在の
+    // 本文・画像と照合し、食い違えば再生成する (旧本文の要約を返さない)。
+    if (cached && (!cached.sourceHash || cached.sourceHash === postSummarySourceHash(post))) {
+      return NextResponse.json({ summary: cached.summary, cached: true });
+    }
   }
 
   const hasImages = post.images.length > 0 || !!post.imageUrl;
@@ -106,10 +111,20 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
       releaseAnonReservation?.();
       throw err;
     });
-    await prisma.postAiSummary.upsert({
-      where: { postId: post.id },
-      create: { postId: post.id, summary },
-      update: { summary },
+    // 2026-12-15 連続スイープ 0341 #6: 生成中に編集されていたら旧本文の
+    // 要約をキャッシュしない (translate と同じ FOR UPDATE＋ハッシュ照合)。
+    // 要約自体は生成時点のものとして応答には返す。
+    const sourceHash = postSummarySourceHash(post);
+    await prisma.$transaction(async (tx) => {
+      const locked = await tx.$queryRaw<{ content: string; images: string[]; imageUrl: string | null; deletedAt: Date | null }[]>`
+        SELECT content, images, "imageUrl", "deletedAt" FROM "Post" WHERE id = ${post.id} FOR UPDATE
+      `;
+      if (locked.length === 0 || locked[0].deletedAt || postSummarySourceHash(locked[0]) !== sourceHash) return;
+      await tx.postAiSummary.upsert({
+        where: { postId: post.id },
+        create: { postId: post.id, summary, sourceHash },
+        update: { summary, sourceHash },
+      });
     });
     return NextResponse.json({ summary, cached: false });
   } catch (err) {

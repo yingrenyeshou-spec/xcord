@@ -26,6 +26,10 @@ const MAX_SOUND_SECONDS = 5;
 // 許可される音声拡張子 (mp3/m4a/webm/ogg/wav) であることを要求する。
 // Giphy は音声の正規経路に無いため許可しない。
 function isValidSoundAudioUrl(url: string): boolean {
+  // 2026-12-15 連続スイープ 0141 #8: %2f/%5c/%2e 含みパスは拒否
+  // (isAllowedPostImageUrl 側でも弾くが、channels/ セグメント判定を
+  // 持つここでも明示する。CDN 正規化で dm/ 等へ化けるのを防ぐ)。
+  if (/%(?:2f|5c|2e)/i.test(url.split(/[?#]/)[0])) return false;
   if (!isAllowedPostImageUrl(url)) return false;
   try {
     const u = new URL(url);

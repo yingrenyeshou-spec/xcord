@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 // POST /api/servers/[id]/events/[eventId]/rsvp  body: { status: "going" | "interested" }
 // DELETE 同じパス → 参加表明を取り消す
@@ -14,7 +15,15 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   if (isRateLimited(`event-rsvp:${session.user.id}`, 30, 60_000)) {
     return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
   }
-  const body = await req.json().catch(() => ({}));
+  // 2026-12-15 連続スイープ 0141 #1: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413。
+  // チャンク転送でも上限が効く)。不正 JSON・空ボディは従来通り {} 扱い。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   if (body.status !== "going" && body.status !== "interested") {
     return NextResponse.json({ error: "指定が不正です" }, { status: 400 });
   }

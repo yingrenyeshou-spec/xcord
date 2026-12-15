@@ -460,6 +460,8 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
 
   const shape = (p: any) => ({
     ...p,
+    // 2026-12-15 連続スイープ 0341 #4: 冪等キーはクライアントへ返さない。
+    clientRequestId: undefined,
     // 集計済み reactions は {emoji, count, reacted}。旧形式のフォールバックも残す。
     liked: (p.reactions || []).some((r: any) => r.emoji === "❤️" && (r.reacted ?? r.userId === meId)),
     reposted: (p.reposts && p.reposts.length > 0) || false,
@@ -613,6 +615,13 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-15 連続スイープ 0341 #8: 認証直後・DB照会前に試行回数を制限する。
+  // 従来は権限チェック (投稿取得＋管理者再確認) の後にしか制限が無く、
+  // 他人の投稿ID連打で毎回 DB 照会が走っていた。編集自体の制限
+  // (post-edit 10回/10分) は従来どおり下で別に掛ける。
+  if (isRateLimited(`post-edit-attempt:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
 
   const post = await prisma.post.findUnique({
     where: { id: params.id },
@@ -699,6 +708,34 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     }
   }
 
+  // 2026-12-15 連続スイープ 0341 #1: 版 (version) による競合検出。
+  // editedAt は内容変更時しか進まないため、公開範囲・返信制限・
+  // センシティブだけを狭めた編集の後に古いタブが旧スナップショットで
+  // 保存しても 409 にならず、狭めたはずの公開範囲が無言で戻っていた。
+  // version は全項目の変更で進める (下の CAS)。クライアントが
+  // expectedVersion を送った場合だけ照合する (未指定の旧クライアントは
+  // 従来どおり expectedEditedAt のみ)。409 には現在の版も返す。
+  const expectedVersionRaw = (rawBody as any)?.expectedVersion;
+  let expectedVersion: number | undefined;
+  if (expectedVersionRaw !== undefined && expectedVersionRaw !== null && expectedVersionRaw !== "") {
+    const v = Number(expectedVersionRaw);
+    if (!Number.isInteger(v) || v < 0) {
+      return NextResponse.json({ error: "expectedVersion が不正です" }, { status: 400 });
+    }
+    expectedVersion = v;
+    if ((post as any).version !== v) {
+      return NextResponse.json(
+        {
+          error: "他の場所で編集されました。最新の内容を確認してから再度編集してください",
+          code: "EDIT_CONFLICT",
+          currentEditedAt: post.editedAt ? new Date(post.editedAt).toISOString() : null,
+          currentVersion: (post as any).version ?? 0,
+        },
+        { status: 409 }
+      );
+    }
+  }
+
   // 2026-11-23 0341 #18: 編集経路でもチャットコマンドを展開する
   // (作成経路では展開されるのに編集では生テキストのままだった)。
   // 展開後の 500 字チェックも行う (postEditSchema は展開前の文字数しか見ない)。
@@ -734,7 +771,12 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   // 本文 + 画像が両方空になる編集は、引用・投票が付いている場合だけ許可する
   // (それらが無い投稿が空になると「何もない投稿」になるため)。
   const hasPoll = await prisma.poll.findUnique({ where: { postId: params.id }, select: { id: true } });
-  if (!content.trim() && images.length === 0 && !post.quotePostId && !hasPoll) {
+  // 2026-12-15 連続スイープ 0341 #5: aiAnswer のみ・imageUrl のみの投稿
+  // (作成経路はどちらも内容として認める) は、公開範囲だけの編集でも
+  // 「内容が空です」で 400 になっていた。空判定に両方を含める。
+  // imageUrl は images 指定時には新しい images に従う (下の CAS と同じ)。
+  const effectiveImageUrl = body.images !== undefined ? (images[0] || null) : (post.imageUrl ?? null);
+  if (!content.trim() && images.length === 0 && !effectiveImageUrl && !(post as any).aiAnswer?.trim() && !post.quotePostId && !hasPoll) {
     return NextResponse.json({ error: "内容が空です" }, { status: 400 });
   }
   // 2026-11-20 03:41 #12: 投票付き投稿への画像追加は禁止 (作成時の
@@ -755,6 +797,15 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     content !== post.content ||
     JSON.stringify(images) !== JSON.stringify(post.images) ||
     JSON.stringify(attachmentMeta ?? []) !== JSON.stringify((post as any).attachmentMeta ?? []);
+  // 2026-12-15 連続スイープ 0341 #1: 公開範囲・返信制限・センシティブ
+  // だけの変更も「版が進む変更」とする (editedAt・履歴は従来どおり
+  // contentChanged のときだけ)。何も変わっていない保存では進めない
+  // (同じ内容の再保存で他タブを無駄に 409 にしない)。
+  const anyChanged =
+    contentChanged ||
+    visibility !== normalizeVisibility(post.visibility) ||
+    replyPolicy !== post.replyPolicy ||
+    isSensitive !== post.isSensitive;
 
   // 2026-12-13 連続スイープ 0341 #19: editedAt は前回より必ず進める。
   // 同一ミリ秒で連続編集されると editedAt が変わらず、後続の CAS が
@@ -774,6 +825,8 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
       id: params.id,
       deletedAt: null,
       ...(expectedEditedAt !== undefined ? { editedAt: expectedEditedAt } : {}),
+      // 2026-12-15 連続スイープ 0341 #1: 版も原子的に照合する。
+      ...(expectedVersion !== undefined ? { version: expectedVersion } : {}),
     },
     data: {
       content,
@@ -790,6 +843,8 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
       // editedAt を更新する (従来は公開範囲だけの編集でも「編集済み」が付いた。
       // 履歴行も同じ contentChanged で作るため条件は一致する)。
       ...(contentChanged ? { editedAt: nextEditedAt } : {}),
+      // 2026-12-15 連続スイープ 0341 #1: 全項目の変更で版を進める。
+      ...(anyChanged ? { version: { increment: 1 } } : {}),
       // 2026-12-12 連続スイープ 1941 #22: 本文が変わったら言語判定も捨てる
       // (次回翻訳時に再判定される。古い判定のままだと翻訳ボタンの出し分けがずれる)。
       ...(content !== post.content ? { detectedLang: null } : {}),
@@ -799,7 +854,7 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     // 0件は「編集中に他所で編集された」か「ゴミ箱へ入った/消えた」のどちらか。
     const current = await prisma.post.findFirst({
       where: { id: params.id },
-      select: { editedAt: true },
+      select: { editedAt: true, version: true },
     });
     if (!current) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
     return NextResponse.json(
@@ -807,6 +862,7 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
         error: "他の場所で編集されました。最新の内容を確認してから再度編集してください",
         code: "EDIT_CONFLICT",
         currentEditedAt: current.editedAt ? new Date(current.editedAt).toISOString() : null,
+        currentVersion: current.version ?? 0,
       },
       { status: 409 }
     );
@@ -822,7 +878,11 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   }
   // updateMany は include を返せないため、更新後の行を取り直す。
   // deletedAt: null を明示し、直後にゴミ箱へ入っていたら配信せず 404 にする。
-  const updated = await prisma.post.findFirst({
+  // 2026-12-15 連続スイープ 0341 #4: 取り直しの失敗でも編集は保存済み。
+  // 500 を返すと再送が版競合 409 になるため、失敗時は編集前の行に
+  // 新しい値を重ねた応答で成功させる (poll / quotePost は次回取得で補う)。
+  let refetchFailed = false;
+  let updated: any = await prisma.post.findFirst({
     where: { id: params.id, deletedAt: null },
     include: {
       author: { select: authorSelect },
@@ -858,7 +918,30 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
         },
       },
     },
+  }).catch((err) => {
+    console.error("[post.edit refetch] failed; edit itself is saved", err);
+    refetchFailed = true;
+    return null;
   });
+  // 直後にゴミ箱へ入った場合 (refetchFailed でない null) は従来どおり
+  // 配信せず 404。取り直し自体の失敗のときだけ合成応答で成功させる。
+  if (!updated && refetchFailed) {
+    updated = {
+    ...post,
+    content,
+    images,
+    imageUrl: effectiveImageUrl,
+    visibility,
+    replyPolicy,
+    isSensitive,
+    attachmentMeta,
+    editedAt: contentChanged ? nextEditedAt : post.editedAt,
+    version: ((post as any).version ?? 0) + (anyChanged ? 1 : 0),
+    _count: { reposts: 0, replies: 0, quotedBy: 0 },
+      poll: null,
+      quotePost: null,
+    };
+  }
   if (!updated) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
 
   // 2026-12-10 連続スイープ 1541 #9: 本文が変わったら、投稿に紐づく通知行
@@ -928,6 +1011,12 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   // クライアントの表示とサーバーの 403 が食い違う。通知は作成時のみで、
   // 編集では送らない (再通知を防ぐ)。
   if (contentChanged) {
+    // 2026-12-15 連続スイープ 0341 #4: PostMention 作り直しは編集コミット
+    // 後の副作用。従来は失敗すると編集済みなのに 500 を返し、再送は
+    // 版競合で 409 になってメンション行が欠落したままだった。作り直しは
+    // 冪等 (deleteMany→createMany) なので 1 回だけ再試行し、それでも
+    // 失敗したらログを残して編集自体は成功応答にする。
+    const rebuildPostMentions = async () => {
     await prisma.postMention.deleteMany({ where: { postId: params.id } });
     const mentionedUsernames = extractMentions(content, { specialMentionsEnabled: true });
     let newMentionedIds: string[] = [];
@@ -968,6 +1057,15 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     if (removedMentionRes && removedMentionRes.count > 0) {
       notifyNotificationsRemoved(removedMentionRows.map((r) => r.recipientId));
     }
+    };
+    try {
+      await rebuildPostMentions();
+    } catch (err) {
+      console.error("[post.edit mentions] failed, retrying once", err);
+      await rebuildPostMentions().catch((retryErr) =>
+        console.error("[post.edit mentions] retry failed; edit itself is saved", retryErr)
+      );
+    }
   }
 
   // クライアントは編集後に一覧を再取得する前提。ここでは更新後の投稿をそのまま返す
@@ -990,6 +1088,7 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     }));
   const responsePost = {
     ...updated,
+    clientRequestId: undefined,
     // 2026-11-23 1141 #2/#13: 引用先の投票も PollShape に整形する。
     quotePost: quoteVisibleToEditor
       ? { ...rawQuote, poll: rawQuote.poll ? shapePoll(rawQuote.poll, session.user.id) : null }
@@ -1001,7 +1100,11 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   // 広げた配信が likeCount 0 の行になっていた (PostCard は reactions が
   // 非配列だと [] 扱い)。集計済み reactions を含め、liked も整える。
   // 配信 (pushPost / pushPostToUsers) と PATCH 応答の両方で使われる。
-  await applyReactionSummaries([responsePost], session.user.id);
+  // 2026-12-15 連続スイープ 0341 #4: 編集は保存済みのため、集計の失敗で
+  // 500 にしない (reactions が無ければクライアントは [] 扱い)。
+  await applyReactionSummaries([responsePost], session.user.id).catch((err) =>
+    console.error("[post.edit reaction summary] failed; edit itself is saved", err)
+  );
   // 2026-12-08 0341 #2: 編集の更新配信 (post:updated) には生の _count.replies を
   // 載せない。受信者ごとの可視件数は配信側では分からず、フィードの可視件数が
   // 生件数に跳ね上がっていた。replies を省くとホームの onUpdated が手元の
@@ -1043,6 +1146,9 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   const widenBroadcast = { ...responsePost };
   delete (widenBroadcast as any).reactions;
   delete (widenBroadcast as any).liked;
+  // 2026-12-15 連続スイープ 0341 #4: 配信は保存後の副作用。失敗しても
+  // 編集済みの応答をエラーにしない (再送は版競合 409 になるため)。
+  try {
   const oldRank = POST_VISIBILITIES.indexOf(post.visibility as PostVisibility);
   const newRank = POST_VISIBILITIES.indexOf(visibility);
   if (newRank > oldRank) {
@@ -1102,6 +1208,9 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
       await pushPostUpdatedToUsers(updatedBroadcast, [...audience, session.user.id], { allowPrivateAuthor: true });
     }
   }
+  } catch (err) {
+    console.error("[post.edit broadcast] failed; edit itself is saved", err);
+  }
   return NextResponse.json(responsePost);
 }
 
@@ -1115,6 +1224,12 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-15 連続スイープ 0341 #8: DELETE にも認証直後・DB照会前の
+  // 制限を付ける (従来は無制限で、他人の投稿ID連打が毎回 DB 照会＋
+  // 管理者再確認まで走っていた)。
+  if (isRateLimited(`post-delete-attempt:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const post = await prisma.post.findUnique({ where: { id: params.id } });
   if (!post) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
   // 管理者かどうかは DB で再確認する (JWT クレームは降格後も最大 30 日残る)。

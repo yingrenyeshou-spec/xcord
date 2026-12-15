@@ -11,7 +11,15 @@ import OgpCard from "./OgpCard";
 import HtmlSnippetCard from "./HtmlSnippetCard";
 import UserBadge from "./UserBadge";
 
-const fetcher = (url: string) => fetch(url).then((r) => r.json());
+// 2026-12-15 連続スイープ 0341 #9: !r.ok (429 等) の { error } を
+// そのまま data として返すと、下の .map が「is not a function」で
+// 例外を投げ画面全体が落ちていた。エラーは throw して SWR の error に
+// 落とし、data は undefined のまま (= バッジ/絵文字なし表示) にする。
+const fetcher = async (url: string) => {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`fetch failed (${r.status})`);
+  return r.json();
+};
 
 function MentionText({
   content,
@@ -24,12 +32,15 @@ function MentionText({
   edited?: boolean;
 }) {
   const tokens = tokenizeContent(content);
+  // 429 時に SWR の自動リトライでさらに叩かない (装飾情報のため、
+  // 次のマウント/フォーカス再検証で回復すればよい)。
   const { data: emojis } = useSWR(
     tokens.some((t) => t.type === "emoji") ? "/api/emojis" : null,
-    fetcher
+    fetcher,
+    { shouldRetryOnError: false }
   );
   const emojiMap = new Map<string, { url: string; serverName?: string }>(
-    (emojis || []).map((e: any) => [e.name, { url: e.imageUrl, serverName: e.server?.name }])
+    (Array.isArray(emojis) ? emojis : []).map((e: any) => [e.name, { url: e.imageUrl, serverName: e.server?.name }])
   );
 
   // 本文中の @メンション先が認証済み/管理アカウントかどうかをまとめて取得し、
@@ -43,10 +54,11 @@ function MentionText({
   );
   const { data: mentionBadges } = useSWR(
     mentionUsernames.length > 0 ? `/api/users/badges?usernames=${mentionUsernames.join(",")}` : null,
-    fetcher
+    fetcher,
+    { shouldRetryOnError: false }
   );
   const mentionBadgeMap = new Map<string, { isVerified?: boolean; isAdmin?: boolean }>(
-    (mentionBadges || []).map((u: any) => [u.username, u])
+    (Array.isArray(mentionBadges) ? mentionBadges : []).map((u: any) => [u.username, u])
   );
 
   const firstUrl = tokens.find((t) => t.type === "url")?.value as string | undefined;

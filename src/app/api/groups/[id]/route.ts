@@ -12,6 +12,7 @@ import { groupNameSchema } from "@/lib/validation";
 import { isValidProfileImageUrl } from "@/lib/imagekitUrl";
 import { removePinnedGroupId, removePinnedGroupIdForAll } from "@/lib/groupPins";
 import { refreshGroupMemberHash } from "@/lib/groupMemberHash";
+import { deleteImageKitAttachments } from "@/lib/imagekit-server";
 
 const userSelect = { id: true, username: true, displayName: true, avatarUrl: true } as const;
 
@@ -314,11 +315,34 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
     const deleted = await tx.groupMember.deleteMany({ where: { conversationId: params.id, userId: session.user.id } });
     // 非メンバー(既に退出済み含む)の退出は 403。count を見ずに ok:true を返すと
     // 誤操作が成功に見え、pushGroupMemberRemoved まで発火してしまう。
-    if (deleted.count === 0) return { notMember: true };
+    if (deleted.count === 0) return { notMember: true, attachmentUrls: [] as string[] };
     const remaining = await tx.groupMember.count({ where: { conversationId: params.id } });
     if (remaining === 0) {
+      // 2026-12-15 連続スイープ 0541 #8: グループ削除 (cascade で
+      // メッセージ行も消える) の前に添付・アイコンの URL を収集し、
+      // 削除後に参照確認付きで ImageKit からも消す。従来はピン・
+      // 通知の掃除だけで、添付・アイコンが CDN に残り続けた。
+      const [convRow, attachmentRows] = await Promise.all([
+        tx.groupConversation.findUnique({ where: { id: params.id }, select: { iconUrl: true } }),
+        tx.groupMessage.findMany({
+          where: {
+            conversationId: params.id,
+            OR: [{ imageUrl: { not: null } }, { images: { isEmpty: false } }],
+          },
+          select: { imageUrl: true, images: true },
+        }),
+      ]);
+      const attachmentUrls = [
+        convRow?.iconUrl,
+        ...attachmentRows.flatMap((m) => [m.imageUrl, ...(m.images || [])]),
+      ].filter((u): u is string => typeof u === "string" && u.length > 0);
       await tx.groupConversation.deleteMany({ where: { id: params.id } });
-      return { notMember: false, deletedGroup: true, successorId: null as string | null };
+      return {
+        notMember: false,
+        deletedGroup: true,
+        successorId: null as string | null,
+        attachmentUrls: [...new Set(attachmentUrls)],
+      };
     }
     let successorId: string | null = null;
     const current = await tx.groupConversation.findUnique({
@@ -354,7 +378,7 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
     // 減った集合のハッシュが作成時のまま残り、後から元の集合での新規
     // 作成が P2002 → 409 で弾かれる。
     await refreshGroupMemberHash(tx, params.id);
-    return { notMember: false, deletedGroup: false, successorId };
+    return { notMember: false, deletedGroup: false, successorId, attachmentUrls: [] as string[] };
   });
   if (result.notMember) {
     return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
@@ -364,6 +388,13 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   // 残すと死んだ ID がピン上限 20 件のカウントに含まれ続ける。
   if (result.deletedGroup) {
     await removePinnedGroupIdForAll(params.id);
+    // #8: DB 削除後に添付・アイコンを消す。deleteImageKitAttachments は
+    // 全モデル横断の参照確認付き (転送先・アバター等で使用中なら残す)
+    // で throw しない。件数が多い場合に備え 10 件ずつ並行に処理する。
+    const urls = result.attachmentUrls;
+    for (let i = 0; i < urls.length; i += 10) {
+      await Promise.all(urls.slice(i, i + 10).map((u) => deleteImageKitAttachments([u])));
+    }
   } else {
     await removePinnedGroupId(session.user.id, params.id);
   }

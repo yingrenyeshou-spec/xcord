@@ -23,6 +23,21 @@ export async function GET(_req: Request, context: { params: Promise<{ userId: st
   }
   const partner = await prisma.user.findUnique({ where: { id: params.userId }, select: { id: true } });
   if (!partner) return NextResponse.json({ error: "ユーザーが見つかりません" }, { status: 404 });
+  // 2026-12-15 連続スイープ 0541 DM #7: GET にも POST と同じ
+  // 双方向ブロック確認を入れる。従来はブロック相手・無関係相手にも
+  // 相手側のスクショ防止設定 (partnerScreenshotProtection) を返した。
+  if (params.userId !== me) {
+    const blocked = await prisma.block.findFirst({
+      where: {
+        OR: [
+          { blockerId: me, blockedId: params.userId },
+          { blockerId: params.userId, blockedId: me },
+        ],
+      },
+      select: { id: true },
+    });
+    if (blocked) return NextResponse.json({ error: "このユーザーとの DM は利用できません" }, { status: 403 });
+  }
   const [setting, partnerSetting] = await Promise.all([
     prisma.dMNotifySetting.findUnique({
       where: { userId_partnerId: { userId: me, partnerId: params.userId } },

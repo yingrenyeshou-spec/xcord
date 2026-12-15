@@ -12,6 +12,12 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-15 連続スイープ 0141 #6: RL を認証直後へ前倒し (従来は認可DB・
+  // ボディ解析・全ロール取得の後で、連打が重処理を無制限に叩けた)。
+  // ロール並び替えの連打も作成と同じくユーザー単位1分に10回まで。
+  if (isRateLimited(`role:reorder:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "ロールの並び替え回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
 
   const server = await prisma.server.findUnique({ where: { id: params.id } });
   if (!server) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
@@ -27,6 +33,11 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     throw e;
   }
   if (!body) return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
+  // 2026-12-15 連続スイープ 0141 #6: roleIds に上限 (servers/order と同じ
+  // 500件。ロール自体も1サーバー250件まで)。重複除去前の件数で判定する。
+  if (Array.isArray(body.roleIds) && body.roleIds.length > 500) {
+    return NextResponse.json({ error: "roleIdsは500件までです" }, { status: 400 });
+  }
   const roleIds: string[] = Array.isArray(body.roleIds) ? [...new Set((body.roleIds as unknown[]).map((v) => String(v)))] : [];
   if (roleIds.length === 0) return NextResponse.json({ error: "roleIdsが必要です" }, { status: 400 });
 
@@ -44,10 +55,6 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const rest = allRoles.filter((r) => !r.isEveryone && !givenSet.has(r.id)).map((r) => r.id);
   const ordered = [...given, ...rest];
   const total = ordered.length;
-  // ロール並び替えの連打も作成と同じくユーザー単位1分に10回まで。
-  if (isRateLimited(`role:reorder:${session.user.id}`, 10, 60_000)) {
-    return NextResponse.json({ error: "ロールの並び替え回数が多すぎます。少し待ってください" }, { status: 429 });
-  }
   await prisma.$transaction([
     ...(everyone ? [prisma.role.update({ where: { id: everyone.id }, data: { position: 0 } })] : []),
     ...ordered.map((id, idx) => prisma.role.update({ where: { id }, data: { position: total - idx } })),

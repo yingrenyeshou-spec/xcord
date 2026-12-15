@@ -55,8 +55,18 @@ export async function GET() {
               { isOwner, roles, serverMemberId: m.id }
             ) && (!c.isAnnouncement || hasServerPermission("MANAGE_MESSAGES", { isOwner, roles })),
         }));
+      // 2026-12-15 日次 #3: inviteCode / blockedWords はオーナーまたは
+      // MANAGE_SERVER 保持者にだけ返す (一般メンバーへの恒久コード・
+      // ブロックワード一覧の漏れを止める。設定モーダルは MANAGE_SERVER
+      // 前提のため影響なし。招待リンク自体は /invite エンドポイント経由)。
+      const { inviteCode, blockedWords, ...serverPublic } = m.server;
+      const canSeeSettings = isOwner || hasServerPermission("MANAGE_SERVER", { isOwner: false, roles });
       // P2-4: レールの並び替え・フォルダ表示用に membership の情報も返す。
-      return { ...m.server, channels, role: m.role, folderId: m.folderId, position: m.position };
+      return {
+        ...serverPublic,
+        ...(canSeeSettings ? { inviteCode, blockedWords } : {}),
+        channels, role: m.role, folderId: m.folderId, position: m.position,
+      };
     })
   );
 }

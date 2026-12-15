@@ -19,6 +19,13 @@ import {
 import { startRingtone, stopRingtone } from "@/lib/ringtone";
 import { closeOsNotification, showOsNotification } from "@/lib/osNotify";
 import { isDnd } from "@/lib/dndState";
+import {
+  callAudioConstraints,
+  callVideoConstraints,
+  getUserMediaWithSavedMicFallback,
+  getUserMediaWithSavedVideoFallback,
+} from "@/lib/callDevices";
+import { callMediaErrorMessage } from "@/lib/callMediaError";
 
 // アプリ全体で発着信を検知するグローバルマネージャ。layout に1つだけ配置する。
 // 着信表示は全画面共通の上部バナー（TopBannerCenter）にした。
@@ -614,6 +621,47 @@ export default function GlobalCallManager() {
     try {
       if (typeof document !== "undefined" && document.pointerLockElement) document.exitPointerLock();
     } catch {}
+    // 2026-12-15 連続スイープ 0541 #16: answer PATCH (answeredAt 確定)
+    // の前にマイク取得を確認する。従来は応答確定後に CallModal で
+    // マイク拒否が判明し、発信側は60秒待ち・履歴は「通話完了」になった。
+    // ここで失敗したら応答せず拒否として即座に相手へ返す。カメラだけ
+    // 失敗した場合は音声のみで応答する (CallModal のフォールバックと同型)。
+    // 取得したトラックは確認用にすぐ止める (本取得は CallModal が行う)。
+    try {
+      const probe = await getUserMediaWithSavedMicFallback(() =>
+        getUserMediaWithSavedVideoFallback(() =>
+          navigator.mediaDevices.getUserMedia({
+            video: callVideoConstraints(target.video),
+            audio: callAudioConstraints(),
+          }),
+        ),
+      ).catch(async (e) => {
+        if (!target.video) throw e;
+        return getUserMediaWithSavedMicFallback(() =>
+          navigator.mediaDevices.getUserMedia({
+            video: false,
+            audio: callAudioConstraints(),
+          }),
+        );
+      });
+      probe.getTracks().forEach((t) => t.stop());
+    } catch (e) {
+      if (incomingRef.current?.callId === target.callId) {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: callMediaErrorMessage(e), kind: "discord" } }));
+        getSocket().emit("call:decline", { to: target.from, callId: target.callId });
+        clearIncoming(target.callId);
+        try {
+          await fetch(`/api/dm/${target.from}/call`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ callId: target.callId, action: "end", status: "declined" }),
+          });
+        } catch {}
+      }
+      return;
+    }
+    // マイク確認の待機中にキャンセル／拒否されていたら応答しない。
+    if (incomingRef.current?.callId !== target.callId) return;
     // 2026-12-07 連続スイープ 2141 #4: answer PATCH は握りつぶさない。
     // 失敗したまま通話を始めると、終了時に未応答として missed へ変換され、
     // 実際に通話したのに「不在着信 0:00」になる。最大3回まで1秒間隔で再送し、

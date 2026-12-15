@@ -56,6 +56,14 @@ export default function Lightbox({
   watermarkText?: string;
 }) {
   const [saving, setSaving] = useState(false);
+  // 2026-12-15 連続スイープ 0341 #13: 添付の増減で index が範囲外に
+  // なっても範囲内へ clamp して表示し、親の state も追従させる
+  // (0枚のときは下で何も描画しない)。
+  const clampedIndex =
+    images.length === 0 ? 0 : Math.min(Math.max(index, 0), images.length - 1);
+  useEffect(() => {
+    if (images.length > 0 && index !== clampedIndex) onChangeIndex(clampedIndex);
+  }, [images.length, index, clampedIndex, onChangeIndex]);
   const [windowHidden, setWindowHidden] = useState(false);
 
   useEffect(() => {
@@ -75,8 +83,8 @@ export default function Lightbox({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
-      if (e.key === "ArrowRight" && images.length > 1) onChangeIndex((index + 1) % images.length);
-      if (e.key === "ArrowLeft" && images.length > 1) onChangeIndex((index - 1 + images.length) % images.length);
+      if (e.key === "ArrowRight" && images.length > 1) onChangeIndex((clampedIndex + 1) % images.length);
+      if (e.key === "ArrowLeft" && images.length > 1) onChangeIndex((clampedIndex - 1 + images.length) % images.length);
     };
     window.addEventListener("keydown", onKey);
     const prevOverflow = document.body.style.overflow;
@@ -85,11 +93,12 @@ export default function Lightbox({
       window.removeEventListener("keydown", onKey);
       document.body.style.overflow = prevOverflow;
     };
-  }, [index, images.length, onClose, onChangeIndex]);
+  }, [clampedIndex, images.length, onClose, onChangeIndex]);
 
   if (typeof document === "undefined") return null;
+  if (images.length === 0) return null;
 
-  const url = images[index];
+  const url = images[clampedIndex];
   const kind = getAttachmentKind(url);
 
   const handleSave = async (e: React.MouseEvent) => {
@@ -130,7 +139,7 @@ export default function Lightbox({
       </div>
       {images.length > 1 && (
         <button
-          onClick={(e) => { e.stopPropagation(); onChangeIndex((index - 1 + images.length) % images.length); }}
+          onClick={(e) => { e.stopPropagation(); onChangeIndex((clampedIndex - 1 + images.length) % images.length); }}
           className="absolute left-2 sm:left-4 text-white/80 hover:text-white p-2 rounded-full hover:bg-white/10 transition-colors"
           title="前の画像"
         >
@@ -194,7 +203,7 @@ export default function Lightbox({
       )}
       {images.length > 1 && (
         <button
-          onClick={(e) => { e.stopPropagation(); onChangeIndex((index + 1) % images.length); }}
+          onClick={(e) => { e.stopPropagation(); onChangeIndex((clampedIndex + 1) % images.length); }}
           className="absolute right-2 sm:right-4 text-white/80 hover:text-white p-2 rounded-full hover:bg-white/10 transition-colors"
           title="次の画像"
         >
@@ -217,7 +226,7 @@ export default function Lightbox({
       )}
       {images.length > 1 && (
         <div className="absolute bottom-4 left-1/2 -translate-x-1/2 text-white/70 text-sm tabular-nums">
-          {index + 1} / {images.length}
+          {clampedIndex + 1} / {images.length}
         </div>
       )}
     </div>,

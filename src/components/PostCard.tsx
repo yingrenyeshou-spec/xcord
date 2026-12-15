@@ -1,5 +1,5 @@
 "use client";
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { MessageCircle, Repeat2, Heart, Trash2, Check, Pin, Share2, Quote, Megaphone, Lock, MoreHorizontal, Bookmark, Star, Globe, Users, EyeOff, Image as ImageIcon, Send, Eye, Pencil, VolumeX, Ban, Flag, BarChart3 } from "lucide-react";
@@ -33,6 +33,8 @@ import { normalizeHandle } from "@/lib/displayName";
 import { forbiddenControlChars } from "@/lib/validation";
 import { mentionsUser } from "@/lib/mentions";
 import { runChatCommand } from "@/lib/chatCommands";
+import { clearClientRequestId, resolveClientRequestId, type ClientRequestIdSlot } from "@/lib/clientRequestId";
+import { recordRecentHashtags } from "@/lib/recentHashtags";
 
 const fetcher = (u: string) => fetch(u).then((r) => r.json());
 
@@ -254,9 +256,19 @@ function PostCard({
   const shareMenuRef = useRef<HTMLDivElement>(null);
   const [quoteOpen, setQuoteOpen] = useState(false);
   const [quoteText, setQuoteText] = useState("");
+  // 2026-12-15 連続スイープ 0341 #16: 文字数判定をメインコンポーザーと
+  // 同じ「展開後トリム長」に統一する (従来は引用・編集だけ生長さで、
+  // 末尾改行が多いと理由なく無効／展開後500字超でも有効だった)。
+  // ランダム系コマンドが描画ごとに変わらないよう useMemo で固定する。
+  const expandedQuoteLength = useMemo(
+    () => (runChatCommand(quoteText) ?? quoteText).trim().length,
+    [quoteText]
+  );
   const [quoteLoading, setQuoteLoading] = useState(false);
   // 2026-11-20 19:41 #8: submitQuote の二重送信ガード用 ref ロック (saveEdit と同じ方式)。
   const quoteLoadingRef = useRef(false);
+  // 2026-12-15 連続スイープ 0341 #4: 引用作成の冪等キー保持。
+  const quoteRequestIdRef = useRef<ClientRequestIdSlot>(null);
   // 2026-11-17 11:41 #3: 引用の公開範囲。無指定だと全体公開になるため
   // モーダルで選べるようにする (ホームのコンポーザーと同じ)。
   const [quoteVisibility, setQuoteVisibility] = useState<Visibility>("public");
@@ -364,7 +376,7 @@ function PostCard({
   const images: string[] = post.images?.length ? post.images : (post.imageUrl ? [post.imageUrl] : []);
   // P1-9: 編集後の表示はローカルで上書きする (一覧の SWR 再取得を待たずに反映する。
   // 投稿が変わったら上書きを捨てる)。
-  const [editOverride, setEditOverride] = useState<null | { content: string; images: string[]; visibility: string; replyPolicy: string; isSensitive: boolean; editedAt: string | null; attachmentMeta: AttachmentMeta[] | null }>(null);
+  const [editOverride, setEditOverride] = useState<null | { content: string; images: string[]; visibility: string; replyPolicy: string; isSensitive: boolean; editedAt: string | null; version?: number; attachmentMeta: AttachmentMeta[] | null }>(null);
   // 2026-11-23 0341 #1: post.id 変化時は編集 state も全て消す。従来は
   // editOverride 等だけを消し、editing/editContent/editImages 等が残ったまま
   // 別投稿へ遷移し、保存すると新投稿が旧内容で上書きされかねなかった。
@@ -385,17 +397,21 @@ function PostCard({
       // 2026-12-08 1141 #3: 公開範囲・返信制限・センシティブだけの他タブ編集は
       // editedAt が変わらないため、値の変化でも上書きを捨てる。
       if (post.visibility !== prev.visibility || post.replyPolicy !== prev.replyPolicy || post.isSensitive !== prev.isSensitive) return null;
+      // 2026-12-15 連続スイープ 0341 #1: 版が進んでいたら他タブ編集として捨てる。
+      if (typeof post.version === "number" && typeof prev.version === "number" && post.version > prev.version) return null;
       if (!post.editedAt || !prev.editedAt) return prev;
       // 2026-12-08 1141 #2: 画像だけの他タブ編集も拾うため、本文の変化は
       // 要求しない (editedAt が新しければ捨てる)。
       if (new Date(post.editedAt).getTime() > new Date(prev.editedAt).getTime()) return null;
       return prev;
     });
-  }, [post.editedAt, post.content, post.visibility, post.replyPolicy, post.isSensitive]);
+  }, [post.editedAt, post.version, post.content, post.visibility, post.replyPolicy, post.isSensitive]);
   const displayContent = editOverride?.content ?? post.content;
   const displayImages = editOverride?.images ?? images;
   const displayVisibility = editOverride?.visibility ?? post.visibility;
   const displayEditedAt = editOverride?.editedAt !== undefined ? editOverride.editedAt : post.editedAt;
+  // 2026-12-15 連続スイープ 0341 #1: 編集競合検出用の版。
+  const displayVersion = editOverride?.version !== undefined ? editOverride.version : post.version;
   const displayMeta = editOverride?.attachmentMeta ?? post.attachmentMeta;
   // 11:41 #4: 返信制限・センシティブも編集後にローカル表示へ反映する。
   const displayReplyPolicy = editOverride?.replyPolicy ?? post.replyPolicy;
@@ -403,6 +419,12 @@ function PostCard({
   // P1-9: 編集モードの作業用 state
   const [editing, setEditing] = useState(false);
   const [editContent, setEditContent] = useState("");
+  // 2026-12-15 0341 #16: 編集も展開後トリム長で判定する
+  // (サーバー PATCH も runChatCommand で展開してから保存する)。
+  const expandedEditLength = useMemo(
+    () => (runChatCommand(editContent) ?? editContent).trim().length,
+    [editContent]
+  );
   const [editImages, setEditImages] = useState<string[]>([]);
   const [editMeta, setEditMeta] = useState<AttachmentMeta[]>([]);
   const [editVisibility, setEditVisibility] = useState("public");
@@ -461,6 +483,12 @@ function PostCard({
     // 2026-12-13 連続スイープ 0341 #3: アップロード中に保存すると添付が
     // 落ち、完了後に editImages へ残って次回編集に混ざるため弾く。
     if (editUploadingRef.current) return;
+    // 2026-12-15 0341 #16: 送信直前にも展開後トリム長を確認する
+    // (ランダム系コマンドは描画時と保存時で展開結果が変わりうる)。
+    if (((runChatCommand(editContent) ?? editContent).trim().length) > 500) {
+      setEditError("展開後の文字数が500字を超えています。短くしてから保存してください。");
+      return;
+    }
     editSavingRef.current = true;
     setEditSaving(true);
     setEditError(null);
@@ -488,6 +516,9 @@ function PostCard({
           // 2026-11-29 連続スイープ 1941 #18: 競合検出用に編集開始時点の
           // editedAt を送る (B班が PATCH 側で不一致時に 409 を返す)。
           expectedEditedAt: displayEditedAt ?? null,
+          // 2026-12-15 連続スイープ 0341 #1: 公開範囲だけの他タブ編集も
+          // 競合として検出できるよう版も送る (無い投稿データでは未指定)。
+          ...(typeof displayVersion === "number" ? { expectedVersion: displayVersion } : {}),
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -512,6 +543,7 @@ function PostCard({
         // サーバーが editedAt を進めず null のまま返す。現在時刻で捏造すると
         // 次回編集の expectedEditedAt が実在しない版を指して常時409になる。
         editedAt: data.editedAt ?? null,
+        version: typeof data.version === "number" ? data.version : displayVersion,
         attachmentMeta: data.attachmentMeta ?? sentEdit.meta.filter((m) => sentEdit.images.includes(m.url)),
       });
       // 2026-12-14 連続スイープ 1941 #9: 送信中に入力が変わっていたら
@@ -812,17 +844,20 @@ function PostCard({
       images: [...quoteImages],
       meta: quoteMeta.map((m) => ({ ...m })),
     };
+    const quotePayload = { content: expandedQuoteText, quotePostId: post.id, visibility: sentQuote.visibility, images: sentQuote.images, attachmentMeta: sentQuote.meta.filter((m) => sentQuote.images.includes(m.url)) };
+    const quoteSignature = JSON.stringify(quotePayload);
     try {
       const res = await fetch("/api/posts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: expandedQuoteText, quotePostId: post.id, visibility: sentQuote.visibility, images: sentQuote.images, attachmentMeta: sentQuote.meta.filter((m) => sentQuote.images.includes(m.url)) }),
+        body: JSON.stringify({ ...quotePayload, clientRequestId: resolveClientRequestId(quoteRequestIdRef, quoteSignature) }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         alert(data.error || "引用リツイートに失敗しました");
         return;
       }
+      clearClientRequestId(quoteRequestIdRef, quoteSignature);
       const curQuote = quoteStateRef.current;
       const quoteChangedDuringSend =
         curQuote.text !== sentQuote.text ||
@@ -841,6 +876,9 @@ function PostCard({
         setQuoteMeta(curQuote.meta.filter((m) => !sentQuote.images.includes(m.url)));
         alert("引用を投稿しました。送信中に変更した内容は入力欄に残しています。");
       }
+      // 2026-12-15 連続スイープ 0341 #20: 引用成功時も最近使った
+      // ハッシュタグに記録する (アカウント別)。
+      recordRecentHashtags(expandedQuoteText, meId ?? null);
       // 投稿の配信と通知は /api/posts 側で保存完了後に実施する。
       // 2026-11-23 0341 #10: 親へ通知し、自分のタイムラインへ即時反映する
       // (従来は通知が無く、手動更新まで引用が見えなかった)。
@@ -1000,7 +1038,13 @@ function PostCard({
     let actualBookmarked = !wasBookmarked;
     // 2026-11-22 日次 #9: 失敗時に無言で戻さない。
     try {
-      const res = await fetch(`/api/posts/${post.id}/bookmark`, { method: "POST" });
+      // 2026-12-15 連続スイープ 0741 #17: desired-state を送る
+      // (並行トグルでも意図した状態に寄る)。
+      const res = await fetch(`/api/posts/${post.id}/bookmark`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ bookmarked: !wasBookmarked }),
+      });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setBookmarked(wasBookmarked);
@@ -1437,7 +1481,7 @@ function PostCard({
                     maxLength={500}
                     onSubmit={saveEdit}
                   />
-                  <div className="mt-1 text-right text-xs text-muted">{editContent.length} / 500</div>
+                  <div className="mt-1 text-right text-xs text-muted">{expandedEditLength} / 500</div>
                 </fieldset>
               ) : isAiAnswerPost ? (
                 linkToThread ? (
@@ -1672,7 +1716,7 @@ function PostCard({
                 )}
                 <div className="flex gap-2 justify-end">
                   <button className="btn-ghost" onClick={() => setEditing(false)} disabled={editSaving || editUploading}>キャンセル</button>
-                  <button className="btn" onClick={saveEdit} disabled={editSaving || editUploading || editContent.length > 500}>{editSaving ? "保存中…" : editUploading ? "アップロード中…" : "保存"}</button>
+                  <button className="btn" onClick={saveEdit} disabled={editSaving || editUploading || expandedEditLength > 500}>{editSaving ? "保存中…" : editUploading ? "アップロード中…" : "保存"}</button>
                 </div>
               </fieldset>
             )}
@@ -1890,11 +1934,11 @@ function PostCard({
             <div className="flex items-center justify-between mt-3">
               <div className="flex items-center gap-2">
                 <VisibilityPicker value={quoteVisibility} onChange={setQuoteVisibility} compact />
-                <CharCountRing length={quoteText.length} max={500} />
+                <CharCountRing length={expandedQuoteLength} max={500} />
               </div>
               <div className="flex gap-2">
                 <button className="btn-ghost" onClick={() => setQuoteOpen(false)} disabled={quoteLoading || quoteUploading}>キャンセル</button>
-                <button className="btn" onClick={submitQuote} disabled={quoteLoading || quoteUploading || quoteText.length > 500 || (!quoteText.trim() && quoteImages.length === 0)}>{quoteLoading ? "送信中..." : quoteUploading ? "アップロード中…" : "投稿"}</button>
+                <button className="btn" onClick={submitQuote} disabled={quoteLoading || quoteUploading || expandedQuoteLength > 500 || (!quoteText.trim() && quoteImages.length === 0)}>{quoteLoading ? "送信中..." : quoteUploading ? "アップロード中…" : "投稿"}</button>
               </div>
             </div>
             </fieldset>

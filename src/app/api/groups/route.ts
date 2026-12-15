@@ -136,7 +136,9 @@ export async function POST(req: Request) {
   // 制限なしだと認証済みユーザーがグループを量産できる (兄弟エンドポイントは
   // 制限あり: メッセージ 10/10秒、リアクション 40/30秒)。
   // 招待側 (members/route.ts) は 07:41班が担当するためここでは触らない。
-  if (isRateLimited(`group-create:${session.user.id}`, 5, 60 * 60 * 1000)) {
+  // 2026-12-15 連続スイープ 0541 #11: チェックのみにし、記録は作成成功時
+  // だけにする (検証失敗・既存返却・ブロック等で枠を消費しない)。
+  if (checkRateLimited(`group-create:${session.user.id}`, 5, 60 * 60 * 1000)) {
     return NextResponse.json({ error: "グループの作成が多すぎます。しばらく待ってください" }, { status: 429 });
   }
 
@@ -266,6 +268,7 @@ export async function POST(req: Request) {
         include: { members: { select: { userId: true, isAdmin: true, joinedAt: true, user: { select: userSelect } } } },
       });
     }, { maxWait: 10_000, timeout: 30_000 });
+    recordRateLimitHit(`group-create:${session.user.id}`);
     for (const id of otherMemberIds) recordRateLimitHit(`group-invite-target:${id}`);
   } catch (e: any) {
     if (e?.message === "GROUP_CREATE_BLOCKED") {

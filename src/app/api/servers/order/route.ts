@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { prismaErrorResponse } from "@/lib/apiErrors";
 import { isRateLimited } from "@/lib/rateLimit";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 // P2-4: サーバーレールの並び替え。
 // PATCH { order: string[] } — 参加中のサーバー id を希望の順番で渡す。
@@ -22,11 +23,15 @@ export async function PATCH(req: Request) {
   }
   const meId = session.user.id;
   let body: any = null;
+  // 2026-12-15 連続スイープ 0141 #1: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413)。
+  // 不正 JSON・空ボディ (null) は従来通り 400。
   try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
+    body = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
   }
+  if (!body) return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
   const order: string[] = Array.isArray(body?.order) ? body.order.filter((id: unknown): id is string => typeof id === "string") : [];
   if (order.length === 0) {
     return NextResponse.json({ error: "order が必要です" }, { status: 400 });

@@ -302,7 +302,11 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
     setCallError(callMediaErrorMessage(e));
     setStartFailed(true);
     startFailedRef.current = true;
-    if (partnerUserId) getSocket().emit("call:cancel", { to: partnerUserId, callId });
+    // 2026-12-15 連続スイープ 0541 #16: 着信側の開始失敗 (応答後の
+    // マイク取得失敗等) は call:decline で返す。call:cancel は発信側
+    // 専用の検証で弾かれ、相手が60秒待ち続けた。サーバー側も
+    // 応答直後・未接続の decline を中継するようになった。
+    if (partnerUserId) getSocket().emit(isCaller ? "call:cancel" : "call:decline", { to: partnerUserId, callId });
     if (partnerUserId) {
       fetch(`/api/dm/${partnerUserId}/call`, {
         method: "PATCH",
@@ -310,7 +314,7 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
         body: JSON.stringify({ callId, action: "end", status: "failed", durationSec: 0 }),
       }).catch(() => {});
     }
-  }, [partnerUserId, callId]);
+  }, [partnerUserId, callId, isCaller]);
   const endingRef = useRef(false);
   // 2026-11-26 1341 #10 (Team C): call:join-denied (rate-limited) 時の
   // 再 join リトライ用。回線フラップで 5回/分の制限に当たっても即終了せず、
@@ -416,7 +420,8 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
     // call:leave は通話ルーム内の相手にしか届かず、未応答の相手には届かないため、
     // ここで明示的に call:cancel を送る必要がある。繋がった後の切断は call:leave で十分。
     if (!connected && partnerUserId && !opts?.silent) {
-      getSocket().emit("call:cancel", { to: partnerUserId, callId });
+      // 0541 #16: 未接続で切る場合、着信側は decline で返す (上と同じ理由)。
+      getSocket().emit(isCaller ? "call:cancel" : "call:decline", { to: partnerUserId, callId });
     }
     endCall();
     if (partnerUserId && !opts?.silent) {

@@ -7,6 +7,8 @@ import { hasServerPermission } from "@/lib/permissions";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import { isRateLimited } from "@/lib/rateLimit";
 import { safeText } from "@/lib/validation";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
+import { logAudit } from "@/lib/auditLog";
 
 // Webhook の管理（B-12）。作成・一覧・削除はサーバーオーナーまたは
 // MANAGE_CHANNELS 権限のメンバーだけ。1サーバー最大10個。
@@ -65,7 +67,15 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   if (isRateLimited(`webhook:create:${session.user.id}`, 10, 60_000)) {
     return NextResponse.json({ error: "Webhook の作成回数が多すぎます。少し待ってください" }, { status: 429 });
   }
-  const body = await req.json().catch(() => ({}));
+  // 2026-12-15 連続スイープ 0141 #1: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413。
+  // チャンク転送でも上限が効く)。不正 JSON・空ボディは従来通り {} 扱い。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   const name = String(body.name || "").trim().slice(0, 80);
   const channelId = String(body.channelId || "");
   if (!name) return NextResponse.json({ error: "名前は必須です" }, { status: 400 });
@@ -105,6 +115,8 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
       creatorId: session.user.id,
     },
   });
+  // トークンは監査ログにも残さない (名前とチャンネルだけ)。
+  await logAudit({ serverId: params.id, actorId: session.user.id, action: "webhook.create", targetType: "webhook", targetId: webhook.id, targetName: webhook.name, details: { channelId } });
   return NextResponse.json({
     id: webhook.id,
     name: webhook.name,

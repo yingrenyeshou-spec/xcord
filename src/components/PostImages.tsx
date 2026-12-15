@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { FileText, Maximize2, Mic } from "lucide-react";
 import { getAttachmentKind, getAttachmentFileName } from "@/lib/attachments";
 import { isAllowedPostImageUrl, optimizedImageUrl } from "@/lib/imagekitUrl";
@@ -28,16 +28,22 @@ function TimelineVideo({
   meta,
   className,
   onExpand,
+  fill = false,
 }: {
   src: string;
   meta?: AttachmentMeta;
   className: string;
   onExpand: () => void;
+  // 2026-12-15 連続スイープ 0341 #12: グリッドセル内では absolute inset-0
+  // でセルいっぱいに敷く。従来はルートに高さが無く video の h-full が
+  // auto 扱いになり、縦長動画はセル (1/1 + overflow-hidden) の外へ
+  // はみ出してコントロールが切れ操作できなかった。
+  fill?: boolean;
 }) {
   const [duration, setDuration] = useState<number | null>(meta?.durationSec ?? null);
   const label = formatDuration(duration);
   return (
-    <div className="relative" onClick={(e) => e.stopPropagation()}>
+    <div className={fill ? "absolute inset-0" : "relative w-full"} onClick={(e) => e.stopPropagation()}>
       <video
         src={src}
         className={className}
@@ -82,6 +88,21 @@ export default function PostImages({ images, rounded = "rounded-lg", meta }: { i
   // 以降このコンポーネント内では images ではなく safeImages を使う
   // (Lightbox へ渡す配列も同じものにし、インデックスのズレを防ぐ)。
   const safeImages = images.filter(isAllowedPostImageUrl);
+
+  // 2026-12-15 連続スイープ 0341 #13: 添付が減って openIndex が範囲外に
+  // なったら末尾へ clamp し、0枚なら閉じる (従来は範囲外表示のまま残り、
+  // 添付が戻ると勝手に再オープンしていた)。
+  useEffect(() => {
+    if (openIndex === null) return;
+    if (safeImages.length === 0) setOpenIndex(null);
+    else if (openIndex >= safeImages.length) setOpenIndex(safeImages.length - 1);
+    else if (openIndex < 0) setOpenIndex(0);
+  }, [openIndex, safeImages.length]);
+  // effect 反映前の一描画でも範囲外を渡さない。
+  const clampedOpenIndex =
+    openIndex === null || safeImages.length === 0
+      ? null
+      : Math.min(Math.max(openIndex, 0), safeImages.length - 1);
 
   if (!safeImages.length) return null;
 
@@ -138,8 +159,8 @@ export default function PostImages({ images, rounded = "rounded-lg", meta }: { i
             </div>
           )}
         </div>
-        {openIndex !== null && (
-          <Lightbox images={safeImages} index={openIndex} onClose={() => setOpenIndex(null)} onChangeIndex={setOpenIndex} />
+        {clampedOpenIndex !== null && (
+          <Lightbox images={safeImages} index={clampedOpenIndex} onClose={() => setOpenIndex(null)} onChangeIndex={setOpenIndex} />
         )}
       </>
     );
@@ -170,6 +191,7 @@ export default function PostImages({ images, rounded = "rounded-lg", meta }: { i
                 src={img}
                 meta={findAttachmentMeta(meta, img)}
                 className="w-full h-full object-cover bg-black"
+                fill
                 onExpand={() => setOpenIndex(i)}
               />
             )}
@@ -187,15 +209,15 @@ export default function PostImages({ images, rounded = "rounded-lg", meta }: { i
               </div>
             )}
             {i === 3 && safeImages.length > 4 && (
-              <div className="absolute inset-0 bg-black/50 flex items-center justify-center text-white font-bold text-lg">
+              <div className="absolute inset-0 bg-black/50 flex items-center justify-center text-white font-bold text-lg pointer-events-none">
                 +{safeImages.length - 4}
               </div>
             )}
           </div>
         ))}
       </div>
-      {openIndex !== null && (
-        <Lightbox images={safeImages} index={openIndex} onClose={() => setOpenIndex(null)} onChangeIndex={setOpenIndex} />
+      {clampedOpenIndex !== null && (
+        <Lightbox images={safeImages} index={clampedOpenIndex} onClose={() => setOpenIndex(null)} onChangeIndex={setOpenIndex} />
       )}
     </>
   );

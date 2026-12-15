@@ -12,7 +12,7 @@ import { isValidProfileImageUrl } from "@/lib/imagekitUrl";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { bioSchema, forbiddenControlChars, isValidAccentColor, isValidThemeId, passwordSchema } from "@/lib/validation";
 import { isReservedUsername } from "@/lib/reserved-paths";
-import { isUsernameReservedForOther, reserveOldUsername } from "@/lib/usernameReservation";
+import { isUsernameReservedForOther, reserveDeletedUsername, reserveOldUsername } from "@/lib/usernameReservation";
 import { deleteImageKitAttachments } from "@/lib/imagekit-server";
 import { ensureMutualFollowFriendship } from "@/lib/friends";
 import { lockBlockPair } from "@/lib/blockPairLock";
@@ -455,6 +455,16 @@ export async function PATCH(req: Request) {
   // いたら 409 にする (後勝ち上書き・旧名予約の取りこぼし防止)。
   // 鍵解除の一括承認はミュート・ブロック相手を除外し、承認後に
   // 相互フォローのフレンド同期を行う。
+  // 2026-12-15 連続スイープ 0741 #3: 改名時は Tx の前に旧 username
+  // を本人名義で予約する。従来はコミット後・フレンド同期後だった
+  // ため、予約前に第三者が旧名で登録/改名して即時なりすましできる
+  // 窓があった (削除経路は事前予約済み)。Tx が失敗しても本人の
+  // 現在名の予約が残るだけで害はない (本人の改名戻しは通る)。
+  // 予約失敗時は従来どおりコミット後に再試行し、成否を応答に含める。
+  let oldUsernameReserved = false;
+  if (data.username && me?.username && me.username !== data.username) {
+    oldUsernameReserved = await reserveOldUsername(String(me.username), session.user.id);
+  }
   let updated: any;
   let previousUrls: { avatarUrl: string | null; bannerUrl: string | null } | null = null;
   let approvedRequesterIds: string[] = [];
@@ -569,6 +579,11 @@ export async function PATCH(req: Request) {
         await tx.accountRecoveryToken.deleteMany({
           where: { userId: session.user.id, usedAt: null },
         });
+        // 2026-12-14 連続スイープ 2341 #1: プッシュ購読も全削除する。
+        // 残すと失効した他端末へ DM 本文入りの通知が届き続ける。
+        // 現端末のローカル購読自体は残るため、設定画面が変更成功後に
+        // transferPushToCurrentUser で再登録する (deviceId 付き)。
+        await tx.pushSubscription.deleteMany({ where: { userId: session.user.id } });
       } else if (data.username) {
         // 2026-11-22 2341 #1: ユーザー名変更時は未使用の復旧コード行の
         // username も更新する (改名後の復旧を可能にするため)。
@@ -626,7 +641,8 @@ export async function PATCH(req: Request) {
   // 2026-12-13 連続スイープ 1541 #34: 予約に失敗したら応答に含める
   // (従来は握りつぶして ok:true だけ返していた)。
   let usernameReservationFailed = false;
-  if (data.username && me?.username && me.username !== data.username) {
+  if (data.username && me?.username && me.username !== data.username && !oldUsernameReserved) {
+    // #3: Tx 前の予約が失敗していた場合のみ再試行する。
     usernameReservationFailed = !(await reserveOldUsername(String(me.username), session.user.id));
   }
   // 2026-12-12 連続スイープ 2341 #24: 差し替え/削除された旧アバター・
@@ -797,8 +813,16 @@ export async function DELETE(req: Request) {
   // 競合を塞ぐ。添付収集は画像あり行だけに絞り、カーソルで
   // 500件ずつチャンク収集する (無制限全件取得の解消)。
   let attachmentUrlsToClean: (string | null | undefined)[] = [];
+  let deletedUsername = me.username;
+  // 2026-12-14 連続スイープ 2341 #2: 削除 Tx の前に現在 username を
+  // 本人 userId で 7 日予約する。Tx 内の生 SQL はテーブル未着地時に
+  // Tx 全体を abort させるため外で予約するが、予約→削除の順なら
+  // 「削除済みで未予約」の窓は生まれない (予約中も本人の行が存在し、
+  // 登録・改名は従来どおり塞がれる)。削除が失敗しても本人の現在名
+  // の予約が残るだけで害はない (本人の復旧・改名戻しは通る)。
+  let usernameReserved = await reserveDeletedUsername(me.username, myId);
   try {
-    attachmentUrlsToClean = await prisma.$transaction(
+    const deleteResult = await prisma.$transaction(
       async (tx) => {
         // アカウント削除同士を直列化する (最後の管理者判定のため)。
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"account-delete"}))`;
@@ -1056,6 +1080,31 @@ export async function DELETE(req: Request) {
           (r) => urls.push(r.imageUrl)
         );
 
+        // 2026-12-15 連続スイープ 0741 #2: LogClip・BdrPost の
+        // メディアも収集する。行は user.delete のカスケードで消える
+        // ため、収集しないと前後カメラ写真・クリップが ImageKit に
+        // 残り、URL を知る者が削除後も到達できた。
+        await collectChunked(
+          (cursor) =>
+            tx.logClip.findMany({
+              where: { authorId: myId, ...(cursor ? { id: { gt: cursor } } : {}) },
+              orderBy: { id: "asc" },
+              take: 500,
+              select: { id: true, mediaUrl: true },
+            }),
+          (r) => urls.push(r.mediaUrl)
+        );
+        await collectChunked(
+          (cursor) =>
+            tx.bdrPost.findMany({
+              where: { authorId: myId, ...(cursor ? { id: { gt: cursor } } : {}) },
+              orderBy: { id: "asc" },
+              take: 500,
+              select: { id: true, frontUrl: true, backUrl: true },
+            }),
+          (r) => urls.push(r.frontUrl, r.backUrl)
+        );
+
         // ---- グループ作成者の譲渡 ----
         for (const g of createdGroups) {
           const next = await tx.groupMember.findFirst({
@@ -1187,10 +1236,12 @@ export async function DELETE(req: Request) {
         // 投稿・DM・フォロー・通知・セッション等はすべて onDelete: Cascade/SetNull で
         // 連鎖削除される (LoginSession が消えるため、残った JWT も API で 401 になる)。
         await tx.user.delete({ where: { id: myId } });
-        return urls;
+        return { urls, username: meRow.username };
       },
       { maxWait: 10_000, timeout: 60_000 },
     );
+    attachmentUrlsToClean = deleteResult.urls;
+    deletedUsername = deleteResult.username;
   } catch (err: any) {
     if (err?.message === "DELETE_NOT_FOUND") {
       return NextResponse.json({ error: "見つかりません" }, { status: 404 });
@@ -1203,12 +1254,21 @@ export async function DELETE(req: Request) {
     }
     throw err;
   }
-  // #55: 旧 username の予約行 (FK なし) を消す。テーブル未着地でも
-  // 削除自体を失敗させないよう Tx 外でベストエフォートにする。
+  // 2026-12-14 連続スイープ 2341 #2: Tx 内で確定した最終 username を
+  // 改めて 7 日予約する (削除直前に改名が並走していた場合の取りこぼし
+  // 防止と、期限の起点を削除時点に合わせるため)。旧名の予約行は
+  // 従来どおり消すが、現在名の予約だけは残す。テーブル未着地でも
+  // 削除自体を失敗させないよう Tx 外でベストエフォートにし、成否は
+  // 応答に含める。
+  const postDeleteReserved = await reserveDeletedUsername(deletedUsername, myId);
+  usernameReserved =
+    deletedUsername === me.username ? postDeleteReserved || usernameReserved : postDeleteReserved;
   try {
-    await prisma.$executeRaw`DELETE FROM "UsernameReservation" WHERE "userId" = ${myId}`;
+    await prisma.$executeRaw`
+      DELETE FROM "UsernameReservation"
+      WHERE "userId" = ${myId} AND username <> ${deletedUsername}`;
   } catch {
-    // テーブル未着地など。予約行は期限切れで自然に無効になる。
+    // テーブル未着地など。旧名の予約行は期限切れで自然に無効になる。
   }
 
   // 添付掃除はベストエフォート (失敗してもアカウント削除自体は完了扱い)。
@@ -1254,6 +1314,8 @@ export async function DELETE(req: Request) {
         soundRefs,
         gameStepRefs,
         candidateRefs,
+        logClipRefs,
+        bdrRefs,
       ] = await Promise.all([
         prisma.user.findMany({ where: { OR: [{ avatarUrl: inChunk }, { bannerUrl: inChunk }] }, select: { avatarUrl: true, bannerUrl: true } }),
         prisma.post.findMany({
@@ -1283,6 +1345,13 @@ export async function DELETE(req: Request) {
         prisma.serverSound.findMany({ where: { audioUrl: inChunk }, select: { audioUrl: true } }),
         prisma.gameStep.findMany({ where: { imageUrl: inChunk }, select: { imageUrl: true } }),
         prisma.tournamentCandidate.findMany({ where: { imageUrl: inChunk }, select: { imageUrl: true } }),
+        // #2: 他ユーザーの LogClip/BdrPost が同じ URL を参照して
+        // いる場合は消さない (収集側と対で追加)。
+        prisma.logClip.findMany({ where: { mediaUrl: inChunk }, select: { mediaUrl: true } }),
+        prisma.bdrPost.findMany({
+          where: { OR: [{ frontUrl: inChunk }, { backUrl: inChunk }] },
+          select: { frontUrl: true, backUrl: true },
+        }),
       ]);
       markRows(userRefs as never, ["avatarUrl", "bannerUrl"]);
       markRows(postRefs as never, ["imageUrl", "images"]);
@@ -1301,6 +1370,8 @@ export async function DELETE(req: Request) {
       markRows(soundRefs as never, ["audioUrl"]);
       markRows(gameStepRefs as never, ["imageUrl"]);
       markRows(candidateRefs as never, ["imageUrl"]);
+      markRows(logClipRefs as never, ["mediaUrl"]);
+      markRows(bdrRefs as never, ["frontUrl", "backUrl"]);
     }
     const deletable = urls.filter((u) => !referenced.has(u));
     for (let i = 0; i < deletable.length; i += 10) {
@@ -1310,5 +1381,5 @@ export async function DELETE(req: Request) {
     // 参照確認・削除の失敗でアカウント削除自体は失敗させない。
   }
 
-  return NextResponse.json({ ok: true });
+  return NextResponse.json({ ok: true, ...(usernameReserved ? {} : { usernameReservationFailed: true }) });
 }

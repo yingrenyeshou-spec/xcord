@@ -167,8 +167,10 @@ export default function ImageUploadButton({ images, setImages, max = 4, classNam
                     <span className="text-[9px] text-muted truncate w-full text-center">{getAttachmentFileName(url)}</span>
                   </div>
                 )}
-                <button type="button" onClick={() => { forgetUrls([images[i]]); setImages((current) => current.filter((_, idx) => idx !== i)); }}
-                  className="absolute -top-1.5 -right-1.5 bg-red-500 rounded-full p-0.5 text-white">
+                {/* 2026-12-15 連続スイープ 0341 #14: disabled 中 (送信中など) は
+                    プレビューの削除も止める (削除しても送信済み内容には残るため)。 */}
+                <button type="button" disabled={disabled} onClick={() => { forgetUrls([images[i]]); setImages((current) => current.filter((_, idx) => idx !== i)); }}
+                  className="absolute -top-1.5 -right-1.5 bg-red-500 rounded-full p-0.5 text-white disabled:opacity-40">
                   <X size={12} />
                 </button>
               </div>

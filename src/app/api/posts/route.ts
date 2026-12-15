@@ -28,6 +28,13 @@ import { requireAdminSession } from "@/lib/requireAdmin";
 import { verifyAiAnswerToken } from "@/lib/aiAnswerToken";
 import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 import { escapeLikePattern } from "@/lib/likeEscape";
+import { Prisma } from "@prisma/client";
+
+// 2026-12-15 連続スイープ 0341 #3: 作成Tx内の再判定で弾くときのエラー。
+// $transaction の外側 catch で status 付き応答に変換する。
+function postCreateGateError(status: number, error: string) {
+  return Object.assign(new Error(error), { status });
+}
 
 const authorSelect = {
   id: true,
@@ -112,6 +119,8 @@ function shapePost(
 
   return {
     ...p,
+    // 2026-12-15 連続スイープ 0341 #4: 冪等キーはクライアントへ返さない。
+    clientRequestId: undefined,
     // 集計済み reactions は {emoji, count, reacted}。旧形式のフォールバックも残す。
     liked: (p.reactions || []).some((r: any) => r.emoji === "❤️" && (r.reacted ?? r.userId === meId)),
     reposted: (p.reposts && p.reposts.length > 0) || false,
@@ -283,6 +292,11 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: "カーソルが不正です" }, { status: 400 });
   }
   const cursorIdParam = searchParams.get("cursorId");
+  // 2026-12-15 連続スイープ 0741 #24: cursorId 単独指定 (cursor 無し)
+  // は無言無視で先頭ページを返さず 400 (通知一覧と同型)。
+  if (!cursorParam && cursorIdParam) {
+    return NextResponse.json({ error: "カーソルが不正です" }, { status: 400 });
+  }
   if ((cursorIdParam && cursorIdParam.length > 128) || (userId && userId.length > 128)) {
     return NextResponse.json({ error: "パラメータが不正です" }, { status: 400 });
   }
@@ -2297,7 +2311,11 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "公開範囲が不正です" }, { status: 400 });
   }
   let visibility = normalizeVisibility(body.visibility);
+  // 2026-12-15 連続スイープ 0341 #3: 親へのクランプ前の希望範囲。
+  // Tx内再判定でロックした親の最新範囲に合わせてクランプし直す。
+  const requestedVisibility = visibility;
   const consumeDraftId = body.consumeDraftId || null;
+  const clientRequestId = body.clientRequestId || null;
 
   // 投票データ (投稿と同時に作成する)
   // { question, options: string[], durationHours, multiSelect }
@@ -2467,31 +2485,8 @@ export async function POST(req: Request) {
     }
   }
 
-  try {
-    const post = await prisma.$transaction(async (tx) => {
-      const created = await tx.post.create({
-    data: {
-      content,
-      aiAnswer,
-      imageUrl: images[0] || body.imageUrl || null,
-      images,
-      // P1-2: 添付メタデータ。images に含まれない URL のものは保存しない
-      // (他人の URL をメタ付きで紛れ込ませるのを防ぐ)。
-      attachmentMeta:
-        body.attachmentMeta && body.attachmentMeta.length > 0
-          ? body.attachmentMeta.filter((m: any) => images.includes(m.url))
-          : null,
-      authorId: session.user.id,
-      parentId: body.parentId || null,
-      quotePostId,
-      quoteMode: quotePostId ? quoteMode : "none",
-      isAnnouncement,
-      isSensitive: !!body.isSensitive,
-      visibility,
-      replyPolicy: ["everyone", "following", "mentioned"].includes(body.replyPolicy) ? body.replyPolicy : "everyone",
-      ...(pollCreate ? { poll: { create: pollCreate } } : {}),
-    },
-    include: {
+  // 2026-12-15 連続スイープ 0341 #4: 作成・冪等再送の両方で使う include。
+  const postCreateInclude = {
       author: { select: authorSelect },
       _count: { select: { reposts: true, replies: true } },
       poll: {
@@ -2522,7 +2517,155 @@ export async function POST(req: Request) {
           },
         },
       },
+  } as const;
+  const shapeCreatedPost = (createdPost: any) => ({
+    ...createdPost,
+    clientRequestId: undefined,
+    quotePost: createdPost.quotePost
+      ? { ...createdPost.quotePost, poll: createdPost.quotePost.poll ? shapePoll(createdPost.quotePost.poll, session.user.id) : null }
+      : null,
+    poll: createdPost.poll ? shapePoll(createdPost.poll, session.user.id) : null,
+    reactions: [],
+    liked: false,
+    reposted: false,
+    bookmarked: false,
+  });
+  // 2026-12-15 連続スイープ 0341 #4: 冪等キー付きの再送は、既に作られた
+  // 投稿をそのまま返す (通知・配信は初回だけ。親が後から削除・限定化
+  // されていても、初回が成立した事実は変わらないためここで返す)。
+  if (clientRequestId) {
+    const existing = await prisma.post.findFirst({
+      where: { authorId: session.user.id, clientRequestId },
+      include: postCreateInclude,
+    }).catch(() => null);
+    if (existing) return NextResponse.json(shapeCreatedPost(existing));
+  }
+
+  try {
+    const post = await prisma.$transaction(async (tx) => {
+      // 2026-12-15 連続スイープ 0341 #3: 返信・引用は親/引用元の行を
+      // FOR UPDATE でロックしてから再判定する。従来はTx前の判定だけで、
+      // 判定後に親がゴミ箱入り・限定化・ブロック・返信制限変更されても
+      // 作成が成立し、公開範囲クランプも旧範囲基準だった。ロック順は
+      // ID 昇順に固定し、親と引用元が入れ替わった並行作成でデッドロック
+      // しないようにする。フォロー・親しい友達・ブロック/ミュート集合も
+      // Tx内で取り直す (判定後にブロックされた場合も弾く)。
+      const lockIds = Array.from(new Set([body.parentId, quotePostId].filter((v): v is string => !!v))).sort();
+      if (lockIds.length > 0) {
+        const lockedRows = await tx.$queryRaw<{
+          id: string;
+          authorId: string;
+          visibility: string;
+          replyPolicy: string;
+          quotePostId: string | null;
+          deletedAt: Date | null;
+          authorPrivate: boolean;
+        }[]>`
+          SELECT p.id, p."authorId", p.visibility, p."replyPolicy", p."quotePostId", p."deletedAt", u."isPrivate" AS "authorPrivate"
+          FROM "Post" p JOIN "User" u ON u.id = p."authorId"
+          WHERE p.id IN (${Prisma.join(lockIds)})
+          ORDER BY p.id
+          FOR UPDATE OF p
+        `;
+        const lockedById = new Map(lockedRows.map((r) => [r.id, r]));
+        const [followRows, closeRows, muteRows, blockRows, blockedByRows] = await Promise.all([
+          tx.follow.findMany({ where: { followerId: session.user.id }, select: { followingId: true } }),
+          tx.closeFriend.findMany({ where: { targetId: session.user.id }, select: { ownerId: true } }),
+          tx.mute.findMany({ where: { muterId: session.user.id }, select: { mutedId: true } }),
+          tx.block.findMany({ where: { blockerId: session.user.id }, select: { blockedId: true } }),
+          tx.block.findMany({ where: { blockedId: session.user.id }, select: { blockerId: true } }),
+        ]);
+        const followingIdsTx = new Set(followRows.map((r) => r.followingId));
+        const closeFriendOwnerIdsTx = new Set(closeRows.map((r) => r.ownerId));
+        const excludedAuthorIdsTx = new Set<string>([
+          ...muteRows.map((r) => r.mutedId),
+          ...blockRows.map((r) => r.blockedId),
+          ...blockedByRows.map((r) => r.blockerId),
+        ]);
+        const gateAllowed = (row: { authorId: string; visibility: string; authorPrivate: boolean }) =>
+          canViewPrivateAccount({
+            meId: session.user.id,
+            isAdmin,
+            authorId: row.authorId,
+            authorPrivate: row.authorPrivate,
+            allowedAuthorIds: followingIdsTx,
+          }) &&
+          canViewPost({
+            meId: session.user.id,
+            isAdmin,
+            authorId: row.authorId,
+            visibility: row.visibility,
+            followingIds: followingIdsTx,
+            closeFriendOwnerIds: closeFriendOwnerIdsTx,
+          }) &&
+          (isAdmin || row.authorId === session.user.id || !excludedAuthorIdsTx.has(row.authorId));
+
+        if (body.parentId) {
+          const parent = lockedById.get(body.parentId);
+          if (!parent) throw postCreateGateError(404, "返信先の投稿が見つかりません");
+          if (parent.deletedAt) throw postCreateGateError(404, "返信先の投稿は削除されました");
+          if (!gateAllowed(parent)) throw postCreateGateError(403, "この投稿に返信する権限がありません");
+          // クランプはロックした親の最新範囲基準でやり直す。
+          visibility = requestedVisibility;
+          const parentVisibility = normalizeVisibility(parent.visibility);
+          const parentIdx = POST_VISIBILITIES.indexOf(parentVisibility);
+          const visibilityIdx = POST_VISIBILITIES.indexOf(visibility);
+          if (parentIdx >= 0 && visibilityIdx >= 0 && visibilityIdx < parentIdx) {
+            visibility = parentVisibility;
+          }
+          if (parent.authorId !== session.user.id) {
+            const policy = parent.replyPolicy || "everyone";
+            if (policy === "following") {
+              const authorFollowsMe = await tx.follow.findUnique({
+                where: { followerId_followingId: { followerId: parent.authorId, followingId: session.user.id } },
+                select: { id: true },
+              });
+              if (!authorFollowsMe) throw postCreateGateError(403, "この投稿への返信は、投稿者がフォローしているアカウントのみ可能です");
+            } else if (policy === "mentioned") {
+              const mentioned = await tx.postMention.findUnique({
+                where: { postId_userId: { postId: parent.id, userId: session.user.id } },
+                select: { postId: true },
+              });
+              if (!mentioned) throw postCreateGateError(403, "この投稿への返信は、メンションされたアカウントのみ可能です");
+            }
+          }
+        }
+        if (quotePostId) {
+          const quoted = lockedById.get(quotePostId);
+          if (!quoted) throw postCreateGateError(404, "引用元の投稿が見つかりません");
+          if (quoted.deletedAt) throw postCreateGateError(400, "引用元の投稿は削除されました");
+          if (!gateAllowed(quoted) || ["close", "self"].includes(quoted.visibility)) {
+            throw postCreateGateError(403, "この投稿を引用する権限がありません");
+          }
+          if (quoted.quotePostId) {
+            throw postCreateGateError(400, "引用付きの投稿をさらに引用することはできません。元の投稿を直接引用してください");
+          }
+        }
+      }
+      const created = await tx.post.create({
+    data: {
+      content,
+      aiAnswer,
+      imageUrl: images[0] || body.imageUrl || null,
+      images,
+      // P1-2: 添付メタデータ。images に含まれない URL のものは保存しない
+      // (他人の URL をメタ付きで紛れ込ませるのを防ぐ)。
+      attachmentMeta:
+        body.attachmentMeta && body.attachmentMeta.length > 0
+          ? body.attachmentMeta.filter((m: any) => images.includes(m.url))
+          : null,
+      authorId: session.user.id,
+      clientRequestId,
+      parentId: body.parentId || null,
+      quotePostId,
+      quoteMode: quotePostId ? quoteMode : "none",
+      isAnnouncement,
+      isSensitive: !!body.isSensitive,
+      visibility,
+      replyPolicy: ["everyone", "following", "mentioned"].includes(body.replyPolicy) ? body.replyPolicy : "everyone",
+      ...(pollCreate ? { poll: { create: pollCreate } } : {}),
     },
+    include: postCreateInclude,
       });
 
       if (consumeDraftId) {
@@ -2537,7 +2680,11 @@ export async function POST(req: Request) {
   // 非フォロワーには見られない (詳細ページ・フィードと同じ canViewPrivateAccount
   // 判定)。従来は public なら即 true で、鍵アカの公開投稿の本文プレビュー
   // (最大140字) が非フォロワーへのメンション/引用/返信/購読通知に漏れていた。
-  const authorIsPrivate = (await prisma.user.findUnique({ where: { id: session.user.id }, select: { isPrivate: true } }))?.isPrivate ?? false;
+  // 2026-12-15 連続スイープ 0341 #4: ここから先は作成コミット後の副作用。
+  // 失敗しても投稿は保存済みなので、エラー応答にせず成功として返す
+  // (エラーだと再送で二重投稿になる。冪等キーと併せて二重を防ぐ)。
+  // 取得失敗時は鍵アカ扱い (true) に倒し、通知プレビューを漏らさない。
+  const authorIsPrivate = (await prisma.user.findUnique({ where: { id: session.user.id }, select: { isPrivate: true } }).catch(() => null))?.isPrivate ?? true;
   const recipientCanViewNewPost = async (recipientId: string) => {
     if (authorIsPrivate && recipientId !== session.user.id) {
       const [recipient, followingIds] = await Promise.all([
@@ -2583,6 +2730,7 @@ export async function POST(req: Request) {
   // 返信制限の判定用なので従来どおり全員分作る。
   const notifiedRecipientIds = new Set<string>();
 
+  try {
   if (quotePostId) {
     const quoted = await prisma.post.findUnique({ where: { id: quotePostId }, select: { authorId: true } });
     // 2026-11-22 0741 #15: 引用は専用の notifyQuotes でゲートする
@@ -2609,6 +2757,11 @@ export async function POST(req: Request) {
     }
   }
 
+  } catch (err) {
+    console.error("[post.create quote notification] failed; post itself is saved", err);
+  }
+
+  try {
   if (body.parentId) {
     const parent = await prisma.post.findUnique({ where: { id: body.parentId }, select: { authorId: true, content: true } });
     if (parent && parent.authorId !== session.user.id && !notifiedRecipientIds.has(parent.authorId) && (await shouldNotify(parent.authorId, "comment")) && !(await isNotifyExcluded(parent.authorId))) {
@@ -2652,8 +2805,13 @@ export async function POST(req: Request) {
     }
   }
 
+  } catch (err) {
+    console.error("[post.create reply notification] failed; post itself is saved", err);
+  }
+
   // 親しい友達限定・自分だけ・下書きは投稿通知の対象外
   let notifySubscriberIds: string[] = [];
+  try {
   if (!body.parentId && visibility === "public") {
     const subs = await prisma.postNotifySubscription.findMany({
       where: { targetId: session.user.id },
@@ -2720,9 +2878,14 @@ export async function POST(req: Request) {
     }
   }
 
+  } catch (err) {
+    console.error("[post.create subscriber notification] failed; post itself is saved", err);
+  }
+
   // 投稿(ツイート)では @everyone / @here を「全員宛て通知」として特別扱いしない
   // (Discordのサーバーチャンネルとは違い、投稿のフォロワー全員に通知が飛ぶような
   // 仕組みは存在しないため、通常メンションと同じ土俵に乗せない)
+  try {
   const mentionedUsernames = extractMentions(content, { specialMentionsEnabled: true });
   if (mentionedUsernames.length > 0) {
     const mentionedUsers = await prisma.user.findMany({
@@ -2802,6 +2965,12 @@ export async function POST(req: Request) {
     }
   }
 
+  } catch (err) {
+    // PostMention 行が作れなかった場合も投稿自体は成功として返す
+    // (メンション限定の返信判定が欠けるが、二重投稿よりはまし)。
+    console.error("[post.create mention notification] failed; post itself is saved", err);
+  }
+
   // AI Studioの回答カードはすでにAI生成済みなので、自動AI返信の対象から外す。
   if (!aiAnswer) {
     maybeGenerateAiPostReply({
@@ -2814,19 +2983,9 @@ export async function POST(req: Request) {
     });
   }
 
-  const result = {
-    ...post,
-    // 2026-11-23 1141 #13: 引用先の投票も PollShape に整形する (生のまま
-    // 返すと PollDisplay の件数が NaN になる)。
-    quotePost: (post as any).quotePost
-      ? { ...(post as any).quotePost, poll: (post as any).quotePost.poll ? shapePoll((post as any).quotePost.poll, session.user.id) : null }
-      : null,
-    poll: (post as any).poll ? shapePoll((post as any).poll, session.user.id) : null,
-    reactions: [],
-    liked: false,
-    reposted: false,
-    bookmarked: false,
-  };
+  const result = shapeCreatedPost(post);
+  // 2026-12-15 連続スイープ 0341 #4: 配信の同期失敗でも成功応答にする。
+  try {
   // タイムラインに載る新規投稿は、保存完了時点で全端末へ配信する。
   // 返信はスレッド専用なので、ホームの再読み込みを不要に発生させない。
   if (!body.parentId && visibility === "public") pushPost(result);
@@ -2842,7 +3001,7 @@ export async function POST(req: Request) {
         .findMany({ where: { followingId: session.user.id }, select: { followerId: true } })
         .catch(() => [] as { followerId: string }[]);
       await pushPostToUsers(result, [...targets.map((t) => t.followerId), session.user.id], { allowPrivateAuthor: true });
-    })();
+    })().catch((err) => console.error('[post.create broadcast] failed; post itself is saved', err));
   }
   // 2026-11-28 0341 #13: 引用作成時に引用元へ最新の件数を配信する
   // (詳細ページの「件の引用」がライブ更新されるように)。
@@ -2886,7 +3045,7 @@ export async function POST(req: Request) {
       // guardTimelinePost が鍵アカを一律に落とし、親しい友達の誰にも
       // ライブで届かない (1141 #2 で public / followers だけ付いていた)。
       await pushPostToUsers(result, targets, { allowPrivateAuthor: true });
-    })();
+    })().catch((err) => console.error('[post.create broadcast] failed; post itself is saved', err));
   }
   // 2026-12-04 連続スイープ 1141 #2: フォロワー限定の投稿も close と同じ方式で
   // フォロワーの `user:<id>` ルームへ個別配信する (従来は public・close の
@@ -2902,7 +3061,7 @@ export async function POST(req: Request) {
       // のため、鍵アカ作者のフォロワー限定投稿も落とさず送る (従来は
       // guardTimelinePost が鍵アカを一律に落としていた)。
       await pushPostToUsers(result, [...targets.map((t) => t.followerId), session.user.id], { allowPrivateAuthor: true });
-    })();
+    })().catch((err) => console.error('[post.create broadcast] failed; post itself is saved', err));
   }
   // 2026-12-13 連続スイープ 0341 #13: 自分のみ (self) の投稿も作者本人の
   // `user:<id>` ルームへライブ配信する (予約ワーカーには self 分岐が
@@ -2910,7 +3069,9 @@ export async function POST(req: Request) {
   // 作成したタブは onPosted + ownPostedKeysRef で重複除去される
   // (close / followers 分岐で自分を含めるのと同じ理由)。
   if (!body.parentId && visibility === "self") {
-    void pushPostToUsers(result, [session.user.id], { allowPrivateAuthor: true });
+    void pushPostToUsers(result, [session.user.id], { allowPrivateAuthor: true }).catch((err) =>
+      console.error("[post.create broadcast] failed; post itself is saved", err)
+    );
   }
   // 2026-11-20 11:41 #2: 返信作成時も post:reply を配信する
   // (詳細ページが購読し、parentId === postId のものだけ一覧へ追加する)。
@@ -2968,13 +3129,27 @@ export async function POST(req: Request) {
       }
     })();
   }
-  return NextResponse.json({
-    ...result,
-    _notif: notifySubscriberIds.length
-      ? { recipients: notifySubscriberIds, preview: content ? content.slice(0, 140) : null }
-      : undefined,
-  });
-  } catch (error) {
+  } catch (err) {
+    console.error("[post.create broadcast] failed; post itself is saved", err);
+  }
+  // 2026-12-15 連続スイープ 0341 #2: 購読者ID一覧 (_notif.recipients) は
+  // 返さない。クライアントは未使用で、投稿のたび誰が購読中か (ミュート
+  // していないか含む) が投稿者に分かっていた。
+  return NextResponse.json(result);
+  } catch (error: any) {
+    // 2026-12-15 連続スイープ 0341 #3: Tx内再判定の却下はそのまま返す。
+    if (error && typeof error.status === "number") {
+      return NextResponse.json({ error: error.message }, { status: error.status });
+    }
+    // 2026-12-15 連続スイープ 0341 #4: 並行再送で冪等キーが競合した
+    // (P2002) 場合は、先に作られた投稿を成功として返す。
+    if (error?.code === "P2002" && clientRequestId) {
+      const existing = await prisma.post.findFirst({
+        where: { authorId: session.user.id, clientRequestId },
+        include: postCreateInclude,
+      }).catch(() => null);
+      if (existing) return NextResponse.json(shapeCreatedPost(existing));
+    }
     return prismaErrorResponse(error, "post.create");
   }
 }

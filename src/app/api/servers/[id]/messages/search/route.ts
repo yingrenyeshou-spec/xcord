@@ -6,6 +6,7 @@ import { canViewChannel } from "@/lib/permissions";
 import { getAttachmentKind } from "@/lib/attachments";
 import { isRateLimited } from "@/lib/rateLimit";
 import { getExcludedAuthorIds } from "@/lib/postAccess";
+import { escapeLikePattern } from "@/lib/likeEscape";
 
 // GET /api/servers/[id]/messages/search?q=<検索語>&before=<ISO>&beforeId=<id>
 // サーバー内のメッセージを検索する（Discord の検索ボックス相当）。
@@ -186,7 +187,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   const server = await prisma.server.findUnique({
     where: { id: params.id },
     include: {
-      channels: { select: { id: true, name: true, type: true, isPrivate: true, allowedRoles: { select: { roleId: true } }, allowedMembers: { select: { serverMemberId: true } } } },
+      channels: { select: { id: true, name: true, type: true, isPrivate: true, allowedRoles: { select: { roleId: true, canView: true } }, allowedMembers: { select: { serverMemberId: true, canView: true } } } },
     },
   });
   if (!server) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
@@ -219,8 +220,8 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
         // オラクルにしない (投稿検索 2341 #39 と同じ)。
         ...(blockedIds.size > 0 ? { id: { notIn: Array.from(blockedIds) } } : {}),
         OR: [
-          { username: { contains: from, mode: "insensitive" } },
-          { displayName: { contains: from, mode: "insensitive" } },
+          { username: { contains: escapeLikePattern(from), mode: "insensitive" } },
+          { displayName: { contains: escapeLikePattern(from), mode: "insensitive" } },
         ],
       },
       select: { id: true },
@@ -247,7 +248,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     ...(blockedIds.size > 0 ? { userId: { notIn: Array.from(blockedIds) } } : {}),
     // 2026-12-13 連続スイープ 1541 #66: 各キーワードを AND で判定。
     ...(text.length > 0
-      ? { AND: [...and, ...text.map((t) => ({ content: { contains: t, mode: "insensitive" as const } }))] }
+      ? { AND: [...and, ...text.map((t) => ({ content: { contains: escapeLikePattern(t), mode: "insensitive" as const } }))] }
       : and.length
         ? { AND: and }
         : {}),
@@ -255,8 +256,8 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
       ? {
           user: {
             OR: [
-              { username: { contains: from, mode: "insensitive" } },
-              { displayName: { contains: from, mode: "insensitive" } },
+              { username: { contains: escapeLikePattern(from), mode: "insensitive" } },
+              { displayName: { contains: escapeLikePattern(from), mode: "insensitive" } },
             ],
           },
         }

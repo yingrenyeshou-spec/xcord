@@ -55,6 +55,12 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-15 連続スイープ 0141 #11: RL を認証直後へ前倒し (従来は認可DB・
+  // ボディ解析の後で、連打が重処理を無制限に叩けた。失敗試行も数える)。
+  // #31: BAN の連打を防ぐ (ユーザー単位 10回/分)。
+  if (isRateLimited(`member:ban:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "BANの回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const check = await ensureCanBan(params.id, session.user.id);
   if (!check.ok) return NextResponse.json({ error: check.error }, { status: check.status });
 
@@ -75,6 +81,14 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   if (memberId) {
     target = await prisma.serverMember.findUnique({ where: { id: memberId } });
     if (!target || target.serverId !== params.id) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+  } else if (userIdInput) {
+    // 2026-12-15 日次 #2: userId 指定でも既存メンバーならメンバーシップを引く。
+    // 従来は target=null のまま階層チェックとメンバー削除を両方迂回でき、
+    // 下位モデレーターが上位ロール保持者を「BAN済み表示のまま残す」ことが
+    // できた。引ければ以降の階層チェック・削除・掃除が memberId 指定と共通になる。
+    target = await prisma.serverMember.findUnique({
+      where: { userId_serverId: { userId: userIdInput, serverId: params.id } },
+    });
   }
   const targetUserId = target ? target.userId : userIdInput;
   // userId 指定時は対象ユーザーの存在を確認する (ServerBan.userId は User への外部キー)。
@@ -105,11 +119,6 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     }
   }
 
-  // #31: BAN の連打を防ぐ (ユーザー単位 10回/分)。
-  if (isRateLimited(`member:ban:${session.user.id}`, 10, 60_000)) {
-    return NextResponse.json({ error: "BANの回数が多すぎます。少し待ってください" }, { status: 429 });
-  }
-
   const reason = typeof body.reason === "string" ? body.reason.slice(0, 200) : null;
   // 2026-11-27 連続スイープ #31: reason に safeText(200) を適用する (既存の長さ上限 200 に合わせる)。
   if (reason && reason.trim() && !safeText(200).safeParse(reason).success) {
@@ -124,6 +133,19 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
       create: { serverId: params.id, userId: targetUserId, reason, issuedById: session.user.id },
     }),
   ]);
+  // 2026-12-15 日次 #2: キックと同じ掃除 (メンション／ゲーム開催通知・既読状態)。
+  // 従来 BAN 経路には無く、開けないサーバーへの通知・未読が残っていた。
+  if (target) {
+    await prisma.notification.deleteMany({
+      where: { type: { in: ["mention", "game_hosted"] }, recipientId: targetUserId, serverId: params.id },
+    }).catch(() => null);
+    await prisma.mentionReadState.deleteMany({
+      where: { userId: targetUserId, serverId: params.id },
+    }).catch(() => null);
+    await prisma.channelReadState.deleteMany({
+      where: { userId: targetUserId, channel: { serverId: params.id } },
+    }).catch(() => null);
+  }
 
   // 2026-12-13 1341 #15: BANした人の StageSpeaker 行・挙手を全ステージ分
   // 消す (非メンバーへのBANでも過去の行が残っていれば掃除する)。

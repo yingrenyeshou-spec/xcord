@@ -6,6 +6,7 @@ import { requireAdminSession } from "@/lib/requireAdmin";
 import { getNotifyExcludedRecipientIds } from "@/lib/notifyPrefs";
 import { forbiddenControlChars } from "@/lib/validation";
 import { logAudit } from "@/lib/auditLog";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 export async function POST(req: Request) {
   // C5: JWT クレームではなく DB の isAdmin を再確認する
@@ -18,7 +19,15 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "全体通知の送信回数が多すぎます。しばらくしてからお試しください" }, { status: 429 });
   }
 
-  const body = await req.json().catch(() => ({}));
+  // 2026-12-15 連続スイープ 0141 #1: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413。
+  // チャンク転送でも上限が効く)。不正 JSON・空ボディは従来通り {} 扱い。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   const content = String(body.content || "").trim().slice(0, 500);
   if (!content) return NextResponse.json({ error: "内容が空です" }, { status: 400 });
   // 2026-11-22 0941 #5: postCreateSchema (制御文字禁止) を迂回しないよう、

@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { FileText } from "lucide-react";
 import { safeHref } from "@/lib/safeHref";
 import { getAttachmentKind, getAttachmentFileName } from "@/lib/attachments";
@@ -31,12 +31,17 @@ export default function AttachmentGrid({
   maxSize = 220,
   protectedMode = false,
   watermarkText,
+  allowPrivateFolders,
 }: {
   urls: string[];
   maxSize?: number;
   // 2026-12-13 連続スイープ 0541 #31: DMスクショ防止をライトボックスへ伝える。
   protectedMode?: boolean;
   watermarkText?: string;
+  // 2026-12-15 連続スイープ 0941 B班 #1: dm/ 等の私的フォルダ添付を
+  // 表示してよい面 (DM/グループ) だけが明示する。チャンネルは未指定で
+  // 私的フォルダを弾く。
+  allowPrivateFolders?: readonly string[];
 }) {
   const [openIndex, setOpenIndex] = useState<number | null>(null);
 
@@ -46,7 +51,21 @@ export default function AttachmentGrid({
   // ファイル種別のダウンロードリンクも同じ配列のためまとめて弾く
   // (正規の添付はすべて /api/upload 経由の ImageKit URL か Giphy の GIF)。
   // Lightbox へ渡す配列も同じものにし、インデックスのズレを防ぐ。
-  const safeUrls = (urls || []).filter(isAllowedPostImageUrl);
+  const safeUrls = (urls || []).filter((u) => isAllowedPostImageUrl(u, { allowPrivateFolders }));
+
+  // 2026-12-15 連続スイープ 0341 #13 (PostImages と同型): 添付が減って
+  // openIndex が範囲外になったら clamp し、0枚なら閉じる
+  // (添付が戻ったときの勝手な再オープンを防ぐ)。
+  useEffect(() => {
+    if (openIndex === null) return;
+    if (safeUrls.length === 0) setOpenIndex(null);
+    else if (openIndex >= safeUrls.length) setOpenIndex(safeUrls.length - 1);
+    else if (openIndex < 0) setOpenIndex(0);
+  }, [openIndex, safeUrls.length]);
+  const clampedOpenIndex =
+    openIndex === null || safeUrls.length === 0
+      ? null
+      : Math.min(Math.max(openIndex, 0), safeUrls.length - 1);
 
   if (!safeUrls.length) return null;
 
@@ -112,8 +131,8 @@ export default function AttachmentGrid({
           </a>
         );
       })}
-      {openIndex !== null && (
-        <Lightbox images={safeUrls} index={openIndex} onClose={() => setOpenIndex(null)} onChangeIndex={setOpenIndex} protectedMode={protectedMode} watermarkText={watermarkText} />
+      {clampedOpenIndex !== null && (
+        <Lightbox images={safeUrls} index={clampedOpenIndex} onClose={() => setOpenIndex(null)} onChangeIndex={setOpenIndex} protectedMode={protectedMode} watermarkText={watermarkText} />
       )}
     </div>
   );

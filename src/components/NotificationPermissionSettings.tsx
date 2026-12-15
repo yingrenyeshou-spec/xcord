@@ -40,6 +40,9 @@ function pushStatusLabel(s: PushStatus): string {
       return "通知が拒否されています";
     case "not-configured":
       return "サーバー側で未設定のため利用できません";
+    // 2026-12-15 連続スイープ 0741 #12: 取得失敗は未設定と区別し再試行可能に。
+    case "error":
+      return "状態を取得できませんでした";
     default:
       return "このブラウザでは利用できません";
   }
@@ -158,9 +161,14 @@ export default function NotificationPermissionSettings() {
           状態：{pushStatusLabel(pushStatus)}
           {pushStatus === "off" && "。有効にすると、ブラウザやタブを閉じている間も DM・メンションなどの通知が届きます。"}
         </div>
-        {(pushStatus === "off" || pushStatus === "stale") && (
+        {(pushStatus === "off" || pushStatus === "stale" || pushStatus === "error") && (
           <button type="button" className="btn-ghost px-3 py-1.5 text-sm" onClick={enablePush} disabled={pushBusy}>
             {pushBusy ? "有効にしています…" : pushStatus === "stale" ? "このアカウントで再登録する" : "プッシュ通知を有効にする"}
+          </button>
+        )}
+        {pushStatus === "error" && (
+          <button type="button" className="btn-ghost px-3 py-1.5 text-sm" onClick={() => refresh()} disabled={pushBusy}>
+            状態を再取得する
           </button>
         )}
         {(pushStatus === "on" || pushStatus === "stale") && (

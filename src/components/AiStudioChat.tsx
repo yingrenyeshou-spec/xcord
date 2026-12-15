@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { optimizedImageUrl } from "@/lib/imagekitUrl";
+import { clearClientRequestId, resolveClientRequestId, type ClientRequestIdSlot } from "@/lib/clientRequestId";
 import { safeHref } from "@/lib/safeHref";
 import {
   Loader2,
@@ -456,6 +457,8 @@ function PostToXcordModal({ answer, token, onClose }: { answer: string; token?: 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [posted, setPosted] = useState<{ id: string } | null>(null);
+  // 2026-12-15 連続スイープ 0341 #4: 作成の冪等キー保持。
+  const requestIdRef = useRef<ClientRequestIdSlot>(null);
   const answerForPost = answer.trim().slice(0, AI_ANSWER_MAX);
 
   const submit = async () => {
@@ -464,15 +467,18 @@ function PostToXcordModal({ answer, token, onClose }: { answer: string; token?: 
     setLoading(true);
     setError(null);
     try {
+      const payload = { content: header, aiAnswer: answerForPost, aiAnswerToken: token || undefined, visibility };
+      const signature = JSON.stringify(payload);
       const res = await fetch("/api/posts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         // 2026-11-17 11:41 #2: aiAnswerToken はサーバー発行の出所証明。
         // 無い・不一致だと /api/posts 側で 400 になる (偽装防止)。
-        body: JSON.stringify({ content: header, aiAnswer: answerForPost, aiAnswerToken: token || undefined, visibility }),
+        body: JSON.stringify({ ...payload, clientRequestId: resolveClientRequestId(requestIdRef, signature) }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "投稿に失敗しました");
+      clearClientRequestId(requestIdRef, signature);
       setPosted({ id: data.id });
     } catch (err) {
       setError(err instanceof Error ? err.message : "投稿に失敗しました");

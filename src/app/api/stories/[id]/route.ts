@@ -10,6 +10,7 @@ import { pushStoryUpdate } from "@/lib/realtimeNotify";
 import { requireAdminSession } from "@/lib/requireAdmin";
 import { isValidReactionEmoji } from "@/lib/validation";
 import { isRateLimited } from "@/lib/rateLimit";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 // GET: ストーリー1件を取得する。既読の記録は ?markViewed=1 付きの明示的な
 // 読み込みのときだけ行う (2026-12-08 連続スイープ 0141 #4。従来は GET の
@@ -111,11 +112,15 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   }
 
   let body: any;
+  // 2026-12-15 連続スイープ 0141 #1: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413)。
+  // 不正 JSON・空ボディ (null) は従来通り 400。
   try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
+    body = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
   }
+  if (!body) return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
   const reaction = typeof body?.reaction === "string" ? body.reaction.slice(0, 8) : null;
   // DM・グループ・投稿・チャンネルと同じく、絵文字1文字か :name: 形式だけ受け付ける (null は解除)。
   if (reaction !== null && !isValidReactionEmoji(reaction)) {

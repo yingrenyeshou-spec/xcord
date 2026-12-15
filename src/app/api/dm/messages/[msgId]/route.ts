@@ -5,7 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { decrypt, encrypt } from "@/lib/dmCrypto";
 import { notExpiredWhere } from "@/lib/dmPrivacy";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
-import { dmCreateSchema } from "@/lib/validation";
+import { dmPrivateCreateSchema } from "@/lib/validation";
 import { pushDmMessageDeleted, pushDmMessageEdited } from "@/lib/realtimeNotify";
 import { deleteImageKitAttachments } from "@/lib/imagekit-server";
 import { isRateLimited } from "@/lib/rateLimit";
@@ -84,9 +84,9 @@ export async function PATCH(req: Request, context: { params: Promise<{ msgId: st
     throw e;
   }
   if (raw === null) return NextResponse.json({ error: "JSONが不正です" }, { status: 400 });
-  // 作成時と同じ dmCreateSchema で検証する (制御文字チェック付き)。
+  // 作成時と同じ dmPrivateCreateSchema で検証する (制御文字チェック付き)。
   // 編集経由で制御文字入りの本文を保存できないようにする。
-  const parsed = dmCreateSchema.safeParse(raw);
+  const parsed = dmPrivateCreateSchema.safeParse(raw);
   if (!parsed.success) return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
   const content = parsed.data.content;
   if (!content.trim()) return NextResponse.json({ error: "内容が空です" }, { status: 400 });

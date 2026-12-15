@@ -9,6 +9,7 @@ import { canInteractWithPost } from "@/lib/postAccess";
 import { getClientIp } from "@/lib/clientIp";
 import { reserveAiAnonUsage, AI_ANON_DAILY_LIMIT, AI_ANON_MONTHLY_LIMIT } from "@/lib/aiAnonCap";
 import { requireAdminSession } from "@/lib/requireAdmin";
+import { postTextHash } from "@/lib/postContentHash";
 
 // 翻訳先言語の許可リスト (2026-12-13 連続スイープ)。
 // 従来は lang をそのままプロンプトへ埋め込み、キャッシュキーにも使って
@@ -65,7 +66,9 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   const cached = await prisma.postTranslation.findUnique({
     where: { postId_lang: { postId: post.id, lang: targetLang } },
   });
-  if (cached) {
+  // 2026-12-15 連続スイープ 0341 #6: sourceHash 付きキャッシュは現在の
+  // 本文と照合し、食い違えばミスとして扱う (旧本文の訳を返さない)。
+  if (cached && (!cached.sourceHash || cached.sourceHash === postTextHash(post.content))) {
     return NextResponse.json({ translation: cached.content, detectedLang: post.detectedLang, cached: true });
   }
 
@@ -117,7 +120,9 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const cached = await prisma.postTranslation.findUnique({
     where: { postId_lang: { postId: post.id, lang: targetLang } },
   });
-  if (cached) {
+  // 2026-12-15 連続スイープ 0341 #6: sourceHash 付きキャッシュは現在の
+  // 本文と照合し、食い違えばミスとして扱う (旧本文の訳を返さない)。
+  if (cached && (!cached.sourceHash || cached.sourceHash === postTextHash(post.content))) {
     return NextResponse.json({ translation: cached.content, detectedLang: post.detectedLang, cached: true });
   }
 
@@ -160,14 +165,25 @@ ${post.content}`;
     const detectedLang = String(parsed.lang || "").slice(0, 10) || null;
     if (!translation) throw new Error("翻訳結果が空です");
 
-    await prisma.$transaction([
-      prisma.postTranslation.upsert({
+    // 2026-12-15 連続スイープ 0341 #6: 生成中に編集されていたら旧本文の
+    // 訳をキャッシュしない。投稿行を FOR UPDATE して現在の本文ハッシュと
+    // 照合してから upsert する (PATCH のキャッシュ削除と競合しても、
+    // ロック解放後に PATCH 側が消すか、ここで不一致を検出できる)。
+    // detectedLang も本文が同じときだけ書く。訳文自体は生成時点のもの
+    // として応答には返す (次回リクエストで新本文が翻訳し直される)。
+    const sourceHash = postTextHash(post.content);
+    await prisma.$transaction(async (tx) => {
+      const locked = await tx.$queryRaw<{ content: string; deletedAt: Date | null }[]>`
+        SELECT content, "deletedAt" FROM "Post" WHERE id = ${post.id} FOR UPDATE
+      `;
+      if (locked.length === 0 || locked[0].deletedAt || postTextHash(locked[0].content) !== sourceHash) return;
+      await tx.postTranslation.upsert({
         where: { postId_lang: { postId: post.id, lang: targetLang } },
-        create: { postId: post.id, lang: targetLang, content: translation },
-        update: { content: translation },
-      }),
-      prisma.post.update({ where: { id: post.id }, data: { detectedLang } }),
-    ]);
+        create: { postId: post.id, lang: targetLang, content: translation, sourceHash },
+        update: { content: translation, sourceHash },
+      });
+      await tx.post.update({ where: { id: post.id }, data: { detectedLang } });
+    });
 
     return NextResponse.json({ translation, detectedLang, cached: false });
   } catch (err) {
