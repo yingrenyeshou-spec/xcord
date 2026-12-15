@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { FormEvent, memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AudioPresets, Room, RoomEvent, Track, VideoPreset, type RemoteTrackPublication, type RemoteVideoTrack } from "livekit-client";
-import { ArrowLeft, BadgeCheck, Bell, BellOff, Camera, CameraOff, Captions, CaptionsOff, Check, Copy, Eye, Gauge, Heart, Mic, MicOff, Radio, RefreshCw, Send, Settings2, Share2, UserCheck, UserPlus, Users, Monitor, X } from "lucide-react";
+import { ArrowLeft, BadgeCheck, Bell, BellOff, Camera, CameraOff, Captions, CaptionsOff, Check, Copy, Eye, Gauge, Heart, Maximize2, Minimize2, Mic, MicOff, Radio, RefreshCw, Send, Settings2, Share2, UserCheck, UserPlus, Users, Monitor, X } from "lucide-react";
 import LiveSettingsForm, { type LiveSettingsValues } from "@/components/live/LiveSettingsForm";
 import LiveObsDockPanel from "@/components/live/LiveObsDockPanel";
 import { formatLiveElapsed, liveNameColor } from "@/lib/liveSettings";
@@ -165,6 +165,7 @@ function LiveElapsed({ startedAt }: { startedAt: string }) {
 
 export default function LiveRoomClient({ streamId }: { streamId: string }) {
   const videoRef = useRef<HTMLDivElement>(null);
+  const [videoFullscreen, setVideoFullscreen] = useState(false);
   const roomRef = useRef<Room | null>(null);
   const [stream, setStream] = useState<Stream | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
@@ -221,6 +222,38 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   const statsPrevRef = useRef<{ sid: string; framesDecoded: number; at: number } | null>(null);
   const pollStreamKeyRef = useRef("");
   const pollChatKeyRef = useRef("");
+
+  useEffect(() => {
+    const syncFullscreen = () => {
+      const doc = document as Document & { webkitFullscreenElement?: Element | null };
+      setVideoFullscreen(doc.fullscreenElement === videoRef.current || doc.webkitFullscreenElement === videoRef.current);
+    };
+    document.addEventListener("fullscreenchange", syncFullscreen);
+    document.addEventListener("webkitfullscreenchange", syncFullscreen as EventListener);
+    return () => {
+      document.removeEventListener("fullscreenchange", syncFullscreen);
+      document.removeEventListener("webkitfullscreenchange", syncFullscreen as EventListener);
+    };
+  }, []);
+
+  // iOS Safariなど要素Fullscreenが使えない環境ではCSS全画面へフォールバック。
+  useEffect(() => {
+    if (!videoFullscreen) return;
+    const doc = document as Document & { fullscreenElement?: Element | null; webkitFullscreenElement?: Element | null };
+    const nativeFullscreen = doc.fullscreenElement === videoRef.current || doc.webkitFullscreenElement === videoRef.current;
+    const previousOverflow = document.body.style.overflow;
+    if (!nativeFullscreen) document.body.style.overflow = "hidden";
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !doc.fullscreenElement && !doc.webkitFullscreenElement) {
+        setVideoFullscreen(false);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      if (!nativeFullscreen) document.body.style.overflow = previousOverflow;
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [videoFullscreen]);
 
   useEffect(() => { isHostRef.current = isHost; }, [isHost]);
   useEffect(() => {
@@ -894,6 +927,37 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     try { rec.start(); setCaptioning(true); setError(""); } catch { setError("字幕を開始できませんでした。"); recognitionRef.current = null; }
   }
 
+  async function toggleVideoFullscreen() {
+    const element = videoRef.current;
+    if (!element) return;
+    if (videoFullscreen) {
+      const doc = document as Document & { webkitExitFullscreen?: () => void };
+      try {
+        if (document.fullscreenElement && document.exitFullscreen) await document.exitFullscreen();
+        else if (doc.webkitFullscreenElement && doc.webkitExitFullscreen) doc.webkitExitFullscreen();
+        else setVideoFullscreen(false);
+      } catch {
+        setVideoFullscreen(false);
+      }
+      return;
+    }
+
+    try {
+      const target = element as HTMLDivElement & { webkitRequestFullscreen?: () => void };
+      if (element.requestFullscreen) {
+        await element.requestFullscreen();
+        return;
+      }
+      if (target.webkitRequestFullscreen) {
+        target.webkitRequestFullscreen();
+        return;
+      }
+    } catch {
+      // Safariの制約などでネイティブFullscreenに失敗した場合はCSS方式へ。
+    }
+    setVideoFullscreen(true);
+  }
+
   async function endStream() {
     setBusy(true);
     try {
@@ -1071,7 +1135,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     <Link href="/live" className="mb-5 inline-flex items-center gap-2 rounded-full border-2 border-[color-mix(in_srgb,var(--text-primary)_25%,transparent)] bg-[var(--bg-secondary)] px-3.5 py-1.5 text-sm font-extrabold text-[var(--text-primary)] transition hover:border-rose-500"><ArrowLeft size={16}/>配信一覧</Link>
     <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_360px]">
       <section className="min-w-0">
-        <div ref={videoRef} className="relative flex aspect-video items-center justify-center overflow-hidden rounded-2xl bg-black text-center text-white shadow-2xl ring-1 ring-white/10">
+        <div ref={videoRef} className={`relative flex items-center justify-center overflow-hidden bg-black text-center text-white shadow-2xl ring-1 ring-white/10 ${videoFullscreen ? "!fixed !inset-0 !z-[9999] !h-[100dvh] !w-screen !max-w-none !aspect-auto !rounded-none" : "aspect-video rounded-2xl"}`}>
           {!connected && stream.thumbnailUrl && stream.status !== "ended" && (
             // eslint-disable-next-line @next/next/no-img-element
             <img src={stream.thumbnailUrl} alt="" className="absolute inset-0 h-full w-full object-cover opacity-60" />
@@ -1094,6 +1158,15 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
           )}
           {stream.status === "live" && <span className="absolute left-3 top-3 z-20 inline-flex items-center gap-1.5 rounded-md bg-rose-600 px-2.5 py-1 text-xs font-black tracking-wider text-white shadow-lg"><span className="h-1.5 w-1.5 animate-pulse rounded-full bg-white"/>LIVE</span>}
           {stream.status === "live" && <span className="absolute right-3 top-3 z-20 inline-flex items-center gap-3 rounded-md bg-black/75 px-2.5 py-1 text-xs font-extrabold text-white"><span className="inline-flex items-center gap-1"><Eye size={13}/>{stream.viewerCount}</span>{stream.startedAt && <LiveElapsed startedAt={stream.startedAt} />}</span>}
+          <div className="absolute bottom-3 right-3 z-40">
+            <button type="button" onClick={() => void toggleVideoFullscreen()}
+              aria-label={videoFullscreen ? "全画面表示を終了" : "全画面表示"}
+              aria-pressed={videoFullscreen}
+              title={videoFullscreen ? "全画面表示を終了（Esc）" : "全画面表示"}
+              className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-xl border border-white/25 bg-black/75 p-2.5 text-white shadow-lg backdrop-blur-sm transition hover:bg-black/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400">
+              {videoFullscreen ? <Minimize2 size={20}/> : <Maximize2 size={20}/>}
+            </button>
+          </div>
           {isHost && currentFollowAlert && (
             <div key={currentFollowAlert.id} role="status" aria-live="polite"
               className="live-follow-alert pointer-events-none absolute inset-x-0 top-12 z-30 flex justify-center px-3 sm:top-14">
