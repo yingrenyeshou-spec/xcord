@@ -1255,7 +1255,9 @@ export default function ClickerGame() {
     if (document.fullscreenElement) {
       document.exitFullscreen().catch(() => {});
     } else if (rootRef.current) {
-      rootRef.current.requestFullscreen().catch(() => {});
+      // 2026-12-15: ハブ外枠 (見出し・戻る含む) を全画面にする。
+      const target = rootRef.current.closest<HTMLElement>("[data-xcord-fullscreen-host]") ?? rootRef.current;
+      target.requestFullscreen().catch(() => {});
     }
   }, []);
 

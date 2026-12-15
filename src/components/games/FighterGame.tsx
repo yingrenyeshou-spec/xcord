@@ -15,7 +15,7 @@ import {
   type AttackKind, type CrowdEvent, type CustomSmashOptions, type FighterInput, type HitEvent, type KoEvent, type MatchState,
   type ShieldBreakEvent, type StageBalloon, type StageDef, type StagePlatform, type TechEvent, type TrainingCpuBehavior,
 } from "@/lib/fighterEngine";
-import { loadFighterKeyConfig, saveFighterKeyConfig, allFighterKeyCodes, keyCodeLabel, FIGHTER_ACTIONS, CSTICK_MODES, DEFAULT_KEY_CONFIG, type FighterKeyConfig, type CStickConfig } from "@/lib/fighterKeyConfig";
+import { loadFighterKeyConfig, saveFighterKeyConfig, allFighterKeyCodes, keyCodeLabel, FIGHTER_ACTIONS, CSTICK_MODES, DEFAULT_KEY_CONFIG, type FighterKeyConfig } from "@/lib/fighterKeyConfig";
 import { applyCStickDir, clonePadMapping, DEFAULT_PAD_MAPPING, firstPad, firstPressedPadButton, loadPadMapping, PAD_ACTIONS, PAD_BUTTON_NAMES, readPadInput, rumbleGamepad, savePadMapping, type CStickState, type PadAction, type PadMapping, type PadRead } from "@/lib/gamepad";
 import {
   CHARACTER_LIST, CHAR_SERIES, cpuNumberLabel, getCharacter, type CharacterId, type CharPalette, type HitEffect,
@@ -49,6 +49,9 @@ import TopBannerCenter from "@/components/TopBannerCenter";
 import FullscreenCallBar from "@/components/FullscreenCallBar";
 import { shouldHandleFighterFullscreenKey, toggleFullscreenFrom } from "@/lib/useFullscreen";
 import { Dices, Keyboard, Maximize, Minimize, X } from "lucide-react";
+import { applyCStickInput, loadCtlSettings, saveCtlSettings, loadCustomBalance, saveCustomBalance, ControlSettingsSection, type CtlSettings, type CustomBalanceMap } from "./FighterControlSettings";
+import { steveHudData, wingHudData, robHudData, macHudData, jokerHudData, SteveHudRow, WingHudRow, RobHudRow, MacHudRow, JokerHudRow } from "./FighterHudRows";
+import { TrainingSettingsSection } from "./FighterTrainingSettings";
 
 type Mode = "cpu" | "two" | "ffa" | "training";
 type Phase = "select" | "versus" | "fight" | "result" | "replay";
@@ -62,94 +65,6 @@ type SelStep = "rules" | "chars" | "stage";
 type FighterPose = "idle" | "attack" | "shield" | "dizzy" | "ledge" | "taunt" | "crouch";
 
 
-// Cスティック (S-NEW26): 押した方向＋モードに応じた入力を 1P の入力に重ねる。
-// キー→方向の算出だけここに残し、モード別の挙動は src/lib/gamepad.ts の
-// applyCStickDir に集約 (パッドの右スティックと共通)。
-// dir: 0 = 押していない、1 = 右、-1 = 左、2 = 下、-2 = 上。
-function applyCStickInput(p1: FighterInput, keys: Set<string>, cs: CStickConfig, st: CStickState, nowS: number): void {
-  const dir = keys.has(cs.up) ? -2 : keys.has(cs.down) ? 2 : keys.has(cs.left) ? -1 : keys.has(cs.right) ? 1 : 0;
-  applyCStickDir(p1, dir, cs, st, nowS);
-}
-
-// S-CTL1: タップジャンプ・スティック感度 (本家のコントローラー設定)。既定は
-// タップジャンプ ON・感度中。localStorage に保存する。
-const CTL_SETTINGS_KEY = "fighterControlSettings.v1";
-type CtlSettings = { tapJump: boolean; stickSensitivity: number; abSmash: boolean; rumble: boolean };
-function loadCtlSettings(): CtlSettings {
-  if (typeof window === "undefined") return { tapJump: true, stickSensitivity: 1, abSmash: false, rumble: true };
-  try {
-    const raw = window.localStorage.getItem(CTL_SETTINGS_KEY);
-    if (raw) {
-      const p = JSON.parse(raw) as Partial<CtlSettings>;
-      return {
-        tapJump: typeof p.tapJump === "boolean" ? p.tapJump : true,
-        stickSensitivity: p.stickSensitivity === 0.5 || p.stickSensitivity === 1 || p.stickSensitivity === 1.5 ? p.stickSensitivity : 1,
-        abSmash: typeof p.abSmash === "boolean" ? p.abSmash : false,
-        rumble: typeof p.rumble === "boolean" ? p.rumble : true,
-      };
-    }
-  } catch { /* 読み込み失敗は既定値 */ }
-  return { tapJump: true, stickSensitivity: 1, abSmash: false, rumble: true };
-}
-function saveCtlSettings(s: CtlSettings): void {
-  try { window.localStorage.setItem(CTL_SETTINGS_KEY, JSON.stringify(s)); } catch { /* 保存失敗は無視 */ }
-}
-
-// S-2911-NEW211: カスタムバランスのキャラ別永続値 (-3〜+3)。ルールセットとは
-// 独立に保存する (本家: ファイター個別の永続値。有効化トグルだけルール側)。
-const CUSTOM_BALANCE_KEY = "fighter-custom-balance";
-type CustomBalanceMap = Partial<Record<CharacterId, number>>;
-function loadCustomBalance(): CustomBalanceMap {
-  if (typeof window === "undefined") return {};
-  try {
-    const raw = window.localStorage.getItem(CUSTOM_BALANCE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    const out: CustomBalanceMap = {};
-    for (const ch of CHARACTER_LIST) {
-      const v = parsed[ch.id];
-      if (typeof v === "number" && Number.isFinite(v)) {
-        const clamped = Math.max(-3, Math.min(3, Math.round(v)));
-        if (clamped !== 0) out[ch.id] = clamped;
-      }
-    }
-    return out;
-  } catch { return {}; }
-}
-function saveCustomBalance(map: CustomBalanceMap): void {
-  try { window.localStorage.setItem(CUSTOM_BALANCE_KEY, JSON.stringify(map)); } catch { /* 保存失敗は無視 */ }
-}
-function ControlSettingsSection({ tapJump, stickSensitivity, abSmash, rumble, onChange }: {
-  tapJump: boolean; stickSensitivity: number; abSmash: boolean; rumble: boolean; onChange: (s: CtlSettings) => void;
-}) {
-  return (
-    <div className="mt-3 rounded-2xl border border-white/20 bg-white/5 p-4 text-sm space-y-2">
-      <div className="text-base font-black text-white">コントローラー設定</div>
-      <label className="flex items-center gap-2 font-bold text-white">
-        <input type="checkbox" className="h-5 w-5 shrink-0 accent-amber-400" checked={tapJump} onChange={(e) => onChange({ tapJump: e.target.checked, stickSensitivity, abSmash, rumble })} />
-        タップジャンプ (上入力でジャンプ)
-      </label>
-      <label className="flex items-center gap-2 font-bold text-white">
-        <input type="checkbox" className="h-5 w-5 shrink-0 accent-amber-400" checked={abSmash} onChange={(e) => onChange({ tapJump, stickSensitivity, abSmash: e.target.checked, rumble })} />
-        A+Bスマッシュ (A+B同時押しでスマッシュが出る。本家は既定OFF)
-      </label>
-      <label className="flex items-center gap-2 font-bold text-white">
-        <input type="checkbox" className="h-5 w-5 shrink-0 accent-amber-400" checked={rumble} onChange={(e) => onChange({ tapJump, stickSensitivity, abSmash, rumble: e.target.checked })} />
-        振動 (ランブル。ゲームパッドが被弾時などに振動する。本家は既定ON)
-      </label>
-      <div className="mt-2 flex items-center gap-2">
-        <span className="font-bold text-white">スティック感度</span>
-        {([0.5, 1, 1.5] as const).map((v) => (
-          <button key={v} type="button" aria-pressed={stickSensitivity === v} onClick={() => onChange({ tapJump, stickSensitivity: v, abSmash, rumble })}
-            className={`rounded-full px-3 py-1.5 text-sm font-bold ${stickSensitivity === v ? "bg-sky-500 text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white hover:bg-white/20"}`}>
-            {v === 0.5 ? "低" : v === 1 ? "中" : "高"}
-          </button>
-        ))}
-      </div>
-      <div className="text-sm leading-relaxed text-white/90">感度はスマッシュ入力 (はじき+攻撃) の判定窓に影響します。低 5F/3F・中 6F/4F・高 7F/5F。</div>
-    </div>
-  );
-}
 
 // DRAWP-T1 (重さ改善 2026-11-27): getStage は STAGES の線形探索。描画パスから
 // 毎フレーム複数回呼ばれるため、単一エントリで覚える (STAGES は実行時に変わらない)。
@@ -3257,295 +3172,6 @@ function drawStateOverlay(
 }
 
 
-// ---- スティーブの HUD (素材数 + ツール段階。両ファイルで同一) ----
-type SteveHud = {
-  mats: { dirt: number; wood: number; stone: number; iron: number; gold: number; diamond: number; redstone: number };
-  tier: string;
-  durability: number | null;
-};
-
-function steveHudData(f: MatchState["fighters"][number]): SteveHud | null {
-  const anyF = f as unknown as {
-    steveMats?: Partial<SteveHud["mats"]> | null;
-    steveTool?: { tier?: string; durability?: number } | null;
-  };
-  if (f.charId !== "steve" && !anyF.steveMats) return null;
-  const m = anyF.steveMats;
-  // エンジン未実装時は本家の開始時所持を表示 (土 36・木 18・鉄 3・レッドストーン 2。仕様書 §0)。
-  const mats: SteveHud["mats"] = m
-    ? { dirt: m.dirt ?? 0, wood: m.wood ?? 0, stone: m.stone ?? 0, iron: m.iron ?? 0, gold: m.gold ?? 0, diamond: m.diamond ?? 0, redstone: m.redstone ?? 0 }
-    : { dirt: 36, wood: 18, stone: 0, iron: 3, gold: 0, diamond: 0, redstone: 2 };
-  const tool = anyF.steveTool;
-  return { mats, tier: tool?.tier ?? "wood", durability: tool?.durability ?? null };
-}
-
-// スティーブの素材アイコン (マイクラ風の絵。SVG で描く。drawSteveMatIcon と同じ見た目)。
-function SteveMatIcon({ mat, size = 12 }: { mat: string; size?: number }) {
-  const s = size;
-  if (mat === "iron" || mat === "gold") {
-    const c = mat === "iron" ? "#c8ccd0" : "#ffd60a";
-    const o = mat === "iron" ? "#6b7178" : "#b8860b";
-    return (
-      <svg width={s} height={s} viewBox="0 0 16 16" aria-hidden="true">
-        <polygon points="4.5,2 11.5,2 14,14 2,14" fill={c} stroke={o} strokeWidth="1.5" />
-        <rect x="5" y="4" width="6" height="2.5" fill="#ffffff" opacity="0.45" />
-      </svg>
-    );
-  }
-  if (mat === "diamond") {
-    return (
-      <svg width={s} height={s} viewBox="0 0 16 16" aria-hidden="true">
-        <polygon points="8,1 15,8 8,15 1,8" fill="#5deee6" stroke="#2aa7a0" strokeWidth="1.5" />
-        <polygon points="8,1 12,8 8,8" fill="#ffffff" opacity="0.7" />
-      </svg>
-    );
-  }
-  const base = mat === "dirt" ? "#8a5f3c" : mat === "wood" ? "#c9a86f" : mat === "stone" ? "#9a9a9a" : "#a02020";
-  const dark = mat === "dirt" ? "#6b4a2a" : mat === "wood" ? "#8b5a2b" : mat === "stone" ? "#6b6b6b" : "#ff2222";
-  const light = mat === "dirt" ? "#a07840" : mat === "wood" ? "#e8d5a8" : mat === "stone" ? "#c8c8c8" : "#ff6a5e";
-  return (
-    <svg width={s} height={s} viewBox="0 0 16 16" aria-hidden="true">
-      <rect x="1" y="1" width="14" height="14" fill={base} stroke={dark} strokeWidth="1.5" />
-      {mat === "wood" ? (
-        <>
-          <line x1="1" y1="5.5" x2="15" y2="5.5" stroke={dark} strokeWidth="1.5" />
-          <line x1="1" y1="10.5" x2="15" y2="10.5" stroke={dark} strokeWidth="1.5" />
-        </>
-      ) : (
-        <>
-          <rect x="3" y="3.5" width="3.5" height="3.5" fill={dark} />
-          <rect x="10" y="9" width="3.5" height="3.5" fill={dark} />
-          <rect x="10.5" y="3" width="3" height="3" fill={light} />
-          <rect x="3.5" y="10" width="3" height="3" fill={light} />
-        </>
-      )}
-    </svg>
-  );
-}
-
-// スティーブのツール (剣) アイコン。tier の色で描く。
-function SteveToolIcon({ tier, size = 12 }: { tier: string; size?: number }) {
-  const head = tier === "wood" ? "#c98f4e" : tier === "stone" ? "#9a9a9a" : tier === "iron" ? "#e8e8e8" : tier === "gold" ? "#ffd60a" : tier === "diamond" ? "#5deee6" : "#d8b58a";
-  const handle = tier === "wood" ? "#8b5a2b" : tier === "stone" ? "#6b4a2a" : tier === "iron" ? "#7a6a55" : tier === "gold" ? "#8b5a2b" : tier === "diamond" ? "#7a5a3a" : "#8b5a2b";
-  return (
-    <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
-      <rect x="7" y="1" width="2.5" height="8" fill={head} />
-      <rect x="4" y="9" width="8" height="2" fill={handle} />
-      <rect x="7" y="11" width="2.5" height="4" fill={handle} />
-    </svg>
-  );
-}
-
-function SteveHudRow({ data, align }: { data: SteveHud; align?: "left" | "right" }) {
-  const mats: { key: keyof SteveHud["mats"]; label: string }[] = [
-    { key: "dirt", label: "土" },
-    { key: "wood", label: "木" },
-    { key: "stone", label: "石" },
-    { key: "iron", label: "鉄" },
-    { key: "gold", label: "金" },
-    { key: "diamond", label: "ダ" },
-    { key: "redstone", label: "赤" },
-  ];
-  const tierLabel: Record<string, string> = { wood: "木", stone: "石", iron: "鉄", gold: "金", diamond: "ダ", fist: "素手" };
-  const dur = data.durability == null ? null : Math.max(0, Math.round(data.durability));
-  return (
-    <div className={`mt-1 flex flex-wrap items-center gap-1 ${align === "right" ? "justify-end" : ""}`}>
-      {mats.map((mm) => (
-        <span key={mm.key} className="inline-flex items-center gap-0.5 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none text-white/90">
-          <SteveMatIcon mat={mm.key} size={12} />
-          {mm.label}{data.mats[mm.key]}
-        </span>
-      ))}
-      <span className="inline-flex items-center gap-1 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
-        <SteveToolIcon tier={data.tier} size={12} />
-        {tierLabel[data.tier] ?? "木"}
-        {dur == null ? "・—" : (
-          <>
-            <span className="inline-block h-1.5 w-8 overflow-hidden rounded bg-white/20">
-              <span className="block h-full rounded" style={{ width: `${dur}%`, background: dur > 50 ? "#4ade80" : dur > 25 ? "#facc15" : "#ef4444" }} />
-            </span>
-            {dur}
-          </>
-        )}
-      </span>
-    </div>
-  );
-}
-
-
-// ---- セフィロスの片翼の天使 HUD (本家): 発動中は残りポイント、
-// 未発動は発動%までの進み具合を表示する (Steve HUD と同型)。
-type WingHud = {
-  winged: boolean;
-  activationPct: number;
-  points: number;
-  damage: number;
-};
-
-function wingHudData(f: MatchState["fighters"][number]): WingHud | null {
-  if (f.charId !== "sephiroth") return null;
-  return {
-    winged: f.winged,
-    activationPct: f.wingedActivationPct,
-    points: f.wingPoints,
-    damage: f.damage,
-  };
-}
-
-function WingHudRow({ data, align }: { data: WingHud; align?: "left" | "right" }) {
-  const pct = data.winged
-    ? Math.max(0, Math.min(100, (data.points / 110) * 100))
-    : data.activationPct > 0
-      ? Math.max(0, Math.min(100, (data.damage / data.activationPct) * 100))
-      : 0;
-  return (
-    <div className={`mt-1 flex items-center gap-1 ${align === "right" ? "justify-end" : ""}`}>
-      <span className="inline-flex items-center gap-1 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
-        <span className={data.winged ? "text-violet-300" : "text-white/70"}>✦</span>
-        {data.winged ? `片翼 ${Math.round(data.points)}` : `片翼 ${Math.round(data.activationPct)}%`}
-      </span>
-      <span className="h-2 w-16 overflow-hidden rounded-full bg-black/30">
-        <span className="block h-full rounded-full bg-violet-400 transition-all" style={{ width: `${pct}%` }} />
-      </span>
-    </div>
-  );
-}
-// ---- R.O.B. の燃料・ビーム・ジャイロ HUD (本家): ロボバーナーの燃料ゲージ、
-// ロボビームの強化段階 (未チャージ / ロボビーム / スーパー)、ジャイロのため量と
-// 所持を表示する (Wing HUD と同型)。
-type RobHud = {
-  fuel: number;
-  beamStage: 0 | 1 | 2;
-  gyroCharge: number;
-  heldGyro: boolean;
-};
-
-function robHudData(f: MatchState["fighters"][number]): RobHud | null {
-  if (f.charId !== "rob") return null;
-  const beamF = f.robBeamT * 60;
-  return {
-    fuel: f.robFuel,
-    beamStage: beamF >= 860 ? 2 : beamF >= 160 ? 1 : 0,
-    gyroCharge: Math.min(1, Math.max(0, f.gyroChargeF / 92)),
-    heldGyro: f.heldGyroOf != null,
-  };
-}
-
-function RobHudRow({ data, align }: { data: RobHud; align?: "left" | "right" }) {
-  return (
-    <div className={`mt-1 flex flex-col gap-1 ${align === "right" ? "items-end" : "items-start"}`}>
-      <div className="flex items-center gap-1">
-        <span className="inline-flex items-center gap-1 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
-          <span className="text-sky-300">燃</span>
-          燃料 {Math.round(data.fuel * 100)}%
-        </span>
-        <span className="h-2 w-16 overflow-hidden rounded-full bg-black/30">
-          <span className="block h-full rounded-full bg-sky-400 transition-all" style={{ width: `${Math.round(data.fuel * 100)}%` }} />
-        </span>
-      </div>
-      <div className="flex items-center gap-1">
-        <span className="inline-flex items-center gap-1 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
-          <span className={data.beamStage === 2 ? "text-yellow-300" : data.beamStage === 1 ? "text-cyan-300" : "text-white/70"}>●</span>
-          {data.beamStage === 2 ? "スーパービーム" : data.beamStage === 1 ? "ロボビーム" : "ビーム未チャージ"}
-        </span>
-        {data.gyroCharge > 0 ? (
-          <span className="inline-flex items-center gap-1 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
-            ジャイロ {Math.round(data.gyroCharge * 100)}%
-          </span>
-        ) : data.heldGyro ? (
-          <span className="inline-flex items-center gap-1 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
-            ジャイロ所持
-          </span>
-        ) : null}
-      </div>
-    </div>
-  );
-}
-
-// ---- リトル・マックの KOゲージ HUD (本家 Power Meter): ゲージ 0-100 と
-// MAX 状態、ストレートラッシュのため量を表示する (Wing HUD と同型)。
-type MacHud = {
-  gauge: number;
-  max: boolean;
-  charging: boolean;
-  chargeFrac: number;
-};
-
-function macHudData(f: MatchState["fighters"][number]): MacHud | null {
-  if (f.charId !== "littlemac") return null;
-  return {
-    gauge: f.koGauge,
-    max: f.koGauge >= 100,
-    charging: f.macLungeCharging,
-    chargeFrac: Math.min(1, Math.max(0, f.macLungeChargeF / 119)),
-  };
-}
-
-function MacHudRow({ data, align }: { data: MacHud; align?: "left" | "right" }) {
-  return (
-    <div className={`mt-1 flex flex-col gap-1 ${align === "right" ? "items-end" : "items-start"}`}>
-      <div className="flex items-center gap-1">
-        <span className="inline-flex items-center gap-1 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
-          <span className={data.max ? "text-red-400" : "text-green-300"}>KO</span>
-          {data.max ? "MAX" : `KO ${Math.round(data.gauge)}%`}
-        </span>
-        <span className="h-2 w-16 overflow-hidden rounded-full bg-black/30">
-          <span className={`block h-full rounded-full transition-all ${data.max ? "bg-red-500" : "bg-green-400"}`} style={{ width: `${Math.round(data.gauge)}%` }} />
-        </span>
-      </div>
-      {data.charging ? (
-        <div className="flex items-center gap-1">
-          <span className="inline-flex items-center gap-1 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
-            ため {Math.round(data.chargeFrac * 100)}%
-          </span>
-          <span className="h-2 w-16 overflow-hidden rounded-full bg-black/30">
-            <span className="block h-full rounded-full bg-yellow-400 transition-all" style={{ width: `${Math.round(data.chargeFrac * 100)}%` }} />
-          </span>
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-// ---- ジョーカーの反逆ゲージ HUD (本家): ゲージ 0-100 とアルセーヌ召喚中・
-// 残り時間を表示する (Mac HUD と同型)。
-type JokerHud = {
-  gauge: number;
-  arsene: boolean;
-  arseneT: number; // 残りフレーム
-};
-
-function jokerHudData(f: MatchState["fighters"][number]): JokerHud | null {
-  if (f.charId !== "joker") return null;
-  return {
-    gauge: f.rebelGauge,
-    arsene: f.arsene,
-    arseneT: f.arseneT,
-  };
-}
-
-function JokerHudRow({ data, align }: { data: JokerHud; align?: "left" | "right" }) {
-  return (
-    <div className={`mt-1 flex flex-col gap-1 ${align === "right" ? "items-end" : "items-start"}`}>
-      <div className="flex items-center gap-1">
-        <span className="inline-flex items-center gap-1 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
-          <span className={data.arsene ? "text-purple-300" : "text-red-300"}>反逆</span>
-          {data.arsene ? "アルセーヌ" : `反逆 ${Math.round(data.gauge)}%`}
-        </span>
-        <span className="h-2 w-16 overflow-hidden rounded-full bg-black/30">
-          <span className={`block h-full rounded-full transition-all ${data.arsene ? "bg-purple-500" : "bg-red-400"}`} style={{ width: `${Math.round(data.gauge)}%` }} />
-        </span>
-      </div>
-      {data.arsene ? (
-        <div className="flex items-center gap-1">
-          <span className="inline-flex items-center gap-1 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
-            残り {Math.ceil(data.arseneT / 60)}秒
-          </span>
-        </div>
-      ) : null}
-    </div>
-  );
-}
 
 // ---- ファイターの公式レンダー画像 ----
 // public/fighter-renders/<file>.png.b64 (512px 透過 PNG を base64 化したテキスト。
@@ -12930,6 +12556,7 @@ function StageSelectGrid({ stageId, onSelect, form }: { stageId: string; onSelec
   );
 }
 
+
 // ---- わざリスト (エンジンのフレームデータを 60fps 換算で表示) ----
 
 const toFrames = (sec: number) => Math.max(1, Math.round(sec * 60));
@@ -13091,6 +12718,11 @@ export type FighterGameProps = {
   // E班: タイトル画面へ戻るコールバック。渡されたときだけ「タイトルに戻る」
   // ボタン (選択画面ヘッダー / 結果画面 / ポーズメニュー) を表示する。
   onBackToTitle?: () => void;
+  // 2026-12-15 ユーザー報告「ソロからオンラインに行けない」: ソロ画面から
+  // 直接オンライン対戦へ移るコールバック。渡されたときだけ選択画面
+  // ヘッダー / 結果画面 / ポーズメニューにボタンを出す (全画面中は
+  // GamesHub の切替タブが隠れるため、画面内導線が要る)。
+  onGoOnline?: () => void;
   // V-2706-NEW36: アトラクトモード (デモ対戦)。true なら CPU 同士の試合を
   // 自動開始し、任意の入力でタイトルに戻る。GamesHub のタイトル画面から使う。
   demo?: boolean;
@@ -13115,108 +12747,8 @@ function isAnyFinalSmashActive(m: MatchState | null | undefined): boolean {
 }
 
 
-// S-2911-NEW222: ダメージ細粒度入力 (本家: 0〜999 を直接設定)。
-// プリセット列＋スライダー (1刻み)＋数値入力を併設し、同じ state を共有する。
-// 数値入力は入力途中の空文字・途中値を許容し、確定時 (blur／Enter) に
-// 0〜999 へ丸める (即丸めだと「87」と打つ途中の「8」で飛ぶため)。
-// 選択画面とポーズメニュー (NEW220) で共用するためトップレベルに置く
-// (コンポーネント内定義だと再レンダーで再マウントされ入力フォーカスが飛ぶ)。
-function TrainingDamageInput({ label, value, onChange }: { label: string; value: number; onChange: (v: number) => void }) {
-  const [text, setText] = useState(String(value));
-  const focusedRef = useRef(false);
-  useEffect(() => { if (!focusedRef.current) setText(String(value)); }, [value]);
-  const commit = () => {
-    const n = parseInt(text, 10);
-    const v = Number.isFinite(n) ? Math.max(0, Math.min(999, n)) : value;
-    setText(String(v));
-    if (v !== value) onChange(v);
-  };
-  return (
-    <span className="flex flex-wrap items-center gap-1.5">
-      {[0, 50, 100, 150, 300].map((d) => (
-        <button key={d} type="button" aria-pressed={value === d} onClick={() => onChange(d)} className={`px-2.5 py-1 rounded-full font-bold ${value === d ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white"}`}>{d}%</button>
-      ))}
-      <input
-        type="range"
-        min={0}
-        max={999}
-        step={1}
-        value={value}
-        onChange={(e) => onChange(parseInt(e.target.value, 10))}
-        className="h-6 w-36 accent-amber-300"
-        aria-label={`${label}（スライダー）`}
-      />
-      <span className="flex items-center gap-0.5">
-        <input
-          type="number"
-          min={0}
-          max={999}
-          step={1}
-          value={text}
-          onFocus={() => { focusedRef.current = true; }}
-          onChange={(e) => setText(e.target.value)}
-          onBlur={() => { focusedRef.current = false; commit(); }}
-          onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
-          className="w-20 rounded-full border border-white/25 bg-white/10 px-2.5 py-1 text-sm font-bold text-white outline-none"
-          aria-label={`${label}（数値入力）`}
-        />
-        <span className="text-sm font-bold text-white">%</span>
-      </span>
-    </span>
-  );
-}
 
-// S-2911-NEW220/221/222: 練習設定セクション (選択画面とポーズメニューで共用)。
-// 行動・レベル・速度・グリッドは state＋ref 経由で即時反映、ダメージ系の
-// 反映経路 (match state への書き戻し＋変更時適用) は呼び出し側の
-// onDamage / onP1Damage / onFixed が担う。
-function TrainingSettingsSection(props: {
-  behavior: TrainingCpuBehavior; onBehavior: (b: TrainingCpuBehavior) => void;
-  cpuLevel: number; onCpuLevel: (n: number) => void;
-  damage: number; onDamage: (v: number) => void;
-  p1Damage: number; onP1Damage: (v: number) => void;
-  fixed: boolean; onFixed: (v: boolean) => void;
-  speed: number; onSpeed: (v: number) => void;
-  showGrid: boolean; onShowGrid: (v: boolean) => void;
-}) {
-  return (
-    <div className="space-y-2">
-      <div className="flex flex-wrap items-center gap-1.5">
-        <span className="text-sm font-bold text-white">ダミーの行動</span>
-        {(["stand", "walk", "jump", "evade", "attack", "shield"] as TrainingCpuBehavior[]).map((b) => (
-          <button key={b} type="button" aria-pressed={props.behavior === b} onClick={() => props.onBehavior(b)} className={`px-2.5 py-1 rounded-full font-bold ${props.behavior === b ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white"}`}>
-            {b === "stand" ? "止まる" : b === "walk" ? "歩く" : b === "jump" ? "ジャンプ" : b === "evade" ? "避ける" : b === "shield" ? "シールド" : "攻撃する"}
-          </button>
-        ))}
-      </div>
-      <div className="flex flex-wrap items-center gap-1.5">
-        <span className="text-sm font-bold text-white">ダミーのレベル (攻撃する のとき)</span>
-        {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => (
-          <button key={n} type="button" aria-pressed={props.cpuLevel === n} onClick={() => props.onCpuLevel(n)} className={`px-2.5 py-1 rounded-full font-bold ${props.cpuLevel === n ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white"}`}>Lv.{n}</button>
-        ))}
-      </div>
-      <div className="flex flex-wrap items-center gap-1.5">
-        <span className="text-sm font-bold text-white">ダミーのダメージ</span>
-        <TrainingDamageInput label="ダミーのダメージ" value={props.damage} onChange={props.onDamage} />
-        <button type="button" aria-pressed={props.fixed} onClick={() => props.onFixed(!props.fixed)} className={`px-2.5 py-1 rounded-full font-bold ${props.fixed ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white"}`}>固定 {props.fixed ? "ON" : "OFF"}</button>
-      </div>
-      <div className="flex flex-wrap items-center gap-1.5">
-        <span className="text-sm font-bold text-white">自分のダメージ</span>
-        <TrainingDamageInput label="自分のダメージ" value={props.p1Damage} onChange={props.onP1Damage} />
-        <span className="text-sm leading-relaxed text-white/90">開始時と復活時にこの%に戻ります（0%のときはハンデの値を残します）。</span>
-      </div>
-      <div className="flex flex-wrap items-center gap-1.5">
-        <span className="text-sm font-bold text-white">速度</span>
-        {[0.25, 0.5, 1, 1.5, 2].map((v) => (
-          <button key={v} type="button" aria-pressed={props.speed === v} onClick={() => props.onSpeed(v)} className={`px-2.5 py-1 rounded-full font-bold ${props.speed === v ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white"}`}>{v}倍</button>
-        ))}
-        <button type="button" aria-pressed={props.showGrid} onClick={() => props.onShowGrid(!props.showGrid)} className={`px-2.5 py-1 rounded-full font-bold ${props.showGrid ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white"}`}>グリッド {props.showGrid ? "ON" : "OFF"}</button>
-      </div>
-    </div>
-  );
-}
-
-export default function FighterGame({ initialMode, onBackToTitle, demo }: FighterGameProps = {}) {
+export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, demo }: FighterGameProps = {}) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   // 3D 表示 (WebGL ビルボード) 用。失敗したら 2D にフォールバックする。
   const glCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -16157,6 +15689,15 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
                   ← タイトルに戻る
                 </button>
               )}
+              {onGoOnline && !demo && (
+                <button
+                  type="button"
+                  onClick={() => { playSfx("back"); onGoOnline(); }}
+                  className="game-btn-primary inline-flex shrink-0 items-center gap-1 rounded-full px-3 py-1.5 text-sm font-bold"
+                >
+                  オンライン対戦へ
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setShowHelp(true)}
@@ -17805,6 +17346,15 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
                       タイトルに戻る
                     </button>
                   )}
+                  {onGoOnline && !demo && (
+                    <button
+                      type="button"
+                      onClick={() => { playSfx("back"); onGoOnline(); }}
+                      className="game-btn-primary px-5 py-2 rounded-xl font-bold text-sm"
+                    >
+                      オンライン対戦へ
+                    </button>
+                  )}
                 </div>
                 <div className="text-xs font-bold text-white/60">Enter：もう一度 ／ ステージ選択・キャラ選択に戻るボタンでセレクト画面へ</div>
               </>
@@ -17878,6 +17428,15 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
                   className="game-btn-ghost px-5 py-2.5 rounded-xl font-bold text-sm"
                 >
                   タイトルに戻る
+                </button>
+              )}
+              {onGoOnline && !demo && (
+                <button
+                  type="button"
+                  onClick={() => { reportCpuLossOnLeave(); playSfx("back"); setPaused(false); onGoOnline(); }}
+                  className="game-btn-primary px-5 py-2.5 rounded-xl font-bold text-sm"
+                >
+                  オンライン対戦へ
                 </button>
               )}
               <button

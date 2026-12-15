@@ -7,7 +7,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import {
   ArrowLeft, Blocks, Bomb, Brain, CalendarCheck, CircleDot, Crosshair, Crown, Flame, Flag, Gamepad2, Hash, LayoutGrid, Loader2, MousePointerClick,
-  Maximize, Minimize, Music, Newspaper, Play, RefreshCw, Spade, Swords, Target, Trophy, User, Users, Wifi, Worm, type LucideIcon,
+  ChevronDown, ChevronUp, Maximize, Minimize, Music, Newspaper, Play, RefreshCw, Spade, Star, Swords, Target, Trophy, User, Users, Wifi, Worm, type LucideIcon,
 } from "lucide-react";
 import {
   ACHIEVEMENTS, GAME_KEYS, GAME_LABELS, dailyGame, levelFromXp, loadStats, rankTitle, resetServerResults, resetStats,
@@ -19,6 +19,10 @@ import { shouldHandleFighterFullscreenKey, useFullscreen } from "@/lib/useFullsc
 import FullscreenButton from "@/components/FullscreenButton";
 import { formatResumeAge, listResumes, RESUME_KEY_PREFIX, type ResumeSummary } from "@/lib/gameResume";
 import { bestPeekLabel } from "@/lib/gameCraft";
+import {
+  loadFavoriteGames, moveFavoriteId, saveFavoriteGames, sortByFavorites, toggleFavoriteId,
+  type FavoriteSource,
+} from "@/lib/gameFavorites";
 // D-07 (2026-11-26 UI監査): スマッシュ対戦カードのキービジュアル (既存の公式レンダー3キャラを遅延読み込み)。
 import { FighterSmashEmblem } from "./FighterKeyVisual";
 
@@ -110,6 +114,8 @@ const RESUMABLE_GAME_IDS: GameKey[] = ["game2048", "minesweeper", "memory", "sna
 const HUB_FULLSCREEN_GAME_IDS: GameKey[] = [
   "tictactoe", "connectfour", "reversi", "game2048", "minesweeper",
   "memory", "solitaire", "snake", "mario3", "tetris",
+  // 2026-12-15: 卓球・リズム対戦は自前ボタンが無く全画面にできなかった。
+  "tabletennis", "rhythm-versus",
 ];
 
 function parseHash(): { tab: Tab; game: GameKey | null; online: boolean; rhythmSongId: string | null; fighterTitle: boolean } {
@@ -190,6 +196,27 @@ export default function GamesHub() {
   const toastTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
   // 途中保存があるゲームの一覧 (ハブの「つづきから」表示用)。
   const [resumes, setResumes] = useState<ResumeSummary[]>([]);
+  // お気に入りゲーム (2026-12-15): ☆を付けたゲームが一覧の上に来る。
+  // アカウントごとにサーバー保存 (未ログイン時は端末内保存)。
+  // favoriteSource が null の間 (読み込み中・取得失敗) は保存しない
+  // (サーバーの既存お気に入りを空で上書きしないため)。
+  const [favoriteIds, setFavoriteIds] = useState<GameKey[]>([]);
+  const [favoriteSource, setFavoriteSource] = useState<FavoriteSource | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    void loadFavoriteGames(GAMES.map((g) => g.id)).then((loaded) => {
+      if (cancelled || !loaded) return;
+      setFavoriteIds(loaded.ids as GameKey[]);
+      setFavoriteSource(loaded.source);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  const applyFavorites = (next: string[]) => {
+    setFavoriteIds(next as GameKey[]);
+    if (favoriteSource) saveFavoriteGames(next, favoriteSource);
+  };
   // 「つづきから再開」で開いたゲーム (key の付け替えで復元マウントにする)。
   const [resumeRequest, setResumeRequest] = useState<{ id: GameKey; tick: number } | null>(null);
   // 小ゲーム共通フルスクリーン (B班 2026-11-26): Fキーは付けない (各ゲーム
@@ -198,6 +225,25 @@ export default function GamesHub() {
   const { isFullscreen: hubFullscreen, isSupported: hubFullscreenSupported, toggle: toggleHubFullscreen } =
     useFullscreen(hubGameRef, { enableFKey: false });
   const showHubFullscreen = activeId !== null && HUB_FULLSCREEN_GAME_IDS.includes(activeId);
+  // 2026-12-15: ハブ担当ゲームでも F / Alt+Enter で全画面を切り替える
+  // (ボタンだけだとキー操作中に手が止まる)。F を操作に使うゲームは
+  // HUB 一覧に無い (リズム単体・フォートナイト等は自前処理) ため競合しない。
+  useEffect(() => {
+    if (!showHubFullscreen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.repeat || e.ctrlKey || e.metaKey) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
+      const isF = !e.altKey && (e.key === "f" || e.key === "F");
+      const isAltEnter = e.altKey && (e.code === "Enter" || e.code === "NumpadEnter");
+      if (isF || isAltEnter) {
+        e.preventDefault();
+        toggleHubFullscreen();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [showHubFullscreen, toggleHubFullscreen]);
   // ファイター全画面: 対象はこの外枠 (hubGameRef)。タイトル→キャラ
   // セレクト→試合→オンラインを行き来しても解除されない。内側の
   // ボタンも同じ外枠を対象にする (toggleFullscreenFrom)。
@@ -468,6 +514,21 @@ export default function GamesHub() {
     setFighterDemo(false);
     setFighterTitle(true);
     setFighterInitialMode(null);
+    // 2026-12-15: オンラインからタイトルへ戻ったとき fighterOnline が
+    // true のまま残ると、次にローカルを選んでも状態がずれる。タイトルは
+    // モード未選択なので online フラグとハッシュも戻す。
+    setFighterOnline(false);
+    setHash("fighter", true);
+  };
+  // 2026-12-15 ユーザー報告「ソロからオンラインに行けない」: ソロ画面
+  // (選択 / 結果 / ポーズ) から直接オンライン対戦へ移る。全画面中は
+  // 見出しの切替タブが隠れるため、画面内ボタンからここへ来る。
+  const goFighterOnline = () => {
+    setFighterDemo(false);
+    setFighterOnline(true);
+    setFighterInitialMode(null);
+    setFighterTitle(false);
+    setHash("fighter-online", true);
   };
 
   // V-2706-NEW36: アトラクトモード (本家 SmashWiki「Title screen」: 放置すると
@@ -541,14 +602,14 @@ export default function GamesHub() {
       <div
         ref={hubGameRef}
         data-xcord-fullscreen-host=""
-        className={`space-y-4${hubFullscreen ? " min-h-full overflow-y-auto bg-[#0b1020] p-3 sm:p-4" : ""}`}
+        className={`space-y-4${hubFullscreen ? " h-full w-full overflow-y-auto bg-[#0b1020] p-2 sm:p-3" : ""}`}
       >
         {/* ファイター全画面中はハブの見出しを隠して試合画面を広く使う
             (解除は各画面の全画面ボタン / F / Alt+Enter / Esc)。 */}
         <button type="button" onClick={closeGame} className={`${fighterFullscreen ? "hidden " : ""}rounded-full border border-app bg-white/5 px-4 py-2 text-sm font-bold inline-flex items-center gap-1.5 hover:border-accent hover:bg-accent/10 hover:-translate-x-0.5 active:scale-[0.97] transition-all shadow-sm`}>
           <ArrowLeft size={16} /> 一覧に戻る
         </button>
-        <div className={`${fighterFullscreen ? "hidden" : "flex"} items-center gap-2 flex-wrap`}>
+        <div className={`${fighterFullscreen ? "hidden" : "flex"} items-center gap-2 flex-wrap${hubFullscreen ? " sticky top-0 z-40 rounded-2xl bg-[#0b1020]/90 px-2 py-1.5 backdrop-blur" : ""}`}>
           <active.icon size={22} className="accent" />
           <h2 className="font-bold text-lg">{active.title}</h2>
           <span className="text-xs text-muted inline-flex items-center gap-1">
@@ -607,7 +668,7 @@ export default function GamesHub() {
           )}
         </div>
         {/* 2048 は明るい配色、他のゲームは暗い配色で作られているため、背景を出し分ける */}
-        <div className={`${active.light ? "game-card p-4" : "game-shell rounded-3xl p-3 sm:p-4"} game-pop`}>
+        <div className={`${active.light ? "game-card p-4" : `game-shell rounded-3xl ${hubFullscreen ? "p-1.5 sm:p-2" : "p-3 sm:p-4"}`} game-pop`}>
           {activeId === "tictactoe" && <TicTacToe />}
           {activeId === "connectfour" && <ConnectFour />}
           {activeId === "reversi" && <Reversi />}
@@ -646,6 +707,7 @@ export default function GamesHub() {
                 key={fighterInitialMode ?? "default"}
                 initialMode={fighterInitialMode ?? undefined}
                 onBackToTitle={backToFighterTitle}
+                onGoOnline={goFighterOnline}
               />
             ))}
           {activeId === "clicker" && <ClickerGame />}
@@ -705,7 +767,7 @@ export default function GamesHub() {
       {tab === "play" && (
         <div key="play" className="game-pop space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
-            {GAMES.map((g, i) => {
+            {sortByFavorites(GAMES, favoriteIds).map((g, i) => {
               const rec = stats?.games[g.id];
               // ベスト記録のチラ見せ (B班)。無いカードでも h-4 の行を確保し、
               // カードの高さが揃うようにする (Team F 【4】)。
@@ -733,13 +795,53 @@ export default function GamesHub() {
               const ExtraIcon = extra?.icon;
               return (
                 <div key={g.id} className="game-pop h-full" style={{ animationDelay: `${i * 45}ms` }}>
-                  <div className="card group h-full flex flex-col text-left transition-all duration-200 hover:-translate-y-1 hover:border-accent/70 hover:shadow-[0_20px_44px_rgba(124,92,255,0.28)]">
+                  <div className="card group relative h-full flex flex-col text-left transition-all duration-200 hover:-translate-y-1 hover:border-accent/70 hover:shadow-[0_20px_44px_rgba(124,92,255,0.28)]">
+                    {/* お気に入り☆ (2026-12-15): 押すと一覧の上に来る。
+                        お気に入り同士の並びは ↑↓ で変えられる。 */}
+                    <span className="absolute right-2 top-2 z-10 inline-flex items-center gap-0.5">
+                      {favoriteIds.includes(g.id) && (
+                        <>
+                          <button
+                            type="button"
+                            aria-label={`${g.title}を上へ`}
+                            title="上へ"
+                            disabled={favoriteIds.indexOf(g.id) === 0}
+                            onClick={() => applyFavorites(moveFavoriteId(favoriteIds, g.id, -1))}
+                            className="rounded-full p-1 text-muted hover:bg-white/10 hover:text-amber-400 disabled:opacity-30 disabled:hover:bg-transparent active:scale-90 transition-all"
+                          >
+                            <ChevronUp size={16} />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`${g.title}を下へ`}
+                            title="下へ"
+                            disabled={favoriteIds.indexOf(g.id) === favoriteIds.length - 1}
+                            onClick={() => applyFavorites(moveFavoriteId(favoriteIds, g.id, 1))}
+                            className="rounded-full p-1 text-muted hover:bg-white/10 hover:text-amber-400 disabled:opacity-30 disabled:hover:bg-transparent active:scale-90 transition-all"
+                          >
+                            <ChevronDown size={16} />
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        aria-label={favoriteIds.includes(g.id) ? `${g.title}のお気に入りを外す` : `${g.title}をお気に入りにする`}
+                        aria-pressed={favoriteIds.includes(g.id)}
+                        title={favoriteIds.includes(g.id) ? "お気に入りを外す" : "お気に入り"}
+                        onClick={() => applyFavorites(toggleFavoriteId(favoriteIds, g.id))}
+                        className={`rounded-full p-1.5 active:scale-90 transition-all ${
+                          favoriteIds.includes(g.id) ? "text-amber-400 hover:bg-amber-400/15" : "text-muted hover:bg-white/10 hover:text-amber-400"
+                        }`}
+                      >
+                        <Star size={18} fill={favoriteIds.includes(g.id) ? "currentColor" : "none"} />
+                      </button>
+                    </span>
                     <button type="button" onClick={() => openGame(g.id)} className="flex-1 flex flex-col gap-3 text-left min-w-0">
                       <span className="flex items-center gap-3">
                         <span className={`craft-tile-icon w-12 h-12 rounded-2xl ${g.tile} flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-110 group-hover:-rotate-6`}>
                           <g.icon size={26} />
                         </span>
-                        <span className="min-w-0">
+                        <span className={`min-w-0 ${favoriteIds.includes(g.id) ? "pr-20" : "pr-8"}`}>
                           <span className="block font-bold text-base">{g.title}</span>
                           <span className="block text-xs text-muted inline-flex items-center gap-1">
                             {g.solo ? <User size={12} /> : <Users size={12} />}
