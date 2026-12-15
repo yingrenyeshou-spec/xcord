@@ -70,6 +70,22 @@ const SCREEN_PUBLISH = {
   degradationPreference: "maintain-resolution" as const,
 };
 
+// LiveKitの受信ジッターバッファを短めに固定し、長時間視聴で遅延が
+// 積み上がりにくいようにする。非対応ブラウザではSDK側の既定動作を使う。
+// 音声・映像に同じ値を適用してA/V同期の崩れを避ける。
+const LIVE_PLAYOUT_DELAY_SECONDS = 0.15;
+function setLivePlayoutDelay(track: Track | undefined): void {
+  if (!track) return;
+  const remoteTrack = track as Track & {
+    setPlayoutDelay?: (delayInSeconds: number) => void;
+  };
+  try {
+    remoteTrack.setPlayoutDelay?.(LIVE_PLAYOUT_DELAY_SECONDS);
+  } catch {
+    // ブラウザがプライオラウト遅延ヒントに対応しない場合も視聴を続ける。
+  }
+}
+
 
 // 字幕表示だけを外部ストアで更新する。interimが頻繁に来ても
 // ページ全体（コメント・映像まわり）を再描画しないため。
@@ -634,6 +650,8 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
         refreshObsPresent(room);
       });
       room.on(RoomEvent.TrackSubscribed, (track, publication, participant) => {
+        // LiveKit receiverのジッターバッファを短く保ち、音声・映像の遅延を抑える。
+        setLivePlayoutDelay(track);
         registerRemotePublication(publication, participant.identity);
         attachTrackElement(track, publication.trackSid, participant.identity, publication.isMuted);
         refreshObsPresent(room);
@@ -718,7 +736,10 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
       });
       await room.connect(tokenData.url, tokenData.token);
       room.remoteParticipants.forEach(participant => {
-        participant.trackPublications.forEach(publication => registerRemotePublication(publication, participant.identity));
+        participant.trackPublications.forEach(publication => {
+          setLivePlayoutDelay(publication.track);
+          registerRemotePublication(publication, participant.identity);
+        });
       });
       refreshObsPresent(room);
       setConnected(true);
