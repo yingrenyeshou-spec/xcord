@@ -7,9 +7,11 @@
 // next-auth/jwt の encode (NEXTAUTH_SECRET) で、LoginSession 行 (sid) と
 // 紐づく。ログアウト等で LoginSession 行が消えれば Bearer も失効する。
 //
-// CORS は環境変数 CORS_ALLOWED_ORIGINS (カンマ区切り) に載っている
-// Origin だけを許可する。server.js の Socket.IO CORS と同じ環境変数を
-// 共用するので、独立サイトのドメインはここへ 1 回足せば両方に効く。
+// CORS は独立サイトの固定 Origin と、環境変数 CORS_ALLOWED_ORIGINS
+// (カンマ区切り) に載っている Origin だけを許可する。独立サイトは
+// 本番ドメインが確定しているため、環境変数の追加待ちでログインが
+// Failed to fetch にならないようコード側にも固定で持つ。
+// server.js の Socket.IO CORS も同じ固定 Origin を許可する。
 // リスト外の Origin には CORS ヘッダを一切付けない (ブラウザが読めなく
 // なるだけで、リクエスト自体は従来どおり処理する)。
 
@@ -25,12 +27,16 @@ function normalizeOrigin(origin: string): string {
   return origin.trim().replace(/\/+$/, "");
 }
 
-/** CORS_ALLOWED_ORIGINS をパースする (毎回読む。設定変更は再起動で反映)。 */
+/** コード側で常に許可する独立サイトの Origin (これ以外は環境変数次第)。 */
+export const TETRIS_STANDALONE_ORIGIN = "https://tetris-standalone.onrender.com";
+
+/** 固定 Origin + CORS_ALLOWED_ORIGINS を返す (環境変数は毎回読む)。 */
 export function corsAllowedOrigins(): string[] {
-  return (process.env.CORS_ALLOWED_ORIGINS || "")
+  const fromEnv = (process.env.CORS_ALLOWED_ORIGINS || "")
     .split(",")
     .map(normalizeOrigin)
     .filter(Boolean);
+  return Array.from(new Set([TETRIS_STANDALONE_ORIGIN, ...fromEnv]));
 }
 
 /** Origin が許可リストにあるか。"*" は許可扱いにしない (明示リストのみ)。 */

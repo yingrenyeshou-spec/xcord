@@ -37,6 +37,26 @@ const CSRF_EXEMPT_TETRIS_PATHS = [
   "/api/tetris-standalone/login",
   "/api/tetris-standalone/guest-name",
 ];
+// 独立サイトから直接叩く API の OPTIONS プリフライトだけは、未認証でも
+// 各ルートの OPTIONS ハンドラへ通す。通さないとミドルウェアの 401/403 で
+// 止まり、ブラウザ側は Failed to fetch になる。許可 Origin の判定と
+// CORS ヘッダ付与は各ルート側 (tetrisStandaloneAuth) が行い、許可外
+// Origin にはヘッダを付けない。Cookie 認証は跨オリジンへ広げない。
+const TETRIS_STANDALONE_ORIGIN = "https://tetris-standalone.onrender.com";
+const TETRIS_CORS_PREFLIGHT_PATHS = [
+  "/api/tetris-standalone/login",
+  "/api/tetris-standalone/guest-name",
+  "/api/games/results",
+  "/api/games/tetris-rank",
+];
+
+function isTetrisCorsPreflight(req: NextRequest): boolean {
+  return (
+    req.method === "OPTIONS" &&
+    TETRIS_CORS_PREFLIGHT_PATHS.includes(req.nextUrl.pathname) &&
+    req.headers.get("origin") === TETRIS_STANDALONE_ORIGIN
+  );
+}
 
 // 2026-12-13 連続スイープ: プレフィックス判定はパス境界付きにする。
 // 境界なし前方一致だと /api/healthXYZ や /api/support-evil のような
@@ -92,6 +112,8 @@ export async function middleware(req: NextRequest) {
       return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
     }
   }
+
+  if (isTetrisCorsPreflight(req)) return NextResponse.next();
 
   const isPublicPage = PUBLIC_PATHS.some((p) => pathname === p || pathname.startsWith(p + "/"));
   const isPublicApi = PUBLIC_API_PREFIXES.some((p) => matchesPathPrefix(pathname, p));

@@ -800,6 +800,10 @@ app.prepare().then(() => {
 
   const allowedOrigins = [
     process.env.NEXTAUTH_URL || process.env.RENDER_EXTERNAL_URL,
+    // テトリス独立サイトは本番ドメイン確定のため固定で許可する
+    // (環境変数 CORS_ALLOWED_ORIGINS の追加待ちで対戦・ログインが
+    // 弾かれないように。API 側 tetrisStandaloneAuth と同じ Origin)。
+    "https://tetris-standalone.onrender.com",
     ...(process.env.CORS_ALLOWED_ORIGINS || "").split(","),
   ]
     .filter((origin) => typeof origin === "string" && origin.length > 0)
