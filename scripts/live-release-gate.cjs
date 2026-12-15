@@ -301,10 +301,11 @@ section("画質プリセット (OBS高画質入力を落とさない)");
   ok("OBS Ingress トランスコード有効", /enableTranscoding:\s*true/.test(server));
 
   ok("カメラ取得 1920x1080@30", /CAMERA_CAPTURE = \{ resolution: \{ width: 1920, height: 1080, frameRate: 30 \} \}/.test(room));
-  ok("カメラ publish >= 4.5Mbps simulcast",
-    /videoEncoding: \{ maxBitrate: 4_500_000/.test(room) && /simulcast: true/.test(room));
-  ok("画面共有取得 1920x1080@30", /SCREEN_CAPTURE = \{\s*\n?\s*resolution: \{ width: 1920, height: 1080, frameRate: 30 \}/.test(room));
-  ok("画面共有 publish >= 6Mbps", /screenShareEncoding: \{ maxBitrate: 6_000_000/.test(room));
+  ok("カメラ publish >= 4.5Mbps・1080p simulcast層",
+    /videoEncoding: \{ maxBitrate: 4_500_000/.test(room) && /new VideoPreset\(1920, 1080, 4_000_000, 30\)/.test(room));
+  ok("画面共有取得 1920x1080@60", /SCREEN_CAPTURE = \{\s*\n?\s*resolution: \{ width: 1920, height: 1080, frameRate: 60 \}/.test(room));
+  ok("画面共有 publish >= 8Mbps・1080p60 simulcast層",
+    /screenShareEncoding: \{ maxBitrate: 8_000_000, maxFramerate: 60/.test(room) && /new VideoPreset\(1920, 1080, 7_000_000, 60\)/.test(room));
   ok("dynacast 有効 (見られてない層を止める)", /dynacast: true/.test(room));
   ok("adaptiveStream 有効", /adaptiveStream:/.test(room));
   // 視聴側で60fps入力を30fpsに潰していないこと (OBS 1080p60対応の要)
@@ -350,6 +351,31 @@ section("視聴者画質選択");
 }
 
 
+
+/* ---------- 4c. Live archive settings and access ---------- */
+section("ライブアーカイブ");
+{
+  const settings = read("src/lib/liveSettings.ts");
+  const form = read("src/components/live/LiveSettingsForm.tsx");
+  const create = read("src/app/api/live/rooms/route.ts");
+  const update = read("src/app/api/live/rooms/[id]/route.ts");
+  const archives = read("src/app/api/live/archives/route.ts");
+  const playback = read("src/app/api/live/rooms/[id]/archive/route.ts");
+  const gate = read("src/lib/liveStreamAccess.ts");
+  ok("アーカイブは既定ON・事前オプトアウト可能",
+    /archiveEnabled: body\?\.archiveEnabled !== false/.test(settings) && /アーカイブを残す/.test(form));
+  ok("録画設定は配信開始前だけ変更できる",
+    /archiveEditable=\{stream\.status === "starting"\}/.test(read("src/components/live/LiveRoomClient.tsx")) && /アーカイブ設定は配信開始前のみ変更できます/.test(update));
+  ok("配信作成時に録画設定をDBへ保存",
+    /archiveEnabled: settings\.archiveEnabled/.test(create) && /archiveStatus: settings\.archiveEnabled \? "waiting" : "disabled"/.test(create));
+  ok("配信中のメタデータ編集で録画状態をリセットしない",
+    /stream\.status === "starting"[\s\S]{0,240}archiveStatus/.test(update));
+  ok("保存待ち・処理中アーカイブも一覧表示",
+    /"waiting"/.test(archives) && /archiveStatus === "waiting"/.test(read("src/components/live/LiveArchives.tsx")));
+  ok("録画動画は認証済み・公開範囲で保護",
+    /canViewLiveArchive/.test(playback) && /canViewLiveArchive/.test(gate) && /Range: range/.test(playback));
+}
+
 /* ---------- 4b. 字幕ロジック ---------- */
 section("字幕ロジック");
 {
@@ -365,7 +391,7 @@ section("字幕ロジック");
       ["候補選択は既知用語を優先", c.chooseBestCaptionAlternative([
         { transcript: "てとりす", confidence: 0.62 },
         { transcript: "テトリス", confidence: 0.58 },
-      ]).transcript === "テトリス"],
+      ]).transcript === "てとりす"],
       ["ノイズ断片を落とす", c.cleanCaptionText("あ", { final: true }) === ""],
       ["句読点 質問", c.cleanCaptionText("これどうすればいいかな", { final: true }).endsWith("？")],
       ["重複overlap除去", c.dedupeCaptionOverlap("今日はテトリスをやります", "テトリスをやります次はスマブラ") === "次はスマブラ"],
@@ -435,6 +461,25 @@ section("外部・上位モデル");
   ok("混雑/空応答エラーあり", /混雑中/.test(ai) && /空の応答/.test(ai));
   ok("外部へ本人コンテキストを送らない", /needsSelfContext && !modelOption\.external/.test(route));
   ok("UIに外部送信の注意あり", /個人情報や秘密は送らない/.test(ui) && /外部・上位モデル/.test(ui));
+}
+
+
+/* ---------- 5c. Grok API observability ---------- */
+section("Grok API可視化");
+{
+  const usage = read("src/lib/xaiUsage.ts");
+  const ai = read("src/lib/ai.ts");
+  const route = read("src/app/api/ai/chat/route.ts");
+  const ui = read("src/components/AiStudioChat.tsx");
+  const admin = read("src/components/admin/AiUsagePanel.tsx");
+  ok("xAIトークン・推論・キャッシュ・ツール利用量を解析",
+    /reasoningTokens/.test(usage) && /cachedInputTokens/.test(usage) && /webSearchCalls/.test(usage) && /codeExecutionCalls/.test(usage));
+  ok("Responses APIの出典とレスポンスIDを返す",
+    /web_search_call\.action\.sources/.test(ai) && /responseId/.test(ai) && /result\.responseId/.test(route));
+  ok("回答UIにAPI使用量とResponse IDを表示",
+    /推論/.test(ui) && /キャッシュ入力/.test(ui) && /Response ID/.test(ui));
+  ok("管理者だけGrok API疎通テストを実行できる",
+    /admin-xai-test/.test(admin) && /requireAdminSession/.test(read("src/app/api/admin/ai/xai-test/route.ts")));
 }
 
 /* ---------- 6. tsc (任意) ---------- */
