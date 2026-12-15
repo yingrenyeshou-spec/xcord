@@ -406,9 +406,10 @@ const KNOWN_TERMS = [...new Set([
 export function applyCaptionDictionary(text: string): string {
   let out = text;
   for (const [pattern, replacement] of DICTIONARY) out = out.replace(pattern, replacement);
-  for (const [pattern, replacement] of AUTO_FIGHTER_REPLACEMENTS) out = out.replace(pattern, replacement);
+  // 複合語・固有技の読みを、短いファイター名の部分一致より先に確定させる。
   for (const [pattern, replacement] of SMASH_PRONUNCIATION_REPLACEMENTS) out = out.replace(pattern, replacement);
   for (const [pattern, replacement] of SPECIAL_TERM_REPLACEMENTS) out = out.replace(pattern, replacement);
+  for (const [pattern, replacement] of AUTO_FIGHTER_REPLACEMENTS) out = out.replace(pattern, replacement);
   return out;
 }
 
