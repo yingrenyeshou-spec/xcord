@@ -28,6 +28,7 @@ const ENDPOINT = (process.env.B2_ENDPOINT || "").replace(/\/+$/, "");
 let running = false;
 let lastSnapshotAt = 0;
 let lastCleanupAt = 0;
+let lastMetricsAt = 0;
 
 function enabled() {
   return !!(BUCKET && ACCESS_KEY && SECRET_KEY && ENDPOINT);
@@ -206,6 +207,22 @@ async function cleanupUploadedEvents(force = false) {
   return result.count;
 }
 
+async function logBackupQueueMetrics() {
+  if (Date.now() - lastMetricsAt < CLEANUP_INTERVAL_MS) return;
+  lastMetricsAt = Date.now();
+  try {
+    const [pendingCount, oldestPending, latestUploaded] = await Promise.all([
+      prisma.backupEvent.count({ where: { uploadedAt: null } }),
+      prisma.backupEvent.findFirst({ where: { uploadedAt: null }, orderBy: { changedAt: "asc" }, select: { changedAt: true } }),
+      prisma.backupEvent.findFirst({ where: { uploadedAt: { not: null } }, orderBy: { uploadedAt: "desc" }, select: { uploadedAt: true } }),
+    ]);
+    const oldestAgeSeconds = oldestPending ? Math.max(0, Math.floor((Date.now() - oldestPending.changedAt.getTime()) / 1000)) : 0;
+    console.info(`[backup] queue metrics pending=${pendingCount} oldestPendingAgeSeconds=${oldestAgeSeconds} lastSuccessfulUploadAt=${latestUploaded?.uploadedAt?.toISOString() ?? "never"}`);
+  } catch (err) {
+    console.warn(`[backup] queue metrics unavailable: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
 async function ensureBackupInfrastructure() {
   await prisma.$executeRawUnsafe(`
     CREATE TABLE IF NOT EXISTS "BackupEvent" (
@@ -330,6 +347,7 @@ async function loop() {
       const uploaded = await uploadPendingEvents();
       if (uploaded) console.log(`[backup] uploaded ${uploaded} database change events to B2`);
       await cleanupUploadedEvents();
+      await logBackupQueueMetrics();
 
       if (Date.now() - lastSnapshotAt >= SNAPSHOT_MS) {
         try {
