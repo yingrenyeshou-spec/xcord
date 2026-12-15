@@ -1,12 +1,13 @@
 import { prisma } from "@/lib/prisma";
 
-export async function canViewLiveStream(
+async function canViewLiveStreamByVisibility(
   stream: { creatorId: string; status: string; visibility: string; creator?: { isPrivate?: boolean } | null },
-  viewerId: string
+  viewerId: string,
+  allowEnded: boolean
 ): Promise<boolean> {
   if (stream.creatorId === viewerId) return true;
-  // 開始前 (starting) もリンクから開けるようにする（視聴開始は token 側で live のみ許可）。
-  if (stream.status === "ended") return false;
+  // ライブ視聴は終了後不可。アーカイブだけは同じ公開範囲・ブロック条件で許可する。
+  if (stream.status === "ended" && !allowEnded) return false;
   const blocked = await prisma.block.findFirst({
     where: {
       OR: [
@@ -25,4 +26,18 @@ export async function canViewLiveStream(
     return !!follow;
   }
   return true;
+}
+
+export function canViewLiveStream(
+  stream: { creatorId: string; status: string; visibility: string; creator?: { isPrivate?: boolean } | null },
+  viewerId: string
+): Promise<boolean> {
+  return canViewLiveStreamByVisibility(stream, viewerId, false);
+}
+
+export function canViewLiveArchive(
+  stream: { creatorId: string; status: string; visibility: string; creator?: { isPrivate?: boolean } | null },
+  viewerId: string
+): Promise<boolean> {
+  return canViewLiveStreamByVisibility(stream, viewerId, true);
 }
