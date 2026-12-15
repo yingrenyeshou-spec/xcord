@@ -1,4 +1,5 @@
-import { AccessToken, DataPacket_Kind, IngressClient, IngressInput, IngressVideoEncodingOptions, IngressVideoOptions, RoomServiceClient, VideoCodec, VideoQuality } from "livekit-server-sdk";
+import { AccessToken, DataPacket_Kind, IngressClient, IngressInput, IngressVideoEncodingOptions, IngressVideoOptions, RoomServiceClient, VideoCodec } from "livekit-server-sdk";
+import { VideoQuality } from "@livekit/protocol";
 
 export type LiveKitConfig = { url: string; httpUrl: string; apiKey: string; apiSecret: string };
 
