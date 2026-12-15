@@ -502,7 +502,11 @@ section("外部・上位モデル");
   ok("選択済み不可モデルは既定へ戻す", /availableModelIds/.test(ui) && /model: "auto"/.test(ui));
   ok("キー未設定エラーあり", /キー未設定のため使えません/.test(ai) && /INFERWAY_API_KEY/.test(ai) && /KITANI_API_KEY/.test(ai));
   ok("混雑/空応答エラーあり", /混雑中/.test(ai) && /空の応答/.test(ai));
-  ok("外部へ本人コンテキストを送らない", /needsSelfContext && !modelOption\.external/.test(route));
+  // 実装は external と xAI を sendsPromptToThirdParty に集約するため、
+  // 旧来の `!modelOption.external` 直書きだけを探すと正しい実装でも誤検知する。
+  ok("外部へ本人コンテキストを送らない",
+    /sendsPromptToThirdParty\s*=\s*modelOption\.external\s*\|\|\s*modelOption\.provider\s*===\s*"xai"/.test(route) &&
+    /needsSelfContext\s*&&\s*!sendsPromptToThirdParty/.test(route));
   ok("UIに外部送信の注意あり", /個人情報や秘密は送らない/.test(ui) && /検閲なし・上位モデル/.test(ui));
 }
 
