@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { canViewLiveStream } from "@/lib/liveStreamAccess";
+import { canViewLiveArchive, canViewLiveStream } from "@/lib/liveStreamAccess";
 import { broadcastLiveEvent, liveKitRoomService } from "@/lib/liveKitServer";
 import { parseLiveSettings } from "@/lib/liveSettings";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
@@ -18,7 +18,12 @@ export async function GET(_req: Request, context: Ctx) {
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const { id } = await context.params;
   const stream = await prisma.liveStream.findUnique({ where: { id }, include: { creator: { select: creatorSelect } } });
-  if (!stream || !(await canViewLiveStream(stream, session.user.id))) return NextResponse.json({ error: "配信が見つかりません" }, { status: 404 });
+  const canView = stream
+    ? stream.status === "ended"
+      ? await canViewLiveArchive(stream, session.user.id)
+      : await canViewLiveStream(stream, session.user.id)
+    : false;
+  if (!stream || !canView) return NextResponse.json({ error: "配信が見つかりません" }, { status: 404 });
   let viewerCount = 0;
   const service = liveKitRoomService();
   if (service && stream.status !== "ended") {
