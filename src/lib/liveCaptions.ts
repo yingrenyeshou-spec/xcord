@@ -473,8 +473,11 @@ export function chooseBestCaptionAlternative(
     const confidence = typeof alt.confidence === "number" && alt.confidence > 0 ? alt.confidence : 0.45;
     let score = confidence;
     score += knownTermScore(text);
-    score += contextScore(text, context);
     const normalizedCandidate = applyCaptionDictionary(text);
+    // 正規表記と同点になった誤認識かな候補は、最初から正しい候補より少し下げる。
+    // 後段のcleanCaptionTextで補正はできるが、候補段階では「最初から正しい表記」を優先する。
+    if (normalizedCandidate !== text) score -= 0.08;
+    score += contextScore(text, context);
     // 現在の配信者名・参加者名・チャット名が候補に含まれる場合は優先する。
     for (const name of preferredTerms) {
       const key = normalizeCaptionRaw(name);
