@@ -383,6 +383,15 @@ section("字幕ロジック");
     room.includes("clearCaptionSnapshot();") && room.includes("captionClearTimer = null;"));
   ok("複数の確定結果で最後の信頼度を文全体に適用しない",
     room.includes("let finalCount = 0;") && room.includes("finalCount === 1 ? confidence : undefined"));
+  const captions = read("src/lib/liveCaptions.ts");
+  ok("スマブラ語彙: ファイター・技名・対戦用語",
+    /SMASH_FIGHTERS/.test(captions) && /SMASH_SPECIAL_MOVES/.test(captions) && /SMASH_TECH_TERMS/.test(captions));
+  ok("文脈ヒントに全ファイターと複数分野の語彙",
+    /buildCaptionRecognitionHints/.test(captions) && /sampleCaptionTerms/.test(captions));
+  ok("参加者名・配信者名を動的に補助語彙へ追加",
+    /normalizeCaptionNameHints/.test(room) && /captionPreferredTermsRef/.test(room) && /participantNames/.test(room));
+  ok("Web Speech contextual phrasesは任意対応",
+    /SpeechRecognitionPhrase/.test(room) && /phrases/.test(room) && /未対応ブラウザ/.test(room));
 }
 
 /* ---------- 5. 状態遷移の存在確認 ---------- */
