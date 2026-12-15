@@ -122,6 +122,8 @@ export async function POST(req: Request) {
         description: settings.description || null, visibility: settings.visibility,
         category: settings.category, thumbnailUrl: settings.thumbnailUrl, tags: settings.tags,
         chatEnabled: settings.chatEnabled, captionsDefault: settings.captionsDefault,
+        archiveEnabled: settings.archiveEnabled,
+        archiveStatus: settings.archiveEnabled ? "waiting" : "disabled",
         status: "starting", creatorId: session.user.id,
       },
       select: { id: true },
