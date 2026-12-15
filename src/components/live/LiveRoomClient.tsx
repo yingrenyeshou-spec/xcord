@@ -935,7 +935,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     const element = videoRef.current;
     if (!element) return;
     if (videoFullscreen) {
-      const doc = document as Document & { webkitExitFullscreen?: () => void };
+      const doc = document as Document & { webkitFullscreenElement?: Element | null; webkitExitFullscreen?: () => void };
       try {
         if (document.fullscreenElement && document.exitFullscreen) await document.exitFullscreen();
         else if (doc.webkitFullscreenElement && doc.webkitExitFullscreen) doc.webkitExitFullscreen();
