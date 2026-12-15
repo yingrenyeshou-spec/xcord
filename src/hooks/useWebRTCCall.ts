@@ -4,7 +4,7 @@ import { getSocket } from "@/lib/socket";
 import { ensureIceServers, getIceServers } from "@/lib/iceServers";
 import { captureScreen, captureGameCanvas } from "@/lib/screenCapture";
 import { acquireCallWakeLock, releaseCallWakeLock } from "@/lib/callWakeLock";
-import { callAudioConstraints, callVideoConstraints, getUserMediaWithSavedMicFallback, getUserMediaWithSavedVideoFallback, setCallDeviceId } from "@/lib/callDevices";
+import { applyVideoSenderBitrate, callAudioConstraints, callVideoConstraints, getUserMediaWithSavedMicFallback, getUserMediaWithSavedVideoFallback, setCallDeviceId } from "@/lib/callDevices";
 
 // DM用 1対1 WebRTC通話フック
 // callId をルームキーとしてP2P接続を確立する(2人専用のシンプルなmesh)
@@ -17,14 +17,7 @@ function withCallTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
     new Promise<T>((_, reject) => window.setTimeout(() => reject(new Error("call-timeout")), ms)),
   ]);
 }
-function applyVideoSenderBitrate(sender: RTCRtpSender, isScreen: boolean) {
-  try {
-    const params = sender.getParameters();
-    if (!params.encodings || params.encodings.length === 0) return;
-    params.encodings.forEach((enc) => { enc.maxBitrate = isScreen ? 1_500_000 : 600_000; });
-    void sender.setParameters(params).catch(() => {});
-  } catch {}
-}
+// 0541 #22: ビットレート上限は callDevices の共有ヘルパー (ピア数割り) を使う。
 
 export interface RemotePeer {
   socketId: string;

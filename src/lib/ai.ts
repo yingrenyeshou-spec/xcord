@@ -21,6 +21,7 @@
 import { logger } from "./logger";
 import { recordAiUsage, reserveAiUserCap, AiCapExceededError } from "./aiProviderRouter";
 import { readCappedBody, fetchWithDeadline } from "./safeRemoteImage";
+import { checkImageBytes } from "./uploadValidation";
 
 export type AiProvider = "openrouter" | "gemini" | "groq";
 
@@ -635,7 +636,11 @@ export async function checkPromptInjection(text: string): Promise<{ flagged: boo
         },
         8000
       );
-      if (!res.ok) throw new Error(`Groq Prompt Guard error ${res.status}`);
+      if (!res.ok) {
+        // 2026-12-15 連続スイープ 0941 C班 #5: 読まないエラー本文は即 cancel。
+        await res.body?.cancel().catch(() => {});
+        throw new Error(`Groq Prompt Guard error ${res.status}`);
+      }
       const data = await res.json();
       return String(data?.choices?.[0]?.message?.content || "").trim().toUpperCase();
     }));
@@ -698,10 +703,22 @@ export async function fetchPollinationsImage(
   const url = buildPollinationsUrl(prompt, opts);
   // 生成には時間がかかることがあるため 120 秒まで待つ。無期限ハングはさせない。
   // 本文は上限付きで読む (生成画像は 1K PNG でも数 MB。10MB 上限)。
-  const res = await fetchWithTimeout(url, {}, 120_000, 10_000_000);
-  if (!res.ok) throw new Error(`Pollinations error ${res.status}`);
+  const res = await fetchWithTimeout(url, { redirect: "follow" }, 120_000, 10_000_000); // #15: 同一ホスト内のみ追従
+  if (!res.ok) {
+    // 2026-12-15 連続スイープ 0941 C班 #5: 読まないエラー本文は即 cancel
+    // する (従来は120秒デッドラインまでソケットが残り得た)。
+    await res.body?.cancel().catch(() => {});
+    throw new Error(`Pollinations error ${res.status}`);
+  }
   const buffer = await readCappedBody(res, 10_000_000);
-  return { buffer, contentType: res.headers.get("content-type") || "image/jpeg" };
+  // 2026-12-15 連続スイープ 0141 #14: Content-Type を鵜呑みにせず、
+  // マジック＋寸法上限を検査してから返す (エラー HTML や巨大寸法画像を
+  // そのまま ImageKit へ保存させない)。申告が画像 MIME で実体と
+  // 食い違う場合も弾く。申告なしの場合は実体の MIME を採用する。
+  const declared = res.headers.get("content-type");
+  const mime = checkImageBytes(buffer, declared);
+  if (!mime) throw new Error("Pollinations returned a non-image or oversized payload");
+  return { buffer, contentType: mime };
 }
 
 // ---- 共通ヘルパー ----

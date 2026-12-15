@@ -130,7 +130,13 @@ export async function syncMutualFollowFriendships(userId: string) {
     where: {
       followerId: userId,
       following: {
-        followers: { some: { followerId: userId } },
+        // 2026-12-14 連続スイープ 2341 #4: 相互フォローは「相手が自分を
+        // フォローしている」向きで判定する。従来の
+        // followers:{some:{followerId:userId}} は外側の行 (自分→相手)
+        // 自身で常に真になり、フォロー全件が直列 Tx の対象になっていた。
+        // User.following は followerId=そのユーザーの行なので、
+        // followingId=userId が相手→自分の行を指す。
+        following: { some: { followingId: userId } },
         blocking: { none: { blockedId: userId } },
         blockedBy: { none: { blockerId: userId } },
         OR: [
@@ -157,31 +163,60 @@ export async function syncMutualFollowFriendships(userId: string) {
 // マニュアル申請(source=manual)から成立したフレンド関係のみ、申請した側が削除可能。
 export async function removeFriendshipIfAllowed(userId: string, otherId: string): Promise<{ ok: true } | { ok: false; reason: string }> {
   const [a, b] = pairIds(userId, otherId);
-  const f = await prisma.friendship.findUnique({ where: { userAId_userBId: { userAId: a, userBId: b } } });
-  if (!f) return { ok: false, reason: "フレンドではありません" };
-  if (f.source === "auto-mutual-follow") {
-    // 相互フォロー継続中はフレンド解除不可。フォローを外してから再度お試しください。
-    const stillMutual =
-      !!(await prisma.follow.findUnique({ where: { followerId_followingId: { followerId: userId, followingId: otherId } } })) &&
-      !!(await prisma.follow.findUnique({ where: { followerId_followingId: { followerId: otherId, followingId: userId } } }));
-    if (stillMutual) {
-      return { ok: false, reason: "相互フォロー中はフレンドを解除できません。先にフォローを外してください。" };
+  // 2026-12-15 連続スイープ 0741 #4: 確認・削除・DM申請 accepted
+  // 掃除を block-pair ロック内の単一 Tx で行う。従来は別々で、
+  // DM 掃除失敗を握りつぶして ok:true を返したため accepted
+  // DMRequest が永久残存し (再送は「フレンドではありません」400)、
+  // 解除×2・解除×ブロックでは P2025 未捕捉で 500 になった。
+  // Tx 化により掃除失敗時は解除ごと巻き戻り再試行できる。
+  const deleteAcceptedDmRequests = async (client: any) => {
+    // 2026-12-12 連続スイープ 2341 #8: フレンド解除時は両方向の
+    // DM申請 accepted も消す。残すとフォロー関係が無くても DM が
+    // 解錠されたままになり、フレンド解除の意味が半減する
+    // (ブロック時と同じ掃除)。ただし相手をフォローしている方向は
+    // フォロー基準で DM 可のため、消しても通常の DM 可否は変わらない。
+    await client.dMRequest.deleteMany({
+      where: {
+        status: "accepted",
+        OR: [
+          { fromUserId: userId, toUserId: otherId },
+          { fromUserId: otherId, toUserId: userId },
+        ],
+      },
+    });
+  };
+  try {
+    return await prisma.$transaction(async (tx) => {
+      await lockBlockPair(tx, userId, otherId);
+      const f = await tx.friendship.findUnique({ where: { userAId_userBId: { userAId: a, userBId: b } } });
+      const stillMutual =
+        !!(await tx.follow.findUnique({ where: { followerId_followingId: { followerId: userId, followingId: otherId } } })) &&
+        !!(await tx.follow.findUnique({ where: { followerId_followingId: { followerId: otherId, followingId: userId } } }));
+      if (!f) {
+        // 冪等: 既に解除済み (解除×2・ブロック掃除済み) は成功扱い。
+        // ただし相互フォロー継続中はフレンド状態が残るため拒否し、
+        // DM 掃除もしない (相互フォロー基準の解錠を壊さない)。
+        if (stillMutual) {
+          return { ok: false as const, reason: "相互フォロー中はフレンドを解除できません。先にフォローを外してください。" };
+        }
+        await deleteAcceptedDmRequests(tx);
+        return { ok: true as const };
+      }
+      if (f.source === "auto-mutual-follow" && stillMutual) {
+        // 相互フォロー継続中はフレンド解除不可。フォローを外してから再度お試しください。
+        return { ok: false as const, reason: "相互フォロー中はフレンドを解除できません。先にフォローを外してください。" };
+      }
+      await tx.friendship.delete({ where: { id: f.id } });
+      await deleteAcceptedDmRequests(tx);
+      return { ok: true as const };
+    });
+  } catch (e: any) {
+    // ロック外の削除経路と競合して行が消えていた場合は冪等成功。
+    // DM 掃除だけはここで済ませる (失敗したら throw して再試行可能に)。
+    if (e?.code === "P2025") {
+      await deleteAcceptedDmRequests(prisma);
+      return { ok: true };
     }
+    throw e;
   }
-  await prisma.friendship.delete({ where: { id: f.id } });
-  // 2026-12-12 連続スイープ 2341 #8: フレンド解除時は両方向の DM申請
-  // accepted も消す。残すとフォロー関係が無くても DM が解錠されたまま
-  // になり、フレンド解除の意味が半減する (ブロック時と同じ掃除)。
-  // ただし相手をフォローしている方向はフォロー基準で DM 可のため、
-  // 消しても通常の DM 可否は変わらない。
-  await prisma.dMRequest.deleteMany({
-    where: {
-      status: "accepted",
-      OR: [
-        { fromUserId: userId, toUserId: otherId },
-        { fromUserId: otherId, toUserId: userId },
-      ],
-    },
-  }).catch(() => {});
-  return { ok: true };
 }

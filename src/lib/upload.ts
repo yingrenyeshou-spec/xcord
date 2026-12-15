@@ -6,7 +6,38 @@
 
 // 画面表示に使わない超高解像度の元画像(スマホの元写真など)だけを
 // ある程度の大きさに抑える。見た目ではほぼ気づかないレベルの設定。
-function resizeToBlob(file: File, maxSize = 2048, quality = 0.92, forceExact = false): Promise<Blob> {
+// 2026-12-15 連続スイープ 0341 #15: PNG のチャンクを走査して
+// APNG (acTL) と透明度 (IHDR カラータイプ 4/6・tRNS) を判定する。
+// 従来は GIF/WebP 以外すべて白背景 JPEG 化しており、透明 PNG の
+// 透明度と APNG のアニメーションが無言で消えていた。
+export type PngInfo = { isPng: boolean; isApng: boolean; hasAlpha: boolean };
+export function parsePngInfo(bytes: Uint8Array): PngInfo {
+  const info: PngInfo = { isPng: false, isApng: false, hasAlpha: false };
+  const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  if (bytes.length < 8 || !sig.every((v, i) => bytes[i] === v)) return info;
+  info.isPng = true;
+  let off = 8;
+  while (off + 8 <= bytes.length) {
+    const len =
+      ((bytes[off] << 24) | (bytes[off + 1] << 16) | (bytes[off + 2] << 8) | bytes[off + 3]) >>> 0;
+    const type = String.fromCharCode(bytes[off + 4], bytes[off + 5], bytes[off + 6], bytes[off + 7]);
+    if (type === "IHDR" && len >= 10 && off + 8 + 9 < bytes.length) {
+      const colorType = bytes[off + 8 + 9];
+      if (colorType === 4 || colorType === 6) info.hasAlpha = true;
+    } else if (type === "tRNS") {
+      info.hasAlpha = true;
+    } else if (type === "acTL") {
+      info.isApng = true;
+    } else if (type === "IDAT" || type === "IEND") {
+      break; // acTL は最初の IDAT より前にしか現れない
+    }
+    if (len > bytes.length) break;
+    off += 8 + len + 4; // 長さ + 種別 + データ + CRC
+  }
+  return info;
+}
+
+function resizeToBlob(file: File, maxSize = 2048, quality = 0.92, forceExact = false, keepAlpha = false): Promise<Blob> {
   return new Promise((resolve, reject) => {
     // 2026-11-25 0341 #5: HEIC/TIFF は new Image() でデコードできず
     // 汎用エラーになるだけなので、MIME・拡張子で事前に判定して理由を明示する。
@@ -36,12 +67,16 @@ function resizeToBlob(file: File, maxSize = 2048, quality = 0.92, forceExact = f
         ctx.imageSmoothingQuality = "high";
         // 2026-11-25 0341 #5: JPEG には透明度が無いため、透明 PNG を
         // そのまま描くと透明部分が黒になる。白で塗ってから描く。
-        ctx.fillStyle = "#ffffff";
-        ctx.fillRect(0, 0, width, height);
+        // 2026-12-15 0341 #15: 透明度を持つ PNG は白塗りせず PNG のまま
+        // 出力して透明度を保持する (リサイズだけ行う)。
+        if (!keepAlpha) {
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, width, height);
+        }
         ctx.drawImage(img, 0, 0, width, height);
         canvas.toBlob(
           (blob) => (blob ? resolve(blob) : reject(new Error("画像の変換に失敗しました"))),
-          "image/jpeg",
+          keepAlpha ? "image/png" : "image/jpeg",
           quality
         );
       };
@@ -162,8 +197,30 @@ export async function compressImage(
   if (file.type && !file.type.startsWith("image/")) {
     throw new Error("画像ファイルを選択してください");
   }
+  // 2026-12-15 0341 #15: SVG はサーバー側 (uploadValidation) が
+  // スクリプト混入防止のため受け付けない。従来は canvas で白背景
+  // JPEG に無言変換されていたため、理由を出して断る。
+  if (file.type === "image/svg+xml" || /\.svg$/i.test(file.name || "")) {
+    throw new Error("SVG形式の画像には対応していません。PNGまたはJPEGに変換してから添付してください");
+  }
   if (isAnimatableType(file.type)) {
     return uploadBlob(file, folder, file.name || "image.gif");
+  }
+  // 2026-12-15 0341 #15: PNG は中身を見て APNG / 透明度を判定する。
+  // APNG は canvas を通すと静止画になるため元ファイルのまま上げる
+  // (MIME はサーバーが受ける image/png に揃える)。透明 PNG は
+  // PNG 出力で透明度を保持する。それ以外は従来通り JPEG 化する。
+  if (file.type === "image/png" || file.type === "image/apng" || /\.(png|apng)$/i.test(file.name || "")) {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const info = parsePngInfo(bytes);
+    if (info.isApng || file.type === "image/apng" || /\.apng$/i.test(file.name || "")) {
+      const raw = new Blob([bytes], { type: "image/png" });
+      return uploadBlob(raw, folder, "image.png");
+    }
+    if (info.hasAlpha) {
+      const blob = await resizeToBlob(file, maxSize, quality, folder === "emojis", true);
+      return uploadBlob(blob, folder, "image.png");
+    }
   }
   const blob = await resizeToBlob(file, maxSize, quality, folder === "emojis");
   return uploadBlob(blob, folder, "image.jpg");

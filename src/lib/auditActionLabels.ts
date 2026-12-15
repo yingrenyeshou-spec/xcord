@@ -8,6 +8,13 @@ export type AuditAction =
   | "server.update"
   | "member.kick" | "member.timeout" | "member.untimeout" | "member.ban" | "member.unban"
   | "invite.create" | "invite.delete"
+  // 2026-12-15 日次 #12: 権限変更級の操作が監査ログに残っていなかった分。
+  | "member.role_assign" | "member.role_unassign"
+  | "emoji.create" | "emoji.delete"
+  | "event.create" | "event.delete"
+  | "webhook.create" | "webhook.delete"
+  | "bot.create" | "bot.delete"
+  | "invite.regenerate" | "invite.vanity"
   | "thread.archive" | "thread.unarchive"
   // 2026-12-10 日次 #1: サイト管理者の操作 (serverId が NULL の監査ログ)。
   | "admin.verification.approve" | "admin.verification.reject"
@@ -37,6 +44,18 @@ export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = {
   "member.unban": "BANを解除",
   "invite.create": "招待を作成",
   "invite.delete": "招待を削除",
+  "member.role_assign": "ロールを付与",
+  "member.role_unassign": "ロールを剥奪",
+  "emoji.create": "絵文字を追加",
+  "emoji.delete": "絵文字を削除",
+  "event.create": "イベントを作成",
+  "event.delete": "イベントを削除",
+  "webhook.create": "Webhookを作成",
+  "webhook.delete": "Webhookを削除",
+  "bot.create": "Botを作成",
+  "bot.delete": "Botを削除",
+  "invite.regenerate": "招待リンクを再生成",
+  "invite.vanity": "カスタム招待リンクを変更",
   "thread.archive": "スレッドをアーカイブ",
   "thread.unarchive": "スレッドのアーカイブを解除",
   // 2026-12-10 日次 #1: サイト管理者の操作。

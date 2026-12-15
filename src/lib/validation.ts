@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { isAllowedPostImageUrl } from "./imagekitUrl";
+import { isAllowedPostImageUrl, isAllowedGiphyMediaUrl } from "./imagekitUrl";
 import { SUPER_PREFIX } from "./superReaction";
 
 export const forbiddenControlChars = /^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u0080-\u009F\u202A-\u202E\u2066-\u2069]*$/u;
@@ -83,8 +83,31 @@ export const imageUrlSchema = z
   .string()
   .url()
   .max(2048)
-  .refine(isAllowedPostImageUrl, "ImageKit または Giphy の画像 URL を指定してください");
+  .refine((v) => isAllowedPostImageUrl(v), "ImageKit または Giphy の画像 URL を指定してください");
 export const imageUrlsSchema = z.array(imageUrlSchema).max(4).default([]);
+
+// 2026-12-15 連続スイープ 0941 B班 #1: 私的フォルダ (dm/・logs/) は
+// 公開面の imageUrlSchema では弾く。正規の私的面だけ専用スキーマを使う:
+// DM/グループ添付は dm/ のみ、今ログ/BeReal は logs/ のみ許可する
+// (dm/ 画像を今ログへ、logs/ 画像を DM へ流用する横展開も防ぐ)。
+// チャンネル送信は dmCreateSchema (公開判定) のまま。
+export const dmImageUrlSchema = z
+  .string()
+  .url()
+  .max(2048)
+  .refine(
+    (v) => isAllowedPostImageUrl(v, { allowPrivateFolders: ["dm"] }),
+    "ImageKit または Giphy の画像 URL を指定してください"
+  );
+export const dmImageUrlsSchema = z.array(dmImageUrlSchema).max(4).default([]);
+export const logImageUrlSchema = z
+  .string()
+  .url()
+  .max(2048)
+  .refine(
+    (v) => isAllowedPostImageUrl(v, { allowPrivateFolders: ["logs"] }),
+    "ImageKit または Giphy の画像 URL を指定してください"
+  );
 
 export const attachmentMetaSchema = z
   .array(
@@ -115,10 +138,17 @@ export const attachmentMetaSchema = z
 //  - カスタム絵文字の `:name:` 形式 (絵文字ピッカーは `:${name}:` を送る)
 // 判定は Intl.Segmenter の書記素単位 + Extended_Pictographic で行うため、
 // ピッカーの 299 文字はすべて通る (⌚⭐⭕ 等も Extended_Pictographic)。
-const CUSTOM_EMOJI_RE = /^:[a-zA-Z0-9_]+:$/;
+// カスタム絵文字名は作成側 (servers/[id]/emojis) と表示側 (tokenizeContent)
+// とも 20 字まで。従来は上限が無く、長さ検査の無い DM/グループ/チャンネル
+// リアクション経路では約1MBの :aaa...: がそのまま保存・配信された。
+const CUSTOM_EMOJI_RE = /^:[a-zA-Z0-9_]{1,20}:$/;
 export function isValidReactionEmoji(value: string): boolean {
   const raw = (value || "").trim();
   if (!raw) return false;
+  // 2026-12-15 連続スイープ 0941 C班 #2: 長さ上限を segmenter より前に
+  // 掛ける (従来は約1MB入力で書記素を全件実体化し数百ms〜秒級かかった。
+  // 正規の最長は super: + :20字: = 28字、ZWJ絵文字も64字に収まる)。
+  if (raw.length > 64) return false;
   // スーパーリアクション（superReaction.ts）の `super:` プレフィックス付きも通す。
   // 本体がカスタム絵文字の場合はプレフィックス付きだと16文字制限に引っかかるため、
   // UI側ではUnicode絵文字だけをスーパー対象にしている。
@@ -187,6 +217,9 @@ export const postCreateSchema = z
   // 返信を許可する範囲（"everyone" | "following" | "mentioned"）。
   replyPolicy: z.enum(["everyone", "following", "mentioned"]).optional().default("everyone"),
   consumeDraftId: z.string().cuid().optional().nullable(),
+  // 2026-12-15 連続スイープ 0341 #4: 作成の冪等キー。同じ送信の再送では
+  // 同じキーを使い回す (クライアントが送信内容ごとに生成・保持する)。
+  clientRequestId: z.string().min(8).max(128).regex(/^[A-Za-z0-9_-]+$/).optional().nullable(),
   parentId: z.string().cuid().optional().nullable(),
   poll: z
     .object({
@@ -243,11 +276,12 @@ export const noteCreateSchema = z.object({
             const parsed = new URL(u);
             if (parsed.protocol !== "https:") return false;
             if (parsed.username || parsed.password) return false;
-            const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
-            // 2026-12-14 連続スイープ 0941 #19: ポートは 443 のみ
-            // (media.giphy.com:8443 が通っていた。投稿画像側と同型)。
-            if (parsed.port && parsed.port !== "443") return false;
-            return host === "giphy.com" || host.endsWith(".giphy.com");
+            // 2026-12-15 連続スイープ 0141 #8/#9: %2f/%5c/%2e 含みパスと
+            // 原寸レンディションは拒否し、縮小レンディションのみ許可
+            // (投稿画像側 isAllowedPostImageUrl と同型。ポート 443 限定も
+            // isAllowedGiphyMediaUrl 内で検査する)。
+            if (/%(?:2f|5c|2e)/i.test(u.split(/[?#]/)[0])) return false;
+            return isAllowedGiphyMediaUrl(parsed);
           } catch {
             return false;
           }
@@ -273,6 +307,23 @@ export const dmCreateSchema = z.object({
   images: imageUrlsSchema,
   imageUrl: imageUrlSchema.optional().nullable(),
   replyToId: z.string().cuid().optional().nullable(),
+  // 2026-12-15 連続スイープ 0541 DM #5: 冪等キー (クライアント生成)。
+  clientMessageId: z
+    .string()
+    .trim()
+    .min(8)
+    .max(64)
+    .regex(/^[A-Za-z0-9_-]+$/)
+    .optional()
+    .nullable(),
+});
+
+// 2026-12-15 連続スイープ 0941 B班 #1: DM/グループ専用。dm/ フォルダの
+// 添付を許可する。チャンネル送信・webhook・bot は公開判定の
+// dmCreateSchema のまま使い、dm/ 画像をチャンネルへ流用できないようにする。
+export const dmPrivateCreateSchema = dmCreateSchema.extend({
+  images: dmImageUrlsSchema,
+  imageUrl: dmImageUrlSchema.optional().nullable(),
 });
 
 // リストのバナー URL: 公開リスト閲覧者全員のブラウザが読み込むため、
@@ -283,7 +334,7 @@ export const bannerUrlSchema = z
   .string()
   .trim()
   .max(500)
-  .refine(isAllowedPostImageUrl, "ImageKit または Giphy の画像 URL を指定してください");
+  .refine((v) => isAllowedPostImageUrl(v), "ImageKit または Giphy の画像 URL を指定してください");
 
 // P2-3: ユーザーリスト (名前・説明) とハイライト (タイトル)。
 // リストもハイライトも所有者だけが作成・編集・削除できる。

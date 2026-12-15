@@ -35,6 +35,56 @@ type MentionCtx = {
   messageCreatedAt?: Date | string | null;
 };
 
+// 2026-12-15 連続スイープ 0741 #10: ロールメンションの照合。
+// ロール名は空白・ハイフン等を含みうる (作成時は制御文字以外ほぼ自由)
+// ため、トークン正規表現ではなく「@＋ロール名」のリテラル照合にする。
+// - 直前境界: 個別メンションと同じ MENTION_BOUNDARY_SOURCE の文字か
+//   文頭のときだけ (tanaka@admin のようなメール形で管理ロール全員へ
+//   通知していた)。
+// - 直後: 英数字・_・- が続く場合はより長い名前の一部とみなし不一致
+//   (@admin2 で admin ロールを鳴らさない。@mod-team は mod ではなく
+//   mod-team ロール)。
+// - 同じ位置で複数ロール名が一致する場合は最長一致だけを採用する
+//   (@mod team は "mod team" ロール優先、"mod" ロールは鳴らさない)。
+// 戻り値は出現順 (index 昇順)。name は小文字化済みロール名。
+export function findRoleMentionMatches(
+  content: string,
+  roleNames: Iterable<string>,
+): { index: number; name: string }[] {
+  const boundaryRe = new RegExp(`^${MENTION_BOUNDARY_SOURCE}$`);
+  const lowerContent = content.toLowerCase();
+  const names = Array.from(new Set(Array.from(roleNames, (n) => n.toLowerCase()))).filter(
+    (n) => n.length > 0 && n !== "everyone" && n !== "here",
+  );
+  type Hit = { index: number; name: string; end: number };
+  const hits: Hit[] = [];
+  for (const name of names) {
+    const needle = `@${name}`;
+    let from = 0;
+    for (;;) {
+      const index = lowerContent.indexOf(needle, from);
+      if (index === -1) break;
+      from = index + 1;
+      const prev = index > 0 ? content[index - 1] : "";
+      if (prev && !boundaryRe.test(prev)) continue;
+      const end = index + needle.length;
+      const next = end < content.length ? content[end] : "";
+      if (next && /[\p{L}\p{N}_-]/u.test(next)) continue;
+      hits.push({ index, name, end });
+    }
+  }
+  // 同位置は最長優先。採用済み区間と重なる一致は捨てる。
+  hits.sort((a, b) => a.index - b.index || b.end - a.end);
+  const accepted: { index: number; name: string }[] = [];
+  let coveredUntil = -1;
+  for (const hit of hits) {
+    if (hit.index < coveredUntil) continue;
+    accepted.push({ index: hit.index, name: hit.name });
+    coveredUntil = hit.end;
+  }
+  return accepted;
+}
+
 // 2026-12-13 連続スイープ 2341 #20: 候補の並びを決定的にする。
 // 返信先を最優先にし、個別メンションとロールメンションは本文での
 // 出現順 (同じトークンでは個別→ロール、ロール内は username 順) に
@@ -68,14 +118,15 @@ export function orderMentionCandidateIds(args: {
     const id = args.userIdByUsername.get(m[1].toLowerCase());
     if (id) events.push({ index: m.index, kind: 0, ids: [id] });
   }
-  const roleRe = /@([\p{L}\p{N}_]{1,30})/gu;
-  while ((m = roleRe.exec(args.content))) {
-    const members = args.roleMembersByName.get(m[1].toLowerCase());
+  // 2026-12-15 連続スイープ 0741 #10: ロールは境界判定＋空白・
+  // ハイフン入り名前対応のリテラル照合で位置を取る。
+  for (const hit of findRoleMentionMatches(args.content, args.roleMembersByName.keys())) {
+    const members = args.roleMembersByName.get(hit.name);
     if (!members || members.length === 0) continue;
     const ids = [...members]
       .sort((a, b) => a.username.localeCompare(b.username) || a.id.localeCompare(b.id))
       .map((x) => x.id);
-    events.push({ index: m.index, kind: 1, ids });
+    events.push({ index: hit.index, kind: 1, ids });
   }
   events.sort((a, b) => a.index - b.index || a.kind - b.kind);
   for (const ev of events) for (const id of ev.ids) add(id);
@@ -115,15 +166,18 @@ async function resolveChannelMentionTargets(
     for (const u of users) userIdByUsername.set(u.username.toLowerCase(), u.id);
   }
   // @ロール名 (mentionable なロールのみ)。@everyone は下の特殊メンション経路で扱う。
-  const tokens = Array.from(ctx.content.matchAll(/@([\p{L}\p{N}_]{1,30})/gu)).map((mm) => mm[1].toLowerCase());
-  const uniqueTokens = Array.from(new Set(tokens)).filter((t) => t !== "everyone" && t !== "here");
+  // 2026-12-15 連続スイープ 0741 #10: 空白・ハイフン入りロール名も
+  // 照合できるよう、トークン抽出ではなくロール名リテラル照合にする。
   const roleMembersByName = new Map<string, { id: string; username: string }[]>();
-  if (uniqueTokens.length > 0) {
+  if (ctx.content.includes("@")) {
     const mentionableRoles = await prisma.role.findMany({
       where: { serverId: ctx.serverId, mentionable: true, isEveryone: false },
       select: { id: true, name: true },
     });
-    const matchedRoles = mentionableRoles.filter((r) => uniqueTokens.includes(r.name.toLowerCase()));
+    const matchedNames = new Set(
+      findRoleMentionMatches(ctx.content, mentionableRoles.map((r) => r.name)).map((h) => h.name),
+    );
+    const matchedRoles = mentionableRoles.filter((r) => matchedNames.has(r.name.toLowerCase()));
     if (matchedRoles.length > 0) {
       const roleMembers = await prisma.serverMemberRole.findMany({
         where: { roleId: { in: matchedRoles.map((r) => r.id) } },
@@ -483,22 +537,26 @@ export async function removeChannelMessageMentions(ctx: MentionCtx & { recipient
 
   // MentionReadState.count は未読分だけの集計のため、減算は消した
   // 未読行の件数だけにする (100件チャンクで並行)。
+  // 2026-12-14 連続スイープ 2341 #12: 減算と 0 クランプを条件付きの
+  // 単一 UPDATE にする。従来の2段 (decrement → count<0 を 0 に戻す) は
+  // 間に並行 increment が入ると新メンション分まで消し込み (1件過少)、
+  // count=0 でも read が立たず赤バッジ行が残っていた。単一文なら
+  // count/read は同じ行状態から決まり、後続 increment は upsert 側で
+  // count+1・read=false に戻る。read=true の行は count が残っていても
+  // false に戻さない (CASE)。
   const decrementEntries = Array.from(unreadByRecipient.entries()).filter(([, n]) => n > 0);
   for (let i = 0; i < decrementEntries.length; i += MENTION_CHUNK_SIZE) {
     const chunk = decrementEntries.slice(i, i + MENTION_CHUNK_SIZE);
     await Promise.all(
       chunk.map(([id, n]) =>
-        prisma.mentionReadState
-          .updateMany({ where: { userId: id, channelId: ctx.channelId }, data: { count: { decrement: n } } })
-          .catch(() => null)
+        prisma.$executeRaw`
+          UPDATE "MentionReadState"
+          SET "count" = GREATEST("count" - ${n}, 0),
+              "read" = CASE WHEN "count" - ${n} <= 0 THEN true ELSE "read" END
+          WHERE "userId" = ${id} AND "channelId" = ${ctx.channelId}
+        `.catch(() => null)
       )
     );
-  }
-  if (decrementEntries.length > 0) {
-    // 減算で 0 を下回った分を 0 に戻す。
-    await prisma.mentionReadState
-      .updateMany({ where: { userId: { in: decrementEntries.map(([id]) => id) }, channelId: ctx.channelId, count: { lt: 0 } }, data: { count: 0 } })
-      .catch(() => null);
   }
   if (deletedRecipients.size > 0) {
     // ベル件数キャッシュ破棄＋他端末への unread:changed。

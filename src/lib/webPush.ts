@@ -74,6 +74,10 @@ export function webPushOptionsForType(type: string | undefined): {
       return { TTL: 60, urgency: "high" };
     case "group_call_ended":
       return { TTL: 300, urgency: "normal" };
+    // 2026-12-15 連続スイープ 0741 #9: BeReal 合図は送信窓 (30分) を
+    // 過ぎたら無意味なため TTL も 30 分で打ち切る (従来は既定の1日)。
+    case "bdr_prompt":
+      return { TTL: 30 * 60, urgency: "high" };
     case "dm":
     case "mention":
     case "comment":
@@ -125,13 +129,28 @@ export async function sendWebPushToUser(
     // 非表示 (hideOnlineStatus) 中に false になるため、非表示中は
     // バナー・OS通知と Web Push が二重に届いていた。isConnected が
     // 無い古い server.js では isOnline にフォールバックする。
+    // 2026-12-15 連続スイープ 0541 #15: 着信 (call / group_call_started)
+    // はオンライン抑制の対象外にする。従来はどれか1端末・1タブでも
+    // 接続中 (切断直後12秒のオフライン猶予中も含む) だと全購読端末で
+    // 抑制され、PCのタブを閉じた直後の着信をスマホでも完全に見逃した。
+    // 着信は60秒で無意味になるため、二重通知より到達を優先する
+    // (DND 抑制は上のまま)。終了通知は緊急性が無いため従来どおり抑制。
+    // 2026-12-15 連続スイープ 0741 #9: BeReal 合図 (bdr_prompt) も
+    // オンライン抑制の対象外にする。合図にはソケット/バナー経路が
+    // 無いため、従来はタブを開いている購読者に一切届かず当日再送も
+    // 無かった。1日1回・tag 付き (同 tag は置換) のため二重表示の
+    // 心配も小さい。DND 抑制は上のまま。
+    const bypassOnlineSuppression =
+      payload.type === "call" ||
+      payload.type === "group_call_started" ||
+      payload.type === "bdr_prompt";
     try {
       const ctl = (global as any)._presenceControl;
       const connected =
         typeof ctl?.isConnected === "function"
           ? ctl.isConnected(userId)
           : ctl?.isOnline?.(userId);
-      if (connected) return { sent: 0, skipped: true };
+      if (connected && !bypassOnlineSuppression) return { sent: 0, skipped: true };
     } catch {
       // 在席判定の失敗は送信を止めない。
     }

@@ -15,8 +15,8 @@ export async function getChannelAudience(channelId: string): Promise<{
     select: {
       serverId: true,
       isPrivate: true,
-      allowedRoles: { select: { roleId: true } },
-      allowedMembers: { select: { serverMemberId: true } },
+      allowedRoles: { select: { roleId: true, canView: true } },
+      allowedMembers: { select: { serverMemberId: true, canView: true } },
       server: {
         select: {
           ownerId: true,

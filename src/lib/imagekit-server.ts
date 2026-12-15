@@ -78,39 +78,60 @@ export async function isAttachmentUrlReferenced(url: string): Promise<boolean> {
   const clean = normalizeAttachmentUrl(url);
   const variants = [...new Set([url, clean, `${clean}#voice`])];
   const inV = { in: variants };
-  const hasV = { hasSome: variants };
-  const msgWhere = { OR: [{ imageUrl: inV }, { images: hasV }] };
+  // 2026-12-15 連続スイープ 0541 DM #2: クエリ違い (?tr=...)・
+  // フラグメント違いも同一ファイルとして照合する。スカラー列は
+  // 正規化形 + "?" / "#" の前方一致、配列列 (images[]) は
+  // Prisma で前方一致できないため unnest の生 SQL で正規化比較する。
+  const scalarMatch = (field: string): any => ({
+    OR: [
+      { [field]: inV },
+      { [field]: { startsWith: `${clean}?` } },
+      { [field]: { startsWith: `${clean}#` } },
+    ],
+  });
   const sel = { id: true } as const;
+  const imageArrayTables = [
+    "Post",
+    "PostEdit",
+    "DirectMessage",
+    "GroupMessage",
+    "ChannelMessage",
+    "ScheduledPost",
+    "PostDraft",
+  ];
   const refs = await Promise.all([
-    prisma.user.findFirst({ where: { OR: [{ avatarUrl: inV }, { bannerUrl: inV }] }, select: sel }),
-    prisma.post.findFirst({
-      where: {
-        AND: [
-          { OR: [{ deletedAt: null }, { deletedAt: { not: null } }] },
-          { OR: [{ imageUrl: inV }, { images: hasV }] },
-        ],
-      },
-      select: sel,
-    }),
-    prisma.postEdit.findFirst({ where: { images: hasV }, select: sel }),
-    prisma.story.findFirst({ where: { mediaUrl: inV }, select: sel }),
-    prisma.directMessage.findFirst({ where: msgWhere, select: sel }),
-    prisma.groupMessage.findFirst({ where: msgWhere, select: sel }),
+    prisma.user.findFirst({ where: { OR: [scalarMatch("avatarUrl"), scalarMatch("bannerUrl")] }, select: sel }),
+    prisma.post.findFirst({ where: scalarMatch("imageUrl"), select: sel }),
+    prisma.story.findFirst({ where: scalarMatch("mediaUrl"), select: sel }),
+    prisma.directMessage.findFirst({ where: scalarMatch("imageUrl"), select: sel }),
+    prisma.groupMessage.findFirst({ where: scalarMatch("imageUrl"), select: sel }),
     prisma.channelMessage.findFirst({
-      where: { OR: [{ imageUrl: inV }, { images: hasV }, { webhookAvatarUrl: inV }] },
+      where: { OR: [scalarMatch("imageUrl"), scalarMatch("webhookAvatarUrl")] },
       select: sel,
     }),
-    prisma.scheduledPost.findFirst({ where: { images: hasV }, select: sel }),
-    prisma.postDraft.findFirst({ where: { images: hasV }, select: sel }),
-    prisma.userList.findFirst({ where: { bannerUrl: inV }, select: sel }),
-    prisma.server.findFirst({ where: { OR: [{ iconUrl: inV }, { bannerUrl: inV }] }, select: sel }),
-    prisma.groupConversation.findFirst({ where: { iconUrl: inV }, select: sel }),
-    prisma.webhook.findFirst({ where: { avatarUrl: inV }, select: sel }),
-    prisma.serverEmoji.findFirst({ where: { imageUrl: inV }, select: sel }),
-    prisma.serverSound.findFirst({ where: { audioUrl: inV }, select: sel }),
-    prisma.gameStep.findFirst({ where: { imageUrl: inV }, select: sel }),
-    prisma.tournamentCandidate.findFirst({ where: { imageUrl: inV }, select: sel }),
-    prisma.note.findFirst({ where: { gifUrl: inV }, select: sel }),
+    prisma.userList.findFirst({ where: scalarMatch("bannerUrl"), select: sel }),
+    prisma.server.findFirst({ where: { OR: [scalarMatch("iconUrl"), scalarMatch("bannerUrl")] }, select: sel }),
+    prisma.groupConversation.findFirst({ where: scalarMatch("iconUrl"), select: sel }),
+    prisma.webhook.findFirst({ where: scalarMatch("avatarUrl"), select: sel }),
+    prisma.serverEmoji.findFirst({ where: scalarMatch("imageUrl"), select: sel }),
+    prisma.serverSound.findFirst({ where: scalarMatch("audioUrl"), select: sel }),
+    prisma.gameStep.findFirst({ where: scalarMatch("imageUrl"), select: sel }),
+    prisma.tournamentCandidate.findFirst({ where: scalarMatch("imageUrl"), select: sel }),
+    prisma.note.findFirst({ where: scalarMatch("gifUrl"), select: sel }),
+    // 0541 DM #2: 従来の横断確認に無かった 2 モデルも追加する。
+    prisma.logClip.findFirst({ where: scalarMatch("mediaUrl"), select: sel }),
+    prisma.bdrPost.findFirst({ where: { OR: [scalarMatch("frontUrl"), scalarMatch("backUrl")] }, select: sel }),
+    ...imageArrayTables.map((table) =>
+      prisma
+        .$queryRawUnsafe(
+          `SELECT 1 AS hit FROM "${table}" WHERE EXISTS (
+             SELECT 1 FROM unnest("images") AS u
+             WHERE split_part(split_part(u, '#', 1), '?', 1) = $1
+           ) LIMIT 1`,
+          clean
+        )
+        .then((rows: any) => (Array.isArray(rows) && rows.length > 0 ? { id: "array-ref" } : null))
+    ),
   ]);
   return refs.some(Boolean);
 }

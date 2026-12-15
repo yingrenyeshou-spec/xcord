@@ -201,10 +201,8 @@ export function renameSavedAccount(oldUsername: string, newUsername: string): vo
 
 // 「端末から削除」: localStorage の削除に加え、サーバー側の切替トークンも
 // POST /api/account-switch/revoke で無効化する（設計書 §2.4）。
-// revoke は認証必須のため、ログイン中の呼び出し（ログアウト直前・設定画面の
-// 削除）でのみサーバー側も消える。ログアウト状態での削除や、サーバー班の
-// revoke がまだ未実装で 404 を返す場合はローカル削除のみで完了扱いにする。
-// いずれの場合もローカル削除は revoke の成否に関わらず行う。
+// 2026-12-14 連続スイープ 2341 #7: revoke の成功確認後にローカル行を
+// 消す。失敗時は行を残して false を返し、再試行できるようにする。
 export async function removeSavedAccount(username: string): Promise<boolean> {
   const trimmed = normalizeUsername(username);
   if (!trimmed) return false;
@@ -213,11 +211,17 @@ export async function removeSavedAccount(username: string): Promise<boolean> {
   // サーバー側トークンを失効できる (従来は本人のセッションでないと
   // 403 になり、14日有効なトークンが残った)。
   const switchToken = readSavedAccounts().find((item) => item.username === trimmed)?.switchToken || "";
-  // 2026-11-29 連続スイープ 1541 #7: ローカル書き込みの成否を返す。
-  // 呼び出し元が削除の成否（行の残留）を検出できるようにする。
-  const written = writeSavedAccounts(readSavedAccounts().filter((item) => item.username !== trimmed));
+  // 2026-12-14 連続スイープ 2341 #7: サーバー側の失効成功を確認して
+  // からローカル行を消す。従来は成否に関わらず先にローカル削除して
+  // いたため、revoke 失敗時に再試行手段ごと失い、トークンが14日
+  // 残った。失敗時は行を残して false を返し、再タップで再試行できる。
+  // 例外: ローカルにトークンが無く、セッション経路でも失効できない
+  // (401/403 = ログアウト中・別アカウントでログイン中) 場合は、
+  // この行が持つ秘密は無いためローカル削除を許す。500・429・通信
+  // 失敗は区別して行を残す。
+  let revoked = false;
   try {
-    await fetch("/api/account-switch/revoke", {
+    const res = await fetch("/api/account-switch/revoke", {
       method: "POST",
       cache: "no-store",
       headers: {
@@ -225,25 +229,46 @@ export async function removeSavedAccount(username: string): Promise<boolean> {
         "x-xcord-device-id": ensureDeviceId(),
       },
       body: JSON.stringify(switchToken ? { username: trimmed, switchToken } : { username: trimmed }),
-    }).catch(() => null);
+    });
+    const data = await res.json().catch(() => null);
+    if (res.ok && data?.ok === true) {
+      revoked = true;
+    } else if (!switchToken && (res.status === 401 || res.status === 403)) {
+      revoked = true;
+    }
   } catch {
-    // サーバー側の無効化に失敗してもローカル削除は維持する。
+    revoked = false;
   }
-  return written;
+  if (!revoked) return false;
+  // 2026-11-29 連続スイープ 1541 #7: ローカル書き込みの成否を返す。
+  // 呼び出し元が削除の成否（行の残留）を検出できるようにする。
+  return writeSavedAccounts(readSavedAccounts().filter((item) => item.username !== trimmed));
 }
 
-export async function cacheCurrentSessionToken(account: { username: string; displayName?: string | null; avatarUrl?: string | null }): Promise<{ issued: boolean }> {
+export async function cacheCurrentSessionToken(
+  account: { username: string; displayName?: string | null; avatarUrl?: string | null },
+  opts?: { discardExistingToken?: boolean },
+): Promise<{ issued: boolean }> {
   const trimmed = normalizeUsername(account.username);
   const existing = readSavedAccounts().find((a) => a.username === trimmed);
-  const hadToken = Boolean(existing?.switchToken);
+  // 2026-12-15 連続スイープ 0741 #5: パスワード変更・復旧後は
+  // サーバー側で既存トークンが全削除済みのため、発行失敗時に旧
+  // トークンを「valid」として残してはいけない。discardExistingToken
+  // 時は旧トークンを破棄し missing にして再発行対象にする。
+  const discardExistingToken = opts?.discardExistingToken === true;
+  const hadToken = !discardExistingToken && Boolean(existing?.switchToken);
   try {
     // me を先に確認し、別アカウントのセッションなら発行自体を
     // しない (発行は同一端末の既存トークンを置き換えてしまうため)。
     const meRes = await fetch("/api/me", { cache: "no-store" });
-    const me = meRes.ok ? await meRes.json() : null;
+    const me = meRes.ok ? await meRes.json().catch(() => null) : null;
     const meUsernameEarly = typeof me?.username === "string" ? normalizeUsername(me.username) : "";
+    // 2026-12-14 連続スイープ 2341 #8: /api/me の取得失敗・username
+    // 不一致では発行しない (フェイルクローズ)。従来は取得失敗時に
+    // フェイルオープンで発行し、別アカウントのセッションだと同一
+    // userId+deviceId の既存トークンを全削除して保存済み行を壊した。
     const tokenRes =
-      !meUsernameEarly || meUsernameEarly === trimmed
+      meUsernameEarly === trimmed
         ? await fetch("/api/account-switch/token", { method: "POST", cache: "no-store", headers: { "x-xcord-device-id": ensureDeviceId() } })
         : null;
     const tokenData = tokenRes?.ok ? await tokenRes.json() : null;
@@ -255,8 +280,10 @@ export async function cacheCurrentSessionToken(account: { username: string; disp
     const tokenUsername =
       typeof tokenData?.username === "string" ? normalizeUsername(tokenData.username) : "";
     const meUsername = typeof me?.username === "string" ? normalizeUsername(me.username) : "";
-    const tokenMatches = !tokenUsername || tokenUsername === trimmed;
-    const meMatches = !meUsername || meUsername === trimmed;
+    // #8: 発行応答・me の username が保存先と完全一致するときだけ
+    // 取り込む (空文字を一致扱いにしない)。
+    const tokenMatches = tokenUsername === trimmed;
+    const meMatches = meUsername === trimmed;
     const issued =
       tokenMatches && meMatches && typeof tokenData?.switchToken === "string" && Boolean(tokenData.switchToken);
     const meFields =
@@ -284,12 +311,19 @@ export async function cacheCurrentSessionToken(account: { username: string; disp
       ...meFields,
       ...(issued
         ? { switchToken: tokenData.switchToken, switchTokenStatus: "valid" as const }
-        : { switchTokenStatus: hadToken ? ("valid" as const) : ("missing" as const) }),
+        : discardExistingToken
+          ? { switchToken: "", switchTokenStatus: "missing" as const }
+          : { switchTokenStatus: hadToken ? ("valid" as const) : ("missing" as const) }),
     });
     return { issued };
   } catch {
     // 通信エラーでも既存トークンは残し、未発行なら missing を明示する。
-    saveAccount({ ...account, switchTokenStatus: hadToken ? "valid" : "missing" });
+    // ただし失効済みトークン (#5) は残さず破棄して missing にする。
+    saveAccount({
+      ...account,
+      ...(discardExistingToken ? { switchToken: "" } : {}),
+      switchTokenStatus: hadToken ? "valid" : "missing",
+    });
     return { issued: false };
   }
 }
@@ -338,6 +372,23 @@ export async function ensureSwitchTokenDetailed(account: { username: string; dis
 
 export async function ensureSwitchToken(account: { username: string; displayName?: string | null; avatarUrl?: string | null }): Promise<boolean> {
   return (await ensureSwitchTokenDetailed(account)).ok;
+}
+
+// 2026-12-15 連続スイープ 0741 #5: パスワード変更成功後・復旧
+// ログイン後に呼ぶ。サーバーは変更/復旧時点で切替トークンを全削除
+// するため、保存済みの旧トークンは失効済み。破棄したうえで即時
+// 再発行し、失敗時は missing として次回 ensureSwitchToken の
+// 再試行対象にする (クールダウンも解除する)。
+export async function reissueSwitchTokenAfterCredentialChange(account: { username: string; displayName?: string | null; avatarUrl?: string | null }): Promise<boolean> {
+  const username = normalizeUsername(account.username);
+  if (!username || typeof window === "undefined") return false;
+  ensureLastAttemptAt.delete(username);
+  try {
+    const res = await cacheCurrentSessionToken(account, { discardExistingToken: true });
+    return res.issued;
+  } catch {
+    return false;
+  }
 }
 
 export type ActivateResult = {

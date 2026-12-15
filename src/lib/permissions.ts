@@ -112,18 +112,27 @@ export function canManageMessagesInChannel(
 
 // 非公開チャンネルを閲覧できるかどうかの判定。
 // - オーナー、または MANAGE_CHANNELS 権限を持つメンバーは常に閲覧・管理可能(設定のため)
-// - それ以外は「許可されたロールのいずれか」または「個別に許可されたメンバー」に該当する場合のみ閲覧可
+// - それ以外は「閲覧を許可されたロール (canView=true の行)」または
+//   「個別に閲覧を許可されたメンバー」に該当する場合のみ閲覧可
 // - isPrivate が false の通常チャンネルは誰でも閲覧可
+// 2026-12-15 日次 #1: 権限上書きだけの行 (canView=false) は閲覧許可ではない。
+// 従来は行の存在だけで許可していたため、送信拒否を付けただけのロールが
+// 非公開チャンネルを閲覧できてしまった。canView 未取得 (select 漏れ) の行は
+// 従来互換で許可扱いにするため、呼び出し側は必ず canView を select すること。
 export function canViewChannel(
-  channel: { isPrivate: boolean; allowedRoles?: { roleId: string }[]; allowedMembers?: { serverMemberId: string }[] },
+  channel: {
+    isPrivate: boolean;
+    allowedRoles?: { roleId: string; canView?: boolean }[];
+    allowedMembers?: { serverMemberId: string; canView?: boolean }[];
+  },
   opts: { isOwner: boolean; roles?: { id: string; permissions: string[] }[]; serverMemberId?: string | null }
 ): boolean {
   if (!channel.isPrivate) return true;
   if (opts.isOwner) return true;
   if (hasServerPermission("MANAGE_CHANNELS", { isOwner: false, roles: opts.roles })) return true;
-  const allowedRoleIds = new Set((channel.allowedRoles || []).map((a) => a.roleId));
+  const allowedRoleIds = new Set((channel.allowedRoles || []).filter((a) => a.canView !== false).map((a) => a.roleId));
   if ((opts.roles || []).some((r) => allowedRoleIds.has(r.id))) return true;
-  const allowedMemberIds = new Set((channel.allowedMembers || []).map((a) => a.serverMemberId));
+  const allowedMemberIds = new Set((channel.allowedMembers || []).filter((a) => a.canView !== false).map((a) => a.serverMemberId));
   if (opts.serverMemberId && allowedMemberIds.has(opts.serverMemberId)) return true;
   return false;
 }

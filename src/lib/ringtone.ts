@@ -12,48 +12,150 @@ let ringTimer: number | null = null;
 let ringingCallId: string | null = null;
 
 // 2026-12-07 blitz I班 #10: 複数タブで着信音が二重に鳴る問題の調停。
-// BroadcastChannel でタブ間のリーダー選出をする：着信ごとに各タブが
-// 自分のタブIDを claim し、最も小さいタブIDのタブだけが鳴らす。
+// BroadcastChannel でタブ間のリーダー選出をする。
+// 2026-12-15 連続スイープ 0541 #20: 従来は「最も小さいタブID＝最古タブ」
+// 固定で、最古タブが凍結・バックグラウンド・未操作 (AudioContext が
+// suspended のまま) だと前景タブまで無音になった。可視性・フォーカス・
+// 操作済み・AudioContext 状態でスコア付けし、1秒ごとのハートビートで
+// 生存確認する。ハートビートが途絶えた (凍結・クラッシュ) タブの主張は
+// 期限切れとして次点が引き継ぐ。ミュート中のタブは主張しない
+// (従来はミュートしたリーダーが他タブの着信音まで止めていた)。
 // チャンネルはモジュール読み込み時に開く（startRingtone の後から開くと、
 // 先に届いた他タブの claim を取りこぼして二重に鳴るため）。
 // 非対応ブラウザでは調停なし（従来通りそのタブが鳴らす）。
 const RING_CHANNEL_NAME = "xcord:ringtone-leader";
 const myTabId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-// callId -> その着信を鳴らすと主張したタブIDの集合
-const claimsByCall = new Map<string, Set<string>>();
+type RingClaim = { score: number; at: number };
+// callId -> tabId -> 主張 (スコアと最終ハートビート受信時刻)
+const claimsByCall = new Map<string, Map<string, RingClaim>>();
+const CLAIM_STALE_MS = 3500;
 let ringChannel: BroadcastChannel | null = null;
+let heartbeatTimer: number | null = null;
+let hasInteracted = false;
+const lastClaimResponseAt = new Map<string, number>();
+
+/** このタブの鳴らしやすさ。前景・操作済み・再生可能なタブほど高い。 */
+function myRingScore(): number {
+  if (typeof document === "undefined") return 0;
+  let score = 0;
+  if (document.visibilityState === "visible") score += 4;
+  try { if (document.hasFocus()) score += 2; } catch {}
+  const activated =
+    hasInteracted ||
+    (typeof navigator !== "undefined" &&
+      !!(navigator as Navigator & { userActivation?: { hasBeenActive?: boolean } })
+        .userActivation?.hasBeenActive);
+  if (activated) score += 2;
+  if (audioCtx && audioCtx.state === "running") score += 1;
+  return score;
+}
+
+function pruneStaleClaims(callId: string): Map<string, RingClaim> {
+  let claims = claimsByCall.get(callId);
+  if (!claims) {
+    claims = new Map();
+    claimsByCall.set(callId, claims);
+  }
+  const now = Date.now();
+  for (const [tabId, claim] of Array.from(claims.entries())) {
+    if (tabId !== myTabId && now - claim.at > CLAIM_STALE_MS) claims.delete(tabId);
+  }
+  return claims;
+}
+
+/** このタブがその着信のリーダーかどうか (高スコア優先・同点は小さいタブID)。 */
+function isLeader(callId: string): boolean {
+  const claims = pruneStaleClaims(callId);
+  const mine = claims.get(myTabId);
+  const myScore = mine ? mine.score : myRingScore();
+  for (const [tabId, claim] of claims.entries()) {
+    if (tabId === myTabId) continue;
+    if (claim.score > myScore) return false;
+    if (claim.score === myScore && tabId < myTabId) return false;
+  }
+  return true;
+}
+
+function broadcastClaim(callId: string): void {
+  const claims = pruneStaleClaims(callId);
+  if (isRingtoneMuted()) {
+    // ミュート中は主張せず、既存の主張も取り下げる (他タブに譲る)。
+    if (claims.delete(myTabId)) {
+      try {
+        ringChannel?.postMessage({ type: "release", callId, tabId: myTabId });
+      } catch {}
+    }
+    return;
+  }
+  const score = myRingScore();
+  claims.set(myTabId, { score, at: Date.now() });
+  try {
+    ringChannel?.postMessage({ type: "claim", callId, tabId: myTabId, score });
+  } catch {}
+}
+
+/** リーダー判定をやり直し、鳴らす／譲るを現在の状態に合わせる。 */
+function reevaluateRinging(): void {
+  const callId = ringingCallId;
+  if (!callId) return;
+  if (isRingtoneMuted() || !isLeader(callId)) {
+    if (ringTimer !== null) {
+      window.clearInterval(ringTimer);
+      ringTimer = null;
+    }
+    return;
+  }
+  if (ringTimer === null) startRingTimer();
+}
+
+function startHeartbeat(): void {
+  if (heartbeatTimer !== null || typeof window === "undefined") return;
+  heartbeatTimer = window.setInterval(() => {
+    if (!ringingCallId) {
+      stopHeartbeat();
+      return;
+    }
+    broadcastClaim(ringingCallId);
+    reevaluateRinging();
+  }, 1000);
+}
+
+function stopHeartbeat(): void {
+  if (heartbeatTimer !== null) {
+    window.clearInterval(heartbeatTimer);
+    heartbeatTimer = null;
+  }
+}
+
 try {
   if (typeof window !== "undefined" && typeof BroadcastChannel !== "undefined") {
     ringChannel = new BroadcastChannel(RING_CHANNEL_NAME);
     ringChannel.onmessage = (ev: MessageEvent) => {
-      const d = ev.data as { type?: string; callId?: string; tabId?: string } | null;
+      const d = ev.data as { type?: string; callId?: string; tabId?: string; score?: unknown } | null;
       if (!d || typeof d !== "object") return;
       if (d.type === "claim" && typeof d.callId === "string" && typeof d.tabId === "string") {
-        let set = claimsByCall.get(d.callId);
-        if (!set) {
-          set = new Set();
-          claimsByCall.set(d.callId, set);
-        }
-        set.add(d.tabId);
-        // 自分より小さいタブIDが主張してきたら、自分が鳴らしていたら譲る。
-        if (d.tabId < myTabId && ringingCallId === d.callId && ringTimer !== null) {
-          window.clearInterval(ringTimer);
-          ringTimer = null;
-        } else if (d.tabId > myTabId && ringingCallId === d.callId) {
-          // 後から来た大きいタブへ自分の主張を送り直す（取りこぼし対策）。
-          try {
-            ringChannel?.postMessage({ type: "claim", callId: d.callId, tabId: myTabId });
-          } catch {}
+        if (d.tabId === myTabId) return;
+        const claims = pruneStaleClaims(d.callId);
+        claims.set(d.tabId, {
+          score: typeof d.score === "number" && Number.isFinite(d.score) ? d.score : 0,
+          at: Date.now(),
+        });
+        if (ringingCallId === d.callId) {
+          // 自分の方が優先度が高い場合は主張を送り返して相手に譲らせる
+          // (ハートビート待ちの最大1秒の二重鳴動を避ける。連打防止に間引く)。
+          const now = Date.now();
+          if (isLeader(d.callId) && now - (lastClaimResponseAt.get(d.callId) || 0) >= 900) {
+            lastClaimResponseAt.set(d.callId, now);
+            broadcastClaim(d.callId);
+          }
+          reevaluateRinging();
         }
       } else if (d.type === "release" && typeof d.callId === "string" && typeof d.tabId === "string") {
-        // リーダーがタブを閉じた：主張を消し、自分が次点なら鳴らし始める。
+        // リーダーがタブを閉じた／ミュートした：主張を消し、次点なら鳴らす。
         const claims = claimsByCall.get(d.callId);
         claims?.delete(d.tabId);
-        // 2026-12-13 1341 #29e: 空になった主張記録は残さない。
-        if (claims && claims.size === 0) claimsByCall.delete(d.callId);
-        if (ringingCallId === d.callId && ringTimer === null && !isRingtoneMuted() && isLeader(d.callId)) {
-          startRingTimer();
-        }
+        if (claims && claims.size === 0 && ringingCallId !== d.callId) claimsByCall.delete(d.callId);
+        if (ringingCallId === d.callId) reevaluateRinging();
       } else if (d.type === "stop" && typeof d.callId === "string") {
         // 他タブで着信が終わった：このタブでも止める（再送はしない）。
         // 2026-12-13 1341 #29e: 話し中／DND でこのタブが鳴らしていなくても
@@ -61,6 +163,7 @@ try {
         // なかったタブに着信ごとの記録が溜まり続けた。
         if (ringingCallId === d.callId) stopRingtoneLocal();
         else claimsByCall.delete(d.callId);
+        lastClaimResponseAt.delete(d.callId);
       } else if (d.type === "mute" && typeof (d as { muted?: unknown }).muted === "boolean") {
         // 2026-12-13 連続スイープ 0541 #30: 他タブで着信音ミュートが
         // 切り替わったらこのタブにも反映する（再送はしない）。
@@ -75,31 +178,24 @@ try {
         } catch {}
       }
     });
+    // 前景化・フォーカス・初回操作でスコアが変わったら主張し直す (#20)。
+    const onScoreMaybeChanged = () => {
+      if (!ringingCallId) return;
+      broadcastClaim(ringingCallId);
+      reevaluateRinging();
+    };
+    document.addEventListener("visibilitychange", onScoreMaybeChanged);
+    window.addEventListener("focus", onScoreMaybeChanged);
+    window.addEventListener("blur", onScoreMaybeChanged);
+    const onFirstGesture = () => {
+      hasInteracted = true;
+      onScoreMaybeChanged();
+    };
+    window.addEventListener("pointerdown", onFirstGesture);
+    window.addEventListener("keydown", onFirstGesture);
   }
 } catch {
   ringChannel = null;
-}
-
-/** このタブがその着信のリーダー（最も小さいタブID）かどうか。 */
-function isLeader(callId: string): boolean {
-  const set = claimsByCall.get(callId);
-  if (!set || set.size === 0) return true;
-  for (const id of set) {
-    if (id < myTabId) return false;
-  }
-  return true;
-}
-
-function broadcastClaim(callId: string): void {
-  let set = claimsByCall.get(callId);
-  if (!set) {
-    set = new Set();
-    claimsByCall.set(callId, set);
-  }
-  set.add(myTabId);
-  try {
-    ringChannel?.postMessage({ type: "claim", callId, tabId: myTabId });
-  } catch {}
 }
 
 export function isRingtoneMuted(): boolean {
@@ -119,6 +215,8 @@ function applyRingtoneMuted(muted: boolean): void {
       window.clearInterval(ringTimer);
       ringTimer = null;
     }
+    // 0541 #20: 主張も取り下げ、ミュートしていない他タブに譲る。
+    if (ringingCallId) broadcastClaim(ringingCallId);
     return;
   }
   // 2026-12-07 blitz #3: ミュート解除時に着信中なら、その着信の着信音を鳴らし直す。
@@ -202,6 +300,8 @@ function startRingTimer(): void {
   if (!ctx || !ringingCallId) return;
   if (ringTimer !== null) return;
   armResumeOnGesture();
+  // AudioContext が running になった分スコアが上がるため主張し直す (#20)。
+  if (ringingCallId) broadcastClaim(ringingCallId);
   playCycle(ctx);
   ringTimer = window.setInterval(() => {
     const c = audioCtx;
@@ -217,7 +317,11 @@ function stopRingtoneLocal(): void {
     window.clearInterval(ringTimer);
     ringTimer = null;
   }
-  if (ringingCallId) claimsByCall.delete(ringingCallId);
+  stopHeartbeat();
+  if (ringingCallId) {
+    claimsByCall.delete(ringingCallId);
+    lastClaimResponseAt.delete(ringingCallId);
+  }
   ringingCallId = null;
 }
 
@@ -231,12 +335,12 @@ export function startRingtone(callId: string, opts?: { force?: boolean }): void 
   // 従来は早期 return で ringingCallId が立たず、バナーでミュート解除しても
   // その着信は無音のままだった。記録だけ残し、音は鳴らさない。
   ringingCallId = callId;
-  // #10: リーダー選出。自分の主張を送り、他タブより小さいタブIDが
-  // 既に主張していればこのタブは鳴らさない（主張は記録に残す）。
+  // #10/#20: リーダー選出。スコア付きで主張し、ハートビートで
+  // 生存・優先度を伝え続ける。リーダーでなければ鳴らさず待機し、
+  // リーダーのハートビートが途絶えたら引き継ぐ。
   broadcastClaim(callId);
-  if (isRingtoneMuted()) return;
-  if (!isLeader(callId)) return;
-  startRingTimer();
+  startHeartbeat();
+  reevaluateRinging();
 }
 
 export function stopRingtone(): void {

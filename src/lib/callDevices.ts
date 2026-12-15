@@ -113,11 +113,49 @@ export async function getUserMediaWithSavedVideoFallback<T>(fn: () => Promise<T>
 }
 
 /** 保存済みカメラを付けた映像制約。video=false のときは false を返す
- * （getUserMedia({ video: false }) と同じ意味になる）。 */
+ * （getUserMedia({ video: false }) と同じ意味になる）。
+ * 2026-12-15 連続スイープ 0541 #22: 720p30 を上限にする。従来は
+ * 制約なしで 4K カメラがそのままメッシュ全ピアへ送られていた。 */
 export function callVideoConstraints(video: boolean): boolean | MediaTrackConstraints {
   if (!video) return false;
+  const constraints: MediaTrackConstraints = {
+    width: { ideal: 1280, max: 1280 },
+    height: { ideal: 720, max: 720 },
+    frameRate: { ideal: 30, max: 30 },
+  };
   const deviceId = getCallDeviceId("videoinput");
-  return deviceId ? { deviceId: { exact: deviceId } } : true;
+  if (deviceId) constraints.deviceId = { exact: deviceId };
+  return constraints;
+}
+
+/**
+ * 映像 sender のビットレート上限 (2026-12-15 連続スイープ 0541 #22)。
+ * 従来はピアごとに固定上限 (カメラ600kbps／画面1.5Mbps) で、25人
+ * メッシュでは上りがその24倍に膨らんだ。上り総量に予算を持ち、
+ * ピア数で割る: カメラ総量2.4Mbps／画面総量6Mbps、1ピアあたりの
+ * 上限は従来値、下限はカメラ80kbps／画面200kbps (割っても画が
+ * 完全に潰れない最低限)。1対1 (peerCount=1) は従来どおり。
+ */
+export function videoSenderMaxBitrate(isScreen: boolean, peerCount: number): number {
+  const peers = Math.max(1, Math.floor(peerCount) || 1);
+  const perPeerCap = isScreen ? 1_500_000 : 600_000;
+  const totalBudget = isScreen ? 6_000_000 : 2_400_000;
+  const floor = isScreen ? 200_000 : 80_000;
+  return Math.max(floor, Math.min(perPeerCap, Math.floor(totalBudget / peers)));
+}
+
+export function applyVideoSenderBitrate(
+  sender: RTCRtpSender,
+  isScreen: boolean,
+  peerCount = 1,
+): void {
+  try {
+    const params = sender.getParameters();
+    if (!params.encodings || params.encodings.length === 0) return;
+    const maxBitrate = videoSenderMaxBitrate(isScreen, peerCount);
+    params.encodings.forEach((enc) => { enc.maxBitrate = maxBitrate; });
+    void sender.setParameters(params).catch(() => {});
+  } catch {}
 }
 
 /** 音声出力先を <audio>/<video> 要素に付ける。setSinkId 非対応の

@@ -1,5 +1,5 @@
 "use client";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import useSWR, { mutate as globalMutate } from "swr";
 import { useSession } from "next-auth/react";
@@ -26,7 +26,14 @@ import dynamic from "next/dynamic";
 // P1-6: 絵文字ピッカーは絵文字タブを開くときだけ読み込む。
 const EmojiPicker = dynamic(() => import("./EmojiPicker"), { ssr: false });
 
-const fetcher = (url: string) => fetch(url).then((r) => r.json());
+// 2026-12-15 日次 #5: 非 OK を throw する。従来は 403 等の { error } が
+// そのまま data に入り、BAN/絵文字/ロール/招待タブの .map が落ちていた。
+const fetcher = async (url: string) => {
+  const r = await fetch(url);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error((data as any)?.error || `取得に失敗しました (${r.status})`);
+  return data;
+};
 
 type Section = "overview" | "roles" | "emoji" | "members" | "invites" | "bans" | "audit" | "webhooks" | "bots";
 
@@ -81,6 +88,16 @@ export default function ServerSettingsModal({ server, allMembers, onClose, onSav
   const canManageRoles = isOwner || hasServerPermission("MANAGE_ROLES", { isOwner: false, roles: myRoles });
   const canManageEmojis = isOwner || hasServerPermission("MANAGE_EMOJIS", { isOwner: false, roles: myRoles });
   const [section, setSection] = useState<Section>("overview");
+  // 2026-12-15 日次 #17: 概要タブの未保存変更。タブ切替でアンマウントされ
+  // 無言で消えていたため、切替前に確認する。
+  const overviewDirtyRef = useRef(false);
+  const switchSection = (next: Section) => {
+    if (next === section) return;
+    if (section === "overview" && overviewDirtyRef.current
+      && !confirm("概要タブに未保存の変更があります。破棄して移動しますか?")) return;
+    overviewDirtyRef.current = false;
+    setSection(next);
+  };
   const panelRef = useRef<HTMLDivElement>(null);
   // D4: Esc閉じ・フォーカストラップ・フォーカス復帰を共通フックへ統一
   // （従来の window keydown リスナーを置き換え。重なったモーダルが
@@ -109,7 +126,7 @@ export default function ServerSettingsModal({ server, allMembers, onClose, onSav
               {group.items.map((item) => (
                 <button
                   key={item.id}
-                  onClick={() => setSection(item.id)}
+                  onClick={() => switchSection(item.id)}
                   className={`server-settings-nav-btn w-full flex items-center gap-2 px-3 py-2.5 rounded-md text-[13px] font-medium whitespace-nowrap transition-colors shrink-0 min-h-10
                     ${section === item.id ? "bg-tertiary text-primary" : "text-muted hover:bg-tertiary hover:text-primary"}`}
                 >
@@ -126,7 +143,7 @@ export default function ServerSettingsModal({ server, allMembers, onClose, onSav
       <div className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden">
         <div className="server-settings-content min-w-0 max-w-[720px] mx-auto px-4 sm:px-6 md:px-8 py-6 md:py-8">
           <h2 className="text-2xl md:text-xl font-bold mb-5">{SECTION_LABEL[section]}</h2>
-          {section === "overview" && <GeneralTab server={server} allMembers={allMembers} onSaved={onSaved} isOwner={isOwner} canEdit={canManageServer} />}
+          {section === "overview" && <GeneralTab server={server} allMembers={allMembers} onSaved={onSaved} isOwner={isOwner} canEdit={canManageServer} onDirtyChange={(d) => { overviewDirtyRef.current = d; }} />}
           {section === "roles" && <RolesTab server={server} onSaved={onSaved} isOwner={isOwner} canManage={canManageRoles} myTopPosition={myTopPosition} myRoles={myRoles} />}
           {section === "emoji" && <EmojiTab serverId={server.id} canManage={canManageEmojis} />}
           {section === "members" && <MembersTab server={server} allMembers={allMembers} onSaved={onSaved} />}
@@ -159,7 +176,7 @@ export default function ServerSettingsModal({ server, allMembers, onClose, onSav
   );
 }
 
-function GeneralTab({ server, allMembers, onSaved, isOwner, canEdit }: { server: any; allMembers?: any[]; onSaved?: () => void; isOwner: boolean; canEdit: boolean }) {
+function GeneralTab({ server, allMembers, onSaved, isOwner, canEdit, onDirtyChange }: { server: any; allMembers?: any[]; onSaved?: () => void; isOwner: boolean; canEdit: boolean; onDirtyChange?: (dirty: boolean) => void }) {
   const [name, setName] = useState(server.name || "");
   const [description, setDescription] = useState(server.description || "");
   const [iconUrl, setIconUrl] = useState(server.iconUrl || "");
@@ -173,6 +190,39 @@ function GeneralTab({ server, allMembers, onSaved, isOwner, canEdit }: { server:
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
+  // 2026-12-15 日次 #17: 開いた時点の値を控え、変更した項目だけ PATCH する。
+  // 全項目送信だと、設定を開いている間に別管理者が変えた公開設定や
+  // ブロックワードまで古い値で巻き戻してしまう。保存成功で控えを更新する。
+  const initialRef = useRef({
+    name: server.name || "", description: server.description || "",
+    iconUrl: server.iconUrl || "", bannerUrl: server.bannerUrl || "",
+    isPublic: !!server.isPublic, welcomeEnabled: !!server.welcomeEnabled,
+    welcomeChannelId: server.welcomeChannelId || "", welcomeMessage: server.welcomeMessage || "",
+    verificationLevel: server.verificationLevel || "none",
+    blockedWordsText: (server.blockedWords || []).join("\n"),
+  });
+  const currentValues = {
+    name, description, iconUrl, bannerUrl, isPublic, welcomeEnabled,
+    welcomeChannelId, welcomeMessage, verificationLevel, blockedWordsText,
+  };
+  const toPayload = (v: typeof currentValues) => ({
+    name: v.name, description: v.description, iconUrl: v.iconUrl, bannerUrl: v.bannerUrl,
+    isPublic: v.isPublic, welcomeEnabled: v.welcomeEnabled,
+    welcomeChannelId: v.welcomeChannelId || null, welcomeMessage: v.welcomeMessage || null,
+    verificationLevel: v.verificationLevel,
+    blockedWords: v.blockedWordsText.split("\n").map((w) => w.trim()).filter(Boolean),
+  });
+  const dirtyPayload = (() => {
+    const cur = toPayload(currentValues) as Record<string, unknown>;
+    const ini = toPayload(initialRef.current) as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    for (const k of Object.keys(cur)) {
+      if (JSON.stringify(cur[k]) !== JSON.stringify(ini[k])) out[k] = cur[k];
+    }
+    return out;
+  })();
+  const isDirty = Object.keys(dirtyPayload).length > 0;
+  useEffect(() => { onDirtyChange?.(isDirty); }, [isDirty, onDirtyChange]);
   // オーナー譲渡用
   const [transferUserId, setTransferUserId] = useState("");
   const [confirmTransfer, setConfirmTransfer] = useState(false);
@@ -224,20 +274,19 @@ function GeneralTab({ server, allMembers, onSaved, isOwner, canEdit }: { server:
   };
 
   const save = async () => {
+    if (!isDirty) { setMsg("変更はありません"); return; }
     setSaving(true);
     setMsg("");
     try {
       const res = await fetch(`/api/servers/${server.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name, description, iconUrl, bannerUrl, isPublic,
-          welcomeEnabled, welcomeChannelId: welcomeChannelId || null, welcomeMessage: welcomeMessage || null,
-          verificationLevel, blockedWords: blockedWordsText.split("\n").map((w) => w.trim()).filter(Boolean),
-        }),
+        body: JSON.stringify(dirtyPayload),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "保存に失敗しました");
+      initialRef.current = { ...currentValues };
+      onDirtyChange?.(false);
       setMsg("保存しました");
       onSaved?.();
     } catch (e) {
@@ -561,14 +610,16 @@ function DeleteServerConfirm({ server, onCancel }: { server: any; onCancel: () =
 }
 
 function EmojiTab({ serverId, canManage }: { serverId: string; canManage: boolean }) {
-  const { data: emojis, mutate } = useSWR(`/api/servers/${serverId}/emojis`, fetcher);
+  const { data: rawEmojis, error: emojisError, mutate } = useSWR(`/api/servers/${serverId}/emojis`, fetcher);
+  // 2026-12-15 日次 #5: 非配列 (エラー形) が来ても .map で落とさない。
+  const emojis: any[] = Array.isArray(rawEmojis) ? rawEmojis : [];
   const [name, setName] = useState("");
   const [pendingImageUrl, setPendingImageUrl] = useState("");
   const [pendingAnimated, setPendingAnimated] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const count = emojis?.length ?? 0;
+  const count = emojis.length;
 
   const handleFile = async (file: File) => {
     setUploading(true);
@@ -621,8 +672,9 @@ function EmojiTab({ serverId, canManage }: { serverId: string; canManage: boolea
   return (
     <div className="space-y-3">
       <div className="text-xs text-muted">{count}/50 個使用中 <span className="ml-1">GIF（アニメーション）も使えます</span></div>
+      {emojisError && <div className="text-sm text-red-400">{emojisError instanceof Error ? emojisError.message : "絵文字の取得に失敗しました"}</div>}
       <div className="grid grid-cols-6 gap-2">
-        {emojis?.map((e: any) => (
+        {emojis.map((e: any) => (
           <div key={e.id} className="relative group">
             <div className="w-full aspect-square rounded-lg bg-tertiary flex items-center justify-center overflow-hidden relative" title={`:${e.name}:`}>
               {/* B1以前の任意ホスト絵文字は描画せず、削除できるよう :name: だけ出す。 */}
@@ -728,7 +780,9 @@ function ServerImagePicker({
 }
 
 function RolesTab({ server, onSaved, isOwner, canManage, myTopPosition, myRoles }: { server: any; onSaved?: () => void; isOwner: boolean; canManage: boolean; myTopPosition: number; myRoles: any[] }) {
-  const { data: roles, mutate } = useSWR(`/api/servers/${server.id}/roles`, fetcher, { fallbackData: server.roles });
+  const { data: rawRoles, error: rolesError, mutate } = useSWR(`/api/servers/${server.id}/roles`, fetcher, { fallbackData: server.roles });
+  // 2026-12-15 日次 #5: 非配列 (エラー形) が来ても落とさず、prop の一覧に寄せる。
+  const roles: any[] = Array.isArray(rawRoles) ? rawRoles : (Array.isArray(server.roles) ? server.roles : []);
   const [editing, setEditing] = useState<any | null>(null);
   const [creating, setCreating] = useState(false);
   const [reordering, setReordering] = useState(false);
@@ -740,7 +794,7 @@ function RolesTab({ server, onSaved, isOwner, canManage, myTopPosition, myRoles 
   };
 
   const move = async (index: number, dir: -1 | 1) => {
-    if (!roles) return;
+    if (!roles.length) return;
     const target = index + dir;
     if (target < 0 || target >= roles.length) return;
     const next = [...roles];
@@ -776,12 +830,13 @@ function RolesTab({ server, onSaved, isOwner, canManage, myTopPosition, myRoles 
 
   return (
     <div className="space-y-3">
+      {rolesError && <div className="text-sm text-red-400">{rolesError instanceof Error ? rolesError.message : "ロールの取得に失敗しました"}</div>}
       {canManage && (
         <button className="btn-ghost border border-app text-sm flex items-center gap-1" onClick={() => setCreating(true)}>
           <Plus size={14} /> ロールを作成
         </button>
       )}
-      {roles?.length > 0 && (
+      {roles.length > 0 && (
         <div className="flex flex-wrap gap-1.5 rounded-xl border border-app bg-tertiary/30 px-3 py-2.5">
           {roles.map((r: any) => (
             <span key={r.id} className="inline-flex items-center gap-1.5 rounded-full bg-tertiary/60 px-2 py-1 text-xs font-medium">
@@ -792,8 +847,8 @@ function RolesTab({ server, onSaved, isOwner, canManage, myTopPosition, myRoles 
         </div>
       )}
       <div className="space-y-1.5">
-        {roles?.length === 0 && <div className="text-sm text-muted">まだロールがありません</div>}
-        {roles?.map((r: any, i: number) => {
+        {roles.length === 0 && !rolesError && <div className="text-sm text-muted">まだロールがありません</div>}
+        {roles.map((r: any, i: number) => {
           const canTouch = isOwner || (canManage && r.position < myTopPosition);
           return (
             <div key={r.id} className="role-list-row flex items-center justify-between gap-2 bg-tertiary/40">
@@ -816,7 +871,7 @@ function RolesTab({ server, onSaved, isOwner, canManage, myTopPosition, myRoles 
           );
         })}
       </div>
-      {roles?.length > 0 && (
+      {roles.length > 0 && (
         <div className="border-t border-app pt-3">
           <div className="text-xs text-muted mb-2 uppercase">メンバーへの割り当て</div>
           <MemberRoleAssign server={server} roles={roles} canManage={canManage} myTopPosition={myTopPosition} onChanged={() => { mutate(); onSaved?.(); }} />
@@ -1218,7 +1273,9 @@ function BansTab({ server, allMembers }: { server: any; allMembers?: any[] }) {
   // 2026-11-24 日次 #4: 自分の権限判定は全件で見る。
   const me = (allMembers ?? server.members ?? []).find((m: any) => m.userId === session?.user?.id);
   const canBan = isOwner || hasServerPermission("BAN_MEMBERS", { isOwner: false, roles: me?.roles || [] });
-  const { data: bans, mutate } = useSWR(`/api/servers/${server.id}/bans`, fetcher);
+  const { data: rawBans, error: bansError, mutate } = useSWR(`/api/servers/${server.id}/bans`, fetcher);
+  // 2026-12-15 日次 #5: BAN 権限が無いと 403。非配列で落とさずエラー表示にする。
+  const bans: any[] = Array.isArray(rawBans) ? rawBans : [];
 
   const unban = async (banId: string) => {
     const res = await fetch(`/api/servers/${server.id}/bans/${banId}`, { method: "DELETE" });
@@ -1227,8 +1284,9 @@ function BansTab({ server, allMembers }: { server: any; allMembers?: any[] }) {
 
   return (
     <div className="space-y-1.5">
-      {bans?.length === 0 && <div className="text-sm text-muted">BANされたユーザーはいません</div>}
-      {bans?.map((b: any) => (
+      {bansError && <div className="text-sm text-red-400">{bansError instanceof Error ? bansError.message : "BAN一覧の取得に失敗しました"}</div>}
+      {!bansError && bans.length === 0 && <div className="text-sm text-muted">BANされたユーザーはいません</div>}
+      {bans.map((b: any) => (
         <div key={b.id} className="role-list-row flex items-center justify-between gap-2 bg-tertiary/40">
           <div className="min-w-0">
             <div className="text-sm truncate">{b.user.displayName}</div>

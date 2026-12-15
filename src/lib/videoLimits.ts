@@ -9,6 +9,13 @@ export const POST_VIDEO_MAX_SECONDS = 140; // X 準拠の 2:20
 export const POST_VIDEO_MAX_BYTES = 40 * 1024 * 1024; // サーバー側 (/api/upload) と同一
 export const STORY_VIDEO_MAX_SECONDS = 60;
 export const STORY_VIDEO_MAX_BYTES = 40 * 1024 * 1024; // 従来クライアントは 100MB を通していたがサーバーは 40MB で弾いていたため統一
+// 2026-12-15 連続スイープ 0141 #16: 動画解像度上限。従来はサイズと
+// 長さのみで、8K/16K 級を 40MB 以内に圧縮すれば投稿でき、閲覧者全員の
+// ブラウザに巨大デコードを強いた。4K (3840x2160) まで許可し、それを
+// 超えるピクセル数・長辺はクライアント事前チェックとサーバーヘッダ
+// 検査 (uploadValidation.ts) の両方で弾く。スマホの 4K 撮影は通る。
+export const MAX_VIDEO_PIXELS = 3840 * 2160;
+export const MAX_VIDEO_DIMENSION = 4096;
 
 export type VideoProbe = {
   durationSec: number | null;
@@ -163,6 +170,17 @@ export async function checkVideoFile(
     return { ok: false, error: `動画は ${Math.floor(opts.maxBytes / (1024 * 1024))}MB までにしてください` };
   }
   const probe = await probeVideoFile(file);
+  // #16: 解像度上限 (4K まで)。寸法が読めない場合はここでは通し、
+  // サーバーヘッダ検査に委ねる。
+  if (
+    probe.width !== null &&
+    probe.height !== null &&
+    (probe.width > MAX_VIDEO_DIMENSION ||
+      probe.height > MAX_VIDEO_DIMENSION ||
+      probe.width * probe.height > MAX_VIDEO_PIXELS)
+  ) {
+    return { ok: false, error: `動画の解像度が大きすぎます (4K まで。この動画は ${probe.width}x${probe.height} です)`, probe };
+  }
   if (probe.durationSec !== null && probe.durationSec > opts.maxSeconds) {
     return { ok: false, error: `動画は ${opts.maxSeconds} 秒までにしてください (この動画は約 ${Math.round(probe.durationSec)} 秒です)`, probe };
   }

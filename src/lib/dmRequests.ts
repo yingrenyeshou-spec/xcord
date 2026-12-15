@@ -165,6 +165,25 @@ export async function ensureDMRequest(
   return row;
 }
 
+// 2026-12-15 連続スイープ 0541 DM #1: クールダウン中の送信は
+// ensureDMRequest が送信前に hiddenBeforeAt=now へ進めるが、メッセージ
+// 作成はその後なので作成時刻が境界より後になり、再承認後に本文が
+// 境界外へ漏れた。呼び出し側は同一 Tx 内で作成後にこの関数を呼び、
+// 境界を作成時刻まで進める (境界判定は <= のため作成分も隠れる)。
+// declined / cancelled (クールダウン中) の行以外では何もしない。
+export async function advanceCooldownHiddenBefore(
+  client: any,
+  requestRow: { id: string; status: string } | null | undefined,
+  createdAt: Date
+): Promise<void> {
+  if (!requestRow) return;
+  if (requestRow.status !== "declined" && requestRow.status !== "cancelled") return;
+  await client.dMRequest.updateMany({
+    where: { id: requestRow.id, status: requestRow.status },
+    data: { hiddenBeforeAt: createdAt },
+  });
+}
+
 // 2026-12-14 連続スイープ 2141 #16: 相手→自分方向の承認前 (pending)
 // 申請があり、自分が相手をフォローしていないか。履歴 GET・既読・
 // リアクションと同じ判定で、返信引用・転送のゲートに使う

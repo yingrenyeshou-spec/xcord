@@ -1,3 +1,5 @@
+import { MAX_VIDEO_DIMENSION, MAX_VIDEO_PIXELS } from "./videoLimits";
+
 const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
 const VIDEO_TYPES = new Set(["video/mp4", "video/webm", "video/quicktime"]);
 const AUDIO_TYPES = new Set(["audio/mpeg", "audio/mp4", "audio/webm", "audio/ogg", "audio/wav"]);
@@ -129,6 +131,26 @@ function skipGifSubBlocks(b: Uint8Array, pos: number): number {
   }
 }
 
+/** WebP の VP8 /VP8L フレーム本文 (data から len バイト) の寸法を読む。 */
+function parseWebpFrameDimensions(
+  b: Uint8Array,
+  type: string,
+  data: number,
+  len: number,
+): { width: number; height: number } | null {
+  if (type === "VP8 ") {
+    // フレームタグ 3 バイト + マジック 9d 01 2a + 14bit 寸法 x2。
+    if (len < 10 || b[data + 3] !== 0x9d || b[data + 4] !== 0x01 || b[data + 5] !== 0x2a) return null;
+    return { width: u16le(b, data + 6) & 0x3fff, height: u16le(b, data + 8) & 0x3fff };
+  }
+  if (type === "VP8L") {
+    if (len < 5 || b[data] !== 0x2f) return null;
+    const bits = u32le(b, data + 1);
+    return { width: (bits & 0x3fff) + 1, height: ((bits >>> 14) & 0x3fff) + 1 };
+  }
+  return null;
+}
+
 /**
  * 画像ヘッダから寸法・フレーム数を読む (デコードはしない)。
  * 形式が壊れていて読めない場合は null (呼び出し側で拒否する)。
@@ -139,25 +161,37 @@ export function parseImageDimensions(bytes: Uint8Array, mimeType: string): Image
     case "image/png": {
       // IHDR が先頭チャンク: 幅・高さは BE32 (offset 16 / 20)。
       if (b.length < 24 || asciiAt(b, 12, 4) !== "IHDR") return null;
-      const width = u32be(b, 16);
-      const height = u32be(b, 20);
+      let width = u32be(b, 16);
+      let height = u32be(b, 20);
       // APNG の acTL (IDAT より前) があればフレーム数を読む。
+      // 2026-12-15 連続スイープ 0141 #4: 従来は先頭 64 チャンクまでしか
+      // 走査せず、ancillary チャンクを 65 個置くと acTL が見えず
+      // frames=1 判定で寸法上限を迂回できた。IDAT/IEND まで全走査する
+      // (チャンク境界を辿るだけなので本文サイズに比例する程度)。
+      // fcTL のサブフレーム寸法 (幅・高さ BE32) も判定対象に含める:
+      // 仕様上はキャンバス以下だが、細工でキャンバス超の fcTL を持つ
+      // APNG のデコード負荷を IHDR だけで見積もらない。
       let frames = 1;
       let pos = 8;
-      for (let i = 0; i < 64 && pos + 8 <= b.length; i += 1) {
+      while (pos + 8 <= b.length) {
         const len = u32be(b, pos);
         const type = asciiAt(b, pos + 4, 4);
-        if (type === "acTL" && pos + 12 <= b.length) frames = u32be(b, pos + 8);
+        if (type === "acTL" && len >= 4 && pos + 12 <= b.length) frames = u32be(b, pos + 8);
+        if (type === "fcTL" && len >= 12 && pos + 20 <= b.length) {
+          width = Math.max(width, u32be(b, pos + 12));
+          height = Math.max(height, u32be(b, pos + 16));
+        }
         if (type === "IDAT" || type === "IEND") break;
-        if (len > b.length) break;
+        // 次チャンク開始位置がバッファ外ならここで止める (len 溢れ含む)。
+        if (len > b.length - pos - 12) break;
         pos += 12 + len;
       }
       return { width, height, frames: Math.max(1, frames) };
     }
     case "image/gif": {
       if (b.length < 13) return null;
-      const width = u16le(b, 6);
-      const height = u16le(b, 8);
+      let width = u16le(b, 6);
+      let height = u16le(b, 8);
       const packed = b[10];
       let pos = 13;
       if (packed & 0x80) pos += 3 * (1 << ((packed & 0x07) + 1));
@@ -176,6 +210,10 @@ export function parseImageDimensions(bytes: Uint8Array, mimeType: string): Image
           // LZW 最小コードサイズ 1 バイト + サブブロック列。
           if (pos + 10 > b.length) break;
           frames += 1;
+          // #4: 画像記述子のサブフレーム寸法 (幅・高さ u16le) も判定する。
+          // 論理画面寸法より大きいフレームを細工されても見逃さない。
+          width = Math.max(width, u16le(b, pos + 5));
+          height = Math.max(height, u16le(b, pos + 7));
           if (frames > MAX_IMAGE_FRAMES) break;
           const imgPacked = b[pos + 9];
           pos += 10;
@@ -213,26 +251,54 @@ export function parseImageDimensions(bytes: Uint8Array, mimeType: string): Image
       const chunk = asciiAt(b, 12, 4);
       if (chunk === "VP8X") {
         if (b.length < 30) return null;
-        const width = u24le(b, 24) + 1;
-        const height = u24le(b, 27) + 1;
+        let width = u24le(b, 24) + 1;
+        let height = u24le(b, 27) + 1;
         let frames = 1;
-        if (b[20] & 0x02) {
-          // アニメーション: ANMF チャンク数を数える。
-          frames = 0;
-          let pos = 12;
-          while (pos + 8 <= b.length) {
-            const type = asciiAt(b, pos, 4);
-            const len = u32le(b, pos + 4);
-            if (type === "ANMF") {
-              frames += 1;
-              if (frames > MAX_IMAGE_FRAMES) break;
+        const animated = (b[20] & 0x02) !== 0;
+        if (animated) frames = 0;
+        // #4: ANMF のサブフレーム寸法と、VP8/VP8L 実フレーム寸法も
+        // 判定する (キャンバス寸法だけでは細工フレームを見逃す)。
+        // ANMF 本文: X/Y/幅-1/高さ-1 各 24bit + 持続 24bit + フラグ 1B
+        // の後に VP8 /VP8L/ALPH サブチャンクが続く。
+        let pos = 12;
+        while (pos + 8 <= b.length) {
+          const type = asciiAt(b, pos, 4);
+          const len = u32le(b, pos + 4);
+          if (len > b.length - pos - 8) break;
+          const data = pos + 8;
+          const end = data + len;
+          if (type === "ANMF") {
+            frames += 1;
+            if (len >= 12) {
+              width = Math.max(width, u24le(b, data + 6) + 1);
+              height = Math.max(height, u24le(b, data + 9) + 1);
             }
-            if (len > b.length) break;
-            pos += 8 + len + (len % 2);
+            // サブチャンク (ALPH の次に VP8 /VP8L が来ることがある)。
+            let sub = data + 16;
+            while (sub + 8 <= end) {
+              const subType = asciiAt(b, sub, 4);
+              const subLen = u32le(b, sub + 4);
+              if (subLen > end - sub - 8) break;
+              const d = subType === "VP8 " || subType === "VP8L"
+                ? parseWebpFrameDimensions(b, subType, sub + 8, subLen)
+                : null;
+              if (d) {
+                width = Math.max(width, d.width);
+                height = Math.max(height, d.height);
+              }
+              sub += 8 + subLen + (subLen % 2);
+            }
+            if (frames > MAX_IMAGE_FRAMES) break;
+          } else if (type === "VP8 " || type === "VP8L") {
+            const d = parseWebpFrameDimensions(b, type, data, len);
+            if (d) {
+              width = Math.max(width, d.width);
+              height = Math.max(height, d.height);
+            }
           }
-          frames = Math.max(1, frames);
+          pos += 8 + len + (len % 2);
         }
-        return { width, height, frames };
+        return { width, height, frames: Math.max(1, frames) };
       }
       if (chunk === "VP8 ") {
         // フレームタグ 3 バイト + マジック 9d 01 2a + 14bit 寸法 x2。
@@ -249,6 +315,197 @@ export function parseImageDimensions(bytes: Uint8Array, mimeType: string): Image
     default:
       return null;
   }
+}
+
+/**
+ * 先頭バイトから画像 MIME を判定する (申告を信用しない)。
+ * 2026-12-15 連続スイープ 0141 #14: AI 生成画像が Content-Type
+ * 未検証のまま ImageKit へ保存されていたため、保存前検査に使う。
+ */
+export function sniffImageMime(bytes: Uint8Array): string | null {
+  const b = bytes;
+  if (b.length >= 8 && [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].every((v, i) => b[i] === v)) return "image/png";
+  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";
+  if (b.length >= 6 && (asciiAt(b, 0, 6) === "GIF87a" || asciiAt(b, 0, 6) === "GIF89a")) return "image/gif";
+  if (b.length >= 12 && asciiAt(b, 0, 4) === "RIFF" && asciiAt(b, 8, 4) === "WEBP") return "image/webp";
+  return null;
+}
+
+/**
+ * 画像バイト列のマジック＋寸法・フレーム数上限を検査する (#14)。
+ * declaredMime が画像 MIME として申告されていて実体と食い違う場合は
+ * 不一致として弾く。申告が無い/画像以外なら実体の MIME を採用する。
+ * 問題なければ実体の MIME、あれば null。
+ */
+export function checkImageBytes(bytes: Uint8Array, declaredMime?: string | null): string | null {
+  const mime = sniffImageMime(bytes);
+  if (!mime) return null;
+  const declared = (declaredMime || "").split(";")[0].trim().toLowerCase().replace("image/jpg", "image/jpeg");
+  if (IMAGE_TYPES.has(declared) && declared !== mime) return null;
+  const dims = parseImageDimensions(bytes, mime);
+  if (!dims || dims.width <= 0 || dims.height <= 0) return null;
+  const pixels = dims.width * dims.height;
+  if (pixels > MAX_IMAGE_PIXELS || dims.frames > MAX_IMAGE_FRAMES || pixels * dims.frames > MAX_IMAGE_TOTAL_PIXELS) {
+    return null;
+  }
+  return mime;
+}
+
+// 2026-12-15 連続スイープ 0141 #16: 動画解像度のサーバーヘッダ検査。
+// クライアント事前チェック (videoLimits.ts) は直接 API を叩けば迂回
+// できるため、MP4/MOV はボックス構造 (moov>trak>tkhd / stsd)、
+// WebM は EBML (Tracks>TrackEntry>Video>PixelWidth/Height) から
+// 寸法を読み、4K 上限 (MAX_VIDEO_PIXELS / MAX_VIDEO_DIMENSION) を
+// 超えるものを弾く。寸法が読めない動画は画像寸法検査と同じく
+// fail-closed で拒否する。
+
+export type VideoDimensions = { width: number; height: number };
+
+const VIDEO_SAMPLE_ENTRIES = new Set([
+  "avc1", "avc3", "hev1", "hvc1", "mp4v", "vp08", "vp09", "av01",
+  "jpeg", "png ", "s263", "h263", "encv", "apcn", "apch", "apcs", "apco", "ap4h",
+]);
+
+async function readSlice(file: Blob, start: number, end: number): Promise<Uint8Array> {
+  return new Uint8Array(await file.slice(start, end).arrayBuffer());
+}
+
+/** MP4/MOV: ボックスを辿り tkhd (末尾の 16.16 固定小数点幅・高さ) と
+ *  stsd の視覚サンプルエントリ寸法の最大を返す。mdat 本文は読まない。 */
+async function readMp4VideoDimensions(file: Blob): Promise<VideoDimensions | null> {
+  let best: VideoDimensions | null = null;
+  const note = (width: number, height: number) => {
+    if (width > 0 && height > 0 && (!best || width * height > best.width * best.height)) {
+      best = { width, height };
+    }
+  };
+  // [start, end) のボックス列を走査する。iterations で暴走を止める。
+  const walk = async (start: number, end: number, depth: number, budget: { n: number }): Promise<void> => {
+    let pos = start;
+    while (pos + 8 <= end && budget.n > 0) {
+      budget.n -= 1;
+      const head = await readSlice(file, pos, Math.min(pos + 16, end));
+      if (head.length < 8) return;
+      const size32 = u32be(head, 0);
+      const type = asciiAt(head, 4, 4);
+      let header = 8;
+      let boxEnd: number;
+      if (size32 === 1) {
+        if (head.length < 16) return;
+        const big = Number((BigInt(u32be(head, 8)) << BigInt(32)) | BigInt(u32be(head, 12)));
+        if (!Number.isSafeInteger(big) || big < 16) return;
+        header = 16;
+        boxEnd = pos + big;
+      } else if (size32 === 0) {
+        boxEnd = end;
+      } else if (size32 < 8) {
+        return;
+      } else {
+        boxEnd = pos + size32;
+      }
+      const contentEnd = Math.min(boxEnd, end);
+      if (type === "tkhd" && contentEnd - pos >= 8) {
+        // tkhd の最後の 8 バイトが幅・高さ (16.16 固定小数点)。
+        const tail = await readSlice(file, contentEnd - 8, contentEnd);
+        if (tail.length === 8) note(Math.round(u32be(tail, 0) / 65536), Math.round(u32be(tail, 4) / 65536));
+      } else if (type === "stsd") {
+        // version/flags + entry_count の後にサンプルエントリが並ぶ。
+        // 視覚エントリは先頭から 32 バイト目に幅・高さ (u16be)。
+        const body = await readSlice(file, pos + header, Math.min(contentEnd, pos + header + 4096));
+        if (body.length >= 8) {
+          const count = u32be(body, 4);
+          let p = 8;
+          for (let i = 0; i < count && p + 36 <= body.length; i += 1) {
+            const entrySize = u32be(body, p);
+            if (entrySize < 36) break;
+            // 音声エントリの同位置はサンプルレート等で寸法ではないため、
+            // 既知の映像サンプルエントリ名のときだけ寸法として読む。
+            const entryType = asciiAt(body, p + 4, 4);
+            if (VIDEO_SAMPLE_ENTRIES.has(entryType)) {
+              note(u16be(body, p + 32), u16be(body, p + 34));
+            }
+            p += entrySize;
+          }
+        }
+      } else if (depth < 6 && ["moov", "trak", "mdia", "minf", "stbl"].includes(type)) {
+        await walk(pos + header, contentEnd, depth + 1, budget);
+      }
+      if (boxEnd <= pos || boxEnd >= end) return;
+      pos = boxEnd;
+    }
+  };
+  try {
+    await walk(0, file.size, 0, { n: 10000 });
+  } catch {
+    return null;
+  }
+  return best;
+}
+
+/** WebM: EBML 要素を辿り PixelWidth/PixelHeight (と Display*) を読む。 */
+export function parseWebmVideoDimensions(bytes: Uint8Array): VideoDimensions | null {
+  const b = bytes;
+  // EBML ID / サイズの可変長整数。ID はマーカー込み、サイズは除去。
+  const readVint = (pos: number, keepMarker: boolean): { value: number; length: number } | null => {
+    if (pos >= b.length) return null;
+    const first = b[pos];
+    if (first === 0) return null;
+    let length = 1;
+    let mask = 0x80;
+    while (length <= 8 && !(first & mask)) {
+      length += 1;
+      mask >>= 1;
+    }
+    if (length > 8 || pos + length > b.length) return null;
+    let value = keepMarker ? first : first & (mask - 1);
+    for (let i = 1; i < length; i += 1) value = value * 256 + b[pos + i];
+    return { value, length };
+  };
+  const MASTER = new Set([0x1a45dfa3, 0x18538067, 0x1654ae6b, 0xae, 0xe0]); // EBML/Segment/Tracks/TrackEntry/Video
+  let width = 0;
+  let height = 0;
+  const walk = (start: number, end: number, depth: number, budget: { n: number }): void => {
+    let pos = start;
+    while (pos < end && budget.n > 0) {
+      budget.n -= 1;
+      const id = readVint(pos, true);
+      if (!id) return;
+      const size = readVint(pos + id.length, false);
+      if (!size) return;
+      const dataStart = pos + id.length + size.length;
+      // 全ビット 1 は未知サイズ (Segment 等)。マスター要素だけ中へ進む。
+      const unknown = size.value === Math.pow(2, 7 * size.length) - 1;
+      const dataEnd = unknown ? end : Math.min(dataStart + size.value, end);
+      if (MASTER.has(id.value) && depth < 8) {
+        walk(dataStart, dataEnd, depth + 1, budget);
+      } else if (!unknown && (id.value === 0xb0 || id.value === 0xba || id.value === 0x54b0 || id.value === 0x54ba)) {
+        // PixelWidth / PixelHeight / DisplayWidth / DisplayHeight (uint)。
+        let v = 0;
+        for (let i = dataStart; i < dataEnd; i += 1) v = v * 256 + b[i];
+        if (id.value === 0xb0 || id.value === 0x54b0) width = Math.max(width, v);
+        else height = Math.max(height, v);
+      }
+      if (unknown || dataEnd <= pos) return;
+      pos = dataEnd;
+    }
+  };
+  walk(0, b.length, 0, { n: 100000 });
+  return width > 0 && height > 0 ? { width, height } : null;
+}
+
+export async function readVideoDimensions(file: Blob, mimeType: string): Promise<VideoDimensions | null> {
+  if (mimeType === "video/mp4" || mimeType === "video/quicktime") {
+    return readMp4VideoDimensions(file);
+  }
+  if (mimeType === "video/webm") {
+    // Tracks は通常先頭付近 (最初の Cluster より前) にある。
+    try {
+      return parseWebmVideoDimensions(await readSlice(file, 0, Math.min(file.size, 8 * 1024 * 1024)));
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 export async function validateUploadFile(file: File | Blob, originalName: string, mimeType: string, folder: string) {
@@ -291,6 +548,20 @@ export async function validateUploadFile(file: File | Blob, originalName: string
         ok: false as const,
         error: "画像の寸法が大きすぎます(4000万ピクセル・1000フレームまで)",
       };
+    }
+  }
+  // #16: 動画は解像度上限 (4K まで) もヘッダから確認する。
+  if (VIDEO_TYPES.has(mimeType)) {
+    const dims = await readVideoDimensions(file, mimeType);
+    if (!dims) {
+      return { ok: false as const, error: "動画の寸法を確認できませんでした" };
+    }
+    if (
+      dims.width > MAX_VIDEO_DIMENSION ||
+      dims.height > MAX_VIDEO_DIMENSION ||
+      dims.width * dims.height > MAX_VIDEO_PIXELS
+    ) {
+      return { ok: false as const, error: "動画の解像度が大きすぎます(4Kまで)" };
     }
   }
   return { ok: true as const, ext };

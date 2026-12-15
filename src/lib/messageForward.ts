@@ -8,10 +8,10 @@
 // が無いため、転送元へのリンクは残さず本文・添付の複写だけを行う
 // （リンクを残すにはスキーマ変更＋マイグレーションが要るため別途）。
 import { prisma } from "@/lib/prisma";
-import { dmCreateSchema } from "@/lib/validation";
+import { dmPrivateCreateSchema } from "@/lib/validation";
 import { encrypt } from "@/lib/dmCrypto";
 import { decryptMessages, getDmExpiresAt, getGroupExpiresAt } from "@/lib/dmPrivacy";
-import { ensureDMRequest } from "@/lib/dmRequests";
+import { advanceCooldownHiddenBefore, ensureDMRequest } from "@/lib/dmRequests";
 import { isRateLimited } from "@/lib/rateLimit";
 import { hasActiveTimeout } from "@/lib/timeout";
 import { pushDmMessage, pushGroupMessage, pushNotification, pushUnreadChanged } from "@/lib/realtimeNotify";
@@ -33,7 +33,7 @@ type ValidatedForwardBody =
   | { ok: false; status: number; error: string };
 
 function validateForwardBody(content: string, images: string[], imageUrl?: string | null): ValidatedForwardBody {
-  const parsed = dmCreateSchema.safeParse({ content, images, imageUrl: imageUrl ?? null });
+  const parsed = dmPrivateCreateSchema.safeParse({ content, images, imageUrl: imageUrl ?? null });
   if (!parsed.success) return { ok: false, status: 400, error: "転送元のメッセージが長すぎます（2000字まで）" };
   if (!parsed.data.content.trim() && parsed.data.images.length === 0 && !parsed.data.imageUrl) {
     return { ok: false, status: 400, error: "内容が空です" };
@@ -105,11 +105,11 @@ export async function forwardToDm(
     dm = await prisma.$transaction(async (tx) => {
       await lockBlockPair(tx, me, targetUserId);
       if (await isBlockedPair(tx, me, targetUserId)) return null;
-      await ensureDMRequest(me, targetUserId, {
+      const requestRow = await ensureDMRequest(me, targetUserId, {
         client: tx,
         deferNotify: (fn) => deferredNotify.push(fn),
       });
-      return tx.directMessage.create({
+      const created = await tx.directMessage.create({
         data: {
           senderId: me,
           receiverId: targetUserId,
@@ -122,6 +122,10 @@ export async function forwardToDm(
           sender: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
         },
       });
+      // 2026-12-15 連続スイープ 0541 DM #1: 通常送信と同じく
+      // クールダウン中は境界を作成時刻まで進める (同一 Tx)。
+      await advanceCooldownHiddenBefore(tx, requestRow, created.createdAt);
+      return created;
     });
   } catch (e) {
     console.error("[forwardToDm] ensure/create failed, message not saved", e);
@@ -219,7 +223,7 @@ export async function forwardToGroup(
     });
     for (const m of mutes) mutedUserIds.add(m.muterId);
   }
-  const mentionedUsernames = new Set(extractMentions(validated.content, { specialMentionsEnabled: true }));
+  const mentionedUsernames = new Set(extractMentions(validated.content, { specialMentionsEnabled: false }) /* 0541 #13: グループ転送も通常メンション扱い */);
   const notifyTargets = recipients.filter((m) => {
     if (blockedUserIds.has(m.userId) || mutedUserIds.has(m.userId)) return false;
     if (m.notifyLevel === "none") return false;

@@ -61,7 +61,59 @@ const IMAGEKIT_HOST = "ik" + IMAGEKIT_HOST_SUFFIX;
 const GIPHY_HOST_SUFFIX = "." + ["giphy", "com"].join(".");
 const GIPHY_HOST = ["giphy", "com"].join(".");
 
-export function isAllowedPostImageUrl(url: string): boolean {
+// 2026-12-15 連続スイープ 0141 #9: Giphy は縮小レンディションのみ許可。
+// 従来は *.giphy.com のパス無制限で、API 直叩きで原寸 (giphy.gif 等の
+// 多フレーム・巨大寸法) を設定でき、アップロード側の寸法上限を経由
+// しなかった。正規の GIF ピッカー (/api/gifs) が返すのは
+// fixed_height (200.gif) と fixed_width_small (100w.gif) なので、
+// fixed 系 (200/200w/100/100w と静止・ダウンサンプル派生) と
+// preview・480w 静止画だけを許可し、original / downsized 系は弾く。
+// ホストもメディア配信 (media*.giphy.com / i.giphy.com) に限る。
+const GIPHY_RENDITION_RE =
+  /^(?:(?:200|200w|100|100w)(?:_s|_d)?\.(?:gif|webp|mp4)|giphy-preview\.(?:gif|webp)|480w_s\.jpg)$/;
+
+export function isAllowedGiphyMediaUrl(u: URL): boolean {
+  const host = u.hostname.toLowerCase().replace(/\.$/, "");
+  if (!/^media\d*\./.test(host) && host !== "i" + GIPHY_HOST_SUFFIX) return false;
+  if (!host.endsWith(GIPHY_HOST_SUFFIX)) return false;
+  if (u.port && u.port !== "443") return false;
+  const segments = u.pathname.split("/").filter(Boolean);
+  // /media/<id>/200.gif や /media/v1.<cid>/<id>/200.gif の形。
+  if (segments.length < 2) return false;
+  return GIPHY_RENDITION_RE.test(segments[segments.length - 1].toLowerCase());
+}
+
+// 2026-12-15 連続スイープ 0941 B班 #1: DM 添付 (dm/) と今ログ/BeReal
+// (logs/) は私的フォルダ。従来は isAllowedPostImageUrl がフォルダ無制限で、
+// DM で受け取った画像 URL を公開投稿・アバター・サーバーアイコン・絵文字・
+// webhook 等へ流用して全員に見せられた (isValidProfileImageUrl の dm 除外は
+// プロフィール系だけ)。既定では私的フォルダを弾き、正規の私的表示面
+// (DM/グループ添付・今ログ/BeReal) だけが allowPrivateFolders で
+// 必要なフォルダを明示して許可する。チャンネルは公開寄りのため既定のまま。
+const PRIVATE_IMAGE_FOLDERS = ["dm", "logs"] as const;
+
+export type AllowedPostImageUrlOptions = {
+  allowPrivateFolders?: readonly string[];
+};
+
+function hasDisallowedPrivateFolder(pathname: string, options?: AllowedPostImageUrlOptions): boolean {
+  const allowed = new Set((options?.allowPrivateFolders ?? []).map((f) => f.toLowerCase()));
+  return pathname
+    .split("/")
+    .filter(Boolean)
+    .some((seg) => {
+      let decoded = seg;
+      try {
+        decoded = decodeURIComponent(seg);
+      } catch {
+        // 壊れた % エンコードは生セグメントのまま判定する。
+      }
+      const name = decoded.toLowerCase();
+      return (PRIVATE_IMAGE_FOLDERS as readonly string[]).includes(name) && !allowed.has(name);
+    });
+}
+
+export function isAllowedPostImageUrl(url: string, options?: AllowedPostImageUrlOptions): boolean {
   // 2026-12-13 連続スイープ 0141 #2: CSS url() を閉じたり文字列を
   // 壊したりできる文字を含む URL は許可しない。バナー URL は
   // backgroundImage に補間されるため、パス中の `),url(https://evil/…)`
@@ -70,24 +122,67 @@ export function isAllowedPostImageUrl(url: string): boolean {
   // カンマは ImageKit 変換パラメータ (?tr=w-1200,q-auto) で正規に
   // 使われるため弾かない (クォート内では無害)。
   if (/[\s"'()<>`\\]/.test(url)) return false;
+  // 2026-12-15 連続スイープ 0141 #8: パス中の %2f / %5c / %2e は
+  // 一律拒否する。セグメント比較 (自アカウント前方一致・dm/ 除外・
+  // channels/ 判定) は生セグメントで行うため、CDN 側が %2f 等を
+  // 区切り・ドットとして正規化すると他アカウントや dm/ 配下を
+  // 参照できてしまう (条件付き迂回)。URL パーサは %2e%2e を
+  // ドットセグメントとして畳むため、パース前の生パスで判定する。
+  // クエリ (?tr= 等) は対象外。
+  const rawPath = url.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/?#]*/, "").split(/[?#]/)[0];
+  if (/%(?:2f|5c|2e)/i.test(rawPath)) return false;
   try {
     const u = new URL(url);
     if (u.protocol !== "https:") return false;
     // userinfo 付き URL (https://user:pass@host/...) は弾く。ホストが
     // ImageKit でも認証情報が URL に載るのは表示詐称・漏洩の元になる。
     if (u.username || u.password) return false;
-    const host = u.hostname.toLowerCase().replace(/\.$/, "");
     // #4: ユーザー指定の巨大変換 (?tr=w-9999 や /tr:w-9999/) を保存・
     // 描画の両方で弾く。自前の最適化・動画ポスターの形だけ許可する。
     if (hasPathTransform(u.pathname)) return false;
     for (const tr of u.searchParams.getAll("tr")) {
       if (!isSafeTransformValue(tr)) return false;
     }
-    if (isOwnImageKitUrl(u)) return true;
-    // 2026-12-13 連続スイープ: Giphy 分岐にもポート検査 (ImageKit 分岐と
-    // 同じく既定 443 のみ。:8443 等の別ポートは弾く)。
-    if ((host === GIPHY_HOST || host.endsWith(GIPHY_HOST_SUFFIX)) && (!u.port || u.port === "443")) return true;
+    if (isOwnImageKitUrl(u)) return !hasDisallowedPrivateFolder(u.pathname, options);
+    // #9: Giphy は縮小レンディションのみ (ポート 443 限定含む)。
+    if (isAllowedGiphyMediaUrl(u)) return true;
     return false;
+  } catch {
+    return false;
+  }
+}
+
+// 2026-12-15 連続スイープ 0941 B班 #2: 伝言ゲーム描画専用の判定。
+// 正規描画は /api/upload folder=games の PNG (クエリ・フラグメント無し)。
+// 従来の提出検証はホスト一致のみで、他アカウント ImageKit・dm/ 画像・
+// 任意拡張子・?tr= 変換・userinfo・別ポートが通った。提出 (gameApi) と
+// 描画 (GamePanel/GameRevealModal) の両方でこの判定を使い、保存済みの
+// 不正 URL も表示しない。server.js 側は同規則を複製している。
+export function isAllowedGameDrawingUrl(url: string): boolean {
+  if (typeof url !== "string" || !url || url.length > 2048) return false;
+  if (!isAllowedPostImageUrl(url)) return false;
+  try {
+    const u = new URL(url);
+    if (u.search || u.hash) return false;
+    const segments = u.pathname.split("/").filter(Boolean);
+    // エンドポイントが分かれば、その直下 games/<file>.png ちょうどに限る
+    // (自アカウント内でも他フォルダ配下の games/ すり替えを防ぐ)。
+    // 分からない場合 (ブラウザ描画の保険フォールバックのみ。サーバーは
+    // isAllowedPostImageUrl 側で fail-closed) は末尾2セグメントで判定する。
+    const endpoint =
+      typeof process !== "undefined"
+        ? process.env.NEXT_PUBLIC_IMAGEKIT_URL_ENDPOINT || process.env.IMAGEKIT_URL_ENDPOINT
+        : undefined;
+    if (endpoint) {
+      const basePath = new URL(String(endpoint).replace(/\/$/, "")).pathname.replace(/\/$/, "");
+      const baseSegments = basePath.split("/").filter(Boolean);
+      const rest = segments.slice(baseSegments.length);
+      if (baseSegments.some((seg, i) => segments[i] !== seg)) return false;
+      return rest.length === 2 && rest[0] === "games" && /\.png$/i.test(rest[1]);
+    }
+    if (segments.length < 2) return false;
+    if (segments[segments.length - 2] !== "games") return false;
+    return /\.png$/i.test(segments[segments.length - 1]);
   } catch {
     return false;
   }
@@ -171,7 +266,7 @@ export function isValidProfileImageUrl(v: string): boolean {
     const host = u.hostname.toLowerCase();
     if (host === GIPHY_HOST || host.endsWith(GIPHY_HOST_SUFFIX)) return true;
     const segments = u.pathname.toLowerCase().split("/").filter(Boolean);
-    if (segments.includes("dm")) return false;
+    if (segments.includes("dm") || segments.includes("logs")) return false;
     const last = segments[segments.length - 1] || "";
     return /\.(jpe?g|png|gif|webp)$/.test(last);
   } catch {

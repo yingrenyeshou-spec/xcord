@@ -8,12 +8,18 @@ export async function generateAvailableInviteCode(): Promise<string> {
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
     const code = generateInviteCode();
     if (isReservedTopLevelPath(code)) continue;
-    const existing = await prisma.server.findUnique({
-      where: { inviteCode: code },
-      select: { id: true },
-    });
+    // 2026-12-15 日次 低優先: 恒久コードの生成・再生成でも期限付き招待
+    // (ServerInvite) と衝突しないようにする (解決側は ServerInvite 優先の
+    // ため、衝突するとリンク先が化ける)。
+    const [existing, existingExtra] = await Promise.all([
+      prisma.server.findUnique({
+        where: { inviteCode: code },
+        select: { id: true },
+      }),
+      prisma.serverInvite.findUnique({ where: { code }, select: { id: true } }),
+    ]);
 
-    if (!existing) return code;
+    if (!existing && !existingExtra) return code;
   }
 
   throw new Error("招待コードを生成できませんでした");

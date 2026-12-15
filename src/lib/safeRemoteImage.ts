@@ -99,6 +99,7 @@ export function isForbiddenAddress(address: string): boolean {
       ["198.18.0.0", 15],
       ["198.51.100.0", 24],
       ["203.0.113.0", 24],
+      ["192.88.99.0", 24], // 廃止済み 6to4 リレー anycast (2026-12-15 0941 C班 #4)
       ["224.0.0.0", 4],
       // 2026-12-13 連続スイープ: 240.0.0.0/4 (予約。255.255.255.255 含む)
       ["240.0.0.0", 4],
@@ -126,13 +127,30 @@ export function isForbiddenAddress(address: string): boolean {
       { bytes: [0x20, 0x02, 0, 0], bits: 16 }, // 6to4 2002::/16
       { bytes: [0x20, 0x01, 0, 0], bits: 32 }, // Teredo 2001::/32
       { bytes: [0, 0, 0, 0], bits: 96 }, // ::/96 (IPv4-compatible 等。:: と ::1 含む)
+      // 2026-12-15 連続スイープ 0941 C班 #4: 残っていた特殊レンジ。
+      // fec0::/10 は廃止済みサイトローカルだが内部で使われ得る。
+      { bytes: [0xfe, 0xc0, 0, 0], bits: 10 }, // Site-local (deprecated)
+      { bytes: [0x01, 0, 0, 0, 0, 0, 0, 0], bits: 64 }, // Discard-only 100::/64
+      { bytes: [0x20, 0x01, 0x00, 0x02], bits: 48 }, // Benchmarking 2001:2::/48
+      { bytes: [0x20, 0x01, 0x00, 0x10], bits: 28 }, // ORCHID (deprecated) 2001:10::/28
+      { bytes: [0x20, 0x01, 0x00, 0x20], bits: 28 }, // ORCHIDv2 2001:20::/28
+      { bytes: [0x3f, 0xff, 0, 0], bits: 20 }, // Documentation 3fff::/20
+      { bytes: [0x5f, 0x00, 0, 0], bits: 16 }, // SRv6 SIDs 5f00::/16
     ].some((item) => ipv6InPrefix(normalized, [...item.bytes, ...Array(12).fill(0)], item.bits));
   }
   return true;
 }
 
+// URL.hostname は IPv6 リテラルを "[2606:...]" と括弧付きで返す。
+// そのまま dns.lookup / net.isIP / servername に渡すと解決に失敗し、
+// 公開 IPv6 リテラル URL が一律取得不能だった (2026-12-15 0941 C班 #4)。
+export function bareHostname(hostname: string): string {
+  const host = hostname.trim();
+  return host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
+}
+
 function normalizeHost(value: string): string {
-  return value.trim().toLowerCase().replace(/\.$/, "");
+  return bareHostname(value).toLowerCase().replace(/\.$/, "");
 }
 
 function configuredAllowedHosts(): string[] {
@@ -177,9 +195,10 @@ function isAllowedHost(hostname: string): boolean {
 // 解決結果にピン留めし (lookup コールバック)、リダイレクト先でも毎回
 // 解決し直す (fetchPinnedText 参照)。
 export async function resolvePublicAddressForHost(
-  hostname: string,
+  rawHostname: string,
   deadlineAt?: number,
 ): Promise<ResolvedAddress> {
+  const hostname = bareHostname(rawHostname);
   if (net.isIP(hostname)) {
     if (isForbiddenAddress(hostname)) throw new Error("内部ネットワークのアドレスは利用できません");
     return { address: hostname, family: net.isIP(hostname) as 4 | 6 };
@@ -243,12 +262,12 @@ function requestImage(
     const req = https.request(
       {
         protocol: "https:",
-        hostname: url.hostname,
+        hostname: bareHostname(url.hostname),
         port: 443,
         path: `${url.pathname || "/"}${url.search}`,
         method: "GET",
         lookup: (_hostname, _options, callback) => callback(null, resolved.address, resolved.family),
-        servername: url.hostname,
+        servername: bareHostname(url.hostname),
         headers: {
           Accept: "image/jpeg,image/png,image/gif,image/webp",
           "User-Agent": "Xcord-SafeImageFetcher/1.0",
@@ -362,12 +381,12 @@ function requestPinned(
     const req = lib.request(
       {
         protocol: url.protocol,
-        hostname: url.hostname,
+        hostname: bareHostname(url.hostname),
         port: url.port ? Number(url.port) : isHttps ? 443 : 80,
         path: `${url.pathname || "/"}${url.search}`,
         method: "GET",
         lookup: (_hostname, _options, callback) => callback(null, resolved.address, resolved.family),
-        ...(isHttps ? { servername: url.hostname } : {}),
+        ...(isHttps ? { servername: bareHostname(url.hostname) } : {}),
         headers: {
           Accept: "text/html,application/json,text/*,*/*;q=0.1",
           "User-Agent": "Xcord-SafeFetcher/1.0",
@@ -463,7 +482,46 @@ export async function fetchWithDeadline(
   timer.unref?.();
   let res: Response;
   try {
-    res = await fetch(url, { ...init, signal: controller.signal });
+    // 2026-12-15 連続スイープ 0141 #15: リダイレクトは既定で追従しない
+    // (manual)。fetch の既定 follow は Authorization 以外のカスタム
+    // 認証ヘッダ (x-goog-api-key 等) をリダイレクト先へ送り続けるため、
+    // 固定ホスト API が別ホストへ誘導されると鍵が漏れる。呼び出し側が
+    // 明示的に redirect: "follow" を渡した場合だけ、同一オリジン
+    // (scheme+host+port) 内のリダイレクトに限って最大 5 回追従する。
+    // redirect: "error" の明示指定はそのまま尊重する。
+    const followSameHost = init.redirect === "follow";
+    let currentUrl = url;
+    let currentInit: RequestInit = {
+      ...init,
+      redirect: init.redirect === "error" ? "error" : "manual",
+    };
+    for (let hop = 0; ; hop += 1) {
+      res = await fetch(currentUrl, { ...currentInit, signal: controller.signal });
+      if (!followSameHost || ![301, 302, 303, 307, 308].includes(res.status)) break;
+      const location = res.headers.get("location");
+      if (!location || hop >= 5) break;
+      const next = new URL(location, currentUrl);
+      if (next.origin !== new URL(currentUrl).origin) {
+        await res.body?.cancel().catch(() => {});
+        throw new Error("別ホストへのリダイレクトは許可されていません");
+      }
+      await res.body?.cancel().catch(() => {});
+      const method = (currentInit.method || "GET").toUpperCase();
+      if (res.status === 303 || ((res.status === 301 || res.status === 302) && method === "POST")) {
+        const headers = new Headers(currentInit.headers);
+        headers.delete("content-type");
+        headers.delete("content-length");
+        currentInit = { ...currentInit, method: "GET", body: undefined, headers };
+      } else if (
+        currentInit.body != null &&
+        typeof currentInit.body !== "string" &&
+        !(currentInit.body instanceof URLSearchParams)
+      ) {
+        // 再送できない本文 (FormData / ストリーム等) は追従しない。
+        throw new Error("リダイレクト時に本文を再送できません");
+      }
+      currentUrl = next.toString();
+    }
   } catch (err) {
     clearTimeout(timer);
     if (err instanceof Error && err.name === "AbortError") {

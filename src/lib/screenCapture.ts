@@ -10,10 +10,18 @@ export interface ScreenCapture {
   audioTrack: MediaStreamTrack | null;
 }
 
+// 2026-12-15 連続スイープ 0541 #22: 画面共有も 720p30 上限。
+// 従来は制約なしで 4K 画面がメッシュ全ピアへそのまま送られていた。
+const SCREEN_VIDEO_CONSTRAINTS: MediaTrackConstraints = {
+  width: { ideal: 1280, max: 1280 },
+  height: { ideal: 720, max: 720 },
+  frameRate: { ideal: 30, max: 30 },
+};
+
 export async function captureScreen(): Promise<ScreenCapture> {
   let stream: MediaStream;
   try {
-    stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+    stream = await navigator.mediaDevices.getDisplayMedia({ video: SCREEN_VIDEO_CONSTRAINTS, audio: true });
   } catch (e: any) {
     // キャンセルはそのまま失敗として返す（再プロンプトしない）。
     if (e?.name === "NotAllowedError" || e?.name === "AbortError") throw e;
@@ -25,7 +33,7 @@ export async function captureScreen(): Promise<ScreenCapture> {
     // それ以外は即失敗にする（呼び出し側は catch で握りつぶしてトーストを出す）。
     if (e?.name !== "NotSupportedError" && e?.name !== "OverconstrainedError") throw e;
     // 音声キャプチャに非対応のブラウザ等では映像のみで再試行する。
-    stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+    stream = await navigator.mediaDevices.getDisplayMedia({ video: SCREEN_VIDEO_CONSTRAINTS });
   }
   const videoTrack = stream.getVideoTracks()[0];
   if (!videoTrack) {
@@ -153,8 +161,12 @@ export function captureGameCanvas(frameRate = 30): GameCapture | null {
   if (!canvas) return null;
   try {
     if (typeof canvas.captureStream !== "function") return null;
-    const stream = canvas.captureStream(frameRate);
+    const stream = canvas.captureStream(Math.min(frameRate, 30));
     const videoTrack = stream.getVideoTracks()[0];
+    // ゲーム canvas 自体が 720p 超でも送信は 720p30 に抑える (#22)。
+    if (videoTrack) {
+      void videoTrack.applyConstraints(SCREEN_VIDEO_CONSTRAINTS).catch(() => {});
+    }
     if (!videoTrack) {
       stream.getTracks().forEach((t) => t.stop());
       return null;

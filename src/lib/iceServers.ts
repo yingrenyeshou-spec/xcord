@@ -21,12 +21,33 @@ const STUN_SERVERS: RTCIceServer[] = [
 ];
 
 let cached: RTCIceServer[] | null = null;
+// 2026-12-15 連続スイープ 0541 #19: TURN 短命クレデンシャルは
+// サーバー側 TTL 3600 秒。取得時刻を保持し、50 分を過ぎたら
+// 再取得する (従来は無期限キャッシュで、1時間超開いたタブでは
+// TURN 認証が切れて中継必須の回線で通話できなくなった)。
+const ICE_CACHE_TTL_MS = 50 * 60 * 1000;
+let cachedAt = 0;
+let refreshTimer: number | null = null;
 let inflight: Promise<RTCIceServer[]> | null = null;
+
+function isCacheFresh(): boolean {
+  return !!cached && Date.now() - cachedAt < ICE_CACHE_TTL_MS;
+}
+
+function scheduleIceRefresh(): void {
+  if (typeof window === "undefined") return;
+  if (refreshTimer !== null) window.clearTimeout(refreshTimer);
+  // 通話していなくても期限前に取り直しておく (次回通話で即 TURN が使える)。
+  refreshTimer = window.setTimeout(() => {
+    refreshTimer = null;
+    void ensureIceServers();
+  }, ICE_CACHE_TTL_MS);
+}
 
 // TURN 込みの構成を API から取得してキャッシュする。成功時のみ
 // キャッシュし、失敗 (未ログイン等) は次回呼び出しで再試行する。
 export function ensureIceServers(): Promise<RTCIceServer[]> {
-  if (cached) return Promise.resolve(cached);
+  if (isCacheFresh()) return Promise.resolve(cached as RTCIceServer[]);
   if (inflight) return inflight;
   if (typeof window === "undefined") return Promise.resolve(STUN_SERVERS);
   inflight = fetch("/api/ice-servers", { credentials: "same-origin" })
@@ -36,9 +57,13 @@ export function ensureIceServers(): Promise<RTCIceServer[]> {
       const servers = Array.isArray(data?.iceServers) ? data.iceServers : null;
       if (!servers || servers.length === 0) throw new Error("ice-servers empty");
       cached = servers as RTCIceServer[];
+      cachedAt = Date.now();
+      scheduleIceRefresh();
       return cached;
     })
-    .catch(() => STUN_SERVERS)
+    // 再取得に失敗しても、まだ有効期限内の旧キャッシュがあればそれを使う
+    // (50〜60 分の間は旧クレデンシャルも生きている)。
+    .catch(() => cached ?? STUN_SERVERS)
     .finally(() => {
       inflight = null;
     });
@@ -46,7 +71,9 @@ export function ensureIceServers(): Promise<RTCIceServer[]> {
 }
 
 export function getIceServers(): RTCIceServer[] {
-  if (!cached) void ensureIceServers();
+  // 期限切れ (50分超) でも同期 API のため旧キャッシュを返しつつ
+  // 裏で再取得する。次の PC 生成からは新しいクレデンシャルになる。
+  if (!isCacheFresh()) void ensureIceServers();
   return cached ?? STUN_SERVERS;
 }
 

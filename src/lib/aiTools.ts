@@ -11,6 +11,7 @@ import { getCloseFriendOwnerIds, getFollowingIds, canViewPost } from "./visibili
 import { checkPromptInjection, chatComplete } from "./ai";
 import { fetchPinnedText, readCappedBody, fetchWithDeadline } from "./safeRemoteImage";
 import { extractTitleInner, stripHtmlToText } from "./htmlText";
+import { escapeLikePattern } from "./likeEscape";
 
 export interface ToolDef {
   type: "function";
@@ -253,6 +254,16 @@ async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs =
 // 後続の別結果の snippet と誤って対応付けていたケースも含め、
 // その結果だけを飛ばす。
 const DDG_MAX_TITLE_CHARS = 2000;
+// 2026-12-15 連続スイープ 0941 C班 #1: タグ開始/終了の探索も上限付きに
+// する。従来の lastIndexOf("<a", classIdx) と indexOf(">", classIdx) は
+// 対象が無い細工 HTML (class="result__a" の繰り返し等) で毎回先頭/末尾
+// まで走査し二次式になった (340KB で約8秒、本文上限2MBでは数分級)。
+// 正規の result__a タグは href を含めても数百字のため 4096 字で十分。
+const DDG_MAX_TAG_CHARS = 4096;
+
+// 探索位置は単調に前進するため、「次の >」と「直前の <a」はキャッシュ
+// して再利用する (aiMarkdown の findCloseBracket と同じ方式)。窓を
+// slice して毎回走査する方式は線形でも定数が重かった。
 const DDG_MAX_SNIPPET_DISTANCE = 4000;
 const DDG_MAX_SNIPPET_CHARS = 4000;
 
@@ -262,21 +273,53 @@ function parseDdgResults(
 ): { href: string; titleHtml: string; snippetHtml: string }[] {
   const results: { href: string; titleHtml: string; snippetHtml: string }[] = [];
   let pos = 0;
+  let cachedGtFrom = -1;
+  let cachedGt = -2;
+  const nextGt = (from: number): number => {
+    if (cachedGtFrom !== -1 && from >= cachedGtFrom && (cachedGt === -1 || from <= cachedGt)) {
+      return cachedGt;
+    }
+    cachedGt = html.indexOf(">", from);
+    cachedGtFrom = from;
+    return cachedGt;
+  };
+  let cachedAnchorFor = -1;
+  let cachedAnchor = -1;
+  const prevAnchor = (idx: number): number => {
+    if (cachedAnchorFor !== -1 && idx >= cachedAnchorFor) {
+      // 前回位置から今回位置の間に新しい "<a" があればそれが直前。
+      const rel = html.slice(cachedAnchorFor, idx + 2).lastIndexOf("<a");
+      if (rel !== -1) cachedAnchor = cachedAnchorFor + rel;
+      cachedAnchorFor = idx;
+      return cachedAnchor;
+    }
+    cachedAnchor = html.lastIndexOf("<a", idx);
+    cachedAnchorFor = idx;
+    return cachedAnchor;
+  };
   while (results.length < limit) {
     const classIdx = html.indexOf('class="result__a"', pos);
     if (classIdx === -1) break;
-    const tagStart = html.lastIndexOf("<a", classIdx);
-    const tagEnd = html.indexOf(">", classIdx);
-    if (tagStart === -1 || tagEnd === -1 || html.slice(tagStart, classIdx).includes(">")) {
+    const tagStart = prevAnchor(classIdx);
+    const tagEnd = nextGt(classIdx);
+    if (
+      tagStart === -1 ||
+      classIdx - tagStart > DDG_MAX_TAG_CHARS ||
+      tagEnd === -1 ||
+      tagEnd - classIdx > DDG_MAX_TAG_CHARS ||
+      html.slice(tagStart, classIdx).includes(">")
+    ) {
       pos = classIdx + 1;
       continue;
     }
-    const hrefIdx = html.indexOf('href="', classIdx);
+    const hrefRel = html.slice(classIdx, tagEnd + 1).indexOf('href="');
+    const hrefIdx = hrefRel === -1 ? -1 : classIdx + hrefRel;
     if (hrefIdx === -1 || hrefIdx > tagEnd) {
       pos = tagEnd + 1;
       continue;
     }
-    const hrefEnd = html.indexOf('"', hrefIdx + 6);
+    const hrefEndRel = html.slice(hrefIdx + 6, tagEnd + 1).indexOf('"');
+    const hrefEnd = hrefEndRel === -1 ? -1 : hrefIdx + 6 + hrefEndRel;
     if (hrefEnd === -1 || hrefEnd > tagEnd) {
       pos = tagEnd + 1;
       continue;
@@ -304,11 +347,13 @@ function parseDdgResults(
       continue;
     }
     const snippetClassIdx = afterTitle + snippetClassRel;
-    const snippetTagStart = html.lastIndexOf("<a", snippetClassIdx);
-    const snippetTagEnd = html.indexOf(">", snippetClassIdx);
+    const snippetTagStart = prevAnchor(snippetClassIdx);
+    const snippetTagEnd = nextGt(snippetClassIdx);
     if (
       snippetTagStart < afterTitle ||
+      snippetClassIdx - snippetTagStart > DDG_MAX_TAG_CHARS ||
       snippetTagEnd === -1 ||
+      snippetTagEnd - snippetClassIdx > DDG_MAX_TAG_CHARS ||
       html.slice(snippetTagStart, snippetClassIdx).includes(">")
     ) {
       pos = afterTitle;
@@ -341,8 +386,14 @@ export async function toolWebSearch(query: string): Promise<string> {
 
   const res = await fetchWithTimeout(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`, {
     headers: { "User-Agent": "Mozilla/5.0 (compatible; XcordAgent/1.0)" },
+    redirect: "follow", // #15: 同一ホスト内のみ追従 (fetchWithDeadline 側で制限)
   });
-  if (!res.ok) throw new Error(`検索に失敗しました (status ${res.status})`);
+  if (!res.ok) {
+    // 2026-12-15 連続スイープ 0941 C班 #5: 読まないエラー本文は即 cancel
+    // する (従来はデッドラインまでソケットが残った。gifs/translate と同型)。
+    await res.body?.cancel().catch(() => {});
+    throw new Error(`検索に失敗しました (status ${res.status})`);
+  }
   // 検索結果 HTML は上限付きで読む (巨大な応答を丸ごとメモリに載せない)。
   const html = (await readCappedBody(res, 2_000_000)).toString("utf8");
 
@@ -596,8 +647,8 @@ export async function toolXcordSearchPosts(query: string, ctx: ToolContext, requ
   const candidates = await prisma.post.findMany({
     where: {
       OR: [
-        { content: { contains: q, mode: "insensitive" as const } },
-        ...searchTerms.map((term) => ({ content: { contains: term, mode: "insensitive" as const } })),
+        { content: { contains: escapeLikePattern(q), mode: "insensitive" as const } },
+        ...searchTerms.map((term) => ({ content: { contains: escapeLikePattern(term), mode: "insensitive" as const } })),
       ],
     },
     orderBy: { createdAt: "desc" },
