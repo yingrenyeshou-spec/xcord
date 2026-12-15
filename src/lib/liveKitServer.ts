@@ -86,8 +86,8 @@ function obsIngressVideoOptions(): IngressVideoOptions {
         videoCodec: VideoCodec.H264_BASELINE,
         frameRate: 60,
         layers: [
-          { quality: 2, width: 1920, height: 1080, bitrate: 8_000_000 },
-          { quality: 1, width: 1280, height: 720, bitrate: 4_000_000 },
+          { quality: 2, width: 1920, height: 1080, bitrate: 9_000_000 },
+          { quality: 1, width: 1280, height: 720, bitrate: 4_500_000 },
           { quality: 0, width: 640, height: 360, bitrate: 1_000_000 },
         ],
       }),
