@@ -1578,7 +1578,7 @@ export default function AiStudioChat() {
                           {Number(m.usage.cachedInputTokens || 0) > 0 && <span>キャッシュ入力 {Number(m.usage.cachedInputTokens).toLocaleString()} tokens</span>}
                           {Number(m.usage.sourceCount || 0) > 0 && <span>出典 {Number(m.usage.sourceCount).toLocaleString()}件</span>}
                           {Number(m.usage.serverToolCount || 0) > 0 && <span>内蔵ツール {Number(m.usage.serverToolCount).toLocaleString()}回</span>}
-                          {Number(m.usage.webSearchCalls || 0) > 0 && <span>Web検索 {Number(m.usage.webSearchCalls).toLocaleString()}回</span>}
+
 
                         </div>
                         {(m.responseId || m.serviceTier) && (
