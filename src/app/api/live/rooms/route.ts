@@ -9,6 +9,7 @@ import { getLiveKitConfig, liveKitMissingEnv, liveKitRoomService } from "@/lib/l
 import { parseLiveSettings } from "@/lib/liveSettings";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import { countLiveViewers, LIVE_STARTING_TTL_MS, shouldEndHostAbsentStream, shouldPromoteObsStream } from "@/lib/liveStreamState";
+import { ensureLiveArchiveStarted, stopLiveArchiveForStream } from "@/lib/liveArchive";
 
 const creatorSelect = { id: true, username: true, displayName: true, avatarUrl: true, isVerified: true, isPrivate: true } as const;
 
@@ -63,8 +64,10 @@ export async function GET() {
             where: { id: s.id, status: "starting" },
             data: { status: "live", startedAt },
           }).catch(() => undefined);
+          void ensureLiveArchiveStarted(s.id).catch(() => undefined);
         } else if (shouldEndHostAbsentStream(s.id, status, identities, s.creatorId)) {
-          // 配信者が居ないまま猶予を超えた配信は終了扱いにして一覧から消す
+          // 配信者が居ないまま猶予を超えた配信は録画も停止して一覧から消す。
+          await stopLiveArchiveForStream(s.id);
           await prisma.liveStream.updateMany({
             where: { id: s.id, status: "live" },
             data: { status: "ended", endedAt: new Date() },
@@ -119,6 +122,8 @@ export async function POST(req: Request) {
         description: settings.description || null, visibility: settings.visibility,
         category: settings.category, thumbnailUrl: settings.thumbnailUrl, tags: settings.tags,
         chatEnabled: settings.chatEnabled, captionsDefault: settings.captionsDefault,
+        archiveEnabled: settings.archiveEnabled,
+        archiveStatus: settings.archiveEnabled ? "waiting" : "disabled",
         status: "starting", creatorId: session.user.id,
       },
       select: { id: true },
