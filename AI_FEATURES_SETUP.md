@@ -73,7 +73,7 @@ npm run db:seed
 
 ### Grok APIの追加設定
 
-- Render等のサーバー環境変数に `XAI_API_KEY` を設定する。`NEXT_PUBLIC_XAI_API_KEY` のようなクライアント公開変数には絶対に設定しない。
+- Render等のサーバー環境変数に `XAI_API_KEY` を設定する。複数キーを使う場合は `XAI_API_KEYS` にカンマ区切りで指定する。`NEXT_PUBLIC_XAI_API_KEY` のようなクライアント公開変数には絶対に設定しない。
 - `XAI_MODEL` は省略可能。既定値は `grok-4.7`。
 - AI StudioのGrok追加機能は既定OFF。Web検索・X検索・コード実行を使うと、xAI側のモデル利用料やツール料金が発生する場合がある。利用前にxAIの最新料金とアカウント上限を確認する。
 - XcordはResponses APIに `store: false` を指定し、会話の全履歴を毎ターン送る。APIキーはサーバー側だけに保持する。検索の出典・入力/出力トークン数・ツール利用数は回答と管理画面に表示・記録する。
