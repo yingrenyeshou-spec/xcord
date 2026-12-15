@@ -265,7 +265,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
           window.devicePixelRatio || 1,
         ));
       }
-      pub.setVideoFPS(30);
+      pub.setVideoFPS(60); // OBS 1080p60入力を視聴側で潰さない
     } catch { /* 画質指定に失敗しても視聴は続ける */ }
   }, []);
 

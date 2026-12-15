@@ -15,7 +15,8 @@
     "restore": "node scripts/restoreFromB2.js",
     "restore:strict": "XCORD_RESTORE_STRICT=true node scripts/restoreFromB2.js",
     "snapshot:db": "node scripts/takeDbSnapshot.js",
-    "prebuild": "node scripts/decodeFonts.cjs && node scripts/decodeIcons.cjs"
+    "prebuild": "node scripts/decodeFonts.cjs && node scripts/decodeIcons.cjs",
+    "gate:live": "node scripts/live-release-gate.cjs --all"
   },
   "dependencies": {
     "@prisma/client": "^5.19.1",

@@ -1,0 +1,288 @@
+#!/usr/bin/env node
+/*
+ * ライブ配信 出荷前チェック (2026-12-16)
+ *
+ * 使い方:
+ *   node scripts/live-release-gate.cjs            # 高速チェック (push前必須)
+ *   node scripts/live-release-gate.cjs --all      # hooks監査をサイト全体に広げる
+ *   node scripts/live-release-gate.cjs --tsc      # tsc --noEmit も回す
+ *   node scripts/live-release-gate.cjs src/foo.tsx ...  # 変更ファイルを追加で検査
+ *
+ * 目的: 2時間ごとのスイープで後から見つけるのではなく、実装時点で
+ * 見つけられるバグ (hooks順序 #310 / import送り漏れ / 画質プリセットの
+ * 退行 / 状態遷移の欠落) を push 前に潰す。失敗時は理由と場所を出す。
+ */
+const fs = require("fs");
+const path = require("path");
+const { execFileSync } = require("child_process");
+
+const ROOT = path.resolve(__dirname, "..");
+const args = process.argv.slice(2);
+const ALL = args.includes("--all");
+const WITH_TSC = args.includes("--tsc");
+const extraFiles = args.filter((a) => !a.startsWith("--"));
+
+let failures = 0;
+let checks = 0;
+function ok(name, cond, detail) {
+  checks++;
+  if (cond) { console.log(`  PASS ${name}`); }
+  else { failures++; console.log(`  FAIL ${name}${detail ? ` -- ${detail}` : ""}`); }
+}
+function section(title) { console.log(`\n[${title}]`); }
+function read(rel) { return fs.readFileSync(path.join(ROOT, rel), "utf8"); }
+function exists(rel) { return fs.existsSync(path.join(ROOT, rel)); }
+
+const LIVE_FILES = [
+  "src/components/live/LiveRoomClient.tsx",
+  "src/components/live/LiveIndex.tsx",
+  "src/components/live/LiveObsDockClient.tsx",
+  "src/components/live/LiveObsDockPanel.tsx",
+  "src/components/live/LiveSettingsForm.tsx",
+  "src/lib/liveQuality.ts",
+  "src/lib/liveKitServer.ts",
+  "src/lib/liveDockToken.ts",
+  "src/lib/liveFollowNotify.ts",
+  "src/lib/liveStreamState.ts",
+  "src/lib/liveCaptions.ts",
+  "src/lib/liveSettings.ts",
+];
+
+/* ---------- 1. React hooks 順序 (早期return後のhooks = error #310) ---------- */
+section("hooks順序 (#310)");
+let ts = null;
+try { ts = require(path.join(ROOT, "node_modules/typescript")); } catch { /* fallthrough */ }
+ok("typescript が読める (AST監査用)", !!ts, "node_modules/typescript が無い。npm ci してから再実行");
+
+const NON_HOOKS = new Set(["useStockItem"]); // ゲーム内部関数。React hooksではない
+function isHookName(name) { return /^use[A-Z0-9]/.test(name) && !NON_HOOKS.has(name); }
+
+function collectTsx(dir, out) {
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (e.name === "node_modules" || e.name === ".next") continue;
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) collectTsx(p, out);
+    else if (/\.tsx$/.test(e.name)) out.push(path.relative(ROOT, p));
+  }
+  return out;
+}
+
+// 関数本体のトップレベル文を走査し、条件returnの後・条件分岐内のhooksを検出する。
+function auditHooks(rel) {
+  const src = read(rel);
+  const sf = ts.createSourceFile(rel, src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const problems = [];
+  const lineOf = (node) => sf.getLineAndCharacterOfPosition(node.getStart()).line + 1;
+
+  function hookCallsIn(node, out) {
+    if (ts.isCallExpression(node)) {
+      const callee = node.expression;
+      const name = ts.isIdentifier(callee) ? callee.text
+        : ts.isPropertyAccessExpression(callee) ? callee.name.text : "";
+      if (isHookName(name)) out.push({ name, line: lineOf(node) });
+    }
+    // ネストした関数の中は別スコープなので降りない
+    node.forEachChild((c) => {
+      if (ts.isFunctionDeclaration(c) || ts.isFunctionExpression(c) || ts.isArrowFunction(c)) return;
+      hookCallsIn(c, out);
+    });
+    return out;
+  }
+  function containsReturn(node) {
+    let found = false;
+    (function walk(n) {
+      if (found) return;
+      if (ts.isReturnStatement(n)) { found = true; return; }
+      n.forEachChild((c) => {
+        if (ts.isFunctionDeclaration(c) || ts.isFunctionExpression(c) || ts.isArrowFunction(c)) return;
+        walk(c);
+      });
+    })(node);
+    return found;
+  }
+  function auditFunctionBody(body) {
+    if (!body || !ts.isBlock(body)) return;
+    let conditionalReturnSeen = false;
+    for (const stmt of body.statements) {
+      const hooks = hookCallsIn(stmt, []);
+      if (conditionalReturnSeen && hooks.length) {
+        for (const h of hooks) problems.push(`${rel}:${h.line} 条件returnの後に ${h.name}() (#310の原因)`);
+      }
+      // if / for / while / switch の中でのhooks呼び出し
+      if (ts.isIfStatement(stmt) || ts.isForStatement(stmt) || ts.isForOfStatement(stmt) ||
+          ts.isForInStatement(stmt) || ts.isWhileStatement(stmt) || ts.isDoStatement(stmt) ||
+          ts.isSwitchStatement(stmt) || ts.isTryStatement(stmt)) {
+        for (const h of hooks) problems.push(`${rel}:${h.line} 条件分岐/ループ内の ${h.name}()`);
+      }
+      if (ts.isIfStatement(stmt) && containsReturn(stmt)) conditionalReturnSeen = true;
+    }
+  }
+  (function walk(node) {
+    if ((ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isArrowFunction(node)) && node.body) {
+      auditFunctionBody(node.body);
+    }
+    node.forEachChild(walk);
+  })(sf);
+  return problems;
+}
+
+if (ts) {
+  const targets = ALL
+    ? collectTsx(path.join(ROOT, "src"), [])
+    : [...new Set([...LIVE_FILES.filter((f) => f.endsWith(".tsx")), ...extraFiles.filter((f) => f.endsWith(".tsx"))])];
+  const problems = targets.flatMap((f) => (exists(f) ? auditHooks(f) : [`${f} が無い`]));
+  ok(`hooks順序違反なし (${targets.length}ファイル)`, problems.length === 0, problems.slice(0, 10).join("\n       "));
+}
+
+/* ---------- 2. import送り漏れ / 存在しないシンボル ---------- */
+section("import解決");
+function resolveImport(fromRel, spec) {
+  let base;
+  if (spec.startsWith("@/")) base = path.join(ROOT, "src", spec.slice(2));
+  else if (spec.startsWith(".")) base = path.resolve(path.dirname(path.join(ROOT, fromRel)), spec);
+  else return null; // 外部パッケージ
+  const candidates = [base, `${base}.ts`, `${base}.tsx`, `${base}.js`, `${base}.jsx`,
+    path.join(base, "index.ts"), path.join(base, "index.tsx")];
+  for (const c of candidates) if (fs.existsSync(c) && fs.statSync(c).isFile()) return path.relative(ROOT, c);
+  return "";
+}
+function exportedNames(rel) {
+  const src = read(rel);
+  const names = new Set();
+  for (const m of src.matchAll(/export\s+(?:async\s+)?(?:function|const|let|var|class|type|interface|enum)\s+([A-Za-z_$][\w$]*)/g)) names.add(m[1]);
+  for (const m of src.matchAll(/export\s*\{([^}]+)\}/g)) {
+    for (const part of m[1].split(",")) {
+      const name = part.trim().split(/\s+as\s+/).pop().trim();
+      if (name) names.add(name);
+    }
+  }
+  if (/export\s+default/.test(src)) names.add("default");
+  return names;
+}
+{
+  const targets = [...new Set([...LIVE_FILES, ...extraFiles])].filter(exists);
+  const problems = [];
+  for (const rel of targets) {
+    const src = read(rel);
+    for (const m of src.matchAll(/import\s+(?:type\s+)?(?:\{([^}]+)\}|([A-Za-z_$][\w$]*))\s+from\s+["']([^"']+)["']/g)) {
+      const [, named, defaultName, spec] = m;
+      const resolved = resolveImport(rel, spec);
+      if (resolved === null) continue;
+      if (resolved === "") { problems.push(`${rel}: import先が無い "${spec}" (送り漏れ疑い)`); continue; }
+      if (!/\.(ts|tsx)$/.test(resolved)) continue;
+      const exports = exportedNames(resolved);
+      const wanted = [];
+      if (defaultName) wanted.push("default");
+      if (named) for (const part of named.split(",")) {
+        const name = part.trim().replace(/^type\s+/, "").split(/\s+as\s+/)[0].trim();
+        if (name) wanted.push(name);
+      }
+      for (const w of wanted) {
+        if (!exports.has(w)) problems.push(`${rel}: "${spec}" に ${w} が export されていない`);
+      }
+    }
+  }
+  ok(`import先・シンボルが実在する (${targets.length}ファイル)`, problems.length === 0,
+    problems.slice(0, 10).join("\n       "));
+}
+
+/* ---------- 3. OBS / カメラ / 画面共有 画質プリセット ---------- */
+section("画質プリセット (OBS高画質入力を落とさない)");
+{
+  const server = read("src/lib/liveKitServer.ts");
+  const room = read("src/components/live/LiveRoomClient.tsx");
+  const layers = [...server.matchAll(/quality:\s*(\d),\s*width:\s*(\d+),\s*height:\s*(\d+),\s*bitrate:\s*([\d_]+)/g)]
+    .map((m) => ({ q: +m[1], w: +m[2], h: +m[3], br: +m[4].replace(/_/g, "") }));
+  const top = layers.find((l) => l.q === 2);
+  ok("OBS Ingress トップ層 1920x1080", !!top && top.w >= 1920 && top.h >= 1080, JSON.stringify(layers));
+  ok("OBS Ingress トップ層 >= 8Mbps", !!top && top.br >= 8_000_000, top ? `${top.br / 1e6}Mbps` : "層が無い");
+  ok("OBS Ingress 60fps", /frameRate:\s*60/.test(server));
+  ok("OBS Ingress 3層simulcast (1080/720/360)",
+    layers.length >= 3 && layers.some((l) => l.h === 720) && layers.some((l) => l.h === 360));
+  ok("OBS Ingress トランスコード有効", /enableTranscoding:\s*true/.test(server));
+
+  ok("カメラ取得 1920x1080@30", /CAMERA_CAPTURE = \{ resolution: \{ width: 1920, height: 1080, frameRate: 30 \} \}/.test(room));
+  ok("カメラ publish >= 4.5Mbps simulcast",
+    /videoEncoding: \{ maxBitrate: 4_500_000/.test(room) && /simulcast: true/.test(room));
+  ok("画面共有取得 1920x1080@30", /SCREEN_CAPTURE = \{\s*\n?\s*resolution: \{ width: 1920, height: 1080, frameRate: 30 \}/.test(room));
+  ok("画面共有 publish >= 6Mbps", /screenShareEncoding: \{ maxBitrate: 6_000_000/.test(room));
+  ok("dynacast 有効 (見られてない層を止める)", /dynacast: true/.test(room));
+  ok("adaptiveStream 有効", /adaptiveStream:/.test(room));
+  // 視聴側で60fps入力を30fpsに潰していないこと (OBS 1080p60対応の要)
+  ok("視聴側FPS上限が60 (30で潰していない)", !/setVideoFPS\(30\)/.test(room) && /setVideoFPS\(60\)/.test(room),
+    "setVideoFPS(30) があるとOBSの60fpsが視聴者に届かない");
+  ok("OBS案内文が1080p60・8000kbps以上", /1920×1080・60fps・映像ビットレート(8000|9000)kbps/.test(room),
+    "案内文が古い30fps/6000kbpsのままだと配信者が低画質で送る");
+}
+
+/* ---------- 4. 視聴者画質選択ロジック ---------- */
+section("視聴者画質選択");
+{
+  let logicOk = false, detail = "";
+  try {
+    const src = read("src/lib/liveQuality.ts");
+    const js = ts.transpileModule(src, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText;
+    const mod = { exports: {} };
+    new Function("module", "exports", js)(mod, mod.exports);
+    const q = mod.exports;
+    const cases = [
+      ["選択肢6種", q.LIVE_QUALITY_OPTIONS.map((o) => o.id).join(",") === "auto,1080,720,480,360,audio"],
+      ["480p→360層へ寄せる", q.nearestLayerHeight(480, [1080, 720, 360]) === 360],
+      ["720p→720層", q.nearestLayerHeight(720, [1080, 720, 360]) === 720],
+      ["自動506px→720層", q.autoQualityDimensions(900, 506, 1).height === 720],
+      ["自動506px@DPR2→1080層", q.autoQualityDimensions(900, 506, 2).height === 1080],
+      ["自動300px→360層", q.autoQualityDimensions(533, 300, 1).height === 360],
+      ["最大720p配信で1080p無効", q.isLiveQualityDisabled("1080", 720) === true],
+      ["音声のみは無効化されない", q.isLiveQualityDisabled("audio", 720) === false],
+      ["実効画質ラベル 1080p・60fps", q.formatEffectiveQuality(1920, 1080, 59.6) === "1080p・60fps"],
+    ];
+    const bad = cases.filter(([, v]) => !v).map(([n]) => n);
+    logicOk = bad.length === 0;
+    detail = bad.join(", ");
+    for (const [name, v] of cases) ok(name, v);
+  } catch (e) { ok("liveQuality ロジック実行", false, String(e && e.message || e)); }
+  const room = read("src/components/live/LiveRoomClient.tsx");
+  ok("音声のみで映像track受信停止", /selected === "audio"[\s\S]{0,120}setEnabled\(false\)/.test(room));
+  ok("画質選択を保存", /xcord-live-quality/.test(room));
+  ok("実効画質表示あり", /formatEffectiveQuality/.test(room) && /effectiveQuality/.test(room));
+}
+
+/* ---------- 5. 状態遷移の存在確認 ---------- */
+section("状態遷移");
+{
+  const room = read("src/components/live/LiveRoomClient.tsx");
+  const dock = read("src/components/live/LiveObsDockClient.tsx");
+  const token = read("src/lib/liveDockToken.ts");
+  const cases = [
+    ["読み込みスケルトン (16:9)", /aspect-video/.test(room) && /読み込み/.test(room)],
+    ["読み込み遅延で再試行", /loadSlow/.test(room) && /再試行/.test(room)],
+    ["エラー時に一覧へ戻れる", /配信一覧へ|配信一覧/.test(room)],
+    ["カメラOFFでOBSへ戻る (mute映像を隠す)", /OBS映像に戻す/.test(room)],
+    ["画面共有ON/OFF", /screenShareOn/.test(room) && /setScreenShareEnabled|createScreenTracks/.test(room)],
+    ["フォロー通知バナー", /フォローしました/.test(room) && /followAlertQueue/.test(room)],
+    ["コメント送信", /\/chat/.test(room) && /sendChat/.test(room)],
+    ["字幕", /caption/i.test(room) && /SpeechRecognition|webkitSpeechRecognition/.test(room)],
+    ["OBSドック導線", /LiveObsDockPanel/.test(room)],
+    ["ドック画面にチャット・視聴者数", /messages/.test(dock) && /viewerCount/.test(dock)],
+    ["ドックトークン期限あり", /exp|expires/i.test(token)],
+  ];
+  for (const [name, v] of cases) ok(name, v);
+}
+
+/* ---------- 6. tsc (任意) ---------- */
+if (WITH_TSC) {
+  section("tsc --noEmit");
+  try {
+    execFileSync("npx", ["tsc", "--noEmit"], { cwd: ROOT, stdio: "pipe", timeout: 600_000 });
+    ok("tsc エラー0", true);
+  } catch (e) {
+    ok("tsc エラー0", false, String(e.stdout || e.message).slice(0, 2000));
+  }
+}
+
+console.log(`\n=== ライブ出荷前チェック: ${checks - failures}/${checks} PASS ===`);
+if (failures) {
+  console.log("FAILがある状態でpushしないこと。上の理由を直して再実行。");
+  process.exit(1);
+}
+console.log("pushしてよい。手順: このチェック → push → デプロイ → health確認。");
