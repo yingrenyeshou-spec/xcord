@@ -7044,6 +7044,7 @@ main > *{ animation:xcPageIn .32s var(--motion-spring) both; }
   /* AI Studio composer follows the same hit-area and safe-area rules. */
   .ai-studio-shell { min-height: 0; height: 100%; }
   .ai-studio-composer {
+    margin-bottom: calc(4.25rem + env(safe-area-inset-bottom));
     padding-bottom: calc(1rem + env(safe-area-inset-bottom));
   }
   .ai-studio-composer button {
@@ -7059,6 +7060,8 @@ main > *{ animation:xcPageIn .32s var(--motion-spring) both; }
     overscroll-behavior: contain;
   }
   .notification-center .notif-header { padding: 12px 14px; }
+  .notification-center .notif-row { padding: 14px; gap: 10px; }
+  .notification-center .notif-row button { min-width: 40px; min-height: 40px; }
   .notification-center .notif-header button,
   .notification-center > div > button,
   .notification-center [role="menu"] button {
@@ -7066,6 +7069,9 @@ main > *{ animation:xcPageIn .32s var(--motion-spring) both; }
   }
 
   /* Music controls wrap rather than overflowing on narrow screens. */
+  .music-player-sticky {
+    bottom: calc(4.35rem + env(safe-area-inset-bottom));
+  }
   .music-player-dock {
     gap: 8px !important;
     padding-bottom: calc(.75rem + env(safe-area-inset-bottom));
