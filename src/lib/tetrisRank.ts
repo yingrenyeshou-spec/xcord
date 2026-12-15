@@ -56,6 +56,22 @@ export function tetrisExpectedWin(myRating: number, oppRating: number): number {
   return 1 / (1 + Math.pow(10, (oppRating - myRating) / 400));
 }
 
+/**
+ * 格上撃破ボーナスの目安 (表示用。サーバー tetrisComputeDeltas と同式)。
+ * KOで格上に勝ったとき、戦闘力差の1% (K=32換算で最大+2) が上乗せされる。
+ * リマッチ連戦では減衰するため、これは初戦での最大値。
+ */
+export function tetrisUpsetBonusPreview(
+  myRating: number,
+  oppRating: number,
+  myGames: number,
+): number {
+  const diff = oppRating - myRating;
+  if (diff <= 0) return 0;
+  const k = myGames < TETRIS_PROVISIONAL_GAMES ? 48 : myRating >= 2100 ? 24 : 32;
+  return Math.round(Math.min(2, diff * 0.01) * (k / 32));
+}
+
 export type TetrisRatingInfo = {
   rating: number;
   wins: number;
@@ -82,6 +98,20 @@ export type TetrisRatingDelta = {
   delta: number;
   /** 連勝ボーナス分 (delta の内数)。 */
   streakBonus: number;
+  /** 格上撃破ボーナス分 (delta の内数。旧サーバーでは未送信)。 */
+  upsetBonus?: number;
+  /** 格上相手の敗北保護で軽くなった分 (旧サーバーでは未送信)。 */
+  protection?: number;
+  /** 無効試合の理由 (short=短すぎる / idle=操作が極端に少ない)。 */
+  voidReason?: string;
+  /** 復活ボーナス (3連敗以上からの勝利。旧サーバーでは未送信)。 */
+  comebackBonus?: number;
+  /** 復帰ボーナス (最高から150以上低下中の勝利。旧サーバーでは未送信)。 */
+  returnBonus?: number;
+  /** 連敗緩和で軽くなった分 (旧サーバーでは未送信)。 */
+  lossCushion?: number;
+  /** 認定戦の残り試合数 (0=終了。旧サーバーでは未送信)。 */
+  provisionalLeft?: number;
   wins: number;
   losses: number;
   streak: number;

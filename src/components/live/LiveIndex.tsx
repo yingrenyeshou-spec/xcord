@@ -18,6 +18,7 @@ export default function LiveIndex() {
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
+  const [missingEnv, setMissingEnv] = useState<string[]>([]);
 
   const refresh = useCallback(async () => {
     setError("");
@@ -25,7 +26,7 @@ export default function LiveIndex() {
       const response = await fetch("/api/live/rooms", { cache: "no-store" });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "配信一覧を取得できませんでした");
-      setStreams(data.streams || []);
+      setStreams(data.streams || []); setMissingEnv(data.missingEnv || []);
     } catch (e) { setError(e instanceof Error ? e.message : "通信に失敗しました"); }
     finally { setLoading(false); }
   }, []);
@@ -59,6 +60,10 @@ export default function LiveIndex() {
       <button onClick={() => void refresh()} className="inline-flex items-center gap-2 rounded-lg border px-4 py-2 text-sm" aria-label="一覧を更新"><RefreshCw size={16}/>更新</button>
     </header>
 
+    {missingEnv.length > 0 && <section role="alert" className="mb-8 rounded-2xl border border-amber-500/50 bg-amber-500/10 p-5 text-sm">
+      <p className="font-semibold">ライブ配信はまだ使えません（配信サーバー未設定）</p>
+      <p className="mt-1 text-muted-foreground">管理者がRenderに次の環境変数を設定すると使えるようになります：{missingEnv.join(" / ")}。LiveKit Cloudでプロジェクトを作り、URLとAPIキー・シークレットを入れてください。OBS配信も同じ設定で使えます。</p>
+    </section>}
     <section className="mb-8 rounded-2xl border bg-card p-5">
       <h2 className="mb-4 flex items-center gap-2 text-lg font-semibold"><Video size={19}/>配信を始める</h2>
       <form onSubmit={createStream} className="grid gap-3 md:grid-cols-2">

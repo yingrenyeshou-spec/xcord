@@ -53,7 +53,8 @@ export type TetrisOnlineState = {
   rematchDeclined: boolean;
   error: string | null;
   busy: boolean;
-  /** サーバーから届いたが at 時刻前のガベージ (予告表示用)。 */
+  /** 受け予定ガベージ (予告表示用)。at = せり上がり可能時刻。
+   *  相殺・せり上がりで減るまで残る (at を過ぎても消えない)。 */
   garbageIncoming: { amount: number; at: number }[];
   /** 相手の最新スナップショット (サーバー経由)。 */
   opponent: TetrisNetState | null;
@@ -128,6 +129,8 @@ export type TetrisOnlineAction =
   | { type: "opponentState"; state: TetrisNetState }
   | { type: "garbageIncoming"; amount: number; at: number }
   | { type: "garbageApplied"; amount: number }
+  /** 自分の固定で受け予定が減った分。cancelled = 相殺、risen = せり上がり。 */
+  | { type: "garbageResolve"; cancelled: number; risen: number }
   | { type: "myScore"; score: number }
   | { type: "localKoLose"; myScore: number; oppScore: number }
   | { type: "localKoWin"; myScore: number; oppScore: number }
@@ -255,6 +258,23 @@ export function onlineReducer(
         ...s,
         garbageIncoming: s.garbageIncoming.slice(1),
       };
+    }
+    case "garbageResolve": {
+      // 相殺・せり上がりの合計分を古い順に減らす (エンジンと同じ順序)。
+      let rest = Math.max(0, a.cancelled) + Math.max(0, a.risen);
+      if (rest <= 0 || s.garbageIncoming.length === 0) return s;
+      const next: { amount: number; at: number }[] = [];
+      for (const g of s.garbageIncoming) {
+        if (rest >= g.amount) {
+          rest -= g.amount;
+        } else if (rest > 0) {
+          next.push({ amount: g.amount - rest, at: g.at });
+          rest = 0;
+        } else {
+          next.push(g);
+        }
+      }
+      return { ...s, garbageIncoming: next };
     }
     case "myScore":
       return { ...s, myScore: a.score };

@@ -1,12 +1,24 @@
-import { AccessToken, DataPacket_Kind, RoomServiceClient } from "livekit-server-sdk";
+import { AccessToken, DataPacket_Kind, IngressClient, IngressInput, RoomServiceClient } from "livekit-server-sdk";
 
 export type LiveKitConfig = { url: string; httpUrl: string; apiKey: string; apiSecret: string };
 
+// LIVEKIT_URL は wss:// 形式が正だが、管理画面から https:// 形式や
+// スキームなし・引用符付き・末尾スラッシュ付きで貼られることがある。
+// 「全部入れてあるのに未設定扱い」にならないよう、ここで正規化する。
+export function normalizeLiveKitUrl(raw: string | undefined): string {
+  let url = (raw || "").trim().replace(/^["']|["']$/g, "").trim();
+  if (!url) return "";
+  if (/^https:\/\//i.test(url)) url = `wss://${url.slice("https://".length)}`;
+  else if (/^http:\/\//i.test(url)) url = `ws://${url.slice("http://".length)}`;
+  else if (!/^wss?:\/\//i.test(url)) url = `wss://${url}`;
+  return url.replace(/\/+$/, "");
+}
+
 export function getLiveKitConfig(): LiveKitConfig | null {
-  const url = (process.env.LIVEKIT_URL || "").trim();
-  const apiKey = (process.env.LIVEKIT_API_KEY || "").trim();
-  const apiSecret = (process.env.LIVEKIT_API_SECRET || "").trim();
-  if (!url || !apiKey || !apiSecret || !/^wss?:\/\//i.test(url)) return null;
+  const url = normalizeLiveKitUrl(process.env.LIVEKIT_URL);
+  const apiKey = (process.env.LIVEKIT_API_KEY || "").trim().replace(/^["']|["']$/g, "");
+  const apiSecret = (process.env.LIVEKIT_API_SECRET || "").trim().replace(/^["']|["']$/g, "");
+  if (!url || !apiKey || !apiSecret || !/^wss?:\/\/[^/\s]+/i.test(url)) return null;
   return {
     url,
     httpUrl: url.replace(/^wss:/i, "https:").replace(/^ws:/i, "http:"),
@@ -26,7 +38,7 @@ export async function createLiveKitToken({
   const config = getLiveKitConfig();
   if (!config) throw new Error("ライブ配信サービスが設定されていません");
   const token = new AccessToken(config.apiKey, config.apiSecret, { identity, name, ttl: "2h" });
-  token.addGrant({ roomJoin: true, room: roomName, canPublish, canPublishData: false, canSubscribe: true });
+  token.addGrant({ roomJoin: true, room: roomName, canPublish, canPublishData: canPublish, canSubscribe: true });
   return token.toJwt();
 }
 
@@ -35,4 +47,36 @@ export async function broadcastLiveChat(roomName: string, message: unknown): Pro
   if (!service) return;
   const payload = new TextEncoder().encode(JSON.stringify({ type: "chat", message }));
   await service.sendData(roomName, payload, DataPacket_Kind.RELIABLE, { topic: "xcord-live-chat" });
+}
+
+export function liveKitMissingEnv(): string[] {
+  const missing: string[] = [];
+  if (!/^wss?:\/\/[^/\s]+/i.test(normalizeLiveKitUrl(process.env.LIVEKIT_URL))) missing.push("LIVEKIT_URL");
+  if (!(process.env.LIVEKIT_API_KEY || "").trim()) missing.push("LIVEKIT_API_KEY");
+  if (!(process.env.LIVEKIT_API_SECRET || "").trim()) missing.push("LIVEKIT_API_SECRET");
+  return missing;
+}
+
+export function liveKitIngressClient(config = getLiveKitConfig()): IngressClient | null {
+  if (!config) return null;
+  return new IngressClient(config.httpUrl, config.apiKey, config.apiSecret);
+}
+
+export async function createObsIngress(roomName: string, creatorId: string, name: string) {
+  const client = liveKitIngressClient();
+  if (!client) throw new Error("ライブ配信サービスが設定されていません");
+  return client.createIngress(IngressInput.RTMP_INPUT, {
+    name: `xcord-obs-${roomName}`,
+    roomName,
+    participantIdentity: `${creatorId}:obs`,
+    participantName: name,
+    enableTranscoding: true,
+  });
+}
+
+export async function deleteObsIngress(ingressId: string | null | undefined): Promise<void> {
+  if (!ingressId) return;
+  const client = liveKitIngressClient();
+  if (!client) return;
+  await client.deleteIngress(ingressId).catch(() => undefined);
 }

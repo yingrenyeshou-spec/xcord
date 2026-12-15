@@ -5,7 +5,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
-import { getLiveKitConfig, liveKitRoomService } from "@/lib/liveKitServer";
+import { getLiveKitConfig, liveKitMissingEnv, liveKitRoomService } from "@/lib/liveKitServer";
 
 const creatorSelect = { id: true, username: true, displayName: true, avatarUrl: true, isVerified: true, isPrivate: true } as const;
 
@@ -53,13 +53,13 @@ export async function GET() {
       viewerCount, messageCount: s._count.messages,
     };
   }));
-  return NextResponse.json({ streams }, { headers: { "Cache-Control": "no-store" } });
+  return NextResponse.json({ streams, configured: !!getLiveKitConfig(), missingEnv: liveKitMissingEnv() }, { headers: { "Cache-Control": "no-store" } });
 }
 
 export async function POST(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
-  if (!getLiveKitConfig()) return NextResponse.json({ error: "ライブ配信サービスが未設定です。管理者がLiveKit環境変数を設定してください" }, { status: 503 });
+  if (!getLiveKitConfig()) return NextResponse.json({ error: "ライブ配信サービスが未設定です。管理者がLiveKit環境変数を設定してください", missingEnv: liveKitMissingEnv() }, { status: 503 });
   if (isRateLimited(`live-create:${session.user.id}`, 3, 60 * 60_000)) {
     return NextResponse.json({ error: "配信の作成回数が多すぎます。しばらく待ってください" }, { status: 429 });
   }

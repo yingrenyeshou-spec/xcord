@@ -488,6 +488,8 @@ export async function GET(req: Request) {
     : [];
   const isMutedPost = (p: any): boolean => {
     if (mutedWords.length === 0) return false;
+    // 2026-12-15: 自分の投稿は自分のミュートワードで隠さない。
+    if (meId && (p.authorId === meId || p.author?.id === meId) && !p.repostedBy) return false;
     const pollText = p.poll
       ? `${p.poll.question || ""} ${(p.poll.options || []).map((o: any) => o.label || "").join(" ")}`
       : "";
@@ -1711,6 +1713,9 @@ export async function GET(req: Request) {
     const excludedAuthors = new Set<string>();
     for (const id of excludeIds) if (typeof id === "string") excludedAuthors.add(id);
     for (const id of hiddenAuthorIds) if (typeof id === "string") excludedAuthors.add(id);
+    // 2026-12-15: 自分自身は除外集合に入れない。
+    excludedAuthors.delete(meId);
+    hiddenAuthorIds.delete(meId);
     const where: any = {
       parentId: null,
       ...visibleRootFilter,
@@ -1844,7 +1849,11 @@ export async function GET(req: Request) {
       const engagement = likes + (p._count?.reposts || 0) * 2 + (p._count?.replies || 0) * 1.5;
       const ageHours = Math.max(0, (Date.now() - new Date(p._sortAt || p.createdAt).getTime()) / 3_600_000);
       // 6時間で半減する減衰 × log エンゲージメント (新しさ優位を保つ)。
-      return Math.pow(0.5, ageHours / 6) * (1 + Math.log1p(engagement));
+      // 2026-12-15: 投稿直後ボーナス (1時間で半減・最大+1.5)。
+      // 無いと新着 (スコア1) が数時間前の反応付き投稿の下に埋まり、
+      // 投稿しても見える範囲に出てこなかった。
+      const freshBonus = 1.5 * Math.pow(0.5, ageHours / 1);
+      return Math.pow(0.5, ageHours / 6) * (1 + Math.log1p(engagement)) + freshBonus;
     };
     const sortedPage = [
       ...page.slice(0, boostedCount),
@@ -1893,7 +1902,7 @@ export async function GET(req: Request) {
   }
 
   if (meId && scope !== "user") {
-    const excludeIds = Array.from(await getExcludeIds());
+    const excludeIds = Array.from(await getExcludeIds()).filter((id) => id !== meId);
     if (excludeIds.length > 0) {
       where.authorId = where.authorId
         ? { in: (where.authorId.in || []).filter((id: string) => !excludeIds.includes(id)) }
@@ -1909,7 +1918,7 @@ export async function GET(req: Request) {
   let genericHiddenPostIds: string[] = [];
   if (meId) {
     const hides = await prisma.feedHide.findMany({ where: { userId: meId }, select: { postId: true, authorId: true } }).catch(() => [] as { postId: string | null; authorId: string | null }[]);
-    genericHiddenAuthorIds = hides.map((h) => h.authorId).filter(Boolean) as string[];
+    genericHiddenAuthorIds = (hides.map((h) => h.authorId).filter(Boolean) as string[]).filter((id) => id !== meId);
     genericHiddenPostIds = hides.map((h) => h.postId).filter(Boolean) as string[];
   }
   // 2026-11-23 19:41 #1: user スコープ (プロフィールの投稿タブ) では
@@ -2288,18 +2297,7 @@ export async function POST(req: Request) {
     throw e;
   }
   const parsed = postCreateSchema.safeParse(rawBody);
-  if (!parsed.success) {
-    // 2026-12-15: 添付URLやメタデータの検証失敗を一律の文言で隠さず、
-    // 投稿者が再添付などの対処を選べるよう、値は返さず項目名と理由だけ返す。
-    const details = parsed.error.issues.slice(0, 3).map((issue) => ({
-      field: issue.path.join("."),
-      message: issue.message,
-    }));
-    return NextResponse.json(
-      { error: "投稿内容を確認してください", details },
-      { status: 400 }
-    );
-  }
+  if (!parsed.success) return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
   const body = parsed.data;
   const content = body.content;
   const aiAnswer = body.aiAnswer || null;

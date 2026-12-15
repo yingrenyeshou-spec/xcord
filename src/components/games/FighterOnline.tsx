@@ -25,7 +25,7 @@ import {
   clearFighterNetCallbacks, leaveArenaQueue, leaveMatch, leaveSpectate, listArenas, onArenaJoinedRing, onArenaLeftRing, onArenaMatchVoided, onArenaMessage, onArenaQueueBlocked, onArenaRotation, onArenaRulesChanged, onArenaUpdate, onCpuReturn, onCpuTakeover, onDelay, onDesync, onEnd, onError, onKicked, onLobby, onNetStats, onOpponentDisconnected, onOpponentLeft, onOpponentReconnected, onRoomClosed, onSpecState, onSyncStall,
   onPaused, onPauseRejected, onQuickplayRemoved, onQuickplayStatus, onRematchDeclined, onRematchRequest, onResumed, onResync, onStart, onState, recoverMatch, reportPlayer, requestPause, requestRematch, requestResume,
   requestShareStock, respondRematch, sendArenaMessage, sendFighterReady, sendInput, setCoopActive, setCoopInput, fetchMatchReplayInputs, queryPenaltyGate, setFighterScreenActive, spectateMatch, startArenaMatch, updateArenaRules,
-  onFighterReadyWait, onFighterReadyDone, onTauntMessage, sendTauntMessage, TAUNT_MESSAGES_START, TAUNT_MESSAGES_END, sanitizeTauntSettings, tauntMessageText, uploadFighterReplay, fetchSharedReplayList, fetchSharedReplayById, deleteSharedReplay, toggleSharedReplayYeah, reportSharedReplay,
+  onFighterReadyWait, onFighterReadyDone, onTauntMessage, sampleOnlineDisplay, getOnlinePerf, sendTauntMessage, TAUNT_MESSAGES_START, TAUNT_MESSAGES_END, sanitizeTauntSettings, tauntMessageText, uploadFighterReplay, fetchSharedReplayList, fetchSharedReplayById, deleteSharedReplay, toggleSharedReplayYeah, reportSharedReplay,
   joinArenaVoice, leaveArenaVoice, onArenaVoicePeers, onArenaVoiceStream, setArenaVoiceMuted,
   requestRandomSpecReplay, sendSpecPredict, finishSpecReplay,
   currentOnlineTourneyKind, ONLINE_TOURNEY_RULES, ONLINE_TOURNEY_EVENT_RULES,
@@ -49,6 +49,8 @@ import { Dices, Keyboard, Maximize, Minimize, X } from "lucide-react";
 import { playFighterSfx, isFighterMuted, setFighterMuted, ensureFighterAudio, type FighterSfxKind } from "@/lib/fighterSounds";
 import { loadKoStars, recordMatchKoStars, koStarsShown } from "@/lib/fighterKoStars";
 import { loadProgress, saveProgress } from "@/lib/accountSync";
+import { fighterRankUp, resolveFighterRank } from "@/lib/fighterRank";
+import { ratingBreakdownText } from "@/lib/ratingFun";
 import { playCharSfx } from "@/lib/fighterCharSounds";
 
 type Phase = "lobby" | "waiting" | "vs" | "fight" | "result" | "replay" | "input-replay";
@@ -13127,14 +13129,15 @@ function randomStageId(except?: string): string {
 }
 
 // O-FPS1: 2つのスナップショット間のファイター／飛び道具の座標を線形補間する。
-// 位置が大きく跳んだ場合 (復活・撃墜など) は補間せず現在値をそのまま使う。
+// alpha>1 は SnapshotBuffer の短時間外挿 (最大1.5)。位置が大きく跳んだ場合
+// (復活・撃墜など) は補間せず現在値をそのまま使う。
 // ダメージ・ストック・攻撃状態など座標以外は現在値 (curr) のまま。
 function lerpOnlineState(prev: MatchState, curr: MatchState, alpha: number): MatchState {
   // DRAWP-T1 (重さ改善 2026-11-27): 旧は毎フレーム new Map + map×2 + spread で
   // 全ファイター・全飛び道具をコピーしていた (実測 ~2.1μs/フレーム)。
   // 第1走査で補間が必要かだけ見て (割当なし)、不要なら curr をそのまま返す。
   // 飛び道具は数件のため線形探索で十分 (Map を作らない)。中身は従来と同一。
-  if (alpha >= 1) return curr;
+  // alpha=1 は下の走査で need=false になり curr をそのまま返す。
   let need = false;
   for (let i = 0; i < curr.fighters.length; i++) {
     const p = prev.fighters[i];
@@ -13276,8 +13279,102 @@ function ResultFrameAnim({ charId, folder, size, loop = false, filter, fallback 
   );
 }
 
-function QpWaitMini({ qpStatus, charId, compact = false }: { qpStatus: FighterQuickplayStatus; charId: CharacterId; compact?: boolean }) {
+
+/** 戦闘力ランクバッジ。サーバー応答に rank があれば優先、無ければ
+ * rating から fighterRank.ts で算出する。 */
+function RankBadge({ rating, serverRank, small = false }: { rating?: number | null; serverRank?: string; small?: boolean }) {
+  const info = resolveFighterRank(rating, serverRank);
+  if (!info) return null;
+  return (
+    <span className={`inline-block shrink-0 rounded-full font-black ${small ? "px-1.5 py-px text-[10px]" : "px-2 py-0.5 text-xs"}`}
+      style={{ color: info.tier.color, background: info.tier.bg, boxShadow: `inset 0 0 0 1px ${info.tier.color}66` }}>
+      {info.tier.name}
+    </span>
+  );
+}
+
+/** ランクバッジ + 次ランクまでの進捗バー (transform のみで伸縮)。 */
+function RankProgress({ rating, serverRank }: { rating?: number | null; serverRank?: string }) {
+  const info = resolveFighterRank(rating, serverRank);
+  if (!info) return null;
+  return (
+    <span className="block">
+      <span className="flex items-center gap-1.5">
+        <RankBadge rating={rating} serverRank={serverRank} />
+        <span className="text-xs font-bold text-white/70 tabular-nums">
+          {info.isMax ? "最高ランク" : `${info.next?.name}まで あと${info.remaining.toLocaleString()}`}
+        </span>
+      </span>
+      <span className="mt-1 block h-1.5 w-full max-w-56 overflow-hidden rounded-full bg-white/15">
+        <span className="block h-full w-full origin-left rounded-full transition-transform duration-500"
+          style={{ background: info.tier.color, transform: `scaleX(${info.progress})` }} />
+      </span>
+    </span>
+  );
+}
+
+/** 結果画面の戦闘力変動: 増減を大きく色付きで、ランクアップ・連勝も出す。
+ * delta / rank / 連勝はサーバー応答にあれば優先、無ければ before/after から算出。 */
+function ResultRatingDelta({ d }: { d: { before?: number; after?: number; delta?: number; rosterGsp?: number; rankBefore?: string; rankAfter?: string; rank?: string; rosterRank?: string; winStreak?: number; streak?: number; streakBonus?: number; upsetBonus?: number; protection?: number; comebackBonus?: number; returnBonus?: number; lossCushion?: number; disconnectPenalty?: number; provisionalLeft?: number } }) {
+  if (typeof d.after !== "number") return null;
+  const delta = typeof d.delta === "number" ? d.delta : typeof d.before === "number" ? d.after - d.before : null;
+  const up = fighterRankUp(d.before, d.after, d.rankBefore, d.rankAfter ?? d.rank);
+  const streak = typeof d.winStreak === "number" ? d.winStreak : d.streak;
+  return (
+    <div className="mt-1.5">
+      {up && (
+        <div className="fg-rank-up mb-1 inline-block rounded-full px-2.5 py-0.5 text-sm font-black"
+          style={{ color: up.to.color, background: up.to.bg, boxShadow: `inset 0 0 0 1px ${up.to.color}` }}>
+          🎉 ランクアップ！ {up.from.name} → {up.to.name}
+        </div>
+      )}
+      {!up && typeof d.before === "number" && (() => { const down = fighterRankUp(d.after, d.before, d.rankAfter ?? d.rank, d.rankBefore); return down ? (
+        <div className="mb-1 inline-block rounded-full bg-white/10 px-2.5 py-0.5 text-sm font-black text-white/70">
+          {down.to.name} → {down.from.name}にランクダウン…
+        </div>
+      ) : null; })()}
+      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+        <span className="font-bold text-amber-200">戦闘力 {typeof d.before === "number" ? `${d.before.toLocaleString()} → ` : ""}{d.after.toLocaleString()}</span>
+        {delta !== null && delta !== 0 && (
+          <span className={`fg-rank-pop fg-font text-xl font-black leading-none ${delta > 0 ? "text-emerald-300" : "text-rose-300"}`}>
+            {delta > 0 ? `+${delta.toLocaleString()}` : delta.toLocaleString()}
+          </span>
+        )}
+        {typeof streak === "number" && streak >= 2 && (
+          <span className="text-sm font-black text-orange-300">🔥{streak}連勝</span>
+        )}
+        {typeof streak === "number" && streak <= -2 && (
+          <span className="text-sm font-black text-sky-300">{-streak}連敗中・次は下がりにくい</span>
+        )}
+      </div>
+      {delta !== null && ratingBreakdownText({ delta, streakBonus: d.streakBonus, upsetBonus: d.upsetBonus, protection: d.protection, comebackBonus: d.comebackBonus, returnBonus: d.returnBonus, lossCushion: d.lossCushion, disconnectPenalty: d.disconnectPenalty }) && (
+        <div className="mt-0.5 text-[11px] font-bold text-white/55 tabular-nums">
+          {ratingBreakdownText({ delta, streakBonus: d.streakBonus, upsetBonus: d.upsetBonus, protection: d.protection, comebackBonus: d.comebackBonus, returnBonus: d.returnBonus, lossCushion: d.lossCushion, disconnectPenalty: d.disconnectPenalty })}
+        </div>
+      )}
+      {(d.comebackBonus ?? 0) > 0 && <div className="text-xs font-black text-emerald-300">🌱 連敗からの復活ボーナス +{d.comebackBonus}</div>}
+      {(d.returnBonus ?? 0) > 0 && <div className="text-xs font-black text-teal-300">↩️ 復帰ボーナス +{d.returnBonus}</div>}
+      {(d.provisionalLeft ?? 0) > 0 && (
+        <div className="text-[11px] font-black text-amber-300">配置戦あと{d.provisionalLeft}戦（大きく動く）</div>
+      )}
+      <div className="mt-1"><RankProgress rating={d.after} serverRank={d.rankAfter ?? d.rank} /></div>
+      {typeof d.rosterGsp === "number" && (
+        <div className="mt-1 flex items-center gap-1.5 font-bold text-white/60">
+          ロースター戦闘力 {d.rosterGsp.toLocaleString()}
+          <RankBadge rating={d.rosterGsp} serverRank={d.rosterRank} small />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function QpWaitMini({ qpStatus, charId, compact = false, myRating = null, myRank }: { qpStatus: FighterQuickplayStatus; charId: CharacterId; compact?: boolean; myRating?: number | null; myRank?: string }) {
   const progress = Math.max(0, Math.min(1, (qpStatus.allowedDiff - 200) / 400));
+  // 自分の戦闘力/ランクと探している範囲。サーバー応答 (rating/rank/
+  // searchMin/searchMax) があれば優先、無ければ自分の戦闘力 ± allowedDiff。
+  const ownRating = typeof qpStatus.rating === "number" ? qpStatus.rating : myRating;
+  const rangeMin = typeof qpStatus.searchMin === "number" ? qpStatus.searchMin : ownRating !== null ? Math.max(0, ownRating - qpStatus.allowedDiff) : null;
+  const rangeMax = typeof qpStatus.searchMax === "number" ? qpStatus.searchMax : ownRating !== null ? ownRating + qpStatus.allowedDiff : null;
   return (
     <div className={`flex items-center gap-2 ${compact ? "" : "rounded-xl bg-black/30 px-3 py-2"}`}>
       <span className="relative shrink-0">
@@ -13293,10 +13390,20 @@ function QpWaitMini({ qpStatus, charId, compact = false }: { qpStatus: FighterQu
           {qpStatus.elite === true && (
             <span className={`shrink-0 rounded-full bg-amber-400 font-black text-slate-900 ${compact ? "px-1 py-px text-[10px]" : "px-2 py-0.5 text-xs"}`}>Elite</span>
           )}
+          {compact && ownRating !== null && <RankBadge rating={ownRating} serverRank={qpStatus.rank ?? myRank} small />}
         </span>
         <span className="mt-1 block h-1.5 w-full overflow-hidden rounded-full bg-white/15">
           <span className="block h-full rounded-full bg-amber-300 transition-all" style={{ width: `${Math.round(progress * 100)}%` }} />
         </span>
+        {!compact && ownRating !== null && (
+          <span className="mt-1 flex flex-wrap items-center gap-1.5 text-sm font-bold text-white tabular-nums">
+            戦闘力 {ownRating.toLocaleString()}
+            <RankBadge rating={ownRating} serverRank={qpStatus.rank ?? myRank} />
+            {rangeMin !== null && rangeMax !== null && (
+              <span className="font-bold text-white/70">探している範囲 {rangeMin.toLocaleString()}〜{rangeMax.toLocaleString()}</span>
+            )}
+          </span>
+        )}
         {!compact && (
           <span className="mt-1 block text-sm text-white/80 tabular-nums">推定レート差 ±{qpStatus.allowedDiff}{typeof qpStatus.matchableCount === "number" ? ` ・ 組める相手 ${qpStatus.matchableCount}人（待機中 全体${qpStatus.queueSize ?? "?"}人）` : typeof qpStatus.queueSize === "number" ? ` ・ 待機中 ${qpStatus.queueSize}人` : ""}</span>
         )}
@@ -16049,15 +16156,14 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
         ctx.fillText("対戦情報を待っています…", STAGE_W / 2, STAGE_H / 2);
         return;
       }
-      // O-FPS1: 30Hzスナップショット間の位置補間。表示時刻は現在から
-      // 表示遅延 K (P0-F。既定74ms = D=4F) 遅らせ、prev→curr を線形補間する。
-      // 目標のスナップショットがまだ届いていない場合は最新のものをそのまま表示する
-      // (alpha=1 にクランプ)。
+      // O-FPS1 + オンライン軽量化 (2026-12-15): 30Hzスナップショット間の
+      // 位置補間は SnapshotBuffer (fighterNet.sampleOnlineDisplay) で行う。
+      // alpha はサーバーティック基準 (到着ジッタで補間速度が揺れない)、
+      // 表示遅延 K はジッタ実測で適応し、最新より先は短時間だけ外挿する
+      // (凍結→ワープの緩和)。tick 付きスナップショットが無い旧サーバー・
+      // 観戦中は従来の prev/curr + 到着間隔 span の補間にフォールバックする。
       // パリィフリーズ中・初回スナップショット時は補間しない。
-      if (parryFreezeRef.current <= 0 && prevSnapRef.current && currSnapRef.current && currSnapRef.current.state === m) {
-        const prev = prevSnapRef.current;
-        const curr = currSnapRef.current;
-        const span = Math.max(1, curr.at - prev.at);
+      if (parryFreezeRef.current <= 0 && currSnapRef.current && currSnapRef.current.state === m) {
         // DOWN-KO-CINE-SLOW: 下ブラスト KO シネマティック中は表示時刻を遅らせる
         // (0.35 倍 = 65% 遅らせる)。シミュレーションは止めないため、終わった後に
         // 1.5 倍で遅れを戻す (catch-up)。蓄積する遅れは最大 0.39 秒
@@ -16073,9 +16179,17 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
           downKoSlowOffsetRef.current -= bleed;
           effNow = now - downKoSlowOffsetRef.current * 1000;
         }
-        const alpha = Math.min(1, Math.max(0, (effNow - displayDelayRef.current - prev.at) / span));
-        if (alpha <= 0) m = prev.state;
-        else if (alpha < 1) m = lerpOnlineState(prev.state, curr.state, alpha);
+        const sample = spectatingRef.current ? null : sampleOnlineDisplay(effNow);
+        if (sample) {
+          m = sample.alpha === 0 ? sample.prev : lerpOnlineState(sample.prev, sample.curr, sample.alpha);
+        } else if (prevSnapRef.current) {
+          const prev = prevSnapRef.current;
+          const curr = currSnapRef.current;
+          const span = Math.max(1, curr.at - prev.at);
+          const alpha = Math.min(1, Math.max(0, (effNow - displayDelayRef.current - prev.at) / span));
+          if (alpha <= 0) m = prev.state;
+          else if (alpha < 1) m = lerpOnlineState(prev.state, curr.state, alpha);
+        }
       }
       // O-PREDICT: 自分のファイターだけ予測値に置き換える（描画のみ。HUD・判定はスナップショット側）。
       // パリィフリーズ中・下KOシネマティック中は置き換えない。
@@ -17239,6 +17353,9 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
     const r = myRatings?.find((x) => x.charId === id);
     return r ? r.rating : null;
   };
+
+  // サーバー応答のキャラ別 rank / 連勝 (無ければ undefined → rating から算出)。
+  const rankEntryOf = (id: CharacterId) => myRatings?.find((x) => x.charId === id);
 
   // O-ELITE-UI: そのキャラがエリート解放かどうか (fighter:ratings の応答に載る)。
   const eliteOf = (id: CharacterId): boolean => {
@@ -18890,6 +19007,10 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
    色染めは勝者ポート色の半透明オーバーレイ (色は style で指定)、遷移は斜めのスイープ1回。 */
 .fg-winner-tint { pointer-events: none; position: absolute; inset: 0; opacity: 0.16; }
 @keyframes fg-slash-sweep { 0% { left: -30%; opacity: 0.9; } 60% { opacity: 0.9; } 100% { left: 115%; opacity: 0; } }
+@keyframes fg-rank-pop { 0% { transform: scale(1.7); opacity: 0; } 60% { transform: scale(0.94); opacity: 1; } 100% { transform: scale(1); opacity: 1; } }
+.fg-rank-pop { display: inline-block; animation: fg-rank-pop 0.45s ease-out both; }
+@keyframes fg-rank-up { 0% { transform: translateY(8px) scale(0.8); opacity: 0; } 55% { transform: translateY(0) scale(1.12); opacity: 1; } 100% { transform: scale(1); opacity: 1; } }
+.fg-rank-up { animation: fg-rank-up 0.55s cubic-bezier(0.2, 1.4, 0.4, 1) both; }
 .fg-slash-sweep { pointer-events: none; position: absolute; top: -25%; bottom: -25%; width: 140px; transform: skewX(-20deg); background: linear-gradient(90deg, transparent, rgba(255,255,255,0.85) 45%, rgba(255,255,255,0.15) 60%, transparent); animation: fg-slash-sweep 0.8s ease-out forwards; }
 `}</style>
       {/* O-BGM: オンライン対戦のトースト通知 (マッチング成立・試合開始・結果)。 */}
@@ -18908,7 +19029,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
               「Background Matchmaking」)。待機中も他の操作ができる。 */}
           {qpStatus && phase === "lobby" && (
             <div className="hidden w-64 rounded-xl bg-white/5 px-2 py-1 sm:block">
-              <QpWaitMini qpStatus={qpStatus} charId={charId} compact />
+              <QpWaitMini qpStatus={qpStatus} charId={charId} compact myRating={ratingOf(charId)} myRank={rankEntryOf(charId)?.rank} />
             </div>
           )}
           <FullscreenButton isFullscreen={isFullscreen} onToggle={toggleFullscreen} />
@@ -18971,6 +19092,15 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
           <p className="text-sm text-white/80">
             対戦コードを作って相手に送るか、もらったコードで参加します。対戦はサーバーで進行するので、どちらかが遅れても判定はズレません。
           </p>
+          {/* 総合戦闘力 (ロースター) + ランク + 次ランクまでの進捗。 */}
+          {rosterGsp !== null && (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-2xl bg-white/5 px-4 py-3">
+              <span className="text-sm font-bold text-white/70">総合戦闘力</span>
+              <span className="fg-font text-2xl font-black leading-none text-white tabular-nums">{rosterGsp.toLocaleString()}</span>
+              <RankProgress rating={rosterGsp} />
+              {(() => { const e = rankEntryOf(charId); const st = e && typeof e.winStreak === "number" ? e.winStreak : e?.streak; return typeof st === "number" && st >= 2 ? <span className="text-sm font-black text-orange-300">🔥{st}連勝中</span> : null; })()}
+            </div>
+          )}
           {/* D-06 (2026-11-26 UI監査): 入口ボタン (コード作成・参加) をロビー上部にも置く。
               旧: 開始バーはロビー最下部にしかなく、ステージ・キャラ21枚・ルール・アリーナformを
               全部スクロールしないと辿り着けなかった。下部の開始バーは選択内容の確認用として残す。
@@ -19098,11 +19228,17 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                 <div className="mt-1 text-sm leading-snug text-white/85">{getCharacter(charId).desc}</div>
                 {/* P1-1: 選んだキャラの戦闘力 (未プレイなら出ない)。 */}
                 {ratingOf(charId) !== null && (
-                  <div className="mt-1 text-xs font-bold text-amber-200 tabular-nums">戦闘力 {ratingOf(charId)?.toLocaleString()}</div>
+                  <div className="mt-1.5">
+                    <div className="text-sm font-black text-amber-200 tabular-nums">戦闘力 {ratingOf(charId)?.toLocaleString()}</div>
+                    <div className="mt-1"><RankProgress rating={ratingOf(charId)} serverRank={rankEntryOf(charId)?.rank} /></div>
+                  </div>
                 )}
                 {/* O-RGSP: ロースター戦闘力 (全キャラの平均。未プレイは 1500 として計算)。 */}
                 {rosterGsp !== null && (
-                  <div className="mt-1 text-xs font-bold text-white/80 tabular-nums">ロースター戦闘力 {rosterGsp.toLocaleString()}</div>
+                  <div className="mt-1.5 flex items-center gap-1.5 text-xs font-bold text-white/80 tabular-nums">
+                    ロースター戦闘力 {rosterGsp.toLocaleString()}
+                    <RankBadge rating={rosterGsp} small />
+                  </div>
                 )}
                 {/* O-ELITE-UI: 選んだキャラがエリート解放なら表示。 */}
                 {eliteOf(charId) && (
@@ -19156,6 +19292,9 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                       {/* P1-1: 自分のそのキャラの戦闘力 (未プレイなら出ない)。 */}
                       {ratingOf(c.id) !== null && (
                         <span className="ml-1 mt-0.5 inline-block rounded-full bg-amber-400/20 px-2 py-0.5 text-xs font-bold text-amber-200">戦闘力 {ratingOf(c.id)?.toLocaleString()}</span>
+                      )}
+                      {ratingOf(c.id) !== null && (
+                        <span className="ml-1 mt-0.5 inline-block"><RankBadge rating={ratingOf(c.id)} serverRank={rankEntryOf(c.id)?.rank} small /></span>
                       )}
                       {/* O-ELITE-UI: エリート解放キャラのハイライト (本家はセレクト画面でハイライト)。 */}
                       {eliteOf(c.id) && (
@@ -19754,7 +19893,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
               <div className="mt-2">
                 {/* N-QP-WAITUI: 選択ファイターのストックアイコンとプログレスバー付きの待機表示
                     (本家 SmashWiki「Background Matchmaking」)。 */}
-                <QpWaitMini qpStatus={qpStatus} charId={charId} />
+                <QpWaitMini qpStatus={qpStatus} charId={charId} myRating={ratingOf(charId)} myRank={rankEntryOf(charId)?.rank} />
                 {(typeof qpStatus.matchableCount === "number" ? qpStatus.matchableCount === 0 : typeof qpStatus.queueSize === "number" && qpStatus.queueSize <= 1) && (
                   <span className="mt-1 block text-xs font-normal text-white/70">今すぐ組める相手はいません。コードで友達を誘うか、しばらくお待ちください。</span>
                 )}
@@ -21387,6 +21526,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                 <div>RTT {net ? `${net.rtt[0] ?? "—"} / ${net.rtt[1] ?? "—"}` : "—"} ms</div>
                 <div>drops {net ? `${net.drops[0]} / ${net.drops[1]}` : "—"}</div>
                 <div>予測 {predictEnabledRef.current ? `ON ${predictStatsRef.current.ticks}F` : "OFF"} / merged {predictStatsRef.current.merged} skip {predictStatsRef.current.skipped}</div>
+                {(() => { const p = getOnlinePerf(); return <div>送信 {p.inputSendsPerSec.toFixed(1)}回/秒 {Math.round(p.inputBytesPerSec)}B/秒 skip {p.inputSkipped} / snap {p.snapshotsPerSec.toFixed(1)}/秒 jitter {p.snapJitterMs.toFixed(1)}ms drop {p.snapshotsDropped}</div>; })()}
               </div>
             )}
             {/* タッチ操作 (キャンバス上のオーバーレイ: 左下が移動、右下がアクション。半透明でゲームが見える)
@@ -22216,13 +22356,9 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                           {hud.teamMode && <div>チーム攻撃 {p.teamAttacks ?? 0}</div>}
                           <div>最長無攻撃 {fmtStatTime(Math.max(p.longestNoAttack, hud.fightTime - p.lastAttackAt))}</div>
                           <div>変身時間 {fmtStatTime(p.transformTime ?? 0)}</div>
-                          {d && typeof d.after === "number" && (
-                            <div className="font-bold text-amber-200">戦闘力 {typeof d.before === "number" ? `${d.before.toLocaleString()} → ${d.after.toLocaleString()}` : d.after.toLocaleString()}</div>
-                          )}
-                          {/* O-RGSP: その試合後のロースター戦闘力 (クイックプレイのみ)。 */}
-                          {d && typeof d.rosterGsp === "number" && (
-                            <div className="font-bold text-white/60">ロースター戦闘力 {d.rosterGsp.toLocaleString()}</div>
-                          )}
+                          {/* 戦闘力の増減 (+N/-N 大きく色付き)・ランクアップ・連勝・
+                              ロースター戦闘力は ResultRatingDelta に集約。 */}
+                          {d && <ResultRatingDelta d={d} />}
                           {/* O-ELITE-UI: この試合でエリートに入った・追い出された場合の通知。 */}
                           {d && d.eliteBefore === false && d.eliteAfter === true && (
                             <div className="font-black text-amber-300">エリートに入りました！</div>
@@ -22317,9 +22453,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                           )}
                           <FighterRenderThumb charId={cId} size={88} />
                           <span className="fg-font text-base font-black text-white">{getCharacter(cId).name}</span>
-                          {myDelta && typeof myDelta.after === "number" && (
-                            <span className="text-xs font-bold text-amber-200">戦闘力 {typeof myDelta.before === "number" ? `${myDelta.before.toLocaleString()} → ${myDelta.after.toLocaleString()}` : myDelta.after.toLocaleString()}</span>
-                          )}
+                          {myDelta && <ResultRatingDelta d={myDelta} />}
                         </div>
                       );
                     })}

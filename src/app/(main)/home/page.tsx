@@ -141,22 +141,22 @@ export default function HomePage() {
   // 1941 #11: 同じ SWR キーを共有する他コンポーネント (PostCard 等) の
   // 通常 fetcher が先に失敗して undefined をキャッシュすると、こちらは
   // エラーにならず SWR 再試行も走らない。その場合に備え、未取得の間は
-  // 5秒ごとに明示的に再取得する (最大24回＝約2分。以後はフォーカス
-  // 再検証／再読込で復旧するまでライブ挿入は保留のまま)。
+  // 5秒ごとに明示的に再取得する。2026-12-15: 24回で打ち切ると
+  // 補助APIが一時的に落ちただけで他人の新着が二度とライブ反映
+  // されなくなるため、打ち切らず24回目以降は30秒間隔で続ける。
   const auxRetryRef = useRef(0);
   useEffect(() => {
     if (auxReady) {
       auxRetryRef.current = 0;
       return;
     }
-    if (auxRetryRef.current >= 24) return;
     const t = window.setTimeout(() => {
       auxRetryRef.current += 1;
       if (!Array.isArray(mutedWordsData?.words)) void mutateMutedWords().catch(() => {});
       if (!blocksData) void mutateBlocks().catch(() => {});
       if (!Array.isArray(feedHideData)) void mutateFeedHide().catch(() => {});
       if (!meData?.id) void mutateMe().catch(() => {});
-    }, 5000);
+    }, auxRetryRef.current >= 24 ? 30000 : 5000);
     return () => window.clearTimeout(t);
   }, [auxReady, mutedWordsData, blocksData, feedHideData, meData, mutateMutedWords, mutateBlocks, mutateFeedHide, mutateMe]);
   const sensitiveVisibility = ["show", "blur", "hide"].includes(meData?.sensitiveVisibility) ? meData.sensitiveVisibility : "blur";
@@ -164,6 +164,8 @@ export default function HomePage() {
     if (!posts || mutedWords.length === 0) return posts;
     const lower = mutedWords.map((w) => w.toLowerCase());
     return posts.filter((p) => {
+      // 2026-12-15: 自分の投稿はミュートワードで隠さない。
+      if (meData?.id && p.author?.id === meData.id && !p.repostedBy) return true;
       // 11:41 #2: 投票の質問文・選択肢もミュート対象にする。
       const pollText = p.poll
         ? `${p.poll.question || ""} ${(p.poll.options || []).map((o: any) => o.label || "").join(" ")}`
@@ -171,7 +173,7 @@ export default function HomePage() {
       const text = `${p.content || ""} ${p.quotePost?.content || ""} ${pollText}`.toLowerCase();
       return !lower.some((w) => w && text.includes(w));
     });
-  }, [posts, mutedWords]);
+  }, [posts, mutedWords, meData?.id]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [cursorId, setCursorId] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(true);
@@ -439,6 +441,7 @@ export default function HomePage() {
     hiddenAuthorIds: new Set<string>(),
     mutedWordsLower: [] as string[],
     sensitiveHide: false,
+    myId: "" as string,
   });
   // 2026-11-23 リアルタイム投稿: onNew は非同期のフォロー確認を挟むため、
   // イベント到着時のスコープを ref 経由で読む (タブ切替後の誤挿入防止)。
@@ -488,8 +491,10 @@ export default function HomePage() {
           const removedAt = removedRepostRef.current.get(row.repostId);
           if (removedAt && removedAt > startedAt) return [];
         }
-        if (f.mutedAuthorIds.has(row.author?.id) || f.blockedAuthorIds.has(row.author?.id)) return [];
-        if (f.hiddenPostIds.has(row.id) || f.hiddenAuthorIds.has(row.author?.id)) return [];
+        // 2026-12-15: 自分の投稿は自分向け除外で落とさない。
+        const isOwnRow = !!f.myId && row.author?.id === f.myId && !row.repostedBy;
+        if (!isOwnRow && (f.mutedAuthorIds.has(row.author?.id) || f.blockedAuthorIds.has(row.author?.id))) return [];
+        if (!isOwnRow && (f.hiddenPostIds.has(row.id) || f.hiddenAuthorIds.has(row.author?.id))) return [];
         if (
           row.repostedBy?.id &&
           (f.mutedAuthorIds.has(row.repostedBy.id) ||
@@ -498,7 +503,7 @@ export default function HomePage() {
         ) {
           return [];
         }
-        if (f.mutedWordsLower.length > 0) {
+        if (!isOwnRow && f.mutedWordsLower.length > 0) {
           const pollText = row.poll
             ? `${row.poll.question || ""} ${(row.poll.options || []).map((o: any) => o.label || "").join(" ")}`
             : "";
@@ -651,8 +656,9 @@ export default function HomePage() {
       hiddenAuthorIds: new Set((Array.isArray(feedHideData) ? feedHideData : []).map((h: any) => h.authorId).filter(Boolean)),
       mutedWordsLower: mutedWords.map((w) => w.toLowerCase()),
       sensitiveHide: sensitiveVisibility === "hide",
+      myId: session?.user?.id || meData?.id || "",
     };
-  }, [blocksData, feedHideData, mutedWords, sensitiveVisibility]);
+  }, [blocksData, feedHideData, mutedWords, sensitiveVisibility, session?.user?.id, meData?.id]);
   // 2026-11-26 11:41 #5: ミュート／ブロックしたら表示中のその作者の投稿も
   // 即座に一覧から外す。PostCard 側の mutate("/api/me/blocks") だけでは
   // newPostFilterRef（新規到着分の判定用）が更新されるだけで、表示済みの
@@ -1057,6 +1063,9 @@ export default function HomePage() {
   
   const prependPost = useCallback((post: any) => {
     if (!post?.id) return;
+    // 2026-12-15: このタブで投稿した自分の素の投稿。スクロール中・
+    // 表示中タブの対象外でも必ず見えるようにする。
+    const isOwnNewPost = !post.repostId && !post.repostedBy && !!session?.user?.id && post.author?.id === session.user.id;
     // 2026-11-24 19:41 #2: 素の返信は先頭に出さないが、返信のリポスト行
     // (repostedBy 付き) はフィードの取得対象のため受け入れる。
     if (post.parentId && !post.repostedBy) return;
@@ -1065,9 +1074,11 @@ export default function HomePage() {
     // 行の主体 (リポスト行は repostedBy、素は author) がメンバーでなければ
     // 先頭に出さない。メンバー情報が未取得 (loaded=false) の間も通さない。
     if (scope.startsWith("list:")) {
-      if (!listMembersLoadedRef.current) return;
       const actorId = post.repostedBy?.id ?? post.author?.id;
-      if (!actorId || !listMemberIdsRef.current.has(actorId)) return;
+      if (!listMembersLoadedRef.current || !actorId || !listMemberIdsRef.current.has(actorId)) {
+        if (isOwnNewPost && !post.parentId) setScope("recommended");
+        else return;
+      }
     }
     // 2026-12-11 連続スイープ 1941 #1: 「すべて」／「親しい友達」タブは
     // REST がリポスト行を混ぜないため、ライブのリポスト行も弾く
@@ -1076,7 +1087,10 @@ export default function HomePage() {
     if ((scope === 'all' || scope === 'close') && post.repostedBy) return;
     // 2026-11-29 19:41 #6: 親しい友達タブでは close 限定の投稿だけ先頭に出す
     // (onNew の close 判定と同じ条件。公開投稿が close タブに入るのを防ぐ)。
-    if (scope === "close" && post.visibility !== "close") return;
+    if (scope === "close" && post.visibility !== "close") {
+      if (isOwnNewPost && !post.parentId) setScope("recommended");
+      else return;
+    }
     // 2026-12-07 日次 #2: このタブで投稿した投稿のキーを記録する (ソケット
     // の post:new エコーと区別するため。別端末・別タブの自分の投稿は
     // ここに無いので onNew 側で通る)。素は author、リポスト行は
@@ -1093,7 +1107,7 @@ export default function HomePage() {
     // 2026-11-28 0341 #5: 深くスクロールしているときは挿入せず件数だけ数える
     // (onNew の deliver() と同じ規則。先頭への挿入で表示中の内容がずれるのを防ぐ)。
     // モーダルからの投稿もここを通る (app:post-created → prependPost)。
-    if ((scrollRef.current?.scrollTop ?? 0) >= 40) {
+    if (!isOwnNewPost && (scrollRef.current?.scrollTop ?? 0) >= 40) {
       // 2026-12-13 連続スイープ 0341 #7: 表示済みの投稿 (素の行・
       // リポスト行のどちらか) のリポストは数えない。ソケット経路
       // (onNew) は表示済み原投稿のリポストをスクロール中に弾くのに、
@@ -1125,6 +1139,7 @@ export default function HomePage() {
       ];
       return;
     }
+    if (isOwnNewPost) scrollRef.current?.scrollTo({ top: 0 });
     setPosts((prev) => {
       // 初回読込中はAPIの正規レスポンスを優先し、完了済みの一覧だけを即時更新する。
       if (!prev) return prev;
@@ -1568,13 +1583,14 @@ export default function HomePage() {
     const isHiddenPost = (post: any) => {
       if (!post?.id) return false;
       const f = newPostFilterRef.current;
-      if (f.mutedAuthorIds.has(post.author?.id) || f.blockedAuthorIds.has(post.author?.id)) return true;
-      if (f.hiddenPostIds.has(post.id) || f.hiddenAuthorIds.has(post.author?.id)) return true;
+      const isOwnPost = !!f.myId && post.author?.id === f.myId && !post.repostedBy;
+      if (!isOwnPost && (f.mutedAuthorIds.has(post.author?.id) || f.blockedAuthorIds.has(post.author?.id))) return true;
+      if (!isOwnPost && (f.hiddenPostIds.has(post.id) || f.hiddenAuthorIds.has(post.author?.id))) return true;
       // 2026-11-20 19:41 #10: リポスター側も見る。ミュート/ブロック/「興味なし」した
       // ユーザーのリポスト行は、サーバー側の refresh では出てこないためピルでも数えない。
       if (post.repostedBy?.id && (f.mutedAuthorIds.has(post.repostedBy.id) || f.blockedAuthorIds.has(post.repostedBy.id) || f.hiddenAuthorIds.has(post.repostedBy.id))) return true;
       if (f.sensitiveHide && post.isSensitive && post.author?.id !== session?.user?.id) return true;
-      if (f.mutedWordsLower.length > 0) {
+      if (!isOwnPost && f.mutedWordsLower.length > 0) {
         const pollText = post.poll
           ? `${post.poll.question || ""} ${(post.poll.options || []).map((o: any) => o.label || "").join(" ")}`
           : "";
@@ -2404,14 +2420,14 @@ export default function HomePage() {
               aria-haspopup="true"
               aria-expanded={listsMenuOpen}
               title={activeList ? `リスト: ${activeList.name}` : scope === "close" ? "親しい友達" : "その他"}
-              className={`shrink-0 px-3 text-muted hover:text-primary transition-colors focus-visible:outline-none ${scope.startsWith("list:") || scope === "close" ? "text-primary" : ""}`}
+              className={`shrink-0 min-w-[44px] min-h-[44px] px-3 text-muted hover:text-primary transition-colors focus-visible:outline-none ${scope.startsWith("list:") || scope === "close" ? "text-primary" : ""}`}
             >
               <MoreHorizontal size={18} className={scope.startsWith("list:") || scope === "close" ? "text-[var(--accent)]" : ""} />
             </button>
             <button
               onClick={() => { scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" }); void refresh(); }}
               disabled={refreshing}
-              className="shrink-0 px-3 text-muted hover:text-primary transition-colors disabled:opacity-50"
+              className="shrink-0 min-w-[44px] min-h-[44px] px-3 text-muted hover:text-primary transition-colors disabled:opacity-50"
               title="フィードを更新"
               aria-label="フィードを更新"
             >
@@ -2419,7 +2435,7 @@ export default function HomePage() {
             </button>
             <Link
               href="/studio"
-              className="md:hidden absolute right-12 top-1/2 -translate-y-1/2 text-muted hover:text-[var(--accent)] transition-colors press-scale"
+              className="md:hidden absolute right-12 top-1/2 -translate-y-1/2 inline-flex min-w-[44px] min-h-[44px] items-center justify-center text-muted hover:text-[var(--accent)] transition-colors press-scale"
               aria-label="Xcord AI Studio"
               title="Xcord AI Studio"
             >
@@ -2439,7 +2455,7 @@ export default function HomePage() {
                   type="button"
                   aria-current={scope === "close" ? true : undefined}
                   onClick={() => { handleScopeTab("close"); setListsMenuOpen(false); }}
-                  className={`flex w-full items-center gap-2 px-3 py-2 text-left text-sm transition-colors hover:bg-secondary/50 ${scope === "close" ? "font-bold text-primary" : "text-primary"}`}
+                  className={`flex w-full min-h-[44px] items-center gap-2 px-3 py-2 text-left text-sm transition-colors hover:bg-secondary/50 ${scope === "close" ? "font-bold text-primary" : "text-primary"}`}
                 >
                   <Users size={14} className="shrink-0 opacity-70" />
                   <span className="min-w-0 truncate">親しい友達</span>
@@ -2451,7 +2467,7 @@ export default function HomePage() {
                       type="button"
                       aria-current={scope === `list:${l.id}` ? true : undefined}
                       onClick={() => { handleScopeTab(`list:${l.id}`); setListsMenuOpen(false); }}
-                      className={`flex min-w-0 flex-1 items-center gap-2 px-3 py-2 text-left text-sm transition-colors hover:bg-secondary/50 ${scope === `list:${l.id}` ? "font-bold text-primary" : "text-primary"}`}
+                      className={`flex min-w-0 flex-1 min-h-[44px] items-center gap-2 px-3 py-2 text-left text-sm transition-colors hover:bg-secondary/50 ${scope === `list:${l.id}` ? "font-bold text-primary" : "text-primary"}`}
                     >
                       <Pin size={14} className="shrink-0 opacity-70" />
                       <span className="min-w-0 truncate">{l.name}</span>
@@ -2459,7 +2475,7 @@ export default function HomePage() {
                     <button
                       type="button"
                       onClick={() => void unpinList(l.id)}
-                      className="shrink-0 p-2 text-muted hover:text-red-400"
+                      className="shrink-0 inline-flex min-w-[44px] min-h-[44px] items-center justify-center p-2 text-muted hover:text-red-400"
                       title="固定を外す"
                       aria-label={`${l.name} の固定を外す`}
                     >
@@ -2476,7 +2492,7 @@ export default function HomePage() {
                 <Link
                   href="/lists"
                   onClick={() => setListsMenuOpen(false)}
-                  className="block border-t border-app px-3 py-2 text-sm font-medium text-primary transition-colors hover:bg-secondary/50"
+                  className="flex min-h-[44px] items-center border-t border-app px-3 py-2 text-sm font-medium text-primary transition-colors hover:bg-secondary/50"
                 >
                   すべてのリスト
                 </Link>
@@ -2625,13 +2641,14 @@ const RightSidebar = memo(function RightSidebar() {
     return () => window.clearTimeout(t);
   }, [q]);
   const { data } = useSWR(debouncedQ.length > 0 ? `/api/users/search?q=${encodeURIComponent(debouncedQ)}` : null, fetcher);
-  // L-4: 右レールは xl (1280px) 以上でしか表示されないため、それ未満の幅では
+  // L-4/R-02 (2026-12-15): 右レールは lg (1024px) 以上で表示する (1024-1279 は
+  // 細い 248px レール)。それ未満の幅では
   // 右レール用の取得を走らせない。幅の判定は MentionInput と同じ matchMedia の
   // やり方に揃える。初回は投稿の表示を優先し、ブラウザが空いてから取得を始める。
   const [isWideRail, setIsWideRail] = useState(false);
   const [railReady, setRailReady] = useState(false);
   useEffect(() => {
-    const query = window.matchMedia("(min-width: 1280px)");
+    const query = window.matchMedia("(min-width: 1024px)");
     const update = () => setIsWideRail(query.matches);
     update();
     query.addEventListener("change", update);
@@ -2654,7 +2671,9 @@ const RightSidebar = memo(function RightSidebar() {
   const wikiTop = wikiTopData?.articles || [];
 
   return (
-    <aside className="right-rail hidden xl:block w-[360px] p-4 space-y-3 overflow-y-auto">
+    // R-02: 1024-1279 は細レール (検索・トレンド・Wiki への導線を消さない)。
+    // タイムライン最大幅 640px (globals .timeline-shell) は維持。
+    <aside className="right-rail hidden lg:block w-[248px] xl:w-[320px] min-[1440px]:w-[360px] shrink-0 p-4 space-y-3 overflow-y-auto">
       <div className="card right-rail-card">
         {/* 2026-11-27 AI-UI第2波 2-5 (2-4): 見出しとサブ文を削り検索欄だけに
             (Xの右レールは検索欄だけ。placeholder と aria-label が役割を示す)。 */}

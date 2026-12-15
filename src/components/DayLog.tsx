@@ -22,14 +22,75 @@ function isLogMediaUrl(url: unknown): url is string {
   return typeof url === "string" && isAllowedPostImageUrl(url, { allowPrivateFolders: ["logs"] });
 }
 
+// 2026-12-15 ユーザー報告「BeReal投稿できない」追補:
+// - アップロード済みの写真は Blob 単位で URL を覚え、2枚目や投稿APIで
+//   失敗して再投稿しても1枚目を送り直さない (回数制限・日次枠の節約と、
+//   再送のたびに新しい失敗を引く問題の回避)。
+// - 通信エラー・5xx・回数制限429は少し待って再試行する。日次上限429と
+//   形式エラー等の4xxは即失敗して理由を表示する。
+const uploadedUrlByBlob = new WeakMap<Blob, string>();
+
 async function uploadMedia(file: Blob, name: string): Promise<string> {
-  const fd = new FormData();
-  fd.append("file", file, name);
-  fd.append("folder", "logs");
-  const r = await fetch("/api/upload", { method: "POST", body: fd });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok || !j.url) throw new Error(j?.error || "アップロードに失敗しました");
-  return j.url as string;
+  const cached = uploadedUrlByBlob.get(file);
+  if (cached) return cached;
+  // /api/upload は1人同時1本まで。前後2枚を Promise.all で同時送信すると
+  // 片方が必ず 429「混み合っています」になり投稿できなかったため、
+  // 呼び出し側は直列送信にしている (2026-12-15 前回修正)。
+  let lastErr: Error | null = null;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    try {
+      const fd = new FormData();
+      fd.append("file", file, name);
+      fd.append("folder", "logs");
+      const r = await fetch("/api/upload", { method: "POST", body: fd });
+      const j = await r.json().catch(() => ({}));
+      if (r.ok && j.url) {
+        uploadedUrlByBlob.set(file, j.url as string);
+        return j.url as string;
+      }
+      const msg = j?.error || `アップロードに失敗しました (${r.status})`;
+      lastErr = new Error(msg);
+      const retryable =
+        r.status >= 500 ||
+        (r.status === 429 && !String(msg).includes("上限"));
+      if (!retryable) throw lastErr;
+    } catch (e: any) {
+      // 上の throw (再試行不可) はそのまま外へ。fetch 自体の失敗
+      // (通信断・TypeError) だけ再試行する。
+      if (e === lastErr) throw e;
+      lastErr = new Error("通信に失敗しました。電波のいいところでもう一度押してね");
+    }
+    if (attempt < 5) await new Promise((res) => setTimeout(res, 800 * (attempt + 1)));
+  }
+  throw lastErr ?? new Error("アップロードに失敗しました");
+}
+
+// ファイル選択で選んだ写真は HEIC 等サーバーが受け付けない形式や
+// 巨大な PNG のことがあり、そのまま送ると投稿できなかった。
+// 送る前に長辺1600pxの JPEG へ変換する (カメラ撮影分は既に JPEG)。
+// 変換できない環境では元のファイルをそのまま送る。
+const normalizedByBlob = new WeakMap<Blob, Blob>();
+async function normalizePhoto(file: Blob): Promise<Blob> {
+  const cached = normalizedByBlob.get(file);
+  if (cached) return cached;
+  if (file.type === "image/jpeg" && file.size <= 3 * 1024 * 1024) return file;
+  try {
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return file;
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close?.();
+    const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, "image/jpeg", 0.85));
+    const out = blob && blob.size > 0 ? blob : file;
+    normalizedByBlob.set(file, out);
+    return out;
+  } catch {
+    return file;
+  }
 }
 
 function shiftDay(dayKey: string, diff: number): string {
@@ -112,11 +173,24 @@ function LogRooms() {
   );
 }
 
-async function fetcherPost(url: string, body: any) {
-  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j?.error || `失敗 (${r.status})`);
-  return j;
+async function fetcherPost(url: string, body: any, retries = 0) {
+  // retries は冪等な投稿 (BeReal の upsert) だけに使う。通信断・5xx の
+  // ときだけ少し待って送り直し、4xx は理由を表示して即失敗する。
+  let lastErr: Error | null = null;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const j = await r.json().catch(() => ({}));
+      if (r.ok) return j;
+      lastErr = new Error(j?.error || `失敗 (${r.status})`);
+      if (r.status < 500) throw lastErr;
+    } catch (e: any) {
+      if (e === lastErr) throw e;
+      lastErr = new Error("通信に失敗しました。電波のいいところでもう一度押してね");
+    }
+    if (attempt < retries) await new Promise((res) => setTimeout(res, 800 * (attempt + 1)));
+  }
+  throw lastErr ?? new Error("失敗しました");
 }
 
 function RoomView({ roomId, onLeft }: { roomId: string; onLeft: () => void }) {
@@ -209,8 +283,9 @@ function RoomView({ roomId, onLeft }: { roomId: string; onLeft: () => void }) {
         <ClipCapture
           onClose={() => setCapture(false)}
           onSend={async (blob, type, caption) => {
-            try { await sendClip(blob, type, caption); setCapture(false); }
-            catch (e: any) { setErr(e?.message || "送信に失敗しました"); setCapture(false); }
+            await sendClip(blob, type, caption);
+            setErr("");
+            setCapture(false);
           }}
         />
       )}
@@ -226,6 +301,8 @@ function ClipCapture({ onClose, onSend }: { onClose: () => void; onSend: (b: Blo
   const [blob, setBlob] = useState<Blob | null>(null);
   const [mediaType, setMediaType] = useState<"video" | "image">("video");
   const [caption, setCaption] = useState("");
+  const [camReady, setCamReady] = useState(false);
+  const [sendErr, setSendErr] = useState("");
   const previewUrl = useMemo(() => (blob ? URL.createObjectURL(blob) : null), [blob]);
   useEffect(() => () => { if (previewUrl) URL.revokeObjectURL(previewUrl); }, [previewUrl]);
 
@@ -240,13 +317,13 @@ function ClipCapture({ onClose, onSend }: { onClose: () => void; onSend: (b: Blo
         const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: true });
         if (cancelled) { stream.getTracks().forEach((t) => t.stop()); return; }
         streamRef.current = stream;
-        if (videoRef.current) videoRef.current.srcObject = stream;
+        if (videoRef.current) { videoRef.current.srcObject = stream; await videoRef.current.play().catch(() => {}); }
       } catch {
         try {
           const stream = await navigator.mediaDevices.getUserMedia({ video: true });
           if (cancelled) { stream.getTracks().forEach((t) => t.stop()); return; }
           streamRef.current = stream;
-          if (videoRef.current) videoRef.current.srcObject = stream;
+          if (videoRef.current) { videoRef.current.srcObject = stream; await videoRef.current.play().catch(() => {}); }
         } catch { if (!cancelled) setPhase("nocam"); }
       }
     })();
@@ -294,8 +371,17 @@ function ClipCapture({ onClose, onSend }: { onClose: () => void; onSend: (b: Blo
                   }} />
                 </label>
               </div>
-            : <video ref={videoRef} className="absolute inset-0 h-full w-full object-cover" autoPlay muted playsInline />}
+            : <>
+                <video ref={videoRef} className="absolute inset-0 h-full w-full object-cover" autoPlay muted playsInline
+                  onPlaying={() => setCamReady(true)} />
+                {!camReady && phase === "ready" && (
+                  <div className="absolute inset-0 flex items-center justify-center">
+                    <span className="rounded-full bg-black/60 px-4 py-2 text-sm font-bold">カメラ起動中…</span>
+                  </div>
+                )}
+              </>}
       </div>
+      {sendErr && <p className="px-4 pb-1 text-center text-sm font-bold text-red-400">{sendErr}</p>}
       <div className="flex items-center gap-2 p-4">
         {phase === "preview" ? (
           <>
@@ -305,12 +391,18 @@ function ClipCapture({ onClose, onSend }: { onClose: () => void; onSend: (b: Blo
               <RefreshCw size={15} className="inline" /> 選び直す
             </button>
             <button type="button" disabled={!blob} className="rounded-full bg-accent px-5 py-2.5 text-sm font-bold disabled:opacity-50"
-              onClick={async () => { if (!blob) return; setPhase("sending"); await onSend(blob, mediaType, caption); }}>
+              onClick={async () => {
+                if (!blob) return;
+                setSendErr("");
+                setPhase("sending");
+                try { await onSend(blob, mediaType, caption); }
+                catch (e: any) { setSendErr(e?.message || "送信に失敗しました。もう一度押してね"); setPhase("preview"); }
+              }}>
               残す
             </button>
           </>
         ) : phase !== "nocam" && (
-          <button type="button" disabled={phase === "recording"} onClick={record}
+          <button type="button" disabled={phase === "recording" || !camReady} onClick={record}
             className="mx-auto h-16 w-16 rounded-full border-4 border-white bg-red-500 disabled:opacity-60" aria-label="2秒録画" />
         )}
         {phase === "sending" && <span className="text-sm">送信中…</span>}
@@ -324,6 +416,10 @@ function ClipCapture({ onClose, onSend }: { onClose: () => void; onSend: (b: Blo
 function Bdr() {
   const { data, mutate } = useSWR("/api/bdr", fetcher, { refreshInterval: 30000 });
   const [capture, setCapture] = useState(false);
+  // ホームの「今を撮る」から来たらそのままカメラ画面へ。
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("capture") === "1") setCapture(true);
+  }, []);
   const [err, setErr] = useState("");
   const promptAt = data?.promptAt ? new Date(data.promptAt) : null;
   const promptLabel = promptAt ? `${promptAt.toLocaleTimeString("ja-JP", { hour: "numeric", minute: "2-digit", timeZone: "Asia/Tokyo" })}` : "";
@@ -406,15 +502,19 @@ function Bdr() {
         <BdrCapture
           onClose={() => setCapture(false)}
           onSend={async (front, back, caption) => {
-            try {
-              const [frontUrl, backUrl] = await Promise.all([
-                uploadMedia(front, `bdr-front-${Date.now()}.jpg`),
-                uploadMedia(back, `bdr-back-${Date.now()}.jpg`),
-              ]);
-              await fetcherPost("/api/bdr", { frontUrl, backUrl, caption });
-              setCapture(false);
-              await mutate();
-            } catch (e: any) { setErr(e?.message || "投稿に失敗しました"); setCapture(false); }
+            // 同時送信は /api/upload の1人1本制限で片方が429になるため直列。
+            // 失敗時は例外を投げて撮影画面側で表示し、写真を保持したまま
+            // 再投稿できるようにする (従来は画面が閉じて写真も消えた)。
+            const frontPhoto = await normalizePhoto(front);
+            const backPhoto = await normalizePhoto(back);
+            const frontUrl = await uploadMedia(frontPhoto, `bdr-front-${Date.now()}.jpg`);
+            const backUrl = await uploadMedia(backPhoto, `bdr-back-${Date.now()}.jpg`);
+            await fetcherPost("/api/bdr", { frontUrl, backUrl, caption }, 2);
+            setErr("");
+            setCapture(false);
+            // 投稿自体は成功しているので、再読み込みの失敗で
+            // 「投稿できなかった」扱いにしない。
+            await mutate().catch(() => {});
           }}
         />
       )}
@@ -424,8 +524,10 @@ function Bdr() {
 
 function BdrCard({ post, onDelete }: { post: any; onDelete?: () => void }) {
   const [swapped, setSwapped] = useState(false);
-  const main = swapped ? post.frontUrl : post.backUrl;
-  const sub = swapped ? post.backUrl : post.frontUrl;
+  // 裏カメラを左上に小さく表示し、タップで前後を入れ替える
+  // (2026-12-15 ユーザー要望)。
+  const main = swapped ? post.backUrl : post.frontUrl;
+  const sub = swapped ? post.frontUrl : post.backUrl;
   return (
     <figure className="relative overflow-hidden rounded-3xl bg-black">
       <button type="button" className="block w-full" onClick={() => setSwapped(!swapped)} aria-label="前後を入れ替える">
@@ -458,14 +560,29 @@ function BdrCard({ post, onDelete }: { post: any; onDelete?: () => void }) {
   );
 }
 
-/* 前カメラ→後カメラの順に1枚ずつ。カメラ不可ならファイル2枚。 */
+/* 後カメラ→前カメラの順に1枚ずつ。2枚目 (自分) の画面では
+   裏カメラの写真を左上に小さく表示する (2026-12-15 ユーザー要望)。
+   シャッター音は鳴らさない (音声トラックも要求しない)。
+   カメラ不可ならファイル2枚。
+   2026-12-15 ユーザー報告「カメラの画面移んない」対応:
+   - カメラ起動完了 (映像が実際に流れる) までシャッターを無効化し
+     「カメラ起動中…」を出す。従来は未起動時に押しても無言で何も
+     起きず、画面が進まないように見えた。
+   - 後カメラへの切替失敗時は黒画面で止まらずファイル選択へ落とす
+     (従来は失敗を握りつぶして死んだ映像のままだった)。
+   - 権限拒否・カメラ無し等の理由を表示する。
+   - 投稿失敗時はプレビューに戻ってエラーを出し、写真を保持する。 */
 function BdrCapture({ onClose, onSend }: { onClose: () => void; onSend: (f: Blob, b: Blob, c: string) => Promise<void> }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
-  const [step, setStep] = useState<"front" | "back" | "preview" | "nocam" | "sending">("front");
+  const [step, setStep] = useState<"front" | "back" | "preview" | "nocam" | "sending">("back");
   const [front, setFront] = useState<Blob | null>(null);
   const [back, setBack] = useState<Blob | null>(null);
   const [caption, setCaption] = useState("");
+  const [camReady, setCamReady] = useState(false);
+  const [camErr, setCamErr] = useState("");
+  const [sendErr, setSendErr] = useState("");
+  const [previewSwapped, setPreviewSwapped] = useState(false);
   const frontUrl = useMemo(() => (front ? URL.createObjectURL(front) : null), [front]);
   const backUrl = useMemo(() => (back ? URL.createObjectURL(back) : null), [back]);
   useEffect(() => () => { if (frontUrl) URL.revokeObjectURL(frontUrl); if (backUrl) URL.revokeObjectURL(backUrl); }, [frontUrl, backUrl]);
@@ -473,46 +590,96 @@ function BdrCapture({ onClose, onSend }: { onClose: () => void; onSend: (f: Blob
   const stopStream = useCallback(() => {
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
+    setCamReady(false);
   }, []);
 
-  const openCam = useCallback(async (facing: "user" | "environment") => {
+  const openCam = useCallback(async (facing: "user" | "environment"): Promise<boolean> => {
     stopStream();
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing } });
+    setCamErr("");
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCamErr("このブラウザではカメラが使えないよ");
+      return false;
+    }
+    const tryOpen = async (constraints: MediaStreamConstraints) => {
+      // 権限ダイアログで放置されても黒画面のまま固まらないよう
+      // 15秒で打ち切る。遅れて許可されたストリームは即止める。
+      let timedOut = false;
+      const pending = navigator.mediaDevices.getUserMedia(constraints);
+      const stream = await Promise.race([
+        pending,
+        new Promise<never>((_, reject) => setTimeout(() => { timedOut = true; reject(new Error("timeout")); }, 15000)),
+      ]).catch((e) => {
+        if (timedOut) pending.then((st) => st.getTracks().forEach((t) => t.stop())).catch(() => {});
+        throw e;
+      });
       streamRef.current = stream;
-      if (videoRef.current) videoRef.current.srcObject = stream;
+      const video = videoRef.current;
+      if (video) {
+        video.srcObject = stream;
+        // autoPlay 任せだと環境によって再生が始まらず videoWidth=0 の
+        // ままシャッターが効かないことがあるため明示的に再生する。
+        await video.play().catch(() => {});
+        if (!video.videoWidth) {
+          await new Promise<void>((resolve) => {
+            const done = () => resolve();
+            video.addEventListener("loadedmetadata", done, { once: true });
+            setTimeout(done, 3000);
+          });
+        }
+      }
+      setCamReady(!!videoRef.current?.videoWidth);
       return true;
-    } catch {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ video: true });
-        streamRef.current = stream;
-        if (videoRef.current) videoRef.current.srcObject = stream;
-        return true;
-      } catch { return false; }
+    };
+    try {
+      return await tryOpen({ video: { facingMode: { ideal: facing }, width: { ideal: 1280 }, height: { ideal: 1707 } } });
+    } catch (e: any) {
+      // 指定カメラが無い/使えない場合は任意のカメラで再試行。
+      // 権限拒否 (NotAllowedError) は再試行しても同じなので即諦める。
+      if (e?.name !== "NotAllowedError" && e?.name !== "SecurityError") {
+        try { return await tryOpen({ video: true }); } catch { /* 下で理由表示 */ }
+      }
+      setCamErr(
+        e?.name === "NotAllowedError" || e?.name === "SecurityError"
+          ? "カメラの許可が下りてないよ。ブラウザのサイト設定でカメラを許可してね"
+          : e?.name === "NotFoundError" || e?.name === "OverconstrainedError"
+            ? "カメラが見つからなかったよ"
+            : e?.message === "timeout"
+              ? "カメラの起動に時間がかかってるよ。許可ダイアログが出てたら許可してね"
+              : "カメラを起動できなかったよ",
+      );
+      return false;
     }
   }, [stopStream]);
 
   useEffect(() => {
     let cancelled = false;
-    openCam("user").then((ok) => { if (!ok && !cancelled) setStep("nocam"); });
+    openCam("environment").then((ok) => { if (!ok && !cancelled) setStep("nocam"); });
     return () => { cancelled = true; stopStream(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const shoot = async () => {
     const video = videoRef.current;
-    if (!video || !video.videoWidth) return;
+    if (!video || !video.videoWidth) {
+      setCamErr("カメラがまだ起動してないよ。少し待ってからもう一度押してね");
+      return;
+    }
+    // 長辺1600pxまで縮小してアップロードを軽くする (表示は3:4で十分)。
+    const scale = Math.min(1, 1600 / Math.max(video.videoWidth, video.videoHeight));
     const canvas = document.createElement("canvas");
-    canvas.width = video.videoWidth; canvas.height = video.videoHeight;
-    canvas.getContext("2d")?.drawImage(video, 0, 0);
+    canvas.width = Math.round(video.videoWidth * scale);
+    canvas.height = Math.round(video.videoHeight * scale);
+    canvas.getContext("2d")?.drawImage(video, 0, 0, canvas.width, canvas.height);
     const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, "image/jpeg", 0.85));
-    if (!blob) return;
-    if (step === "front") {
-      setFront(blob);
-      setStep("back");
-      await openCam("environment");
-    } else if (step === "back") {
+    if (!blob) { setCamErr("撮影に失敗したよ。もう一度押してね"); return; }
+    setCamErr("");
+    if (step === "back") {
       setBack(blob);
+      setStep("front");
+      const ok = await openCam("user");
+      if (!ok) setStep("nocam");
+    } else if (step === "front") {
+      setFront(blob);
       stopStream();
       setStep("preview");
     }
@@ -523,51 +690,81 @@ function BdrCapture({ onClose, onSend }: { onClose: () => void; onSend: (f: Blob
       <div className="flex items-center p-3">
         <button type="button" onClick={() => { stopStream(); onClose(); }} className="rounded-full bg-white/15 px-3 py-1.5 text-sm font-bold">閉じる</button>
         <span className="ml-3 text-sm font-bold">
-          {step === "front" ? "まず自分" : step === "back" ? "次に目の前" : step === "preview" ? "これで投稿" : ""}
+          {step === "back" ? "まず目の前" : step === "front" ? "次に自分" : step === "preview" ? "これで投稿" : ""}
         </span>
       </div>
       <div className="relative flex-1">
-        {step === "preview" && backUrl ? (
-          <>
+        {(step === "preview" || step === "sending") && frontUrl && backUrl ? (
+          <button type="button" className="absolute inset-0 block h-full w-full" aria-label="前後を入れ替える"
+            onClick={() => setPreviewSwapped(!previewSwapped)}>
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={backUrl} alt="" className="absolute inset-0 h-full w-full object-contain" />
-            {frontUrl && /* eslint-disable-next-line @next/next/no-img-element */ <img src={frontUrl} alt="" className="absolute left-4 top-4 aspect-[3/4] w-28 rounded-2xl border-2 border-white object-cover" />}
-          </>
+            <img src={previewSwapped ? backUrl : frontUrl} alt="" className="absolute inset-0 h-full w-full object-contain" />
+            {/* 裏カメラを左上に小さく。タップで前後入れ替え。 */}
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={previewSwapped ? frontUrl : backUrl} alt="" className="absolute left-4 top-4 aspect-[3/4] w-28 rounded-2xl border-2 border-white object-cover" />
+          </button>
         ) : step === "nocam" ? (
           <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
             <Camera size={36} />
-            <p className="text-sm">カメラが使えないので、写真を2枚選んでね</p>
+            <p className="text-sm">{camErr || "カメラが使えないので、写真を2枚選んでね"}</p>
+            <p className="text-xs text-white/70">写真を選んでも投稿できるよ</p>
             <label className="cursor-pointer rounded-full bg-white px-4 py-2 text-sm font-bold text-black">
-              自分の写真
-              <input type="file" accept="image/*" className="hidden" onChange={(e) => setFront(e.target.files?.[0] ?? null)} />
+              {back ? "✓ 目の前の写真（選び直す）" : "目の前の写真"}
+              <input type="file" accept="image/*" className="hidden" onChange={(e) => setBack(e.target.files?.[0] ?? back)} />
             </label>
             <label className="cursor-pointer rounded-full bg-white px-4 py-2 text-sm font-bold text-black">
-              目の前の写真
-              <input type="file" accept="image/*" className="hidden" onChange={(e) => setBack(e.target.files?.[0] ?? null)} />
+              {front ? "✓ 自分の写真（選び直す）" : "自分の写真"}
+              <input type="file" accept="image/*" className="hidden" onChange={(e) => setFront(e.target.files?.[0] ?? front)} />
             </label>
             <button type="button" disabled={!front || !back} className="rounded-full bg-accent px-5 py-2 text-sm font-bold disabled:opacity-50"
               onClick={() => setStep("preview")}>確認</button>
+            <button type="button" className="rounded-full bg-white/15 px-4 py-2 text-sm font-bold"
+              onClick={async () => { setStep(back ? "front" : "back"); const ok = await openCam(back ? "user" : "environment"); if (!ok) setStep("nocam"); }}>
+              カメラをもう一度試す
+            </button>
           </div>
         ) : (
-          <video ref={videoRef} className="absolute inset-0 h-full w-full object-cover" autoPlay muted playsInline />
+          <>
+            <video ref={videoRef} className="absolute inset-0 h-full w-full object-cover" autoPlay muted playsInline
+              onPlaying={() => setCamReady(true)} />
+            {!camReady && (
+              <div className="absolute inset-0 flex items-center justify-center">
+                <span className="rounded-full bg-black/60 px-4 py-2 text-sm font-bold">カメラ起動中…</span>
+              </div>
+            )}
+            {step === "front" && backUrl && (
+              // 裏カメラの写真を左上に小さく表示する。
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={backUrl} alt="" className="absolute left-4 top-4 aspect-[3/4] w-24 rounded-2xl border-2 border-white object-cover" />
+            )}
+          </>
         )}
       </div>
+      {(camErr && step !== "nocam") && <p className="px-4 pb-1 text-center text-sm font-bold text-red-400">{camErr}</p>}
+      {sendErr && <p className="px-4 pb-1 text-center text-sm font-bold text-red-400">{sendErr}</p>}
       <div className="flex items-center gap-2 p-4">
         {step === "preview" ? (
           <>
             <input value={caption} onChange={(e) => setCaption(e.target.value)} placeholder="ひとこと" maxLength={60}
               className="min-w-0 flex-1 rounded-full bg-white/15 px-4 py-2.5 text-sm placeholder:text-white/60" />
             <button type="button" className="rounded-full bg-white/15 px-3 py-2.5 text-sm font-bold"
-              onClick={async () => { setFront(null); setBack(null); setStep("front"); await openCam("user"); }}>
+              onClick={async () => { setFront(null); setBack(null); setSendErr(""); setStep("back"); const ok = await openCam("environment"); if (!ok) setStep("nocam"); }}>
               撮り直す
             </button>
             <button type="button" disabled={!front || !back} className="rounded-full bg-white px-6 py-2.5 text-sm font-black text-black disabled:opacity-50"
-              onClick={async () => { if (!front || !back) return; setStep("sending"); await onSend(front, back, caption); }}>
+              onClick={async () => {
+                if (!front || !back) return;
+                setSendErr("");
+                setStep("sending");
+                try { await onSend(front, back, caption); }
+                catch (e: any) { setSendErr(e?.message || "投稿に失敗しました。もう一度押してね"); setStep("preview"); }
+              }}>
               投稿
             </button>
           </>
         ) : step === "front" || step === "back" ? (
-          <button type="button" onClick={shoot} className="mx-auto h-20 w-20 rounded-full border-[6px] border-white bg-white/90 active:scale-95" aria-label="撮る" />
+          <button type="button" onClick={shoot} disabled={!camReady}
+            className="mx-auto h-20 w-20 rounded-full border-[6px] border-white bg-white/90 active:scale-95 disabled:opacity-40" aria-label="撮る" />
         ) : step === "sending" ? <span className="text-sm">投稿中…</span> : null}
       </div>
     </div>

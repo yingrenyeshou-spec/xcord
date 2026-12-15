@@ -10,6 +10,13 @@ import { getSocket } from "@/lib/socket";
 import { getIceServers } from "@/lib/iceServers";
 import type { CustomSmashOptions, FighterInput, MatchState } from "@/lib/fighterEngine";
 import type { CharacterId } from "@/lib/fighterCharacters";
+// オンライン軽量化 (2026-12-15): 補間バッファ + 回線計測 (fighterPredict/fighterPerf)。
+import { SnapshotBuffer, type SnapshotSample } from "@/lib/fighterPredict";
+import {
+  getFighterPerf, perfRecordInputSend, perfRecordInputSkip, perfRecordNetStats,
+  perfRecordSnapshot, perfRecordSnapshotDrop, resetFighterPerf,
+  type FighterPerfSnapshot,
+} from "@/lib/fighterPerf";
 
 /** ONL-NEW-18: オンライン対戦のプロトコルバージョン。サーバーはこれを見て
     古いクライアントを弾く・警告する (サーバー側の対応が必要)。上げるのは
@@ -766,6 +773,15 @@ export type FighterRatingDelta = {
   rosterGsp?: number;
   /** O-NEW134: 相手の途中切断・退出で戦闘力が凍結された場合の理由。 */
   frozenReason?: "opponent-disconnect";
+  /** ランク表示用 (サーバーが載せる場合のみ。無ければクライアントが
+   * before/after から fighterRank.ts で算出する)。rankBefore/rankAfter は
+   * ランク id ("gold" 等) か日本語名。winStreak は試合後の連勝数。 */
+  rankBefore?: string;
+  rankAfter?: string;
+  rank?: string;
+  rosterRank?: string;
+  winStreak?: number;
+  streak?: number;
 };
 
 /** P1-1: 自分のキャラ別レート一覧 (fighter:ratings の応答)。 */
@@ -776,6 +792,10 @@ export type FighterRatingEntry = {
   losses: number;
   /** O-ELITE-UI: そのキャラがエリート解放かどうか (サーバーが fighter:ratings に載せる)。 */
   elite?: boolean;
+  /** ランク表示用 (サーバーが載せる場合のみ。無ければ rating から算出)。 */
+  rank?: string;
+  winStreak?: number;
+  streak?: number;
 };
 
 /** P1-1: キュー待機中の状態通知 (5秒ごと)。 */
@@ -789,6 +809,15 @@ export type FighterQuickplayStatus = {
   /** O-NEW127: 今の条件で組める相手の人数 (自分を除く)。null = サーバーが
    * 計算を省略 (キューが大きい)。旧サーバーは送らない。 */
   matchableCount?: number | null;
+  /** ランク表示用 (サーバーが載せる場合のみ。無ければクライアント側の
+   * 自分の戦闘力 + allowedDiff から表示する)。rating は待機中キャラの
+   * 戦闘力、searchMin/searchMax は探している相手の戦闘力範囲。 */
+  rating?: number;
+  rank?: string;
+  rosterGsp?: number;
+  rosterRank?: string;
+  searchMin?: number;
+  searchMax?: number;
 };
 
 /** P1-1: キューから外された通知。reason: "unstable" (回線が悪化)。 */
@@ -998,6 +1027,10 @@ export type FighterAck = {
   ratings?: FighterRatingEntry[];
   /** O-RGSP: ロースターGSP (fighter:ratings の応答)。 */
   rosterGsp?: number;
+  /** ランク表示用 (サーバーが載せる場合のみ。無ければ rating/rosterGsp から算出)。 */
+  rank?: string;
+  rosterRank?: string;
+  winStreak?: number;
   /** R-P1-2: 終了済みの試合への再参加 (fighter:join / fighter:recover の応答)。 */
   over?: boolean;
   /** R-P1-2: 終了済みの試合の結果情報 (over のときに付く)。 */
@@ -1139,7 +1172,9 @@ let matchQuickplay = false;
 let qpQueued = false;
 let qpLastOpts: { charId?: CharacterId; stocks?: number; timeLimit?: number; qpMode?: "stock" | "time"; stageWishes?: string[]; ruleAny?: boolean; staminaHp?: number; stageForm?: FighterStageForm; playerCount?: number; fsMeterOn?: boolean; itemsOn?: boolean; teamMode?: boolean; coopCharId?: CharacterId } = {};
 let latestState: MatchState | null = null;
-let inputTimer: ReturnType<typeof setInterval> | null = null;
+let inputTimer: ReturnType<typeof setTimeout> | null = null;
+// オンライン軽量化: ハートビート送信ループが有効かどうか (start/stopInputLoop)。
+let inputLoopActive = false;
 let seq = 0;
 let currentInput: FighterInput = { left: false, right: false, jump: false, attack: false, down: false, shield: false, up: false, special: false, grab: false, taunt: false };
 let stateCb: ((snap: FighterSnapshot) => void) | null = null;
@@ -1219,6 +1254,14 @@ let cpuReturnCb: ((info: FighterCpuTakeoverInfo) => void) | null = null;
 let arenaJoinedRingCb: ((info: FighterArenaJoinedRingInfo) => void) | null = null;
 let arenaLeftRingCb: ((info: FighterArenaLeftRingInfo) => void) | null = null;
 let listenersBound = false;
+// オンライン軽量化: 補間用スナップショットバッファ (fighterPredict.ts)。
+// fighter:state 受信時に積み、描画側が sampleOnlineDisplay で引く。
+// 試合の開始・作成・参加・退出 (resetTickEstimate) で捨てる。
+const snapshotBuffer = new SnapshotBuffer<MatchState>();
+const displaySample: SnapshotSample<MatchState> = {
+  prev: null as unknown as MatchState, curr: null as unknown as MatchState,
+  alpha: 1, extrapolateTicks: 0, displayMs: 74,
+};
 
 // LOAD-C (2026-12-14 オンライン安定性班): 画面側コールバックの例外で
 // ソケット受信処理ごと落ちないようにする。従来は onState (約500行の
@@ -1598,20 +1641,43 @@ let lastAckHash = 0;
 let lastEmitBits = -1;
 let lastEmitBits2 = -1;
 let lastEmitAtMs = 0;
+// オンライン軽量化: ackTick/ackHash は変化したときだけ載せる (スナップショットは
+// 30Hz・入力は60Hzのため、毎回載せると半分が同じ値の繰り返しになる)。
+let lastSentAckTick = -1;
+
+/** 数値の十進桁数 (ワイヤバイト概算用。JSON.stringify を呼ばない)。 */
+function inputDigits(n: number): number {
+  let d = 1;
+  let v = Math.abs(Math.floor(n));
+  while (v >= 10) { v = Math.floor(v / 10); d += 1; }
+  return d;
+}
+
 function emitInputNow() {
   if (!matchId) return;
   const socket = getSocket();
-  if (!socket.connected) return;
-  // LOAD-C: 画面側の入力ループ (60Hz) の即時送信とここの 60Hz ループが
-  // 重なり、同一入力が約120回/秒送られていた。サーバーのレート制限も
-  // 120回/秒のため、タイマーの揺れで束になると正規の入力 (攻撃の
-  // 押し始め等) まで捨てられる。ビットが変わっていない送信は 12ms
-  // 以内なら間引く (変化した瞬間・ポーズ/再開フラグは必ず即送るため、
-  // 入力遅延と判定は変わらない。ackTick の同梱が最大約16ms遅れるだけ)。
+  if (!socket.connected) {
+    // 切断中もハートビートの期限は回し続ける (再接続した瞬間に供給が戻る)。
+    scheduleInputHeartbeat();
+    return;
+  }
+  // LOAD-C + オンライン軽量化 (2026-12-15): 画面側の入力ループ (60Hz) の
+  // 即時送信とここの 60Hz ループが重なり、同一入力が約120回/秒送られていた
+  // (サーバーのレート制限も120回/秒のため、タイマーの揺れで束になると
+  // 正規の入力まで捨てられる)。bits/bits2 が変わったら即時送信し
+  // (入力遅延を増やさない)、無変化の間は15ms間隔のハートビートだけ送る。
+  // サーバーはティック付き入力キューが空になるとドロップとして数え、
+  // ドロップ率が上がると遅延フレーム D を上げるため、無変化でも60Hz相当の
+  // 供給は止められない (15ms間引きでも供給間隔は最大約16.7msのまま)。
+  // ポーズ/再開フラグはワンショットのため必ず即送る。
   const bitsNow = packFighterInput(currentInput);
   const bits2Now = coopActive && coopInput ? packFighterInput(coopInput) : -1;
   const nowMs = performance.now();
-  if (!pauseFlag && !resumeFlag && bitsNow === lastEmitBits && bits2Now === lastEmitBits2 && nowMs - lastEmitAtMs < 12) return;
+  const changed = bitsNow !== lastEmitBits || bits2Now !== lastEmitBits2;
+  if (!changed && !pauseFlag && !resumeFlag && nowMs - lastEmitAtMs < 15) {
+    perfRecordInputSkip();
+    return;
+  }
   lastEmitBits = bitsNow;
   lastEmitBits2 = bits2Now;
   lastEmitAtMs = nowMs;
@@ -1619,13 +1685,57 @@ function emitInputNow() {
   // P0-D: 入力にティック刻みを付ける。
   // P1-2: 入力はビットパックして送る (約150B → 約40B)。
   // N-DESYNC: 直近スナップショットの ack (tick + チェックサム) を載せる。
+  //   ただし変化したときだけ (上記)。サーバーは最新 ack を保持するだけ
+  //   なので、同じ値の再送はデシンク検出に何も足さない。
   // O-COOP: 協力プレイ中は相方の入力も bits2 に載せる (サーバーは
   // coopSlot の入力として適用する。未対応サーバーは無視する)。
   // V-2417-NEW1: ポーズ/再開の要求フラグを bits に OR する (ビット12/13。
   // 旧サーバーは 0xfff でマスクするため無視される)。
-  socket.emit("fighter:input", { matchId, seq, tick: estimateTick(), bits: bitsNow | (pauseFlag ? FIGHTER_PAUSE_BIT : 0) | (resumeFlag ? FIGHTER_RESUME_BIT : 0), protocolVersion: FIGHTER_PROTOCOL_VERSION, ...(lastAckTick >= 0 ? { ackTick: lastAckTick, ackHash: lastAckHash } : {}), ...(bits2Now >= 0 ? { bits2: bits2Now } : {}) });
+  // オンライン軽量化: matchId は送らない (サーバーの fighter:input は
+  // 読まず、ソケットから試合を引く。server.js で確認済み)。
+  // protocolVersion は入場系ハンドラで検査済みのため、入力では初回と
+  // 600seqごと (約10秒) だけ載せて定期検査を残す (未送信は旧クライアント
+  // として通るサーバー仕様のため、間引きで入力が捨てられることはない)。
+  const tick = estimateTick();
+  const bits = bitsNow | (pauseFlag ? FIGHTER_PAUSE_BIT : 0) | (resumeFlag ? FIGHTER_RESUME_BIT : 0);
+  const withAck = lastAckTick >= 0 && lastAckTick !== lastSentAckTick;
+  if (withAck) lastSentAckTick = lastAckTick;
+  const withVersion = seq % 600 === 1;
+  socket.emit("fighter:input", {
+    seq, tick, bits,
+    ...(withVersion ? { protocolVersion: FIGHTER_PROTOCOL_VERSION } : {}),
+    ...(withAck ? { ackTick: lastAckTick, ackHash: lastAckHash } : {}),
+    ...(bits2Now >= 0 ? { bits2: bits2Now } : {}),
+  });
   pauseFlag = false;
   resumeFlag = false;
+  // ワイヤ概算: 42["fighter:input",{...}] のフレーム込み (桁数から算出)。
+  let bytes = 42 + inputDigits(seq) + inputDigits(tick) + inputDigits(bits);
+  if (withVersion) bytes += 22;
+  if (withAck) bytes += 22 + inputDigits(lastAckTick) + inputDigits(lastAckHash);
+  if (bits2Now >= 0) bytes += 9 + inputDigits(bits2Now);
+  perfRecordInputSend(nowMs, bytes);
+  // 送信したら次のハートビート期限をここから16.7ms後に置き直す。
+  scheduleInputHeartbeat();
+}
+
+/** オンライン軽量化: 無変化時の60Hzハートビート供給。
+ * 従来の固定位相 setInterval(60Hz) + 間引き窓だと、タイマーの揺れで
+ * 送信間隔が最大約30msまで開き、サーバーの入力キューが空になって
+ * ドロップ計数→遅延D上昇を招く恐れがあった。期限を「直近の送信から
+ * 16.7ms後」に置くことで、変化時即時送信が期限を後ろへずらし、
+ * 送信間隔は常に約16.7ms以内に保たれる (供給は60Hzを割らない)。
+ * 間引かれた送信試行では期限を動かさない。 */
+function scheduleInputHeartbeat() {
+  if (!inputLoopActive) return;
+  if (inputTimer) clearTimeout(inputTimer);
+  inputTimer = setTimeout(() => {
+    inputTimer = null;
+    if (!matchId) { stopInputLoop(); return; }
+    // V-2417-NEW1: emitInputNow 経由 (ポーズ/再開フラグが立っていれば
+    // 次の1回だけ同じパケットに載り、送信直後に消える)。
+    emitInputNow();
+  }, 1000 / 60);
 }
 
 function startInputLoop() {
@@ -1635,12 +1745,8 @@ function startInputLoop() {
   seq = 0;
   // RT-P1-8 (C班追補): ループ開始時刻を覚える (最初のスナップショット途絶の判定用)。
   inputLoopStartedAt = performance.now();
-  inputTimer = setInterval(() => {
-    if (!matchId) { stopInputLoop(); return; }
-    // V-2417-NEW1: emitInputNow 経由 (ポーズ/再開フラグが立っていれば
-    // 次の1回だけ同じパケットに載り、送信直後に消える)。
-    emitInputNow();
-  }, 1000 / 60);
+  inputLoopActive = true;
+  scheduleInputHeartbeat();
 }
 
 /** RT-P1-8: 同期切れ状態の遷移を通知する (遷移時のみ1回だけ送る)。
@@ -1695,6 +1801,9 @@ function resetTickEstimate() {
   lastEmitBits = -1;
   lastEmitBits2 = -1;
   lastEmitAtMs = 0;
+  lastSentAckTick = -1;
+  snapshotBuffer.reset();
+  resetFighterPerf();
   snapTick = -1;
   snapAtLocal = 0;
   lastSentTick = 0;
@@ -1709,7 +1818,8 @@ function resetTickEstimate() {
 }
 
 function stopInputLoop() {
-  if (inputTimer) { clearInterval(inputTimer); inputTimer = null; }
+  inputLoopActive = false;
+  if (inputTimer) { clearTimeout(inputTimer); inputTimer = null; }
 }
 
 function bindListeners() {
@@ -1725,14 +1835,20 @@ function bindListeners() {
     // 処理が毎スナップショット例外を投げて試合が固まる経路があった。
     if (!payload.state || typeof payload.state !== "object" || !Array.isArray(payload.state.fighters)) return;
     // LOAD-C: tick は有限数のときだけ採用する (NaN を入れると推定ティックが
-    // NaN のまま二度と戻らず、以降の入力が全て捨てられる)。古い tick の
-    // スナップショット (再接続時の重複等) も捨てる。
+    // NaN のまま二度と戻らず、以降の入力が全て捨てられる)。古い/重複 tick の
+    // スナップショット (再接続直後のバースト・順序逆転) も捨てる
+    // (同じ tick は同じ sim 状態のため、表示・HUD の巻き戻し防止になる)。
     const tickOk = typeof payload.tick === "number" && Number.isFinite(payload.tick);
-    if (tickOk && snapTick >= 0 && (payload.tick as number) < snapTick) return;
+    if (tickOk && snapTick >= 0 && (payload.tick as number) <= snapTick) {
+      perfRecordSnapshotDrop();
+      return;
+    }
+    const nowMs = performance.now();
     latestState = payload.state;
     if (tickOk) {
       snapTick = payload.tick as number;
-      snapAtLocal = performance.now();
+      snapAtLocal = nowMs;
+      snapshotBuffer.push(payload.tick as number, nowMs, payload.state);
       // N-DESYNC: 適用したスナップショットの tick + チェックサムを覚える
       // (次の fighter:input に載せてサーバーへ返す)。
       lastAckTick = payload.tick as number;
@@ -1742,7 +1858,8 @@ function bindListeners() {
       // estimateTick の初回途絶判定と往復して true/false が乱発するため)。
       if (syncStalled) setSyncStall(false, 0);
     }
-    safeCall(stateCb, { state: payload.state, tick: snapTick, at: performance.now() });
+    perfRecordSnapshot(nowMs);
+    safeCall(stateCb, { state: payload.state, tick: snapTick, at: nowMs });
   });
   // P0-B: サーバー主導の RTT 計測。サーバーが 2 秒ごとに fighter:ping を送り、
   // ack が返るまでの時間を RTT とする。ここでは即 ack を返すだけ。
@@ -1752,11 +1869,15 @@ function bindListeners() {
   // P0-B: サーバーから 2 秒ごとに送られる回線統計。
   socket.on("fighter:netstats", (stats: FighterNetStats) => {
     if (!stats || !Array.isArray(stats.rtt) || typeof stats.delayFrames !== "number") return;
+    if (typeof stats.displayMs === "number") snapshotBuffer.setServerDisplayMs(stats.displayMs);
+    perfRecordNetStats(mySlot != null ? stats.rtt[mySlot - 1] ?? -1 : -1, stats.delayFrames, stats.displayMs);
     safeCall(netStatsCb, stats);
   });
   // P0-E/P0-F: 遅延フレーム D と表示遅延 K の変更通知。
   socket.on("fighter:delay", (info: FighterDelayInfo) => {
     if (!info || typeof info.delayFrames !== "number" || typeof info.displayMs !== "number") return;
+    snapshotBuffer.setServerDisplayMs(info.displayMs);
+    perfRecordNetStats(-1, info.delayFrames, info.displayMs);
     safeCall(delayCb, info);
   });
   socket.on("fighter:start", (info: FighterStartInfo) => {
@@ -2438,6 +2559,21 @@ export function sendInput(input: FighterInput) {
   // V-2417-NEW1: 即時送信も emitInputNow 経由 (ポーズ/再開フラグが
   // 立っていれば同じパケットに載る)。
   emitInputNow();
+}
+
+/** 表示用スナップショットの補間サンプル (fighterPredict.ts SnapshotBuffer)。
+ * 描画フレームごとに呼ぶ。返るオブジェクトは再利用されるため、
+ * 次の呼び出しをまたいで保持しないこと。prev/curr と alpha (1超は短時間
+ * 外挿) を lerpOnlineState 相当の補間に使う。tick 付きスナップショット
+ * 未受信 (旧サーバー・試合開始直後) なら null で、呼び出し側は従来の
+ * prev/curr 補間にフォールバックする。 */
+export function sampleOnlineDisplay(nowMs: number): SnapshotSample<MatchState> | null {
+  return snapshotBuffer.sample(nowMs, displaySample) ? displaySample : null;
+}
+
+/** オンライン回線の計測値 (送信回数・バイト数・ジッタ・RTT・D/K)。 */
+export function getOnlinePerf(): FighterPerfSnapshot {
+  return getFighterPerf(performance.now());
 }
 
 export function getMatchId() { return matchId; }

@@ -17,6 +17,8 @@ export interface UseFullscreenOptions {
 
 export interface FullscreenKeyEventLike {
   key: string;
+  code?: string;
+  repeat?: boolean;
   ctrlKey?: boolean;
   metaKey?: boolean;
   altKey?: boolean;
@@ -26,8 +28,15 @@ export interface FullscreenKeyEventLike {
 
 /** Fキーでのフルスクリーン切り替えを処理してよいキー入力か。純粋関数。 */
 export function shouldHandleFullscreenKey(e: FullscreenKeyEventLike): boolean {
-  if (e.key !== "f" && e.key !== "F") return false;
-  if (e.ctrlKey || e.metaKey || e.altKey) return false;
+  // 長押しリピートで何度も切り替わらないようにする (2026-12-15)。
+  if (e.repeat || e.ctrlKey || e.metaKey) return false;
+  // Alt+Enter は全ゲーム共通の全画面キー (F が操作キーと衝突する
+  // ゲームでも使えるよう統一。2026-12-15)。
+  if (e.altKey) {
+    if (e.code !== "Enter" && e.code !== "NumpadEnter") return false;
+  } else if (e.key !== "f" && e.key !== "F") {
+    return false;
+  }
   const t = e.target as { tagName?: unknown; isContentEditable?: unknown } | null | undefined;
   if (t && typeof t === "object") {
     const tag = typeof t.tagName === "string" ? t.tagName.toUpperCase() : "";
@@ -35,6 +44,26 @@ export function shouldHandleFullscreenKey(e: FullscreenKeyEventLike): boolean {
     if (t.isContentEditable) return false;
   }
   return true;
+}
+
+/** 全画面の対象を決める。祖先にハブの外枠 (data-xcord-fullscreen-host)
+ * があればそれを対象にする。内側のゲーム要素だけを全画面にすると、
+ * ハブの見出し・一覧に戻る・モード切替が画面外に出て使えなくなり、
+ * 画面遷移 (ロビー→試合など) のたびに全画面が解除されてしまうため
+ * (2026-12-15 全ゲーム統一)。 */
+export function resolveFullscreenTarget(el: HTMLElement | null): HTMLElement | null {
+  if (!el) return null;
+  return el.closest<HTMLElement>(FULLSCREEN_HOST_SELECTOR) ?? el;
+}
+
+/** 全画面の出入り直後に window resize を通知する。fullscreenchange
+ * だけでは resize が来ない環境があり、canvas 系ゲームの描画サイズが
+ * 古いまま固まる/切れる原因になるため (2026-12-15)。 */
+export function notifyFullscreenResize(): void {
+  if (typeof window === "undefined") return;
+  const fire = () => window.dispatchEvent(new Event("resize"));
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(fire);
+  setTimeout(fire, 60);
 }
 
 export function useFullscreen(
@@ -57,13 +86,24 @@ export function useFullscreen(
       typeof document !== "undefined" &&
         typeof document.documentElement.requestFullscreen === "function",
     );
-    const onChange = () => setIsFullscreen(document.fullscreenElement != null);
+    const onChange = () => {
+      setIsFullscreen(document.fullscreenElement != null);
+      notifyFullscreenResize();
+      // Esc で抜けた直後などフォーカスが body に落ちるとキー入力が
+      // ゲームに届かない。外枠へフォーカスを戻す (入力欄編集中は触らない)。
+      const host = resolveFullscreenTarget(targetRef.current);
+      const ae = document.activeElement;
+      if (host && (!ae || ae === document.body)) {
+        if (!host.hasAttribute("tabindex")) host.setAttribute("tabindex", "-1");
+        host.focus({ preventScroll: true });
+      }
+    };
     document.addEventListener("fullscreenchange", onChange);
     return () => document.removeEventListener("fullscreenchange", onChange);
-  }, []);
+  }, [targetRef]);
 
   const enter = useCallback(() => {
-    const el = targetRef.current;
+    const el = resolveFullscreenTarget(targetRef.current);
     if (el) void el.requestFullscreen().catch(() => {});
   }, [targetRef]);
 
@@ -79,7 +119,7 @@ export function useFullscreen(
     if (document.fullscreenElement) {
       void document.exitFullscreen().catch(() => {});
     } else {
-      const el = targetRef.current;
+      const el = resolveFullscreenTarget(targetRef.current);
       if (el) void el.requestFullscreen().catch(() => {});
     }
   }, [targetRef]);
@@ -87,7 +127,10 @@ export function useFullscreen(
   useEffect(() => {
     if (!enableFKey) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (shouldHandleFullscreenKey(e)) toggle();
+      if (shouldHandleFullscreenKey(e)) {
+        e.preventDefault();
+        toggle();
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);

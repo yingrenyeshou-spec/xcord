@@ -89,9 +89,13 @@ export type TetrisVersusHooks = {
   seed: number | null;
   /** 0 = 未開始。GO! で増えるたびに seed でエンジンを作り直して開始する。 */
   startSignal: number;
-  /** at 時刻を過ぎたガベージ。tick が変わるたびに 1 回だけ反映する。
-   *  at はサーバーからの epoch ms (tetris:garbage-incoming の at)。 */
+  /** 受け予定ガベージの累計行数 (lines) と最新分のせり上がり可能時刻 at
+   *  (epoch ms)。累計との差分だけエンジンのキューへ入れるため、
+   *  連続で届いても取りこぼさない。相殺・せり上がりはエンジンが行う。 */
   garbageSignal: { lines: number; tick: number; at: number } | null;
+  /** 勝敗決定後 (結果表示中・相手KO確定) は true。入力・重力・固定を
+   *  完全に止め、グレーアウトした盤面でミノが動かないようにする。 */
+  locked?: boolean;
   onLockEvent: (ev: LockEvent) => void;
   onSnapshot: (snap: TetrisSnapshot) => void;
   onPhaseChange: (phase: Phase) => void;
@@ -338,6 +342,10 @@ const [mode, setMode] = useState<"select" | "solo" | "online">(() =>
 );
 const versusRef = useRef(versus);
 versusRef.current = versus;
+// 勝敗決定後の凍結 (2026-12-15)。結果オーバーレイはクリックを塞ぐが
+// キーボードは window で受けるため、ここで明示的に止める。
+const versusLockedRef = useRef(false);
+versusLockedRef.current = versus?.locked === true;
 const modeRef = useRef(mode);
 modeRef.current = mode;
 // 対戦中のスナップショット送信の最終送信時刻。
@@ -535,6 +543,48 @@ startTetrisBgm(prevLevelRef.current);
 }
 }, [setPhase]);
 
+/** ソロからオンライン対戦へ移る (2026-12-15 ユーザー報告「ソロから
+ * オンラインに行けない」)。ソロ画面にはモード選択へ戻る導線が無く、
+ * 一覧に戻って開き直すしかなかった。外側インスタンスはオンライン中も
+ * マウントされたまま RAF が回るため、ソロのエンジン・BGM・長押し入力を
+ * 止めて初期状態に戻してから切り替える (止めないとオンライン中に
+ * ソロが勝手に進んでゲームオーバー報告まで出る)。
+ * 進行中ゲームの放棄は restart と同じく 1 回だけ lose 報告する。 */
+const goToOnline = useCallback(() => {
+if (versusRef.current) return;
+const p = phaseRef.current;
+if ((p === "playing" || p === "paused") && !reportedRef.current && lastScoreRef.current > 0) {
+reportedRef.current = true;
+reportGameResult("tetris", "lose");
+}
+stopTetrisBgm();
+heldRef.current = { left: null, right: null, down: null, lastDir: null };
+engineRef.current = new TetrisEngine(makeSeed());
+reportedRef.current = false;
+prevLevelRef.current = 1;
+lastScoreRef.current = 0;
+flashRef.current = { rows: new Set(), until: 0 };
+lastSigRef.current = "";
+lastHoldSigRef.current = "";
+lastNextSigRef.current = "";
+prevPhaseRef.current = "idle";
+setHud({ score: 0, lines: 0, level: 1, combo: 0, b2b: false, lastClear: null});
+setSettingsOpen(false);
+setHelpOpen(false);
+setCapturing(null);
+setConflict(null);
+setPhase("idle");
+setMode("online");
+}, [setPhase]);
+
+// 勝敗が決まったら長押し入力を捨てて BGM を止める (再戦の GO! で再開)。
+const versusLocked = versus?.locked === true;
+useEffect(() => {
+if (!versusLocked) return;
+heldRef.current = { left: null, right: null, down: null, lastDir: null };
+stopTetrisBgm();
+}, [versusLocked]);
+
 // ---- 対戦用の外部シグナル ----
 // GO! (startSignal が増えた) ら seed でエンジンを作り直して開始する。
 const versusStartSignal = versus?.startSignal ?? 0;
@@ -546,32 +596,30 @@ appliedStartSignalRef.current = versusStartSignal;
 restart(v.seed ?? undefined);
 }, [versusStartSignal, restart]);
 
-// サーバーからのガベージ到着 (tick が変わるたびに 1 回だけ)。
-// C班 API queueGarbage があれば到着時刻つきでキューに入れ、
-// 無ければ addGarbage で即座に挿入する (C班着手前のフォールバック)。
+// サーバーからのガベージ予告。lines は累計なので差分だけキューへ入れる。
+// キューに入った分は、ライン消去で相殺されるか、消去なし固定の直後に
+// せり上がる (エンジン側 lockPiece。本家準拠で落下中には割り込まない)。
 const versusGarbage = versus?.garbageSignal ?? null;
+const appliedGarbageTotalRef = useRef(0);
 useEffect(() => {
 if (!versusGarbage || versusGarbage.tick <= 0) return;
-const eng = engineRef.current as TetrisEngine & {
-queueGarbage?: (lines: number, nowMs: number) => void;
-addGarbage?: (lines: number) => void;
-};
+if (versusLockedRef.current) return; // 勝敗決定後はガベージも入れない
+const diff = versusGarbage.lines - appliedGarbageTotalRef.current;
+if (diff <= 0) return;
+appliedGarbageTotalRef.current = versusGarbage.lines;
+const eng = engineRef.current;
 if (!eng) return;
-if (typeof eng.queueGarbage === "function") {
 // queueGarbage の時刻基準は tick(nowMs) と同じ performance.now() 系。
-// サーバーの at (epoch ms) に到着するよう換算する
+// サーバーの at (epoch ms、せり上がり可能時刻) に合うよう換算する
 // (arrivesAtMs = nowMs + GARBAGE_DELAY_MS)。
 const delayMs = versusGarbage.at - Date.now();
-eng.queueGarbage(versusGarbage.lines, performance.now() + delayMs - GARBAGE_DELAY_MS);
-} else if (typeof eng.addGarbage === "function") {
-eng.addGarbage(versusGarbage.lines);
-}
+eng.queueGarbage(diff, performance.now() + delayMs - GARBAGE_DELAY_MS);
 }, [versusGarbage]);
 
 // ---- 入力アクション (キーボード・タップボタン共通) ----
 const doMove = useCallback((dx: -1 | 1): boolean => {
 const eng = engineRef.current;
-if (!eng || phaseRef.current!== "playing") return false;
+if (!eng || phaseRef.current!== "playing" || versusLockedRef.current) return false;
 const ok = eng.move(dx);
 if (ok) playTetrisSfx("move");
 return ok;
@@ -579,7 +627,7 @@ return ok;
 
 const doRotate = useCallback((dir: 1 | -1): boolean => {
 const eng = engineRef.current;
-if (!eng || phaseRef.current!== "playing") return false;
+if (!eng || phaseRef.current!== "playing" || versusLockedRef.current) return false;
 const ok = eng.rotate(dir);
 if (ok) playTetrisSfx("rotate");
 return ok;
@@ -587,26 +635,27 @@ return ok;
 
 const doSoftDrop = useCallback((): boolean => {
 const eng = engineRef.current;
-if (!eng || phaseRef.current!== "playing") return false;
+if (!eng || phaseRef.current!== "playing" || versusLockedRef.current) return false;
 return eng.softDrop();
 }, []);
 
 const doHardDrop = useCallback(() => {
 const eng = engineRef.current;
-if (!eng || phaseRef.current!== "playing") return;
+if (!eng || phaseRef.current!== "playing" || versusLockedRef.current) return;
 const ev = eng.hardDrop();
 if (ev) handleLockEvent(ev);
 }, [handleLockEvent]);
 
 const doHold = useCallback(() => {
 const eng = engineRef.current;
-if (!eng || phaseRef.current!== "playing") return;
+if (!eng || phaseRef.current!== "playing" || versusLockedRef.current) return;
 if (eng.hold()) playTetrisSfx("hold");
 }, []);
 
 // 長押しの開始・終了 (←→・↓)。最新に押した左右方向を優先する。
 const pressDir = useCallback(
 (dx: -1 | 1) => {
+if (versusLockedRef.current) return;
 const now = performance.now();
 doMove(dx);
 const h = heldRef.current;
@@ -623,6 +672,7 @@ else h.right = null;
 if (h.lastDir === dx) h.lastDir = h.left? -1: h.right? 1: null;
 }, []);
 const pressDown = useCallback(() => {
+if (versusLockedRef.current) return;
 const now = performance.now();
 doSoftDrop();
 heldRef.current.down = { since: now, last: now};
@@ -638,8 +688,8 @@ const loop = (now: number) => {
 raf = requestAnimationFrame(loop);
 const eng = engineRef.current;
 if (!eng) return;
-// DAS / ARR の自動リピート (プレイ中のみ)。
-if (phaseRef.current === "playing") {
+// DAS / ARR の自動リピート (プレイ中のみ。勝敗決定後は凍結)。
+if (phaseRef.current === "playing" && !versusLockedRef.current) {
 const h = heldRef.current;
 if (h.lastDir!== null) {
 const held = h.lastDir === -1? h.left: h.right;
@@ -654,7 +704,8 @@ h.down.last = now;
 }
 }
 // 重力・固定。LockEvent が返ったときだけ音・フラッシュ・HUD を更新。
-const ev = eng.tick(now);
+// 勝敗決定後 (locked) は tick 自体を止め、盤面をそのまま凍らせる。
+const ev = versusLockedRef.current ? null : eng.tick(now);
 if (ev) handleLockEvent(ev);
 const snap = eng.getSnapshot();
 // フェーズ変化 (over への遷移で 1 回だけ報告)。
@@ -930,6 +981,16 @@ className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white/80 ho
 >
 {muted? "🔇 ミュート中": "🔊 音あり"}
 </button>
+{!versus && (
+<button
+type="button"
+onClick={goToOnline}
+title="ソロをやめてオンライン対戦へ (進行中のゲームは放棄として1敗になります)"
+className="rounded-full bg-cyan-500 px-3 py-1 text-xs font-black text-white hover:bg-cyan-400"
+>
+⚔️ オンライン対戦
+</button>
+)}
 <button
 type="button"
 onClick={togglePause}
@@ -1026,6 +1087,13 @@ className="rounded-full bg-cyan-500 px-6 py-2 text-sm font-black text-white hove
 >
 つづける
 </button>
+<button
+type="button"
+onClick={goToOnline}
+className="rounded-full bg-white/10 px-6 py-2 text-sm font-bold text-white hover:bg-white/20"
+>
+⚔️ オンライン対戦へ
+</button>
 </div>
 )}
 {phase === "over" && !versus && (
@@ -1047,6 +1115,13 @@ onClick={startGame}
 className="mt-2 rounded-full bg-cyan-500 px-6 py-2 text-sm font-black text-white hover:bg-cyan-400"
 >
 もう一度
+</button>
+<button
+type="button"
+onClick={goToOnline}
+className="rounded-full bg-white/10 px-6 py-2 text-sm font-bold text-white hover:bg-white/20"
+>
+⚔️ オンライン対戦へ
 </button>
 </div>
 )}

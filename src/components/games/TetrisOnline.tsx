@@ -3,8 +3,8 @@
 // 契約: ~/workspace/xcord-impl/tetris-online-contract.md (暫定 v1 + §12 付録)。
 // 自分のボードは TetrisGame (versus 埋め込み) のローカルエンジンで即時反映し、
 // 相手ボードはサーバー経由のスナップショットだけを描く。
-// ガベージは tetris:garbage-incoming の at 時刻に C班 API
-// (engine.queueGarbage / addGarbage) で盤面へ反映する。
+// ガベージは tetris:garbage-incoming の予告を即時にエンジンのキューへ
+// 入れ、ライン消去で相殺・消去なし固定直後にせり上がる (本家準拠)。
 // 結果の戦績報告はここで行う (TetrisNetClient の handleResult は
 // myUserId 未設定のため動かない。A班は opponentId 比較で勝敗を決める)。
 "use client";
@@ -28,10 +28,12 @@ import {
   TETRIS_RATING_DEFAULT,
   tetrisExpectedWin,
   tetrisNextRank,
+  tetrisUpsetBonusPreview,
   tetrisRankOf,
   type TetrisRatingDelta,
   type TetrisRatingInfo,
 } from "@/lib/tetrisRank";
+import { ratingBreakdownText } from "@/lib/ratingFun";
 import {
   ONLINE_RESULT_FALLBACK_MS,
   clearReportFromLock,
@@ -219,9 +221,21 @@ function OpponentBoard({ state }: { state: TetrisNetState | null }) {
   );
 }
 
-/** ガベージ予告インジケーター。at 時刻前の行数を枠で表示する。
- *  at を過ぎた行は盤面 (灰色のガベージ行) に出る。 */
-function GarbageIndicator({ incoming }: { incoming: number }) {
+/** ガベージ予告インジケーター (本家準拠)。受け予定行数を枠で表示し、
+ *  せり上がりが近いほど灰→黄→赤に変わる。消去で相殺すると減る。 */
+function GarbageIndicator({
+  incoming,
+  nextAt,
+}: {
+  incoming: number;
+  nextAt: number | null;
+}) {
+  const [, setNowTick] = useState(0);
+  useEffect(() => {
+    if (incoming <= 0) return;
+    const id = setInterval(() => setNowTick((t) => t + 1), 100);
+    return () => clearInterval(id);
+  }, [incoming]);
   if (incoming <= 0) {
     return (
       <div className="flex items-center justify-center gap-2 text-xs font-bold text-white/50">
@@ -230,20 +244,28 @@ function GarbageIndicator({ incoming }: { incoming: number }) {
       </div>
     );
   }
+  const remainMs = nextAt === null ? 0 : nextAt - Date.now();
+  const cellClass =
+    remainMs > 400
+      ? "border-slate-400/70 bg-slate-400/25"
+      : remainMs > 150
+        ? "border-yellow-300/80 bg-yellow-400/30"
+        : "border-red-400/80 bg-red-500/40 animate-pulse";
+  const labelClass =
+    remainMs > 400 ? "text-slate-300" : remainMs > 150 ? "text-yellow-200" : "text-red-300";
   const cells = [];
-  for (let i = 0; i < Math.min(incoming, 20); i++) {
+  for (let i = 0; i < Math.min(incoming, 12); i++) {
     cells.push(
       <span
         key={i}
-        className="inline-block h-3 w-3 rounded-[2px] border border-red-400/70 bg-red-500/20"
+        className={`inline-block h-3 w-3 rounded-[2px] border ${cellClass}`}
       />,
     );
   }
   return (
     <div className="flex flex-wrap items-center justify-center gap-1.5 text-xs font-bold">
-      <span className="text-red-300">ガベージ</span>
+      <span className={labelClass}>ガベージ</span>
       {cells}
-      {incoming > 20 && <span className="text-red-300">+{incoming - 20}</span>}
       <span className="tabular-nums text-white">×{incoming}</span>
     </div>
   );
@@ -271,7 +293,7 @@ export default function TetrisOnline({
   const [rankTop, setRankTop] = useState<TetrisRankTopEntry[]>([]);
   const [oppInfo, setOppInfo] = useState<TetrisPlayerInfo | null>(null);
   const [ranked, setRanked] = useState(false);
-  const [ratingDelta, setRatingDelta] = useState<(TetrisRatingDelta & { voidMatch?: boolean }) | null>(null);
+  const [ratingDelta, setRatingDelta] = useState<(TetrisRatingDelta & { voidMatch?: boolean; voidReason?: string }) | null>(null);
   const refreshRank = useCallback(async () => {
     try {
       const res = await fetch("/api/games/tetris-rank");
@@ -286,12 +308,13 @@ export default function TetrisOnline({
   const [copied, setCopied] = useState(false);
   // GO! で TetrisGame のエンジンを seed で開始させる合図 (増えるたびに開始)。
   const [startTick, setStartTick] = useState(0);
-  // at 時刻を過ぎたガベージを TetrisGame へ渡す合図。
+  // 受け予定ガベージの累計を TetrisGame へ渡す合図 (差分だけキューへ)。
   const [garbageSignal, setGarbageSignal] = useState<{
     lines: number;
     tick: number;
     at: number;
   } | null>(null);
+  const garbageTotalRef = useRef(0);
 
   const lastScoreRef = useRef(0);
   // KO 申告は 1 試合 1 回 (self / opponent それぞれ)。
@@ -356,6 +379,8 @@ export default function TetrisOnline({
         setRatingDelta(null);
         koSentRef.current = { key: stateRef.current.matchKey + 1, self: false, opp: false };
         readySentRef.current = null;
+        garbageTotalRef.current = 0;
+        setGarbageSignal(null);
         dispatch({
           type: "start",
           seed: info.seed,
@@ -393,6 +418,13 @@ export default function TetrisOnline({
       net.on("tetris:garbage-incoming", (info) => {
         if (stateRef.current.matchId && info.matchId !== stateRef.current.matchId) return;
         dispatch({ type: "garbageIncoming", amount: info.amount, at: info.at });
+        // 予告の時点でエンジンのキューへ入れる (この間に相殺できる)。
+        garbageTotalRef.current += info.amount;
+        setGarbageSignal({
+          lines: garbageTotalRef.current,
+          tick: Date.now(),
+          at: info.at,
+        });
       }),
       net.on("tetris:result", (info: TetrisMatchResult) => {
         if (stateRef.current.matchId && info.matchId !== stateRef.current.matchId) return;
@@ -498,20 +530,6 @@ export default function TetrisOnline({
     return () => clearInterval(id);
   }, [state.stage, state.startsAt]);
 
-  // ---- ガベージの at 時刻が来たら TetrisGame へ渡す (100ms 間隔で確認) ----
-  useEffect(() => {
-    if (state.stage !== "playing" && state.stage !== "countdown") return;
-    const id = setInterval(() => {
-      const cur = stateRef.current;
-      const due = cur.garbageIncoming[0];
-      if (due && due.at <= Date.now()) {
-        dispatch({ type: "garbageApplied", amount: due.amount });
-        setGarbageSignal({ lines: due.amount, tick: Date.now(), at: due.at });
-      }
-    }, 100);
-    return () => clearInterval(id);
-  }, [state.stage]);
-
   // ---- 結果が出たら 1 回だけ戦績を報告する ----
   useEffect(() => {
     if (!state.result) return;
@@ -532,6 +550,14 @@ export default function TetrisOnline({
     if (!s.matchId || s.stage !== "playing") return;
     void (netRef.current as TetrisNetClient).reportClear(clearReportFromLock(ev));
     lastScoreRef.current = ev.score;
+    // 相殺・せり上がりで減った分を予告表示へ反映する。
+    if (ev.garbageCancelled > 0 || ev.garbageRisen > 0) {
+      dispatch({
+        type: "garbageResolve",
+        cancelled: ev.garbageCancelled,
+        risen: ev.garbageRisen,
+      });
+    }
     dispatch({ type: "myScore", score: ev.score });
   }, []);
 
@@ -572,6 +598,9 @@ export default function TetrisOnline({
     seed: state.seed,
     startSignal: startTick,
     garbageSignal,
+    // 勝敗決定後 (結果表示中、または相手トップアウト確定) は自分の盤面を
+    // 凍結する。グレーアウト画面でキー入力・重力でミノが動くのを止める。
+    locked: state.stage === "result" || (state.opponent !== null && !state.opponent.alive),
     onLockEvent: handleLockEvent,
     onSnapshot: handleSnapshot,
     onPhaseChange: handlePhaseChange,
@@ -799,9 +828,12 @@ export default function TetrisOnline({
       {/* ---- 試合 (自分のボード + 相手ボード) ---- */}
       {inMatch && (
         <div className="relative mt-3">
-          <GarbageIndicator incoming={incomingTotal} />
+          <GarbageIndicator
+            incoming={incomingTotal}
+            nextAt={state.garbageIncoming[0]?.at ?? null}
+          />
           <div className="mt-2 flex flex-wrap items-start justify-center gap-3">
-            <div className="min-w-0 shrink-0">
+            <div className={`min-w-0 shrink-0 ${state.stage === "result" ? "pointer-events-none grayscale" : ""}`}>
               <TetrisGame key={`tetris-versus-${state.matchKey}`} versus={versus} />
             </div>
             <div className="w-[140px] shrink-0 text-center">
@@ -866,8 +898,18 @@ export default function TetrisOnline({
                 </div>
               </div>
               {ranked && typeof oppInfo?.rating === "number" && (
-                <div className="text-xs font-bold text-white/75">
+                <div className="text-center text-xs font-bold text-white/75">
                   勝率予想 {Math.round(tetrisExpectedWin(myRating.rating, oppInfo.rating) * 100)}%
+                  {oppInfo.rating > myRating.rating && (
+                    <div className="mt-1 text-amber-300">
+                      ⚔️ 格上挑戦！ KOで勝てば戦闘力ボーナス最大+
+                      {tetrisUpsetBonusPreview(
+                        myRating.rating,
+                        oppInfo.rating,
+                        myRating.wins + myRating.losses,
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
               <span className="text-8xl font-black tabular-nums text-white drop-shadow-lg">
@@ -899,18 +941,66 @@ export default function TetrisOnline({
               {ranked && ratingDelta && (
                 <div className="flex flex-col items-center gap-1">
                   {ratingDelta.voidMatch ? (
-                    <span className="text-xs font-bold text-white/60">戦闘力は動きませんでした</span>
+                    <span className="text-xs font-bold text-white/60">
+                      {ratingDelta.voidReason === "idle"
+                        ? "どちらかの操作が極端に少なかったため、戦闘力は動きませんでした"
+                        : ratingDelta.voidReason === "short"
+                          ? "短すぎる試合のため、戦闘力は動きませんでした"
+                          : "戦闘力は動きませんでした"}
+                    </span>
                   ) : (
                     <>
                       <span className={`text-2xl font-black tabular-nums ${ratingDelta.delta >= 0 ? "text-emerald-300" : "text-red-300"}`}>
                         戦闘力 {ratingDelta.before.toLocaleString()} → {ratingDelta.after.toLocaleString()}
                         <span className="ml-2">{ratingDelta.delta >= 0 ? "+" : ""}{ratingDelta.delta}</span>
                       </span>
+                      {(ratingDelta.upsetBonus ?? 0) > 0 && (
+                        <span className="text-xs font-black text-amber-300">
+                          ⚔️ 格上撃破ボーナス +{ratingDelta.upsetBonus}
+                        </span>
+                      )}
+                      {(ratingDelta.protection ?? 0) > 0 && (
+                        <span className="text-xs font-black text-cyan-300">
+                          🛡️ 格上相手のため減少を{ratingDelta.protection}おさえた
+                        </span>
+                      )}
                       {ratingDelta.streakBonus > 0 && (
                         <span className="text-xs font-black text-orange-300">
                           🔥{ratingDelta.streak}連勝ボーナス +{ratingDelta.streakBonus}
                         </span>
                       )}
+                      {(ratingDelta.comebackBonus ?? 0) > 0 && (
+                        <span className="text-xs font-black text-emerald-300">
+                          🌱 連敗からの復活ボーナス +{ratingDelta.comebackBonus}
+                        </span>
+                      )}
+                      {(ratingDelta.returnBonus ?? 0) > 0 && (
+                        <span className="text-xs font-black text-teal-300">
+                          ↩️ 復帰ボーナス +{ratingDelta.returnBonus}
+                        </span>
+                      )}
+                      {(ratingDelta.lossCushion ?? 0) > 0 && (
+                        <span className="text-xs font-black text-sky-300">
+                          🛟 連敗緩和で減少を{ratingDelta.lossCushion}おさえた
+                        </span>
+                      )}
+                      {ratingBreakdownText(ratingDelta) && (
+                        <span className="text-[11px] font-bold text-white/55 tabular-nums">
+                          {ratingBreakdownText(ratingDelta)}
+                        </span>
+                      )}
+                      {(ratingDelta.provisionalLeft ?? 0) > 0 && (
+                        <span className="text-[11px] font-black text-amber-300">
+                          認定戦あと{ratingDelta.provisionalLeft}戦（大きく動く）
+                        </span>
+                      )}
+                      {(() => { const nx = tetrisNextRank(ratingDelta.after); return nx ? (
+                        <span className="text-[11px] font-bold text-white/60">
+                          {nx.band.name}まであと{nx.remain}
+                        </span>
+                      ) : (
+                        <span className="text-[11px] font-black text-amber-300">最高ランク</span>
+                      ); })()}
                       {ratingDelta.rankUp && (
                         <span className="animate-bounce text-lg font-black text-amber-300">
                           🎉 {ratingDelta.rankUp}にランクアップ！

@@ -155,3 +155,139 @@ export function evictOldestKeys<K>(
   }
   return evicted;
 }
+
+// ---------------------------------------------------------------------------
+// オンライン回線の軽量パフォーマンス計測 (2026-12-15 本番統合)。
+// ホットパス (入力送信 60Hz・スナップショット受信 30Hz) から呼ばれるため、
+// 記録はカウンタ加算と EMA 更新だけ (alloc なし・配列 push なし)。
+// 集計オブジェクトの生成は getFighterPerf() 呼び出し時だけ。
+// 用途: ?netdbg=1 の回線表示の裏付け・「重い/遅い」報告時の数値確認・
+// 送信間引きや補間調整が効いているかの検証。
+/** スナップショット到着間隔のリングバッファ長 (30Hz で約4秒分)。 */
+const SNAP_RING = 120;
+
+let inputSends = 0;
+let inputBytes = 0; // ワイヤ上の概算バイト数 (socket.io フレーム込み)
+let inputSkipped = 0; // 重複として間引いた送信
+let snapshots = 0;
+let snapshotsDropped = 0; // 古い/重複ティックとして捨てたスナップショット
+let snapIntervalEmaMs = 0; // 到着間隔 EMA
+let snapJitterEmaMs = 0; // |間隔 - 33.3ms| の EMA
+let lastSnapAtMs = -1;
+const snapRing = new Float64Array(SNAP_RING);
+let snapRingHead = 0;
+let snapRingCount = 0;
+let lastRttMs = -1;
+let delayFrames = -1;
+let displayMs = -1;
+let startedAtMs = -1;
+
+function ensureStarted(nowMs: number) {
+  if (startedAtMs < 0) startedAtMs = nowMs;
+}
+
+/** 入力を1回送ったときに呼ぶ。bytes はワイヤ概算 (fighterNet が桁数から算出)。 */
+export function perfRecordInputSend(nowMs: number, bytes: number) {
+  ensureStarted(nowMs);
+  inputSends += 1;
+  inputBytes += bytes;
+}
+
+/** 重複送信を間引いたときに呼ぶ。 */
+export function perfRecordInputSkip() {
+  inputSkipped += 1;
+}
+
+/** スナップショットを適用したときに呼ぶ (受信時刻 performance.now())。 */
+export function perfRecordSnapshot(nowMs: number) {
+  ensureStarted(nowMs);
+  snapshots += 1;
+  if (lastSnapAtMs >= 0) {
+    const interval = nowMs - lastSnapAtMs;
+    if (interval > 0 && interval < 1000) {
+      snapIntervalEmaMs = snapIntervalEmaMs === 0 ? interval : snapIntervalEmaMs + (interval - snapIntervalEmaMs) * 0.1;
+      const dev = Math.abs(interval - 100 / 3);
+      snapJitterEmaMs = snapJitterEmaMs === 0 ? dev : snapJitterEmaMs + (dev - snapJitterEmaMs) * 0.1;
+      snapRing[snapRingHead] = interval;
+      snapRingHead = (snapRingHead + 1) % SNAP_RING;
+      if (snapRingCount < SNAP_RING) snapRingCount += 1;
+    }
+  }
+  lastSnapAtMs = nowMs;
+}
+
+/** 古い/重複ティックのスナップショットを捨てたときに呼ぶ。 */
+export function perfRecordSnapshotDrop() {
+  snapshotsDropped += 1;
+}
+
+/** サーバーからの回線統計 (fighter:netstats / fighter:delay) を記録する。 */
+export function perfRecordNetStats(rttMs: number, delay: number, display: number) {
+  if (Number.isFinite(rttMs) && rttMs >= 0) lastRttMs = rttMs;
+  if (Number.isFinite(delay) && delay > 0) delayFrames = delay;
+  if (Number.isFinite(display) && display > 0) displayMs = display;
+}
+
+export type FighterPerfSnapshot = {
+  /** 計測開始からの経過秒 */
+  elapsedSec: number;
+  inputSendsPerSec: number;
+  inputBytesPerSec: number;
+  inputBytesPerSend: number;
+  /** 間引いた重複送信の総数 */
+  inputSkipped: number;
+  snapshotsPerSec: number;
+  snapshotsDropped: number;
+  /** スナップショット到着間隔 EMA (ms)。30Hz なら約33.3 */
+  snapIntervalMs: number;
+  /** 到着間隔のばらつき EMA (ms)。大きいほどジッタが大きい */
+  snapJitterMs: number;
+  /** 到着間隔 p95 (ms)。直近約4秒分 */
+  snapIntervalP95Ms: number;
+  rttMs: number;
+  delayFrames: number;
+  displayMs: number;
+};
+
+/** 現在の集計を返す (alloc はこの呼び出し時だけ。HUD 表示・デバッグ用)。 */
+export function getFighterPerf(nowMs: number): FighterPerfSnapshot {
+  const elapsedSec = startedAtMs < 0 ? 0 : Math.max(0.001, (nowMs - startedAtMs) / 1000);
+  let p95 = 0;
+  if (snapRingCount > 0) {
+    const arr = Array.from(snapRing.subarray(0, snapRingCount)).sort((a, b) => a - b);
+    p95 = arr[Math.min(arr.length - 1, Math.ceil(0.95 * arr.length) - 1)];
+  }
+  return {
+    elapsedSec,
+    inputSendsPerSec: inputSends / elapsedSec,
+    inputBytesPerSec: inputBytes / elapsedSec,
+    inputBytesPerSend: inputSends > 0 ? inputBytes / inputSends : 0,
+    inputSkipped,
+    snapshotsPerSec: snapshots / elapsedSec,
+    snapshotsDropped,
+    snapIntervalMs: snapIntervalEmaMs,
+    snapJitterMs: snapJitterEmaMs,
+    snapIntervalP95Ms: p95,
+    rttMs: lastRttMs,
+    delayFrames,
+    displayMs,
+  };
+}
+
+/** 試合開始時に呼ぶ (前試合の数値を持ち越さない)。 */
+export function resetFighterPerf() {
+  inputSends = 0;
+  inputBytes = 0;
+  inputSkipped = 0;
+  snapshots = 0;
+  snapshotsDropped = 0;
+  snapIntervalEmaMs = 0;
+  snapJitterEmaMs = 0;
+  lastSnapAtMs = -1;
+  snapRingHead = 0;
+  snapRingCount = 0;
+  lastRttMs = -1;
+  delayFrames = -1;
+  displayMs = -1;
+  startedAtMs = -1;
+}

@@ -119,3 +119,281 @@ export function mergePredictedFighter(
 export function estimatePredictTick(currTick: number, currAt: number, now: number, rttMs: number): number {
   return currTick + Math.max(0, (now - currAt + Math.max(0, rttMs) / 2) / FIGHTER_PREDICT_TICK_MS);
 }
+
+// ---------------------------------------------------------------------------
+// オンライン軽量化 (2026-12-15 本番統合): スナップショット補間バッファ。
+// 上のクライアント予測 (自分のキャラ) とは独立で、相手・全体表示の補間を担う。
+// 従来方式 (FighterOnline.tsx の prev/curr 2枚 + 到着間隔 span で alpha 計算) の問題:
+// - span が到着間隔そのものなので、ジッタで補間速度が速くなったり遅くなったりする。
+// - スナップショットが遅れると alpha=1 で凍結し、次が来た瞬間にワープする。
+// - K が固定 (サーバー値) のため、ジッタが大きい回線では凍結が頻発し、
+//   ジッタが小さい回線では必要以上に古い画面を表示する。
+// 本モジュール:
+// - alpha はサーバーティック基準で計算する (到着ジッタに速度が引っ張られない)。
+// - 直近8枚のリングバッファから表示ティックを挟む2枚を選ぶ (遅延・欠落に強い)。
+// - K はジッタ実測で適応する (上げるのは速く、下げるのは遅く = ヒステリシス)。
+// - 最新スナップショットより先は短時間だけ外挿し、凍結→ワープを緩和する。
+// - 予測外れの補正はオフセットを指数減衰させて滑らかに吸収する。
+// 入力遅延 D はサーバーが決めるため、ここでは表示遅延 K の適応と補間品質
+// だけを改善する (入力遅延は増やさない)。
+/** サーバー sim の1ティック (120Hz)。 */
+export const FIGHTER_STEP_MS = 1000 / 120;
+/** スナップショット周期 (30Hz)。 */
+export const FIGHTER_SNAP_MS = 100 / 3;
+
+const BUFFER_SIZE = 8;
+/** 外挿の上限 (スナップショット間隔に対する比)。0.5 = 約16.7ms 先まで。 */
+const MAX_EXTRAPOLATE_RATIO = 0.5;
+/** 表示遅延 K の下限 (ms)。補間ペアを常に確保できる最小値。 */
+const DISPLAY_MIN_MS = 50;
+/** ジッタが無いときにサーバー K から差し引く余裕 (ms)。画面がその分新しくなる。 */
+const DISPLAY_SLACK_MS = 24;
+/** K を上げる速度 (ms/秒)。ジッタ悪化には即応する。 */
+const DISPLAY_ATTACK_MS_PER_SEC = 240;
+/** K を下げる速度 (ms/秒)。振動防止のためゆっくり戻す。 */
+const DISPLAY_RELEASE_MS_PER_SEC = 10;
+
+export type SnapshotSample<T> = {
+  prev: T;
+  curr: T;
+  /** prev→curr の補間係数。1超は外挿 (最大 1.5)。 */
+  alpha: number;
+  /** 外挿しているティック数 (0 = 補間範囲内)。 */
+  extrapolateTicks: number;
+  /** 現在の表示遅延 K (ms)。 */
+  displayMs: number;
+};
+
+type Slot<T> = { tick: number; at: number; state: T | null };
+
+/** スナップショットのリングバッファ + ジッタ適応の表示遅延 + ティック基準補間。
+ * 描画フレームごとに sample() を呼ぶ。alloc はコンストラクタ時だけ。 */
+export class SnapshotBuffer<T> {
+  private slots: Slot<T>[] = [];
+  private head = 0; // 次に書く位置
+  private count = 0;
+  private newestTick = -1;
+  private lastArrivalAt = -1;
+  private jitterEmaMs = 0;
+  /** tick → 到着時刻の換算オフセット推定 (at - tick*STEP)。最小値寄りに追従する。 */
+  private offsetEstMs = 0;
+  private hasOffset = false;
+  private serverDisplayMs = 74;
+  private displayMs = 74;
+  private lastSampleAt = -1;
+
+  constructor() {
+    for (let i = 0; i < BUFFER_SIZE; i++) this.slots.push({ tick: -1, at: 0, state: null });
+  }
+
+  reset() {
+    this.head = 0;
+    this.count = 0;
+    this.newestTick = -1;
+    this.lastArrivalAt = -1;
+    this.jitterEmaMs = 0;
+    this.hasOffset = false;
+    this.displayMs = this.serverDisplayMs;
+    this.lastSampleAt = -1;
+    for (const s of this.slots) { s.tick = -1; s.state = null; }
+  }
+
+  /** サーバーが通知する表示遅延 K (fighter:delay / netstats)。適応の基準値。 */
+  setServerDisplayMs(ms: number) {
+    if (Number.isFinite(ms) && ms > 0) this.serverDisplayMs = ms;
+  }
+
+  /** 現在のジッタ推定 (ms)。到着間隔の 33.3ms からのずれ EMA。 */
+  get jitterMs(): number {
+    return this.jitterEmaMs;
+  }
+
+  /** 現在の適応済み表示遅延 K (ms)。 */
+  get currentDisplayMs(): number {
+    return this.displayMs;
+  }
+
+  /** スナップショットを追加する。古い/重複ティックは捨てて false を返す。 */
+  push(tick: number, atMs: number, state: T): boolean {
+    if (tick <= this.newestTick) return false;
+    if (this.lastArrivalAt >= 0) {
+      const interval = atMs - this.lastArrivalAt;
+      if (interval > 0 && interval < 1000) {
+        const dev = Math.abs(interval - FIGHTER_SNAP_MS);
+        this.jitterEmaMs = this.jitterEmaMs === 0 ? dev : this.jitterEmaMs + (dev - this.jitterEmaMs) * 0.15;
+      }
+    }
+    this.lastArrivalAt = atMs;
+    const offset = atMs - tick * FIGHTER_STEP_MS;
+    if (!this.hasOffset) {
+      this.offsetEstMs = offset;
+      this.hasOffset = true;
+    } else if (offset < this.offsetEstMs) {
+      // 早く届いた = 遅延が小さい側の証拠。速く追従する。
+      this.offsetEstMs += (offset - this.offsetEstMs) * 0.5;
+    } else {
+      // 遅れて届いた分はジッタの可能性が高い。ゆっくり追従する。
+      this.offsetEstMs += (offset - this.offsetEstMs) * 0.02;
+    }
+    const slot = this.slots[this.head];
+    slot.tick = tick;
+    slot.at = atMs;
+    slot.state = state;
+    this.head = (this.head + 1) % BUFFER_SIZE;
+    if (this.count < BUFFER_SIZE) this.count += 1;
+    this.newestTick = tick;
+    return true;
+  }
+
+  private slotAt(age: number): Slot<T> {
+    // age 0 = 最新、1 = 1つ前 …
+    return this.slots[(this.head - 1 - age + BUFFER_SIZE * 2) % BUFFER_SIZE];
+  }
+
+  /** ジッタ実測から表示遅延 K の目標値を求める。 */
+  private targetDisplayMs(): number {
+    const jitterMargin = Math.min(60, this.jitterEmaMs * 1.5);
+    const target = this.serverDisplayMs - DISPLAY_SLACK_MS + jitterMargin;
+    return Math.max(DISPLAY_MIN_MS, Math.min(this.serverDisplayMs + 60, target));
+  }
+
+  /** 表示時刻 nowMs における補間ペアと alpha を out に書く。
+   * スナップショットが1枚も無ければ false。 */
+  sample(nowMs: number, out: SnapshotSample<T>): boolean {
+    if (this.count === 0) return false;
+    // K の適応: 上げるのは速く、下げるのは遅く (ヒステリシスで振動防止)。
+    if (this.lastSampleAt >= 0) {
+      const dtSec = Math.min(0.1, Math.max(0, (nowMs - this.lastSampleAt) / 1000));
+      const target = this.targetDisplayMs();
+      if (target > this.displayMs) {
+        this.displayMs = Math.min(target, this.displayMs + DISPLAY_ATTACK_MS_PER_SEC * dtSec);
+      } else if (target < this.displayMs) {
+        this.displayMs = Math.max(target, this.displayMs - DISPLAY_RELEASE_MS_PER_SEC * dtSec);
+      }
+    }
+    this.lastSampleAt = nowMs;
+    out.displayMs = this.displayMs;
+
+    const newest = this.slotAt(0);
+    if (this.count === 1 || !this.hasOffset) {
+      out.prev = newest.state as T;
+      out.curr = newest.state as T;
+      out.alpha = 1;
+      out.extrapolateTicks = 0;
+      return true;
+    }
+    // 表示ティック: 到着時刻が now-K になるティック。
+    const targetTick = (nowMs - this.displayMs - this.offsetEstMs) / FIGHTER_STEP_MS;
+    if (targetTick >= newest.tick) {
+      // 最新より先: 短時間だけ外挿して凍結→ワープを緩和する。
+      const prev = this.slotAt(1);
+      const spanTicks = Math.max(1, newest.tick - prev.tick);
+      const over = targetTick - newest.tick;
+      out.prev = prev.state as T;
+      out.curr = newest.state as T;
+      out.alpha = 1 + Math.min(MAX_EXTRAPOLATE_RATIO, over / spanTicks);
+      out.extrapolateTicks = over;
+      return true;
+    }
+    // targetTick を挟むペアを探す (新しい方から走査。最大8枚)。
+    for (let age = 1; age < this.count; age++) {
+      const curr = this.slotAt(age - 1);
+      const prev = this.slotAt(age);
+      if (prev.tick <= targetTick) {
+        const spanTicks = Math.max(1, curr.tick - prev.tick);
+        out.prev = prev.state as T;
+        out.curr = curr.state as T;
+        out.alpha = Math.min(1, Math.max(0, (targetTick - prev.tick) / spanTicks));
+        out.extrapolateTicks = 0;
+        return true;
+      }
+    }
+    const oldest = this.slotAt(this.count - 1);
+    out.prev = oldest.state as T;
+    out.curr = oldest.state as T;
+    out.alpha = 0;
+    out.extrapolateTicks = 0;
+    return true;
+  }
+}
+
+/** 予測外れ時のスムーズ補正。表示位置にオフセットを足し、指数減衰で
+ * 権威位置へ寄せる (ワープ感の削減)。大きなずれ (復活・撃墜) は即座に合わせる。 */
+export class CorrectionSmoother {
+  private ox = 0;
+  private oy = 0;
+  /** 減衰の時定数 (ms)。小さいほど速く追いつく。 */
+  private tauMs: number;
+  /** これを超えるずれは補正せず即座に合わせる (px)。 */
+  private snapPx: number;
+
+  constructor(tauMs = 70, snapPx = 140) {
+    this.tauMs = tauMs;
+    this.snapPx = snapPx;
+  }
+
+  reset() {
+    this.ox = 0;
+    this.oy = 0;
+  }
+
+  /** 外挿で表示していた位置と権威位置の誤差 (権威 - 表示) を登録する。
+   * 表示は権威 + オフセットで描くため、オフセットに -誤差を積む。 */
+  addError(authoritativeMinusDisplayedX: number, authoritativeMinusDisplayedY: number) {
+    if (Math.abs(authoritativeMinusDisplayedX) > this.snapPx || Math.abs(authoritativeMinusDisplayedY) > this.snapPx) {
+      this.ox = 0;
+      this.oy = 0;
+      return;
+    }
+    this.ox -= authoritativeMinusDisplayedX;
+    this.oy -= authoritativeMinusDisplayedY;
+    // 積み過ぎ防止 (連続外挿でも上限を超えない)。
+    this.ox = Math.max(-this.snapPx, Math.min(this.snapPx, this.ox));
+    this.oy = Math.max(-this.snapPx, Math.min(this.snapPx, this.oy));
+  }
+
+  /** dtMs 経過分だけオフセットを減衰させ、現在のオフセットを out に書く。 */
+  advance(dtMs: number, out: { x: number; y: number }) {
+    const k = Math.exp(-Math.max(0, dtMs) / this.tauMs);
+    this.ox *= k;
+    this.oy *= k;
+    if (Math.abs(this.ox) < 0.05) this.ox = 0;
+    if (Math.abs(this.oy) < 0.05) this.oy = 0;
+    out.x = this.ox;
+    out.y = this.oy;
+  }
+}
+
+/** RTT 実測から遅延フレーム D を決める (サーバー側 fighterComputeDelayFrames の
+ * 改善案。クライアントは D を決められないため、表示推定とサーバー申し送り用)。
+ * - 代表値は p90 (外れ値1回で跳ねない)。
+ * - ジッタ (p90-p50) の半分を余裕として足す (上限24ms)。ジッタが大きい回線では
+ *   ドロップ→緊急+1F の連鎖を先回りで防ぐ。
+ * - 上げるのは即座、下げるのは前回変更から5秒以上経って1Fずつ (ヒステリシス)。
+ * サンプルが無ければ current をそのまま返す。 */
+export function computeDelayFrames(
+  rttSamplesMs: readonly number[],
+  current: number,
+  lastChangeAtMs: number,
+  nowMs: number,
+): { delayFrames: number; changed: boolean } {
+  const samples = rttSamplesMs.filter((v) => Number.isFinite(v) && v >= 0 && v <= 10000);
+  if (samples.length === 0) return { delayFrames: current, changed: false };
+  const sorted = [...samples].sort((a, b) => a - b);
+  const pct = (p: number) => sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(p * sorted.length) - 1))];
+  const p50 = pct(0.5);
+  const p90 = pct(0.9);
+  const oneWay = p90 / 2;
+  const jitterMargin = Math.min(24, Math.max(0, (p90 - p50) / 2));
+  const computed = Math.max(2, Math.min(12, Math.ceil((oneWay + 16 + jitterMargin) / FIGHTER_STEP_MS)));
+  if (computed > current) return { delayFrames: computed, changed: true };
+  if (computed < current && nowMs - lastChangeAtMs >= 5000) {
+    return { delayFrames: current - 1, changed: true };
+  }
+  return { delayFrames: current, changed: false };
+}
+
+/** 表示遅延 K (ms) の基準値。サーバー fighterDisplayMs と同じ式。 */
+export function displayMsForDelay(delayFrames: number): number {
+  return Math.round(delayFrames * FIGHTER_STEP_MS + 41);
+}

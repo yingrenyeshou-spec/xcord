@@ -1079,14 +1079,21 @@ model FighterPastOpponent {
   @@index([opponentId])
 }
 
+// スマブラ・クイックプレイのキャラ別戦闘力 (Elo 方式・シーズンなし)。
+// 更新は server.js の fighterUpdateRatings 経由のみ (部屋対戦は対象外)。
+// peak は歴代最高戦闘力、streak は現在の連勝数 (負けで 0、引き分け・
+// 凍結では不変)、bestStreak は歴代最長連勝。
 model FighterRating {
-  id        String   @id @default(cuid())
-  userId    String
-  charId    String
-  rating    Int      @default(1500)
-  wins      Int      @default(0)
-  losses    Int      @default(0)
-  updatedAt DateTime @updatedAt
+  id         String   @id @default(cuid())
+  userId     String
+  charId     String
+  rating     Int      @default(1500)
+  wins       Int      @default(0)
+  losses     Int      @default(0)
+  peak       Int      @default(1500)
+  streak     Int      @default(0)
+  bestStreak Int      @default(0)
+  updatedAt  DateTime @updatedAt
 
   @@unique([userId, charId])
   @@index([userId])
@@ -2002,6 +2009,9 @@ model Tournament {
   // コード側で無視する (既存行の JSON は触らない)。
   settings    Json
   creatorId   String
+  ingressId   String?
+  ingressUrl  String?
+  streamKeyHash String?
   creator     User                  @relation("TournamentCreator", fields: [creatorId], references: [id], onDelete: Cascade)
   candidates  TournamentCandidate[]
   matches     TournamentMatch[]
@@ -2087,38 +2097,6 @@ model TournamentVote {
 // status: "published" | "draft" (AI 下書きは draft)。
 // 編集者スコア = 正の charsAdded 合計 + 50 × 編集回数。
 // 記事スコア = viewCount + charCount/100 (charCount = content の文字数)。
-// LiveKit を使うライブ配信。status: starting | live | ended
-model LiveStream {
-  id          String   @id @default(cuid())
-  roomName    String   @unique
-  title       String   @db.VarChar(100)
-  description String?  @db.VarChar(500)
-  visibility  String   @default("public")
-  status      String   @default("starting")
-  creatorId   String
-  creator     User     @relation("LiveStreamCreator", fields: [creatorId], references: [id], onDelete: Cascade)
-  messages    LiveStreamMessage[]
-  createdAt   DateTime @default(now())
-  startedAt   DateTime?
-  endedAt     DateTime?
-
-  @@index([status, createdAt])
-  @@index([creatorId, status])
-}
-
-model LiveStreamMessage {
-  id        String     @id @default(cuid())
-  streamId  String
-  stream    LiveStream @relation(fields: [streamId], references: [id], onDelete: Cascade)
-  userId    String
-  user      User       @relation("LiveStreamMessageAuthor", fields: [userId], references: [id], onDelete: Cascade)
-  content   String     @db.VarChar(500)
-  createdAt DateTime   @default(now())
-
-  @@index([streamId, createdAt])
-  @@index([userId, createdAt])
-}
-
 model WikiPage {
   id          String   @id @default(cuid())
   slug        String   @unique
@@ -2232,4 +2210,35 @@ model BdrPromptLog {
   dayKey    String   @unique
   sentCount Int      @default(0)
   createdAt DateTime @default(now())
+}
+
+model LiveStream {
+  id          String   @id @default(cuid())
+  roomName    String   @unique
+  title       String   @db.VarChar(100)
+  description String?  @db.VarChar(500)
+  visibility  String   @default("public")
+  status      String   @default("starting")
+  creatorId   String
+  creator     User     @relation("LiveStreamCreator", fields: [creatorId], references: [id], onDelete: Cascade)
+  messages    LiveStreamMessage[]
+  createdAt   DateTime @default(now())
+  startedAt   DateTime?
+  endedAt     DateTime?
+
+  @@index([status, createdAt])
+  @@index([creatorId, status])
+}
+
+model LiveStreamMessage {
+  id        String     @id @default(cuid())
+  streamId  String
+  stream    LiveStream @relation(fields: [streamId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User       @relation("LiveStreamMessageAuthor", fields: [userId], references: [id], onDelete: Cascade)
+  content   String     @db.VarChar(500)
+  createdAt DateTime   @default(now())
+
+  @@index([streamId, createdAt])
+  @@index([userId, createdAt])
 }

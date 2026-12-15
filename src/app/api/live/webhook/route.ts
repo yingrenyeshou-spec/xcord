@@ -11,6 +11,12 @@ export async function POST(req: Request) {
   try {
     const rawBody = await req.text();
     const event = await new WebhookReceiver(config.apiKey, config.apiSecret).receive(rawBody, authorization);
+    if (event.event === "ingress_started" && event.ingressInfo?.roomName) {
+      await prisma.liveStream.updateMany({
+        where: { roomName: event.ingressInfo.roomName, status: "starting" },
+        data: { status: "live", startedAt: new Date() },
+      });
+    }
     if (event.event === "room_finished" && event.room?.name) {
       await prisma.liveStream.updateMany({
         where: { roomName: event.room.name, status: { in: ["starting", "live"] } },
