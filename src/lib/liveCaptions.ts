@@ -282,8 +282,8 @@ export function normalizeCaptionNameHints(values: unknown[]): string[] {
   const seen = new Set<string>();
   for (const value of values) {
     if (typeof value !== "string") continue;
-    const name = normalizeCaptionRaw(value).replace(/[\\u0000-\\u001f\\u007f]/g, "").slice(0, 48);
-    if (name.length < 2 || /^(https?:|www\\.)/i.test(name)) continue;
+    const name = normalizeCaptionRaw(value).replace(/[\x00-\x1f\x7f]/g, "").slice(0, 48);
+    if (name.length < 2 || /^(https?:|www\.)/i.test(name)) continue;
     const key = name.toLocaleLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
@@ -330,7 +330,7 @@ export function buildCaptionRecognitionHints(
   };
 
   for (const term of normalizeCaptionNameHints(dynamicTerms)) add(term, 7.0, true);
-  for (const term of SMASH_FIGHTERS) add(term, 5.2);
+  for (const term of SMASH_FIGHTERS) add(term, 5.2, true);
   for (const term of sampleCaptionTerms(SMASH_TECH_TERMS, 35)) add(term, 4.8);
   for (const term of sampleCaptionTerms(SMASH_SPECIAL_MOVES, 45)) add(term, 4.4);
   for (const term of sampleCaptionTerms(SMASH_STAGES_AND_ITEMS, 14)) add(term, 3.4);
