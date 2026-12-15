@@ -6998,3 +6998,94 @@ main > *{ animation:xcPageIn .32s var(--motion-spring) both; }
   .tn-card-inner:hover { transform: none; }
   .tn-champion-card-won .tn-champion-card-crown { animation: none !important; }
 }
+
+/* =========================================================
+   Xcord responsive consistency layer — touch and safe-area pass
+   Keep the existing theme tokens; align touch targets and mobile dock spacing.
+   ========================================================= */
+:root {
+  --ui-touch-target: 44px;
+  --ui-control-radius: 12px;
+  --ui-panel-radius: 16px;
+}
+:where(button, a, [role="button"]) {
+  -webkit-tap-highlight-color: transparent;
+}
+:where(button, a, [role="button"]):focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 82%, white 18%);
+  outline-offset: 2px;
+}
+@media (max-width: 767px) {
+  :root {
+    --ui-control-h: 44px;
+    --ui-control-h-small: 40px;
+  }
+
+  .app-shell { min-height: 100dvh; }
+  .app-main { min-height: 0; }
+
+  /* DM / channel composer: comfortable touch controls and no keyboard zoom. */
+  .mobile-composer-shell .chat-composer-row { gap: 6px; }
+  .mobile-composer-shell .chat-composer .chat-composer-input,
+  .mobile-composer-shell .chat-composer-input {
+    min-height: 44px;
+    font-size: 16px;
+  }
+  .mobile-composer-shell .chat-composer-icon-btn,
+  .mobile-composer-shell .chat-composer-send {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+    flex: 0 0 44px;
+  }
+  .mobile-composer-shell .chat-composer-icon-btn svg { width: 19px; height: 19px; }
+
+  /* AI Studio composer follows the same hit-area and safe-area rules. */
+  .ai-studio-shell { min-height: 0; height: 100%; }
+  .ai-studio-composer {
+    padding-bottom: calc(1rem + env(safe-area-inset-bottom));
+  }
+  .ai-studio-composer button {
+    min-height: var(--ui-touch-target);
+    min-width: 40px;
+  }
+  .ai-studio-composer textarea,
+  .ai-studio-composer input { font-size: 16px; }
+
+  /* Notifications scroll above the fixed six-item bottom navigation. */
+  .notification-center {
+    padding-bottom: calc(5.75rem + env(safe-area-inset-bottom));
+    overscroll-behavior: contain;
+  }
+  .notification-center .notif-header { padding: 12px 14px; }
+  .notification-center .notif-header button,
+  .notification-center > div > button,
+  .notification-center [role="menu"] button {
+    min-height: 44px;
+  }
+
+  /* Music controls wrap rather than overflowing on narrow screens. */
+  .music-player-dock {
+    gap: 8px !important;
+    padding-bottom: calc(.75rem + env(safe-area-inset-bottom));
+  }
+  .music-player-dock .flex.items-center.gap-1.shrink-0 {
+    width: 100%;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  .music-player-dock .flex.items-center.gap-2.shrink-0 {
+    width: 100%;
+    justify-content: flex-end;
+  }
+  .music-player-dock button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .music-player-dock input[type="range"] {
+    min-height: 44px;
+    touch-action: pan-x;
+  }
+}
+
