@@ -53,6 +53,9 @@ import { renderAiMarkdown, stripAiMarkdown } from "@/lib/aiMarkdown";
 const MODEL_OPTIONS = [
   { id: "grok", label: "Grok 4.7 (xAI)", hint: "Web検索・X検索・コード実行を選択可能。API使用量を表示", agent: true, external: false },
   { id: "auto", label: "おまかせ(自動フォールバック)", hint: "OpenRouter → Groqへ自動切替。失敗時も会話を継続", agent: true, external: false },
+  { id: "groq-fast", label: "高速モード (Groq)", hint: "GPT-OSS 20B・簡単な質問やコード向け", agent: true, external: false },
+  { id: "groq-smart", label: "高精度モード (Groq)", hint: "GPT-OSS 120B・複雑な質問や分析向け", agent: true, external: false },
+  { id: "groq-agent", label: "エージェントモード (Groq Compound)", hint: "検索・コード系ツールに対応", agent: true, external: false },
   { id: "gpt-oss-20b", label: "GPT-OSS 20B", hint: "軽量・高速・コード生成もOK", agent: true, external: false },
   { id: "gemma-4-31b", label: "Gemma 4 31B", hint: "やや高性能・コード生成もOK", agent: true, external: false },
   { id: "gemini", label: "Gemini", hint: "要約/翻訳と同じモデル", agent: false, external: false },
