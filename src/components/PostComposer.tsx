@@ -1745,7 +1745,15 @@ export default function PostComposer({
         });
         data = await res.json().catch(() => ({}));
         if (!res.ok) {
-          alert(data.error || "投稿に失敗しました。時間をおいて再度お試しください");
+          const detailText = Array.isArray(data.details)
+            ? data.details
+                .map((detail: { field?: unknown; message?: unknown }) =>
+                  [detail.field, detail.message].filter((part) => typeof part === "string" && part).join(": ")
+                )
+                .filter(Boolean)
+                .join("\\n")
+            : "";
+          alert([data.error || "投稿に失敗しました。時間をおいて再度お試しください", detailText].filter(Boolean).join("\\n"));
           return;
         }
         clearClientRequestId(mainRequestIdRef, mainSignature);
