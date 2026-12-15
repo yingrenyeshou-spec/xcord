@@ -1,5 +1,4 @@
 import { AccessToken, DataPacket_Kind, IngressClient, IngressInput, IngressVideoEncodingOptions, IngressVideoOptions, RoomServiceClient, VideoCodec } from "livekit-server-sdk";
-import { VideoQuality } from "@livekit/protocol";
 
 export type LiveKitConfig = { url: string; httpUrl: string; apiKey: string; apiSecret: string };
 
@@ -67,58 +66,36 @@ export function liveKitIngressClient(config = getLiveKitConfig()): IngressClient
   return new IngressClient(config.httpUrl, config.apiKey, config.apiSecret);
 }
 
-function obsIngressVideoOptions() {
-  return new IngressVideoOptions({
-    encodingOptions: {
-      case: "options",
-      value: new IngressVideoEncodingOptions({
-        videoCodec: VideoCodec.H264_BASELINE,
-        frameRate: 60,
-        layers: [
-          { quality: VideoQuality.HIGH, width: 1920, height: 1080, bitrate: 8_000_000 },
-          { quality: VideoQuality.MEDIUM, width: 1280, height: 720, bitrate: 4_000_000 },
-          { quality: VideoQuality.LOW, width: 640, height: 360, bitrate: 1_000_000 },
-        ],
-      }),
-    },
-  });
-}
-
-export async function getObsIngress(ingressId: string) {
-  const client = liveKitIngressClient();
-  if (!client) throw new Error("ライブ配信サービスが設定されていません");
-  const items = await client.listIngress({ ingressId });
-  return items.find((item) => item.ingressId === ingressId) ?? null;
-}
-
-export async function updateObsIngress(
-  ingressId: string,
-  roomName: string,
-  creatorId: string,
-  name: string,
-) {
-  const client = liveKitIngressClient();
-  if (!client) throw new Error("ライブ配信サービスが設定されていません");
-  return client.updateIngress(ingressId, {
-    name: `xcord-obs-${creatorId}`,
-    roomName,
-    participantIdentity: `${creatorId}:obs`,
-    participantName: name,
-    enableTranscoding: true,
-    video: obsIngressVideoOptions(),
-  });
-}
-
 export async function createObsIngress(roomName: string, creatorId: string, name: string) {
   const client = liveKitIngressClient();
   if (!client) throw new Error("ライブ配信サービスが設定されていません");
   return client.createIngress(IngressInput.RTMP_INPUT, {
-    name: `xcord-obs-${creatorId}`,
+    name: `xcord-obs-${roomName}`,
     roomName,
     participantIdentity: `${creatorId}:obs`,
     participantName: name,
     enableTranscoding: true,
-    video: obsIngressVideoOptions(),
+    // OBSから届いた映像を、ゲーム配信向け1080p60・高ビットレートで
+    // LiveKitへ再エンコードする。3層simulcastで回線の細い視聴者にも対応。
+    // OBS側の入力がこの解像度/FPS/ビットレート未満なら、Ingress側で引き上げはできない。
+    // 既存Ingressはキーを再発行したときにこの設定へ切り替わる。
+    // 注意: VideoQuality は livekit-server-sdk から export されていない
+    // （@livekit/protocol 側のみ）ため、quality は数値で指定する
+    // （LOW=0 / MEDIUM=1 / HIGH=2）。importするとbuildが落ちる。
+    video: new IngressVideoOptions({
+      encodingOptions: {
+        case: "options",
+        value: new IngressVideoEncodingOptions({
+          videoCodec: VideoCodec.H264_BASELINE,
+          frameRate: 60,
+          layers: [
+            { quality: 2, width: 1920, height: 1080, bitrate: 8_000_000 },
+            { quality: 1, width: 1280, height: 720, bitrate: 4_000_000 },
+            { quality: 0, width: 640, height: 360, bitrate: 1_000_000 },
+          ],
+        }),
+      },
+    }),
   });
 }
 
