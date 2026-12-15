@@ -38133,6 +38133,51 @@ setInterval(() => {
       socket.leave(`channel:${channelId}`);
     });
 
+    // 2026-12-15 配信中フォロー通知: 視聴者側にもコメント欄の
+    // システム行として出すため、配信ページを開いている人が入る部屋。
+    // 可視条件は REST の canViewLiveStream と同じ（終了後は不可、
+    // ブロック除外、フォロワー限定／鍵アカはフォロワーのみ）。
+    socket.on("join:live", async (streamId, acknowledge) => {
+      const reply = typeof acknowledge === "function" ? acknowledge : () => {};
+      if (!isSocketTokenValid(socket) || !socket.data.userId) { reply({ ok: false, error: "unauthorized" }); return; }
+      if (typeof streamId !== "string" || !streamId || streamId.length > 128) { reply({ ok: false, error: "denied" }); return; }
+      if (socket.rooms.has(`live:${streamId}`)) { reply({ ok: true }); return; }
+      if (gameRateLimited(`join:live:${socket.data.userId}`, 20, 60 * 1000)) { reply({ ok: false, error: "rate-limited" }); return; }
+      try {
+        const stream = await prisma.liveStream.findUnique({
+          where: { id: streamId },
+          select: { id: true, creatorId: true, status: true, visibility: true, creator: { select: { isPrivate: true } } },
+        });
+        if (!stream || stream.status === "ended") { reply({ ok: false, error: "denied" }); return; }
+        if (stream.creatorId !== socket.data.userId) {
+          const blocked = await prisma.block.findFirst({
+            where: { OR: [
+              { blockerId: socket.data.userId, blockedId: stream.creatorId },
+              { blockerId: stream.creatorId, blockedId: socket.data.userId },
+            ] },
+            select: { id: true },
+          });
+          if (blocked) { reply({ ok: false, error: "denied" }); return; }
+          if (stream.visibility === "followers" || stream.creator?.isPrivate) {
+            const follow = await prisma.follow.findUnique({
+              where: { followerId_followingId: { followerId: socket.data.userId, followingId: stream.creatorId } },
+              select: { id: true },
+            });
+            if (!follow) { reply({ ok: false, error: "denied" }); return; }
+          }
+        }
+        socket.join(`live:${streamId}`);
+        reply({ ok: true });
+      } catch {
+        reply({ ok: false, error: "denied" });
+      }
+    });
+    socket.on("leave:live", (streamId) => {
+      if (!isSocketTokenValid(socket)) return;
+      if (typeof streamId !== "string" || !streamId || streamId.length > 128) return;
+      socket.leave(`live:${streamId}`);
+    });
+
     socket.on("join:timeline", () => {
       // 2026-12-11 連続スイープ 1741 #10: 兄弟 join:dm / join:channel /
       // join:server / join:group と同じく、トークン再確認＋10回/分の
