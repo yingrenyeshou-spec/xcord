@@ -51,6 +51,7 @@ import { renderAiMarkdown, stripAiMarkdown } from "@/lib/aiMarkdown";
 // サーバー側(src/lib/ai.ts の CHAT_MODEL_OPTIONS)と id を揃えること。
 // 無料枠で実際に動作するモデルのみ(gpt-oss-20b / gemma-4-31b)+ Gemini。
 const MODEL_OPTIONS = [
+  { id: "grok", label: "Grok 4.7 (xAI)", hint: "Web検索・X検索・コード実行を選択可能。API使用量を表示", agent: true, external: false },
   { id: "auto", label: "おまかせ(自動フォールバック)", hint: "OpenRouter → Groqへ自動切替。失敗時も会話を継続", agent: true, external: false },
   { id: "gpt-oss-20b", label: "GPT-OSS 20B", hint: "軽量・高速・コード生成もOK", agent: true, external: false },
   { id: "gemma-4-31b", label: "Gemma 4 31B", hint: "やや高性能・コード生成もOK", agent: true, external: false },
@@ -70,6 +71,10 @@ const TOOL_META: Record<string, { label: string; icon: typeof Search }> = {
   xcord_search_posts: { label: "Xcord内検索", icon: MessageSquare },
   xcord_recent_posts: { label: "Xcordの投稿を閲覧", icon: MessageSquare },
   delegate_subtask: { label: "別のAIに作業を分担", icon: Bot },
+  web_search: { label: "Grok Web検索", icon: Search },
+  x_search: { label: "X検索", icon: Globe },
+  code_interpreter: { label: "コード実行", icon: Calculator },
+  server_tools: { label: "Grokサーバーツール", icon: Wrench },
 };
 
 function ToolSteps({ steps }: { steps: NonNullable<StudioMessage["steps"]> }) {
@@ -653,6 +658,7 @@ export default function AiStudioChat() {
   const [template, setTemplate] = useState<Template>("icon");
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
+  const [grokTools, setGrokTools] = useState({ webSearch: false, xSearch: false, codeExecution: false });
   const [loadingPrompt, setLoadingPrompt] = useState("");
   const [imgProgress, setImgProgress] = useState(0);
   const [dots, setDots] = useState("");
@@ -940,6 +946,7 @@ export default function AiStudioChat() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           model: baseSession.model,
+          grokTools: baseSession.model === "grok" ? grokTools : undefined,
           messages: baseSession.messages
             .filter((m) => m.kind === "text")
             .map((m) => ({ role: m.role, content: m.content })),
@@ -980,6 +987,9 @@ export default function AiStudioChat() {
             // (サーバー発行。投稿時に /api/posts 側で検証する)。
             answerToken: typeof data.answerToken === "string" ? data.answerToken : undefined,
             steps: data.steps,
+            model: typeof data.model === "string" ? data.model : undefined,
+            usage: data.usage && typeof data.usage === "object" ? data.usage : undefined,
+            sources: Array.isArray(data.sources) ? data.sources : undefined,
             tasks: Array.isArray(data.tasks) ? data.tasks : undefined,
             questions: Array.isArray(data.questions) && data.questions.length > 0 ? data.questions : undefined,
           },
@@ -1144,6 +1154,7 @@ export default function AiStudioChat() {
   const selectedModel = MODEL_OPTIONS.find((m) => m.id === current.model);
   const isExternalModel = !!selectedModel?.external;
   const isAgentModel = !!selectedModel?.agent;
+  const isGrokModel = current.model === "grok";
   const messages = current.messages;
   const lastMessage = messages[messages.length - 1];
   const showFollowUps =
@@ -1370,6 +1381,29 @@ export default function AiStudioChat() {
                 ))}
               </optgroup>
             </select>
+            {isGrokModel && !imageMode && (
+              <div className="flex w-full flex-wrap items-center gap-2 rounded-xl border border-app bg-tertiary/35 p-2.5">
+                <span className="mr-1 text-xs font-extrabold text-primary">Grokの追加機能</span>
+                <button type="button" aria-pressed={grokTools.webSearch}
+                  onClick={() => setGrokTools((value) => ({ ...value, webSearch: !value.webSearch }))}
+                  className={`min-h-10 rounded-lg border px-3 py-2 text-xs font-bold transition ${grokTools.webSearch ? "border-accent bg-accent/15 text-primary" : "border-app bg-secondary text-muted"}`}>
+                  <Search size={13} className="mr-1 inline" />Web検索 {grokTools.webSearch ? "ON" : "OFF"}
+                </button>
+                <button type="button" aria-pressed={grokTools.xSearch}
+                  onClick={() => setGrokTools((value) => ({ ...value, xSearch: !value.xSearch }))}
+                  className={`min-h-10 rounded-lg border px-3 py-2 text-xs font-bold transition ${grokTools.xSearch ? "border-accent bg-accent/15 text-primary" : "border-app bg-secondary text-muted"}`}>
+                  <Globe size={13} className="mr-1 inline" />X検索 {grokTools.xSearch ? "ON" : "OFF"}
+                </button>
+                <button type="button" aria-pressed={grokTools.codeExecution}
+                  onClick={() => setGrokTools((value) => ({ ...value, codeExecution: !value.codeExecution }))}
+                  className={`min-h-10 rounded-lg border px-3 py-2 text-xs font-bold transition ${grokTools.codeExecution ? "border-accent bg-accent/15 text-primary" : "border-app bg-secondary text-muted"}`}>
+                  <Calculator size={13} className="mr-1 inline" />コード実行 {grokTools.codeExecution ? "ON" : "OFF"}
+                </button>
+                <p className="w-full text-[11px] leading-relaxed text-muted">
+                  入力はxAI APIへ送信されます。追加機能はAPI使用量が増える場合があるため、必要な時だけONにしてください。個人情報や秘密は入力しないでください。
+                </p>
+              </div>
+            )}
             {isExternalModel && (
               <span className="text-xs text-amber-600 dark:text-amber-400">
                 外部モデル: 入力は外部事業者/ボランティアへ送られます。個人情報や秘密は送らないでください。{selectedModel?.hint}
@@ -1518,13 +1552,40 @@ export default function AiStudioChat() {
                   <>
                     <div className="xc-ai-block-head">
                       <span className="xc-ai-block-head-icon"><Sparkles size={14} /></span>
-                      <span>Xcord AI</span>
-                      <span className="xc-ai-block-head-meta">回答</span>
+                      <span>{m.model?.startsWith("grok-") ? "Grok" : "Xcord AI"}</span>
+                      {m.model && <span className="xc-ai-block-head-meta">{m.model}</span>}
+                      {!m.model && <span className="xc-ai-block-head-meta">回答</span>}
                     </div>
                     <div className="xc-ai-block-body">
                       {m.steps && m.steps.length > 0 && <ToolSteps steps={m.steps} />}
                       {m.tasks && m.tasks.length > 0 && <TaskChecklist tasks={m.tasks} />}
                       <MessageContent content={m.content} />
+                      {m.sources && m.sources.length > 0 && (
+                        <div className="mt-3 rounded-xl border border-app bg-secondary/60 p-3">
+                          <div className="mb-2 text-xs font-extrabold text-muted">参照したWeb出典</div>
+                          <ul className="space-y-1.5">
+                            {m.sources.map((source, index) => {
+                              const href = safeHref(source.url);
+                              return href ? (
+                                <li key={`${source.url}-${index}`} className="break-all text-xs">
+                                  <a href={href} target="_blank" rel="noreferrer noopener" className="text-accent underline underline-offset-2">
+                                    {source.title || source.url}
+                                  </a>
+                                </li>
+                              ) : null;
+                            })}
+                          </ul>
+                        </div>
+                      )}
+                      {m.usage && (
+                        <div className="mt-3 flex flex-wrap gap-x-3 gap-y-1 rounded-lg bg-tertiary/55 px-3 py-2 text-[11px] font-semibold text-muted" aria-label="AI API使用量">
+                          <span>入力 {Number(m.usage.inputTokens || 0).toLocaleString()} tokens</span>
+                          <span>出力 {Number(m.usage.outputTokens || 0).toLocaleString()} tokens</span>
+                          <span>合計 {Number(m.usage.totalTokens || 0).toLocaleString()} tokens</span>
+                          {Number(m.usage.sourceCount || 0) > 0 && <span>出典 {Number(m.usage.sourceCount).toLocaleString()}件</span>}
+                          {Number(m.usage.serverToolCount || 0) > 0 && <span>ツール {Number(m.usage.serverToolCount).toLocaleString()}回</span>}
+                        </div>
+                      )}
                       {m.questions && m.questions.length > 0 && (
                         <QuestionPrompt
                           questions={m.questions}
