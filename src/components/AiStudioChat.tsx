@@ -51,7 +51,7 @@ import { renderAiMarkdown, stripAiMarkdown } from "@/lib/aiMarkdown";
 // サーバー側(src/lib/ai.ts の CHAT_MODEL_OPTIONS)と id を揃えること。
 // 無料枠で実際に動作するモデルのみ(gpt-oss-20b / gemma-4-31b)+ Gemini。
 const MODEL_OPTIONS = [
-  { id: "grok", label: "Grok 4.7 (xAI)", hint: "Web検索対応・利用トークンと出典を表示", agent: true, external: false, requiresKey: true },
+  { id: "grok", label: "Grok 4.7 (xAI)", hint: "Web検索対応・利用トークンと出典を表示", agent: false, external: false, requiresKey: true },
   { id: "auto", label: "おまかせ(自動フォールバック)", hint: "OpenRouter → Groqへ自動切替。失敗時も会話を継続", agent: true, external: false, requiresKey: false },
   { id: "gpt-oss-20b", label: "GPT-OSS 20B", hint: "軽量・高速・コード生成もOK", agent: true, external: false, requiresKey: false },
   { id: "gemma-4-31b", label: "Gemma 4 31B", hint: "やや高性能・コード生成もOK", agent: true, external: false, requiresKey: false },
