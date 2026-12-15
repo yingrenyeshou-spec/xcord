@@ -98,6 +98,7 @@ test("normalizes Smash fighter and signature-move pronunciations", () => {
     captions.applyCaptionDictionary("みすたーげーむあんどうぉっち"),
     "Mr.ゲーム&ウォッチ",
   );
+  assert.equal(captions.applyCaptionDictionary("だーくさむす"), "ダークサムス");
 });
 
 test("builds bounded context hints with dynamic streamer and participant names first", () => {
@@ -106,6 +107,7 @@ test("builds bounded context hints with dynamic streamer and participant names f
   assert.ok(hints.some((hint) => hint.phrase === "Yusei"));
   assert.ok(hints.some((hint) => hint.phrase === "マリオ"));
   assert.ok(hints.some((hint) => hint.phrase === "ソラ"));
+  assert.ok(hints.some((hint) => hint.phrase === "そら"));
   assert.ok(hints.length <= 260);
 });
 
@@ -117,9 +119,11 @@ test("normalizes and deduplicates dynamic participant names", () => {
       "Yusei",
       "",
       "https://example.com",
+      "www.example.com",
+      "A\u0001B",
       null,
     ]),
-    ["ゆうせい", "Yusei"],
+    ["ゆうせい", "Yusei", "AB"],
   );
 });
 
