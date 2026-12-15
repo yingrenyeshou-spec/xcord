@@ -66,6 +66,31 @@ export function liveKitIngressClient(config = getLiveKitConfig()): IngressClient
   return new IngressClient(config.httpUrl, config.apiKey, config.apiSecret);
 }
 
+
+// OBSから届いた映像を、ゲーム配信向け1080p60・高ビットレートで
+// LiveKitへ再エンコードする。3層simulcastで回線の細い視聴者にも対応し、
+// 視聴者は画質選択で下げられる。OBS側の入力がこの解像度/FPS/
+// ビットレート未満なら、Ingress側で引き上げはできない。
+// 注意: VideoQuality は livekit-server-sdk から export されていない
+// （@livekit/protocol 側のみ）ため、quality は数値で指定する
+// （LOW=0 / MEDIUM=1 / HIGH=2）。importするとbuildが落ちる（78352eca）。
+function obsIngressVideoOptions(): IngressVideoOptions {
+  return new IngressVideoOptions({
+    encodingOptions: {
+      case: "options",
+      value: new IngressVideoEncodingOptions({
+        videoCodec: VideoCodec.H264_BASELINE,
+        frameRate: 60,
+        layers: [
+          { quality: 2, width: 1920, height: 1080, bitrate: 8_000_000 },
+          { quality: 1, width: 1280, height: 720, bitrate: 4_000_000 },
+          { quality: 0, width: 640, height: 360, bitrate: 1_000_000 },
+        ],
+      }),
+    },
+  });
+}
+
 export async function createObsIngress(roomName: string, creatorId: string, name: string) {
   const client = liveKitIngressClient();
   if (!client) throw new Error("ライブ配信サービスが設定されていません");
@@ -75,27 +100,7 @@ export async function createObsIngress(roomName: string, creatorId: string, name
     participantIdentity: `${creatorId}:obs`,
     participantName: name,
     enableTranscoding: true,
-    // OBSから届いた映像を、ゲーム配信向け1080p60・高ビットレートで
-    // LiveKitへ再エンコードする。3層simulcastで回線の細い視聴者にも対応。
-    // OBS側の入力がこの解像度/FPS/ビットレート未満なら、Ingress側で引き上げはできない。
-    // 既存Ingressはキーを再発行したときにこの設定へ切り替わる。
-    // 注意: VideoQuality は livekit-server-sdk から export されていない
-    // （@livekit/protocol 側のみ）ため、quality は数値で指定する
-    // （LOW=0 / MEDIUM=1 / HIGH=2）。importするとbuildが落ちる。
-    video: new IngressVideoOptions({
-      encodingOptions: {
-        case: "options",
-        value: new IngressVideoEncodingOptions({
-          videoCodec: VideoCodec.H264_BASELINE,
-          frameRate: 60,
-          layers: [
-            { quality: 2, width: 1920, height: 1080, bitrate: 8_000_000 },
-            { quality: 1, width: 1280, height: 720, bitrate: 4_000_000 },
-            { quality: 0, width: 640, height: 360, bitrate: 1_000_000 },
-          ],
-        }),
-      },
-    }),
+    video: obsIngressVideoOptions(),
   });
 }
 
@@ -104,4 +109,27 @@ export async function deleteObsIngress(ingressId: string | null | undefined): Pr
   const client = liveKitIngressClient();
   if (!client) return;
   await client.deleteIngress(ingressId).catch(() => undefined);
+}
+
+// 既存Ingressの取得（685ccf34 の再利用フロー用）。無ければ null。
+export async function getObsIngress(ingressId: string) {
+  const client = liveKitIngressClient();
+  if (!client || !ingressId) return null;
+  const list = await client.listIngress({ ingressId }).catch(() => []);
+  return list.find((info) => info.ingressId === ingressId) ?? list[0] ?? null;
+}
+
+// 既存Ingressを別ルームへ付け替える（キーは維持）。画質設定も
+// 1080p60・3層へ揃えるので、再利用時にも高画質設定が効く。
+export async function updateObsIngress(ingressId: string, roomName: string, creatorId: string, name: string) {
+  const client = liveKitIngressClient();
+  if (!client) throw new Error("ライブ配信サービスが設定されていません");
+  return client.updateIngress(ingressId, {
+    name: `xcord-obs-${roomName}`,
+    roomName,
+    participantIdentity: `${creatorId}:obs`,
+    participantName: name,
+    enableTranscoding: true,
+    video: obsIngressVideoOptions(),
+  });
 }
