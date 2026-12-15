@@ -7095,3 +7095,89 @@ main > *{ animation:xcPageIn .32s var(--motion-spring) both; }
   }
 }
 
+/* =========================================================
+   Xcord cross-page mobile polish — live / music / AI / notifications
+   Reuse the existing theme variables and mobile navigation safe-area.
+   ========================================================= */
+.xcord-live-room,
+.music-main-page,
+.notification-center,
+.ai-studio-shell {
+  min-width: 0;
+  overscroll-behavior-y: contain;
+}
+.xcord-live-room .xcord-live-stage {
+  isolation: isolate;
+  contain: layout paint;
+}
+.xcord-live-room .xcord-live-chat {
+  min-width: 0;
+}
+.music-main-page {
+  scrollbar-gutter: stable;
+}
+.music-main-page .music-player-dock {
+  border-radius: var(--ui-panel-radius, 16px);
+  backdrop-filter: blur(16px);
+}
+.notification-center .notif-header {
+  position: sticky;
+  top: 0;
+  z-index: 12;
+  background: color-mix(in srgb, var(--bg-primary) 94%, transparent);
+  backdrop-filter: blur(14px);
+}
+.ai-studio-shell {
+  min-height: 0;
+}
+@media (max-width: 767px) {
+  .xcord-live-room {
+    width: 100%;
+    padding: 10px 8px calc(5.75rem + env(safe-area-inset-bottom, 0px)) !important;
+  }
+  .xcord-live-room > a:first-of-type {
+    min-height: 40px;
+    margin-bottom: 10px;
+  }
+  .xcord-live-room .xcord-live-stage {
+    width: 100%;
+    border-radius: 14px;
+    box-shadow: 0 14px 36px rgba(0,0,0,.22);
+  }
+  .xcord-live-room .xcord-live-chat {
+    height: min(64vh, 680px);
+    min-height: 380px !important;
+    max-height: 680px;
+    border-radius: 16px;
+  }
+  .xcord-live-room .xcord-live-chat > div[aria-live="polite"] {
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+  .music-main-page {
+    padding-bottom: calc(5.75rem + env(safe-area-inset-bottom, 0px));
+    overscroll-behavior: contain;
+  }
+  .music-main-page > div.max-w-6xl {
+    padding-left: 10px;
+    padding-right: 10px;
+    padding-bottom: calc(6rem + env(safe-area-inset-bottom, 0px));
+  }
+  .music-main-page .music-player-dock {
+    border-radius: 16px;
+    box-shadow: 0 12px 34px rgba(0,0,0,.2);
+  }
+  .notification-center .notif-header {
+    padding-top: max(12px, env(safe-area-inset-top, 0px));
+  }
+  .ai-studio-shell {
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .ai-studio-shell > div.flex-1 {
+    min-width: 0;
+    min-height: 0;
+  }
+}
+
