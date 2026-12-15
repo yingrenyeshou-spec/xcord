@@ -42,6 +42,8 @@ jobs:
       - run: npx prisma migrate deploy
       - run: npx prisma generate
       - run: npx tsc --noEmit
+      - name: Run live feature release gate
+        run: npm run gate:live
       - name: Run tests when test files exist
         run: |
           if find tests -type f -name '*.test.mjs' -print -quit 2>/dev/null | grep -q .; then
