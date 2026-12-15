@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { WebhookReceiver } from "livekit-server-sdk";
 import { prisma } from "@/lib/prisma";
 import { getLiveKitConfig } from "@/lib/liveKitServer";
-import { ensureLiveArchiveStarted, finalizeLiveArchiveEgress } from "@/lib/liveArchive";
+import { ensureLiveArchiveStarted, finalizeLiveArchiveEgress, stopLiveArchiveForStream } from "@/lib/liveArchive";
 
 export async function POST(req: Request) {
   const config = getLiveKitConfig();
@@ -28,6 +28,11 @@ export async function POST(req: Request) {
       await finalizeLiveArchiveEgress(event.egressInfo);
     }
     if (event.event === "room_finished" && event.room?.name) {
+      const activeStreams = await prisma.liveStream.findMany({
+        where: { roomName: event.room.name, status: { in: ["starting", "live"] } },
+        select: { id: true },
+      });
+      await Promise.all(activeStreams.map((stream) => stopLiveArchiveForStream(stream.id)));
       await prisma.liveStream.updateMany({
         where: { roomName: event.room.name, status: { in: ["starting", "live"] } },
         data: { status: "ended", endedAt: new Date() },
