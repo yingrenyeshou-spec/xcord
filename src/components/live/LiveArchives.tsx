@@ -63,6 +63,11 @@ export default function LiveArchives() {
   }, []);
 
   useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    if (!archives.some((archive) => archive.archiveStatus === "processing" || archive.archiveStatus === "starting")) return;
+    const timer = window.setInterval(() => void load(), 10_000);
+    return () => window.clearInterval(timer);
+  }, [archives, load]);
 
   return (
     <main className="mx-auto w-full max-w-5xl px-4 py-6 sm:py-8">
@@ -113,7 +118,11 @@ export default function LiveArchives() {
                   <div>
                     <Film size={30} className="mx-auto mb-2 text-muted" />
                     <p className="text-sm font-extrabold text-primary">
-                      {archive.archiveStatus === "failed" ? "録画に失敗しました" : "アーカイブを利用できません"}
+                      {archive.archiveStatus === "processing" || archive.archiveStatus === "starting"
+                        ? "動画を準備しています…"
+                        : archive.archiveStatus === "failed"
+                          ? "録画に失敗しました"
+                          : "アーカイブを利用できません"}
                     </p>
                     {archive.archiveError && <p className="mt-2 text-xs text-muted">{archive.archiveError}</p>}
                   </div>
@@ -127,7 +136,7 @@ export default function LiveArchives() {
                 <p className="text-xs text-muted">配信開始：{formatDate(archive.startedAt || archive.createdAt)}</p>
                 <p className="text-xs text-muted">配信終了：{formatDate(archive.endedAt)}</p>
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-app pt-2 text-xs text-muted">
-                  <span>{archive.archiveReadyAt ? `保存完了：${formatDate(archive.archiveReadyAt)}` : "保存状態を確認してください"}</span>
+                  <span>{archive.archiveReadyAt ? `保存完了：${formatDate(archive.archiveReadyAt)}` : archive.archiveStatus === "processing" || archive.archiveStatus === "starting" ? "自動更新中・処理完了を待っています" : "保存状態を確認してください"}</span>
                   {formatBytes(archive.archiveFileSizeBytes) && <span>{formatBytes(archive.archiveFileSizeBytes)}</span>}
                 </div>
               </div>
