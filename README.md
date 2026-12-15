@@ -119,6 +119,18 @@ Content-Security-Policy: frame-ancestors 'self'; object-src 'none'; base-uri 'se
 
 外部サイトからの埋め込みや、全APIへのCORS許可は設定していません。
 
+## ライブ配信 (LiveKit)
+
+ライブ配信には LiveKit Cloud またはセルフホストの LiveKit サーバーが必要です。
+Render 側へ次の環境変数を設定すると有効になります。API Secret はサーバー環境にだけ保存してください。
+
+- `LIVEKIT_URL`: `wss://...` の接続URL
+- `LIVEKIT_API_KEY`
+- `LIVEKIT_API_SECRET`
+- LiveKit の Webhook URL: `/api/live/webhook` (room_finished を受信)
+
+視聴者には映像・音声を公開できない短期トークンを発行し、チャットはサーバー経由で配信します。環境変数が未設定の場合、配信開始APIは明示的に利用不可を返します。
+
 ## 📁 ディレクトリ構造
 
 ```

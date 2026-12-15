@@ -198,6 +198,8 @@ model User {
   wikiPages       WikiPage[]     @relation("WikiAuthor")
   wikiPagesEdited WikiPage[]     @relation("WikiLastEditor")
   wikiRevisions   WikiRevision[] @relation("WikiRevisionEditor")
+  liveStreams     LiveStream[] @relation("LiveStreamCreator")
+  liveMessages    LiveStreamMessage[] @relation("LiveStreamMessageAuthor")
 }
 
 // 1対1通話 (DM) の履歴。両側から見えるように相互に記録する。
@@ -2085,6 +2087,38 @@ model TournamentVote {
 // status: "published" | "draft" (AI 下書きは draft)。
 // 編集者スコア = 正の charsAdded 合計 + 50 × 編集回数。
 // 記事スコア = viewCount + charCount/100 (charCount = content の文字数)。
+// LiveKit を使うライブ配信。status: starting | live | ended
+model LiveStream {
+  id          String   @id @default(cuid())
+  roomName    String   @unique
+  title       String   @db.VarChar(100)
+  description String?  @db.VarChar(500)
+  visibility  String   @default("public")
+  status      String   @default("starting")
+  creatorId   String
+  creator     User     @relation("LiveStreamCreator", fields: [creatorId], references: [id], onDelete: Cascade)
+  messages    LiveStreamMessage[]
+  createdAt   DateTime @default(now())
+  startedAt   DateTime?
+  endedAt     DateTime?
+
+  @@index([status, createdAt])
+  @@index([creatorId, status])
+}
+
+model LiveStreamMessage {
+  id        String     @id @default(cuid())
+  streamId  String
+  stream    LiveStream @relation(fields: [streamId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User       @relation("LiveStreamMessageAuthor", fields: [userId], references: [id], onDelete: Cascade)
+  content   String     @db.VarChar(500)
+  createdAt DateTime   @default(now())
+
+  @@index([streamId, createdAt])
+  @@index([userId, createdAt])
+}
+
 model WikiPage {
   id          String   @id @default(cuid())
   slug        String   @unique

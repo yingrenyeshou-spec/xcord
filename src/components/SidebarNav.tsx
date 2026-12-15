@@ -3,7 +3,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
 import { useSession } from "next-auth/react";
 import Link from "next/link";
-import { Home, Users, Bell, Mail, Settings, Compass, User, Hash, Bookmark, Plus, Sparkles, Feather, CalendarClock, List, Gamepad2, Music, Trophy, BookOpen, Camera, Search, MoreHorizontal } from "lucide-react";
+import { Home, Users, Bell, Mail, Settings, Compass, User, Hash, Bookmark, Plus, Sparkles, Feather, CalendarClock, List, Gamepad2, Music, Trophy, BookOpen, Camera, Search, MoreHorizontal, Radio } from "lucide-react";
 import useSWR from "swr";
 import AccountSwitcher from "./AccountSwitcher";
 import { LogoMark } from "./Logo";
@@ -110,6 +110,7 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
             badge={msgUnread.messageTotal}
             compact={isX}
           />
+          <NavItem href="/live" icon={<Radio size={22} />} label="ライブ配信" active={pathname?.startsWith("/live")} compact={isX} />
           {/* O-1/I-1: クイック切替 (Ctrl+K) の画面上の入口。QuickSwitcher.tsx の
               コメントにも「サイドバーの検索ボタンで開く」とあるがボタン自体が無かった。 */}
           <NavItem
@@ -260,6 +261,7 @@ const MORE_MENU_LINKS = [
   { href: "/games", label: "ゲーム", icon: <Gamepad2 size={18} /> },
   { href: "/music", label: "ミュージック", icon: <Music size={18} /> },
   { href: "/tournaments", label: "トーナメント", icon: <Trophy size={18} /> },
+  { href: "/live", label: "ライブ配信", icon: <Radio size={18} /> },
   { href: "/bookmarks", label: "ブックマーク", icon: <Bookmark size={18} /> },
   { href: "/scheduled", label: "予約投稿", icon: <CalendarClock size={18} /> },
   { href: "/wiki", label: "Wiki", icon: <BookOpen size={18} /> },
