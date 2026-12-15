@@ -54,14 +54,15 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
       roomRef.current = room;
       room.on(RoomEvent.TrackSubscribed, (track) => {
         const element = track.attach();
-        element.className = track.kind === "video" ? "h-full w-full object-contain" : "sr-only";
+        element.className = track.kind === "video" ? `absolute inset-0 h-full w-full object-contain ${track.source === Track.Source.ScreenShare ? "z-10" : "z-0"}` : "sr-only";
         videoRef.current?.appendChild(element);
       });
       room.on(RoomEvent.LocalTrackPublished, (publication) => {
         const track = publication.track;
-        if (!track || !videoRef.current) return;
+        // Do not play the host's microphone back locally; attach only camera or shared screen.
+        if (!track || track.kind !== "video" || !videoRef.current) return;
         const element = track.attach();
-        element.className = track.kind === "video" ? "h-full w-full object-contain" : "sr-only";
+        element.className = `absolute inset-0 h-full w-full object-contain ${publication.source === Track.Source.ScreenShare ? "z-10" : "z-0"}`;
         videoRef.current.appendChild(element);
       });
       room.on(RoomEvent.TrackUnsubscribed, (track) => { track.detach().forEach(element => element.remove()); });
@@ -82,7 +83,9 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
         await room.localParticipant.setCameraEnabled(true);
         await room.localParticipant.setMicrophoneEnabled(true);
         setCameraOn(true); setMicOn(true);
-        await fetch(`/api/live/rooms/${streamId}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status: "live" }) });
+        const statusResponse = await fetch(`/api/live/rooms/${streamId}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status: "live" }) });
+        const statusData = await statusResponse.json().catch(() => ({}));
+        if (!statusResponse.ok) throw new Error(statusData.error || "配信を開始できませんでした");
         setStream(s => s ? { ...s, status: "live" } : s);
       }
     } catch (e) { roomRef.current?.disconnect(); roomRef.current = null; setConnected(false); setError(e instanceof Error ? e.message : "接続に失敗しました"); }
@@ -91,8 +94,12 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
 
   async function endStream() {
     setBusy(true);
-    try { await fetch(`/api/live/rooms/${streamId}`, { method: "DELETE" }); roomRef.current?.disconnect(); roomRef.current = null; setConnected(false); setStream(s => s ? { ...s, status: "ended" } : s); }
-    catch { setError("配信を終了できませんでした"); }
+    try {
+      const response = await fetch(`/api/live/rooms/${streamId}`, { method: "DELETE" });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || "配信を終了できませんでした");
+      roomRef.current?.disconnect(); roomRef.current = null; setConnected(false); setStream(s => s ? { ...s, status: "ended" } : s);
+    } catch (e) { setError(e instanceof Error ? e.message : "配信を終了できませんでした"); }
     finally { setBusy(false); }
   }
 
