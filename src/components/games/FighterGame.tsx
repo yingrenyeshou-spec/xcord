@@ -2085,6 +2085,10 @@ function drawArrowItems(ctx: Ctx, m: MatchState) {
     const bob = item.grounded ? 0 : Math.sin(m.time * 5) * 2;
     ctx.save();
     ctx.translate(item.x, item.y + bob);
+    // V-2911-NEW299: 撃った向き・刺さった角度を保持する (左向きの矢が右向きに落ちない)。
+    const arrowAngle = typeof item.angle === "number" ? item.angle
+      : (item.vx !== 0 || item.vy !== 0) ? Math.atan2(item.vy, item.vx) : 0;
+    ctx.rotate(Math.max(-1.2, Math.min(1.2, arrowAngle)));
     ctx.strokeStyle = "#dfe6f3";
     ctx.lineWidth = 3;
     ctx.beginPath();
@@ -2122,32 +2126,6 @@ const STEVE_BLOCK_COLORS: Record<string, { base: string; dark: string; light: st
 // (ブロックの上に立つ・トロッコに乗る見た目にするため)。白フラッシュ禁止。
 // 金色の火花や花火エフェクトは本家に無いので使わない (TNT の信管の火花だけは
 // 本家にもあるため、オレンジの小さな点滅で描く)。
-// クラフトのプレビュー (エンジンの steveCraft と同じ判定・コスト。表示専用)。
-// 作れる最高 tier (新規作成) か、同じ tier の修理か、作れないかを返す。
-type SteveCraftPreview = { kind: "craft" | "repair"; tier: string; mat: string; cost: number } | null;
-function steveCraftPreview(f: MatchState["fighters"][number]): SteveCraftPreview {
-  const anyF = f as unknown as {
-    steveMats?: Partial<Record<string, number>> | null;
-    steveTool?: { tier?: string; durability?: number } | null;
-  };
-  const mats = anyF.steveMats;
-  const tool = anyF.steveTool;
-  if (!mats || !tool) return null;
-  const tiers = ["wood", "stone", "iron", "gold", "diamond"];
-  const create: Record<string, number> = { wood: 2, stone: 1, iron: 4, gold: 4, diamond: 1 };
-  const repair: Record<string, number> = { wood: 1, stone: 1, iron: 2, gold: 4, diamond: 1 };
-  const cur = tool.tier === "fist" ? -1 : tiers.indexOf(tool.tier ?? "wood");
-  for (let t = 4; t >= 0; t--) {
-    const tier = tiers[t];
-    if (t > cur) {
-      if ((mats[tier] ?? 0) >= create[tier]) return { kind: "craft", tier, mat: tier, cost: create[tier] };
-    } else if (t === cur && (tool.durability ?? 100) < 100) {
-      if ((mats[tier] ?? 0) >= repair[tier]) return { kind: "repair", tier, mat: tier, cost: repair[tier] };
-    }
-  }
-  return null;
-}
-
 function drawSteveWorld(ctx: Ctx, m: MatchState) {
   const s = m as unknown as {
     steveBlocks?: SteveBlockEnt[];
@@ -2221,78 +2199,9 @@ function drawSteveWorld(ctx: Ctx, m: MatchState) {
       ctx.lineTo(bench.x - 12, bench.y + 4);
       ctx.stroke();
     }
-    // HP バー (本家: 作業台 HP 30)。残量で緑→黄→赤。
-    const benchHpRatio = Math.max(0, Math.min(1, bench.hp / 30));
-    ctx.fillStyle = "rgba(0,0,0,0.6)";
-    ctx.fillRect(bench.x - 27, bench.y - 30, 54, 6);
-    ctx.fillStyle = benchHpRatio > 0.5 ? "#4ade80" : benchHpRatio > 0.25 ? "#facc15" : "#ef4444";
-    ctx.fillRect(bench.x - 26, bench.y - 29, 52 * benchHpRatio, 4);
-    // クラフト案内 (本家: 作業台の近くで通常必殺を押すとクラフト)。
-    // 近くのスティーブがいれば、作れる道具とコストを絵で出す。
-    const craftSteve = m.fighters.find((ff) => {
-      if (ff.charId !== "steve") return false;
-      const r = { x: bench.x - 27, y: bench.y - 20, w: 54, h: 40 };
-      const gapX = Math.max(r.x - (ff.x + ff.w), ff.x - (r.x + r.w), 0);
-      const gapY = Math.max(r.y - (ff.y + ff.h), ff.y - (r.y + r.h), 0);
-      return gapX <= 40 && gapY <= 40;
-    });
-    if (craftSteve) {
-      const preview = steveCraftPreview(craftSteve);
-      const craftAtk = craftSteve.attack as unknown as { steveMode?: string; mineDur?: number; t?: number } | null;
-      const crafting = craftAtk?.steveMode === "craft";
-      const px = bench.x;
-      const py = bench.y - 62;
-      ctx.fillStyle = "rgba(15, 23, 42, 0.9)";
-      rr(ctx, px - 52, py - 14, 104, 28, 7);
-      ctx.font = "900 11px system-ui, sans-serif";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      if (crafting) {
-        // クラフト進行バー (全体 45F)。
-        const dur = craftAtk?.mineDur ?? 0.75;
-        const prog = Math.max(0, Math.min(1, (craftAtk?.t ?? 0) / dur));
-        ctx.fillStyle = "#ffffff";
-        ctx.fillText("クラフト中…", px, py - 4);
-        ctx.fillStyle = "rgba(255,255,255,0.25)";
-        ctx.fillRect(px - 40, py + 5, 80, 5);
-        ctx.fillStyle = "#4ade80";
-        ctx.fillRect(px - 40, py + 5, 80 * prog, 5);
-      } else if (preview) {
-        const label = preview.kind === "repair" ? "修理" : "クラフト";
-        const tierLabel: Record<string, string> = { wood: "木", stone: "石", iron: "鉄", gold: "金", diamond: "ダ" };
-        ctx.fillStyle = "#ffffff";
-        ctx.fillText(`${label}：${tierLabel[preview.tier] ?? preview.tier}`, px, py - 4);
-        drawSteveMatIcon(ctx, preview.mat, px - 14, py + 7, 12);
-        ctx.fillStyle = "#ffffff";
-        ctx.fillText(`×${preview.cost}`, px + 4, py + 7);
-      } else {
-        ctx.fillStyle = "#fca5a5";
-        ctx.fillText("素材が足りない", px, py - 4);
-      }
-      ctx.textBaseline = "alphabetic";
-    }
     ctx.restore();
   }
-  // 作業台の復活タイマー (本家: 壊されてから 4 秒後に自動で再出現。素材を消費)。
-  const benchRs = s.steveBenchRespawn;
-  if (!bench && benchRs) {
-    const owner = m.fighters[benchRs.owner];
-    if (owner) {
-      const ox = owner.x + owner.w / 2;
-      const oy = owner.y - 14;
-      const label = `作業台 ${Math.max(0, benchRs.t).toFixed(1)}秒`;
-      ctx.save();
-      ctx.font = "900 11px system-ui, sans-serif";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      const w = ctx.measureText(label).width + 16;
-      ctx.fillStyle = "rgba(15, 23, 42, 0.85)";
-      rr(ctx, ox - w / 2, oy - 11, w, 22, 6);
-      ctx.fillStyle = "#fcd34d";
-      ctx.fillText(label, ox, oy);
-      ctx.restore();
-    }
-  }
+  // V-2911-NEW298: 作業台のHPバー・クラフト案内・復活秒数は本家にない独自UIのため出さない (ヒビで損傷は読める)。
   // 設置ブロック (左上座標 + 幅・高さ。角ばった立方体)。
   for (const b of s.steveBlocks ?? []) {
     const col = STEVE_BLOCK_COLORS[b.material] ?? STEVE_BLOCK_COLORS.dirt;
@@ -3188,10 +3097,14 @@ const RENDER_CACHE = new Map<string, HTMLImageElement>();
 const RENDER_FAILED = new Set<string>();
 // 2026-12-14 試合前ロード短縮: レンダー到着の購読。選択セル (cachedOnly) は
 // fetch を開始しないため、後から届いた絵を描き直す合図が要る。
-const RENDER_LISTENERS = new Set<() => void>();
-function subscribeFighterRender(fn: () => void): () => void {
-  RENDER_LISTENERS.add(fn);
-  return () => { RENDER_LISTENERS.delete(fn); };
+// 2026-12-16 軽量化: レンダー到着で全肖像を描き直さず、同じキャラの肖像だけ
+// 描き直す (キャラ選択では約40枚→約10枚)。
+const RENDER_LISTENERS = new Map<string, Set<() => void>>();
+function subscribeFighterRender(charId: CharacterId, fn: () => void): () => void {
+  let set = RENDER_LISTENERS.get(charId);
+  if (!set) { set = new Set(); RENDER_LISTENERS.set(charId, set); }
+  set.add(fn);
+  return () => { set.delete(fn); };
 }
 function loadFighterRender(charId: CharacterId, priority?: "high" | "low"): HTMLImageElement | null {
   if (typeof window === "undefined") return null;
@@ -3199,7 +3112,7 @@ function loadFighterRender(charId: CharacterId, priority?: "high" | "low"): HTML
   const hit = RENDER_CACHE.get(charId);
   if (hit) return hit;
   const img = new Image();
-  img.onload = () => { for (const fn of RENDER_LISTENERS) fn(); };
+  img.onload = () => { const set = RENDER_LISTENERS.get(charId); if (set) for (const fn of set) fn(); };
   img.onerror = () => { RENDER_FAILED.add(charId); };
   RENDER_CACHE.set(charId, img);
   const init: RequestInit & { priority?: string } = {};
@@ -10877,7 +10790,12 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
   // 本家で点滅しないため対象外)。
   // V-0906-13: 復活無敵のキラキラ (点滅で体が消えるフレームでも残す)。
   if (f.invuln > 0 && f.grabbing == null && !f.throwAnim) drawInvulnSparkles(ctx, f, f.x + f.w / 2, f.y + f.h / 2, t);
-  if (f.invuln > 0 && f.grabbing == null && !f.throwAnim && Math.floor(t * 10) % 2 === 1) return;
+  if (f.invuln > 0 && f.grabbing == null && !f.throwAnim && Math.floor(t * 10) % 2 === 1) {
+    // V-2911-NEW300: 点滅で消えるのは体だけ。影・マーカー・シールドは残す。
+    drawFighterShadow(ctx, f, platforms, fighterGroundShadowAlpha(stageId ?? "battlefield", stageId === "village" ? villageTimeBandCached() : null));
+    drawFighterOverlays(ctx, f, t, playerColor, 0, isFirst, hideMarker, staminaHp);
+    return;
+  }
   ctx.save();
   const cx = f.x + f.w / 2;
   // V-2409-NEW1: 崖上がり中は体を崖下から足場上面へ徐々に持ち上げる。
@@ -11216,15 +11134,22 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
     ctx.restore();
   }
 
-  // 被弾フラッシュ (白い閃光だけ。ダメージが大きいほど大きく・濃くする)。
+  // 被弾フラッシュ。V-2911-NEW296: 属性で体側の色が変わる (本家: 炎=焦げ・
+  // 闇=影炎・電気=水色発光・魔法=紫・斬撃=白・怒り=赤)。
   if (f.flashing > 0) {
     const lastHit = hitFlashById.get(f.id);
     const hitAge = lastHit ? t - lastHit.at : 99;
     const flashScale = lastHit && hitAge < 0.3 ? 0.8 + Math.min(0.8, lastHit.damage * 0.03) : 1;
     const flashAlpha = lastHit && hitAge < 0.3 ? Math.min(0.8, 0.3 + lastHit.damage * 0.02) : 0.45;
+    const tint = f.lastHitEffect === "flame" ? "#3a2415"
+      : f.lastHitEffect === "darkness" ? "#2a1440"
+      : f.lastHitEffect === "electric" ? "#bfe9ff"
+      : f.lastHitEffect === "magic" ? "#c4a6ff"
+      : f.lastHitEffect === "rage" ? "#ff7a5c"
+      : "#ffffff";
     ctx.save();
-    ctx.globalAlpha = flashAlpha;
-    ctx.fillStyle = "#ffffff";
+    ctx.globalAlpha = f.lastHitEffect === "flame" || f.lastHitEffect === "darkness" ? Math.min(0.85, flashAlpha + 0.25) : flashAlpha;
+    ctx.fillStyle = tint;
     ctx.beginPath();
     ctx.ellipse(cx + hitShx, cy + hitShy, f.w * 0.75 * flashScale, f.h * 0.69 * flashScale, 0, 0, Math.PI * 2);
     ctx.fill();
@@ -12328,8 +12253,8 @@ function PortraitCanvas({ charId, size = 72, face = false, full = false, filter,
   const [renderTick, setRenderTick] = useState(0);
   useEffect(() => {
     // 2026-12-14: レンダー到着で描き直す (選択セルの段階読み込み対応)。
-    return subscribeFighterRender(() => setRenderTick((t) => t + 1));
-  }, []);
+    return subscribeFighterRender(charId, () => setRenderTick((t) => t + 1));
+  }, [charId]);
   useEffect(() => {
     // cachedOnly (選択セル): fetch を開始せず、キャッシュ済み分だけ購読する。
     const img = cachedOnly ? RENDER_CACHE.get(charId) ?? null : loadFighterRender(charId);
@@ -15445,9 +15370,11 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
             const sib = (e.key === "ArrowRight" ? e.currentTarget.nextElementSibling : e.currentTarget.previousElementSibling) as HTMLElement | null;
             sib?.focus();
           }}
-          className={`h-5 w-5 rounded-full ring-2 transition active:scale-90 ${value === ci ? "ring-white scale-110" : "ring-white/25 hover:ring-white/60"}`}
-          style={{ background: p.main }}
-        />
+          className={`h-8 w-8 overflow-hidden rounded-md ring-2 transition active:scale-90 ${value === ci ? "ring-white scale-110" : "ring-white/25 hover:ring-white/60"}`}
+          style={{ background: `${p.main}33` }}
+        >
+          <PortraitCanvas charId={charId} size={32} face cachedOnly filter={p.filter} />
+        </button>
       ))}
     </span>
   );
@@ -15674,7 +15601,6 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
               <div className="fg-font text-white font-black text-2xl tracking-wide">スマッシュ対戦</div>
-              <p className="text-sm text-white/85 mt-1">ルール → キャラクター → ステージの順に選んでたたかおう。ダメージ % が高いほど、ふっとびが大きくなる。</p>
             </div>
             <div className="flex shrink-0 items-center gap-2">
               <FullscreenButton isFullscreen={isFullscreen} onToggle={toggleFullscreen} />
@@ -15739,9 +15665,6 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                   </button>
                 ))}
               </div>
-              {mode === "two" && <p className="text-sm leading-relaxed text-white/90">2人対戦では 1P は左半分 (A/D/W/E/S/F/G/R/T・シールドは左Shift)、2P は矢印キー (シールドは Enter) の分割配置になります。</p>}
-              {mode === "ffa" && <p className="text-sm leading-relaxed text-white/90">3〜4人乱闘では P1・P2 は同じキーボード (1P は左半分、2P は矢印キー)、P3・P4 は CPU です。脱落した人から抜け、最後の 1 人が勝ちます。</p>}
-              {mode === "training" && <p className="text-sm leading-relaxed text-white/90">練習モードは時間無制限・ダミー 1 体との練習です。ダミーの行動・ダメージ・速度を変えられます。</p>}
               {/* V-0106-NEW12: 本家は数字のみ表示・クリックでメニュー・藍→赤。
                   スライダー＋ラベル表示はやめる。 */}
               <div className="mt-1 border-t border-white/10 pt-3 text-base font-black tracking-wide text-white">基本ルール</div>
@@ -15781,9 +15704,6 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                   (値は保持し、他モードに戻ればそのまま使える。体力制・FS・
                   ふっとび率・ハザード・ハンデ・アンダードッグは練習でも効く
                   ため対象外。チーム戦 UI は ffa 時のみ表示のため対象外)。 */}
-              {mode === "training" && (
-                <p className="text-sm leading-relaxed text-amber-200">練習モードでは対戦形式・ストック・制限時間・先に○勝・スーパーサドンデス・スマッシュダウンは使いません（時間無制限・無限ストック）。設定値は保持され、他のモードに戻るとそのまま使えます。</p>
-              )}
               {/* S-2911-NEW125: 対戦形式 (本家 Time)。タイム戦は無限ストックで、
                   時間切れの勝敗はポイント (KO数 − 自滅数) の単一スコアで決まる。
                   同点ならサドンデス。既定は 2:30。 */}
@@ -15805,7 +15725,6 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                 >
                   タイム戦
                 </button>
-                <span className="text-sm leading-relaxed text-white/90">{timeBattle ? "無限ストック。時間切れはポイント（KO数 − 自滅数）で決まり、同点はサドンデス。" : "ストックがなくなった負け。制限時間つきは時間切れでストック→蓄積%で決まる。"}</span>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-sm font-bold text-white">ストック</span>
@@ -16228,9 +16147,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                     保存
                   </button>
                 </div>
-                {rulesets.length === 0 ? (
-                  <p className="text-sm leading-relaxed text-white/90">今のルール（人数・ストック・制限時間・体力制・FSメーター・アイテム・ふっとび率・ハザード・CPU Lv.・乱闘人数・チーム戦・ステージフォーム・練習設定・スーパーサドンデス）を名前を付けて保存できます。本家: ルールセットを保存してすぐ呼び出せる。</p>
-                ) : (
+                {rulesets.length === 0 ? null : (
                   <div className="flex flex-wrap items-center gap-1.5">
                     {rulesets.map((r) => (
                       <span key={r.name} className="inline-flex items-center gap-1 rounded-full bg-white/10 py-1.5 pl-3 pr-1 text-sm font-bold text-white">
@@ -16512,7 +16429,6 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                     ))}
                   </div>
                   <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                    <span className="text-white/60">カラー</span>
                     <ColorSwatches charId={selP1} value={colP1} onChange={(i) => { setColP1(i); playSfx("cursor"); }} />
                     <span className="text-sm font-bold text-white/90">{colorNameFor(selP1, colP1)}</span>
                   </div>
@@ -16525,7 +16441,6 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                       aria-label="1Pのタグ"
                       className="w-28 rounded-full bg-white/10 px-2.5 py-1.5 text-sm font-bold text-white placeholder:text-white/80 outline-none focus:ring-2 focus:ring-white/50"
                     />
-                    <span className="text-xs text-white/75">試合中の名前になる</span>
                   </div>
                 </div>
                 <div className="game-chip rounded-2xl p-3 text-sm text-white/90 space-y-1">
@@ -16555,7 +16470,6 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                     ))}
                   </div>
                   <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                    <span className="text-white/60">カラー</span>
                     <ColorSwatches charId={selP2} value={colP2} onChange={(i) => { setColP2(i); playSfx("cursor"); }} />
                     <span className="text-sm font-bold text-white/90">{colorNameFor(selP2, colP2)}</span>
                   </div>
@@ -16568,7 +16482,6 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                       aria-label={mode === "cpu" ? "CPUのタグ" : "2Pのタグ"}
                       className="w-28 rounded-full bg-white/10 px-2.5 py-1.5 text-sm font-bold text-white placeholder:text-white/80 outline-none focus:ring-2 focus:ring-white/50"
                     />
-                    <span className="text-xs text-white/75">試合中の名前になる</span>
                   </div>
                 </div>
               </div>
@@ -17624,7 +17537,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                   {s.data.stocks > 5 ? (
                     // V-H17: ストック6個以上は本家通りアイコン1個＋「×N」。
                     <span className="flex items-center gap-1">
-                      <PortraitCanvas charId={s.data.charId} size={26} />
+                      <span style={{ filter: colorFilterFor(s.data.charId, i === 0 ? colP1 : i === 1 ? colP2 : 0) }}><PortraitCanvas charId={s.data.charId} size={26} /></span>
                       <span className="fg-font text-sm font-black text-white">×{s.data.stocks}</span>
                     </span>
                   ) : (
@@ -17637,7 +17550,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                           key={justLost ? `lost-${hud.ko?.seq ?? 0}` : k}
                           className={justLost ? "fg-stock-pop" : k < s.data.stocks ? "" : "opacity-25 grayscale"}
                         >
-                          <PortraitCanvas charId={s.data.charId} size={26} />
+                          <span style={{ filter: colorFilterFor(s.data.charId, i === 0 ? colP1 : i === 1 ? colP2 : 0) }}><PortraitCanvas charId={s.data.charId} size={26} /></span>
                         </span>
                       );
                     })
