@@ -399,16 +399,11 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "添付ファイルの処理に失敗しました" }, { status: 502 });
   }
 
-  // Grok はxAI Responses APIのサーバー内蔵ツールを使う。追加課金があり得る検索/コード機能はUIで明示ONにされたものだけ渡す。
+  // xAI Responses APIが公式に提供する組み込みWeb検索だけを、ユーザーが明示ONにした場合に使う。
   if (modelOption.provider === "xai") {
-    const grokTools = {
-      webSearch: body.grokTools?.webSearch === true,
-      xSearch: body.grokTools?.xSearch === true,
-      codeExecution: body.grokTools?.codeExecution === true,
-    };
-    const toolsEnabled = grokTools.webSearch || grokTools.xSearch || grokTools.codeExecution;
-    if (toolsEnabled && isRateLimited(`ai-studio-grok-tools:${session.user.id}`, 8, 60_000)) {
-      return NextResponse.json({ error: "Grokの検索・コード実行回数が多すぎます。少し待ってください。" }, { status: 429 });
+    const grokTools = { webSearch: body.grokTools?.webSearch === true };
+    if (grokTools.webSearch && isRateLimited(`ai-studio-grok-tools:${session.user.id}`, 8, 60_000)) {
+      return NextResponse.json({ error: "GrokのWeb検索回数が多すぎます。少し待ってください。" }, { status: 429 });
     }
     try {
       const grokConversation: ChatMessage[] = [
