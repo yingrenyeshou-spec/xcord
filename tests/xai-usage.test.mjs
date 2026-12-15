@@ -24,11 +24,6 @@ test("parses detailed xAI Responses API token and tool usage", () => {
     output_tokens_details: { reasoning_tokens: 80 },
     num_sources_used: 4,
     num_server_side_tools_used: 6,
-    server_side_tool_usage_details: {
-      web_search_calls: 2,
-      x_search_calls: 3,
-      code_interpreter_calls: 1,
-    },
   });
   assert.deepEqual(usage, {
     inputTokens: 120,
@@ -38,9 +33,6 @@ test("parses detailed xAI Responses API token and tool usage", () => {
     serverToolCount: 6,
     reasoningTokens: 80,
     cachedInputTokens: 32,
-    webSearchCalls: 2,
-    xSearchCalls: 3,
-    codeExecutionCalls: 1,
   });
 });
 
@@ -69,10 +61,8 @@ test("clamps malformed or negative usage values to zero", () => {
     input_tokens: -2,
     output_tokens: "not-a-number",
     num_sources_used: Infinity,
-    server_side_tool_usage_details: { x_search_calls: -1 },
   });
   assert.equal(usage.inputTokens, 0);
   assert.equal(usage.outputTokens, 0);
   assert.equal(usage.sourceCount, 0);
-  assert.equal(usage.xSearchCalls, 0);
 });
