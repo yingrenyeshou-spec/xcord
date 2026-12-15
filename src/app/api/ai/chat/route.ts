@@ -427,6 +427,8 @@ export async function POST(req: Request) {
       return NextResponse.json({
         reply: result.reply,
         model: result.model,
+        responseId: result.responseId,
+        serviceTier: result.serviceTier,
         steps: result.steps,
         usage: result.usage,
         sources: result.sources,
