@@ -7,6 +7,9 @@ export type XaiUsageMetrics = {
   serverToolCount: number;
   reasoningTokens: number;
   cachedInputTokens: number;
+  webSearchCalls: number;
+  xSearchCalls: number;
+  codeExecutionCalls: number;
 };
 
 function boundedCount(value: unknown): number {
@@ -20,6 +23,9 @@ export function parseXaiUsageMetrics(raw: unknown, fallbackSourceCount = 0): Xai
   const usage = raw && typeof raw === "object" ? raw as Record<string, any> : {};
   const inputDetails = usage.input_tokens_details || usage.prompt_tokens_details || {};
   const outputDetails = usage.output_tokens_details || usage.completion_tokens_details || {};
+  const toolDetails = usage.server_side_tool_usage_details && typeof usage.server_side_tool_usage_details === "object"
+    ? usage.server_side_tool_usage_details
+    : {};
   const inputTokens = boundedCount(usage.input_tokens ?? usage.prompt_tokens);
   const outputTokens = boundedCount(usage.output_tokens ?? usage.completion_tokens);
   const explicitTotal = boundedCount(usage.total_tokens);
@@ -31,5 +37,8 @@ export function parseXaiUsageMetrics(raw: unknown, fallbackSourceCount = 0): Xai
     serverToolCount: boundedCount(usage.num_server_side_tools_used),
     reasoningTokens: boundedCount(outputDetails.reasoning_tokens),
     cachedInputTokens: boundedCount(inputDetails.cached_tokens),
+    webSearchCalls: boundedCount(toolDetails.web_search_calls),
+    xSearchCalls: boundedCount(toolDetails.x_search_calls),
+    codeExecutionCalls: boundedCount(toolDetails.code_interpreter_calls),
   };
 }
