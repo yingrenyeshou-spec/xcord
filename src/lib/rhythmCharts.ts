@@ -10,7 +10,6 @@
 // このファイルの関数はすべて純粋関数 (ブラウザ依存なし) で、
 // プローブ probe-rhythm-game.js から直接検証できる。
 import { ILLIT_SONGS } from "./illitBgm";
-import { RHYTHM_ONSETS } from "./rhythmOnsets";
 import { versionedAudioUrl } from "./audioCacheVersion";
 import { loadAudioWithFallback } from "./audioSource";
 
@@ -1600,10 +1599,17 @@ function generateChartOnset(
   return { songId: song.id, difficulty, level, notes, totalJudgments, notesPerMin };
 }
 
-/** 譜面生成の入口。オンセットデータがある曲はオンセット準拠、
- * 無い曲 (合成曲・将来の追加曲) は従来の確率配置にフォールバックする。 */
-export function generateChart(song: RhythmSong, difficulty: RhythmDifficulty): RhythmChart {
-  const levels = RHYTHM_ONSETS[song.id];
+/** 譜面生成の入口。オンセットデータ (levels。曲選択後に
+ * /api/rhythm-chart から対象曲の分だけ取得する。全曲分をクライアント
+ * バンドルに入れないための分離で、値そのものは従来と同一) がある曲は
+ * オンセット準拠、無い曲 (合成曲・将来の追加曲) は従来の確率配置に
+ * フォールバックする。levels を渡し忘れると譜面が変わるため、呼び出し側は
+ * 必ず取得済みデータを渡すこと。 */
+export function generateChart(
+  song: RhythmSong,
+  difficulty: RhythmDifficulty,
+  levels?: string | null,
+): RhythmChart {
   if (levels && levels.length > 0) {
     // データが古くてステップ数が足りない場合はフォールバックする。
     const beatMs = 60000 / song.bpm;
@@ -2030,6 +2036,7 @@ export const CHORUS_START_SEC: Record<string, number> = {
   "mrs-green-apple-cinderella": 227.5,
   "mrs-green-apple-dance-hall": 173.0,
   "mrs-green-apple-inferno": 55.0,
+  "mrs-green-apple-lilac": 69.03,
   "mrs-green-apple-wanted-wanted": 18.0,
   "my-world": 30.5,
   "newjeans-asap": 57.0,
@@ -2181,19 +2188,19 @@ export const CHORUS_START_SEC: Record<string, number> = {
 };
 const chorusCache = new Map<string, number>();
 
-export function findChorusStartSec(song: RhythmSong): number {
+export function findChorusStartSec(song: RhythmSong, levels?: string | null): number {
   const hit = chorusCache.get(song.id);
   if (hit !== undefined) return hit;
   const stored = CHORUS_START_SEC[song.id];
   const start =
     stored !== undefined
       ? Math.min(Math.max(0, song.durationSec - CHORUS_PREVIEW_SEC), Math.max(0, stored))
-      : computeChorusStartSec(song);
+      : computeChorusStartSec(song, levels);
   chorusCache.set(song.id, start);
   return start;
 }
 
-function computeChorusStartSec(song: RhythmSong): number {
+function computeChorusStartSec(song: RhythmSong, levels?: string | null): number {
   const beatMs = 60000 / song.bpm;
   const sixteenthMs = beatMs / 4;
   const startMs = 8 * beatMs;
@@ -2203,7 +2210,6 @@ function computeChorusStartSec(song: RhythmSong): number {
     const maxStart = Math.max(0, song.durationSec - CHORUS_PREVIEW_SEC);
     return Math.min(maxStart, Math.max(0, sec));
   };
-  const levels = RHYTHM_ONSETS[song.id];
   if (levels && levels.length > 0) {
     const winSteps = Math.max(1, Math.round(windowMs / sixteenthMs));
     if (levels.length <= winSteps) {
@@ -2227,7 +2233,7 @@ function computeChorusStartSec(song: RhythmSong): number {
     return clamp((startMs + bestStart * sixteenthMs + offsetMs) / 1000);
   }
   // オンセット無し: normal 譜面のノーツ密度で決める。
-  const chart = generateChart(song, "normal");
+  const chart = generateChart(song, "normal", levels);
   const notes = chart.notes;
   let bestStartMs = 0;
   let bestCount = -1;
