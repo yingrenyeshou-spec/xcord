@@ -391,7 +391,7 @@ section("字幕ロジック");
       ["候補選択は既知用語を優先", c.chooseBestCaptionAlternative([
         { transcript: "てとりす", confidence: 0.62 },
         { transcript: "テトリス", confidence: 0.58 },
-      ]).transcript === "てとりす"],
+      ]).transcript === "テトリス"],
       ["ノイズ断片を落とす", c.cleanCaptionText("あ", { final: true }) === ""],
       ["句読点 質問", c.cleanCaptionText("これどうすればいいかな", { final: true }).endsWith("？")],
       ["重複overlap除去", c.dedupeCaptionOverlap("今日はテトリスをやります", "テトリスをやります次はスマブラ") === "次はスマブラ"],
