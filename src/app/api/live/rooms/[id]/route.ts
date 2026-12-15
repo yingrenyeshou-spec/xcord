@@ -26,7 +26,7 @@ export async function GET(_req: Request, context: Ctx) {
     id: stream.id, title: stream.title, description: stream.description, visibility: stream.visibility,
     status: stream.status, creatorId: stream.creatorId,
     creator: { id: stream.creator.id, username: stream.creator.username, displayName: stream.creator.displayName, avatarUrl: stream.creator.avatarUrl, isVerified: stream.creator.isVerified },
-    createdAt: stream.createdAt, startedAt: stream.startedAt, viewerCount,
+    createdAt: stream.createdAt, startedAt: stream.startedAt, viewerCount, isHost: stream.creatorId === session.user.id,
   }, { headers: { "Cache-Control": "no-store" } });
 }
 
