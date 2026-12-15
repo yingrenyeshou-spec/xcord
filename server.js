@@ -2641,6 +2641,41 @@ app.prepare().then(() => {
   // (src/lib/validation.ts の forbiddenControlChars・gameApi.ts と同じ)。
   const GAME_TEXT_RE = /^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u0080-\u009F\u202A-\u202E\u2066-\u2069]*$/u;
   const GAME_ACTIVE = new Set(["prompt", "drawing", "guessing"]);
+  // 2026-12-15 連続スイープ 0941 B班 #2: 描画 URL は自アカウント配下
+  // games/ フォルダの PNG のみ (src/lib/imagekitUrl.ts の
+  // isAllowedGameDrawingUrl と同規則)。従来はホスト一致のみで、
+  // 他アカウント ImageKit・dm/ 画像・任意拡張子・?tr= 変換・
+  // userinfo・別ポートが提出できた。エンドポイント未設定・共有ホストで
+  // アカウントを特定できない場合は fail-closed。
+  function isValidGameDrawingUrl(imageUrl) {
+    if (typeof imageUrl !== "string" || !imageUrl || imageUrl.length > 2048) return false;
+    if (/[\s"'()<>`\\]/.test(imageUrl)) return false;
+    const rawPath = imageUrl.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/?#]*/, "").split(/[?#]/)[0];
+    if (/%(?:2f|5c|2e)/i.test(rawPath)) return false;
+    const endpoint = process.env.IMAGEKIT_URL_ENDPOINT;
+    if (!endpoint) return false;
+    try {
+      const expected = new URL(String(endpoint).replace(/\/$/, ""));
+      if (expected.protocol !== "https:") return false;
+      const u = new URL(imageUrl);
+      if (u.protocol !== "https:" || u.username || u.password) return false;
+      if (u.port && u.port !== "443") return false;
+      if (u.search || u.hash) return false;
+      const host = u.hostname.toLowerCase().replace(/\.$/, "");
+      const expectedHost = expected.hostname.toLowerCase().replace(/\.$/, "");
+      if (host !== expectedHost) return false;
+      const baseSegments = expected.pathname.replace(/\/$/, "").split("/").filter(Boolean);
+      if (baseSegments.length === 0) {
+        // パス無しエンドポイント: カスタムドメインならホスト一致で特定
+        // できるが、ik.imagekit.io 等の共有ホストでは特定できない。
+        if (expectedHost === "ik.imagekit.io" || expectedHost.endsWith(".imagekit.io")) return false;
+      }
+      const segments = u.pathname.split("/").filter(Boolean);
+      if (baseSegments.some((seg, i) => segments[i] !== seg)) return false;
+      const rest = segments.slice(baseSegments.length);
+      return rest.length === 2 && rest[0] === "games" && /\.png$/i.test(rest[1]);
+    } catch { return false; }
+  }
   const gameTimers = new Map(); // gameId -> タイマー (ステップ締め切り)
   const gameRevealIndex = new Map(); // gameId -> 発表中チェーンの index
   // 切断後の離脱猶予タイマー (2026-11-20 日次 #1)。`${gameId}:${userId}` -> タイマー。
@@ -33981,7 +34016,55 @@ app.prepare().then(() => {
   //          stageWishes, joinedAt, rttMs, lastPingAt }。
   const fighterQuickplayQueue = new Map();
   const FIGHTER_RATING_INITIAL = 1500; // Elo 初期レート
-  const FIGHTER_RATING_K = 32; // Elo K値
+  const FIGHTER_RATING_K = 32; // Elo 基準K値 (配置戦・上位で変動。fighterRatingK)
+  const FIGHTER_RATING_MIN = 100; // 戦闘力フロア (これ以下には下がらない)
+  const FIGHTER_RATING_MAX = 4000; // 戦闘力キャップ
+  const FIGHTER_PROVISIONAL_GAMES = 10; // 配置戦 (この試合数未満は K が大きい)
+  const FIGHTER_DISCONNECT_PENALTY = 8; // 切断・明示退出の敗北への追加減点
+  const FIGHTER_VOID_MS = 8000; // 開始直後 (カウントダウン含む) の切断終了は無効試合
+  const FIGHTER_PAIR_WINDOW_MS = 30 * 60 * 1000; // 同一相手連戦の減衰が効く時間窓
+  // 戦闘力ランク (UI 班と共通仕様)。[到達値, 名前] を昇順に並べる。
+  // <1000 ブロンズ / <1300 シルバー / <1500 ゴールド / <1700 プラチナ /
+  // <1900 ダイヤ / <2100 マスター / <2300 グランドマスター / >=2300 レジェンド。
+  const FIGHTER_RANK_BANDS = [
+    [0, "ブロンズ"], [1000, "シルバー"], [1300, "ゴールド"], [1500, "プラチナ"],
+    [1700, "ダイヤ"], [1900, "マスター"], [2100, "グランドマスター"], [2300, "レジェンド"],
+  ];
+  // rating -> { rank, nextRankAt }。nextRankAt は次ランク到達値 (最上位は null)。
+  function fighterRankOf(rating) {
+    const r = typeof rating === "number" && Number.isFinite(rating) ? rating : FIGHTER_RATING_INITIAL;
+    let idx = 0;
+    for (let i = 0; i < FIGHTER_RANK_BANDS.length; i++) if (r >= FIGHTER_RANK_BANDS[i][0]) idx = i;
+    return {
+      rank: FIGHTER_RANK_BANDS[idx][1],
+      nextRankAt: idx + 1 < FIGHTER_RANK_BANDS.length ? FIGHTER_RANK_BANDS[idx + 1][0] : null,
+    };
+  }
+  // K値: 配置戦 (10戦未満) は 48 で早く適正帯へ、上位 (2100+) は 24 で安定、
+  // それ以外は基準 32。格上勝ちほど多くもらえるのは期待値側で効く。
+  function fighterRatingK(games, rating) {
+    if (games < FIGHTER_PROVISIONAL_GAMES) return 48;
+    return rating >= 2100 ? 24 : FIGHTER_RATING_K;
+  }
+  // 同一相手との連戦減衰 (談合・稼ぎ防止)。30分以内の再戦は増減が
+  // 1 -> 0.7 -> 0.5 倍に減る。インメモリ (再起動でリセットされるが、
+  // 稼ぎ防止としては十分。テトリスのリマッチ減衰と同方式)。
+  const fighterPairHistory = new Map(); // "userA|userB" (昇順) -> { count, lastAt }
+  function fighterPairKey(a, b) { return a < b ? a + "|" + b : b + "|" + a; }
+  function fighterPairDecayMult(userA, userB, now) {
+    const h = fighterPairHistory.get(fighterPairKey(userA, userB));
+    if (!h || now - h.lastAt > FIGHTER_PAIR_WINDOW_MS) return 1;
+    return h.count <= 0 ? 1 : h.count === 1 ? 0.7 : 0.5;
+  }
+  function fighterPairRecord(userA, userB, now) {
+    const key = fighterPairKey(userA, userB);
+    const h = fighterPairHistory.get(key);
+    if (!h || now - h.lastAt > FIGHTER_PAIR_WINDOW_MS) fighterPairHistory.set(key, { count: 1, lastAt: now });
+    else { h.count += 1; h.lastAt = now; }
+    if (fighterPairHistory.size > 5000) {
+      for (const [k, v] of fighterPairHistory) if (now - v.lastAt > FIGHTER_PAIR_WINDOW_MS) fighterPairHistory.delete(k);
+    }
+  }
   const FIGHTER_QP_RTT_MAX_MS = 300; // §3.3.4: これを超える回線は参加不可
   const FIGHTER_QP_SWEEP_MS = 5000; // マッチング試行・状態通知の間隔
   const FIGHTER_QP_PING_MS = 10000; // キュー待機中の RTT 再計測の間隔
@@ -34037,10 +34120,19 @@ app.prepare().then(() => {
     }
   }
 
-  // P1-1: 試合終了時に両者のレートを更新する (Elo, K=32)。
-  // winner: 1/2 (勝ったスロット+1)、0 = 引き分け (0.5 勝ち扱い)。
-  // 切断による敗北もレートに反映する (本家と同じ。切断で負け逃れはできない)。
-  // 戻り値は各スロットの { slot, userId, charId, before, after, delta }。
+  // P1-1: 試合終了時に全員のレートを更新する (Elo)。
+  // winner: 1..N (勝ったスロット+1)、0 = 引き分け (0.5 勝ち扱い)。
+  // - 増減 = K × (score - 期待勝率) × 同一相手減衰。格上に勝つほど期待勝率が
+  //   低いため多くもらえ、格下に負けるほど多く失う (Elo 期待値)。
+  // - K は配置戦 48 / 通常 32 / 2100+ は 24 (fighterRatingK)。
+  // - 3連勝目から連勝ボーナス +2 ずつ (最大 +8、切断絡みの試合では付かない)。
+  // - 切断・明示退出者は敗北 + 追加減点 8。残った側は凍結 (O-NEW134、本家
+  //   通り)。決着確定後の ragequit だけ勝者にも通常加算する。
+  // - 開始 8 秒以内の切断・退出・desync 終了は無効試合 (全員凍結)。
+  //   desync・両者切断・協力プレイも全員凍結。
+  // - 戦闘力は 100〜4000 にクランプ。勝ちは最低 +1、負けは最低 -1。
+  // 戻り値は各スロットの { slot, userId, charId, before, after, delta, rank,
+  //   rankBefore, nextRankAt, peak, streak, bestStreak, ... }。
   // DB が読めなければ空配列を返し、試合の終了自体は止めない。
   async function fighterUpdateRatings(match, winner, reason) {
     try {
@@ -34062,7 +34154,6 @@ app.prepare().then(() => {
         // 1500 固定だと初戦の Elo 計算の基準がズレる。
         before.push(row ? row.rating : await fighterGetRosterGsp(e.userId));
       }
-      const out = [];
       // N-TEAM-WIN: チーム戦では勝敗をチーム単位で決める (本家 SmashWiki
       // 「Team Battle」: 勝利チームの全員が勝利ポーズ = 全員が勝者)。
       // winningTeam は勝者スロットのチーム。-1 = チームなし (FFA/1v1)。
@@ -34071,23 +34162,36 @@ app.prepare().then(() => {
         : -1;
       const teamOfSlot = (slotIdx) => (match.teamMode && match.state && match.state.fighters && match.state.fighters[slotIdx]
         ? (match.state.fighters[slotIdx].team ?? -1) : -1);
-      // N-FFA-ONLINE: 全員分のレートを更新する (1v1 では従来通り 2 人)。
+      // O-NEW134: 切断スロットの集合 (disconnectInfos + CPU 代打スロット)。
+      const disconnectInfos = Array.isArray(match.disconnectInfos) ? match.disconnectInfos : [];
+      const disconnectedSlots = new Set(disconnectInfos.map((d) => d.slot));
+      if (Array.isArray(match.cpuSlots)) match.cpuSlots.forEach((v, idx) => { if (v) disconnectedSlots.add(idx); });
+      const anyDisconnect = disconnectedSlots.size > 0;
+      const ragequit = disconnectInfos.some((d) => d && (d.stateOver || d.loserEliminated));
+      // 短時間試合の無効化: 開始 (fightStartedAt、カウントダウン含む) から
+      // 8 秒以内の切断・退出・desync 終了は事故として全員凍結する。切断は
+      // 10 秒の復帰猶予後に終了するため、終了時刻ではなく最初の切断記録
+      // 時刻で判定する。KO・タイムアップ決着は対象外 (短くても正規決着)。
+      const fightStart = match.fightStartedAt || match.createdAt || 0;
+      const firstDisconnectAt = disconnectInfos.reduce(
+        (min, d) => (d && typeof d.at === "number" && d.at > 0 ? Math.min(min, d.at) : min), Infinity);
+      const shortMatch = fightStart > 0 && reason !== "ko" && reason !== "timeout"
+        && Math.min(Date.now(), firstDisconnectAt) - fightStart < FIGHTER_VOID_MS;
+      // 同一相手連戦の減衰は 1v1 のみ (FFA・チーム戦は相手が特定できない)。
+      const now = Date.now();
+      const decayMult = entries.length === 2
+        ? fighterPairDecayMult(entries[0].userId, entries[1].userId, now) : 1;
+      const out = [];
+      let ratedSomeone = false;
       for (let i = 0; i < entries.length; i++) {
         const e = entries[i];
-        // O-NEW134: 途中切断・明示退出では残った側の GSP は増減なし
-        // (本家 R-NEW729。CPU 置換戦の勝敗によらない)。13.0.3 の
-        // 「勝者が GSP を得る」は試合終了の特定タイミングの ragequit の
-        // 例外であり、途中切断全般への加算は行き過ぎだった (旧 O-NEW86 の
-        // 根拠を訂正)。決着確定後 (state.over / 切断者脱落済み) の切断だけ
-        // 従来通り勝者加算する。切断者本人は敗北として下げる。
-        // N-TEAM-WIN: チーム戦では自分のチームが勝ちチームなら勝ち。
         const isWinnerSlot = winningTeam >= 0 ? teamOfSlot(i) === winningTeam : winner === i + 1;
         let score = winner === 0 ? 0.5 : isWinnerSlot ? 1 : 0;
         if (reason === "disconnect-both") score = 0.5;
         // O-NEW134: CPU 代打スロットは切断者本人のスロット。切断者は
         // 敗北として下げる (score 0)。両者切断は上の 0.5 のまま。
         if (reason !== "disconnect-both" && match.cpuSlots && match.cpuSlots[i]) score = 0;
-        // N-FFA-ONLINE: 3〜4人乱闘は各対戦相手との期待勝率の平均を使う。
+        // N-FFA-ONLINE: 3〜8人乱闘は各対戦相手との期待勝率の平均を使う。
         // 1v1 では相手が1人のため従来の値と同一。
         // N-TEAM-WIN: チーム戦では相手チームのメンバーとの期待勝率の平均
         // (味方とは対戦しないため除外)。FFA/1v1 は従来通り全員との平均。
@@ -34100,29 +34204,116 @@ app.prepare().then(() => {
           oppCount += 1;
         }
         expected = oppCount > 0 ? expected / oppCount : 0.5;
-        // O-NEW134: 途中切断・明示退出があった試合では、切断者以外の
-        // 全員を凍結する (FFA・チーム戦も暫定で同扱い。本家未確認)。
-        // 決着確定後の切断 (ragequit) だけ凍結しない。引き分け
-        // (winner===0) の通常計算は切断が無い場合のみ従来通り。
-        // O-NEW96: 協力プレイのクイックプレイでは戦闘力・勝敗数を動かさない。
-        // freeze は DB 書き込みなし・before==after・勝敗数不変で、
-        // エリート出入り判定も before==after で動かない。
-        const disconnectInfos = Array.isArray(match.disconnectInfos) ? match.disconnectInfos : [];
-        const disconnectedSlots = new Set(disconnectInfos.map((d) => d.slot));
-        if (Array.isArray(match.cpuSlots)) match.cpuSlots.forEach((v, idx) => { if (v) disconnectedSlots.add(idx); });
-        const anyDisconnect = disconnectedSlots.size > 0;
-        const ragequit = disconnectInfos.some((d) => d && (d.stateOver || d.loserEliminated));
+        // 凍結判定: 協力 (O-NEW96)・両者切断・desync・短時間無効は全員凍結。
+        // 途中切断・明示退出では切断者以外の全員を凍結する (O-NEW134)。
+        // 決着確定後の切断 (ragequit) だけ凍結しない。
         const freezeByDisconnect = anyDisconnect && !disconnectedSlots.has(i) && !ragequit;
-        const freeze = reason === "disconnect-both" || match.coop === true || freezeByDisconnect;
-        const after = freeze ? before[i] : Math.round(before[i] + FIGHTER_RATING_K * (score - expected));
-        // O-NEW134: 凍結時は勝敗数も動かさない。
+        const freeze = reason === "disconnect-both" || reason === "desync"
+          || match.coop === true || shortMatch || freezeByDisconnect;
+        const frozenReason = !freeze ? null
+          : shortMatch ? "short-match"
+          : reason === "desync" ? "desync"
+          : reason === "disconnect-both" ? "disconnect-both"
+          : match.coop === true ? "coop"
+          : "opponent-disconnect";
+        const winsBefore = rows[i] ? rows[i].wins : 0;
+        const lossesBefore = rows[i] ? rows[i].losses : 0;
+        const streakBefore = rows[i] && typeof rows[i].streak === "number" ? rows[i].streak : 0;
+        const peakBefore = rows[i] && typeof rows[i].peak === "number" ? rows[i].peak : before[i];
+        const bestStreakBefore = rows[i] && typeof rows[i].bestStreak === "number" ? rows[i].bestStreak : 0;
+        const kFactor = fighterRatingK(winsBefore + lossesBefore, before[i]);
+        let delta = 0;
+        let streakBonus = 0;
+        let upsetBonus = 0;
+        let protection = 0;
+        let comebackBonus = 0;
+        let returnBonus = 0;
+        let lossCushion = 0;
+        let disconnectPenalty = 0;
+        let after = before[i];
+        let streakAfter = streakBefore;
+        if (!freeze) {
+          ratedSomeone = true;
+          delta = Math.round(kFactor * (score - expected) * decayMult);
+          if (score === 1) delta = Math.max(1, delta);
+          if (score === 0) delta = Math.min(-1, delta);
+          // 連勝ボーナス: 3連勝目から +2 ずつ最大 +8。切断絡みの試合
+          // (ragequit 勝ち含む) では付かない。streak は符号付き (負=連敗中)。
+          const winStreakAfter = streakBefore > 0 ? streakBefore + 1 : 1;
+          if (score === 1 && !anyDisconnect && winStreakAfter >= 3) {
+            streakBonus = Math.min(8, (winStreakAfter - 2) * 2);
+            delta += streakBonus;
+          }
+          // 波 (2026-12-15、テトリスと同式・src/lib/ratingFun.ts):
+          // 格上撃破 (差の1%・最大+2) / 格上相手の敗北保護 (差の1%・最大2) /
+          // KO負けは最低でもK=32換算-5 (「43は上がりすぎ。1も下がらな過ぎ」
+          // 指摘で弱めた。例: 400差格上撃破+31、400差格上に負け-5) /
+          // 復活+4 (3連敗以上から) / 復帰+3 (最高から150以上低下) /
+          // 連敗緩和 (3連敗目から2/4/6)。切断絡みでは付かない。
+          if (!anyDisconnect && oppCount > 0) {
+            let oppRatingSum = 0;
+            for (let j = 0; j < before.length; j++) {
+              if (j === i) continue;
+              if (winningTeam >= 0 && teamOfSlot(j) === teamOfSlot(i)) continue;
+              oppRatingSum += before[j];
+            }
+            const ratingDiff = oppRatingSum / oppCount - before[i]; // 正 = 相手が格上
+            if (score === 1 && ratingDiff > 0) {
+              upsetBonus = Math.round(Math.min(2, ratingDiff * 0.01) * (kFactor / 32) * decayMult);
+              delta += upsetBonus;
+            }
+            if (score === 1) {
+              if (streakBefore <= -3) comebackBonus = 4;
+              if (peakBefore - before[i] >= 150) returnBonus = 3;
+              if (comebackBonus + returnBonus > 6) returnBonus = Math.max(0, 6 - comebackBonus);
+              comebackBonus = Math.round(comebackBonus * decayMult);
+              returnBonus = Math.round(returnBonus * decayMult);
+              delta += comebackBonus + returnBonus;
+            }
+            if (score === 0) {
+              if (ratingDiff > 0) {
+                protection = Math.round(Math.min(2, ratingDiff * 0.01) * (kFactor / 32) * decayMult);
+              }
+              const lossStreakAfter = streakBefore < 0 ? -streakBefore + 1 : 1;
+              if (lossStreakAfter >= 3) lossCushion = Math.min(6, (lossStreakAfter - 2) * 2);
+              // 保護+緩和でも KO 負けは最低 K=32換算-5 下がる
+              // (格上に負けて-1で済むのは下がらな過ぎ、という指摘対応)。
+              // 実効分だけ記録する。
+              const lossFloor = Math.max(1, Math.round(5 * (kFactor / 32) * decayMult));
+              const relief = Math.min(protection + lossCushion, Math.max(0, -delta - lossFloor));
+              if (relief < protection + lossCushion) {
+                lossCushion = Math.max(0, relief - protection);
+                protection = Math.min(protection, relief);
+              }
+              delta += protection + lossCushion;
+              if (delta > -lossFloor) delta = -lossFloor;
+            }
+          }
+          // 切断ペナルティ: 切断・明示退出の敗北は追加で -8 (負け逃れ防止)。
+          if (score === 0 && disconnectedSlots.has(i)) {
+            disconnectPenalty = FIGHTER_DISCONNECT_PENALTY;
+            delta -= disconnectPenalty;
+          }
+          after = Math.max(FIGHTER_RATING_MIN, Math.min(FIGHTER_RATING_MAX, before[i] + delta));
+          delta = after - before[i];
+          streakAfter = score === 1 ? (streakBefore > 0 ? streakBefore + 1 : 1)
+            : score === 0 ? (streakBefore < 0 ? streakBefore - 1 : -1) : streakBefore;
+        }
+        const peakAfter = Math.max(peakBefore, after);
+        const bestStreakAfter = Math.max(bestStreakBefore, streakAfter);
+        // 凍結時は勝敗数・連勝・DB を一切動かさない (O-NEW134)。
         const winInc = freeze ? 0 : (score === 1 ? 1 : 0);
         const lossInc = freeze ? 0 : (score === 0 ? 1 : 0);
         if (!freeze) {
           if (rows[i]) {
-            await prisma.fighterRating.update({ where: { id: rows[i].id }, data: { rating: after, wins: { increment: winInc }, losses: { increment: lossInc } } });
+            await prisma.fighterRating.update({
+              where: { id: rows[i].id },
+              data: { rating: after, wins: { increment: winInc }, losses: { increment: lossInc }, peak: peakAfter, streak: streakAfter, bestStreak: bestStreakAfter },
+            });
           } else {
-            await prisma.fighterRating.create({ data: { userId: e.userId, charId: e.charId, rating: after, wins: winInc, losses: lossInc } });
+            await prisma.fighterRating.create({
+              data: { userId: e.userId, charId: e.charId, rating: after, wins: winInc, losses: lossInc, peak: peakAfter, streak: streakAfter, bestStreak: bestStreakAfter },
+            });
           }
         }
         // NEW-5: GSP カウント表示用 (本家の戦闘力は自分より下の人数に近い
@@ -34136,17 +34327,34 @@ app.prepare().then(() => {
           const below = await prisma.fighterRating.count({ where: { charId: e.charId, rating: { lt: after } } });
           gsp = below + 1;
         } catch { /* カウント失敗時は null のまま (表示は Elo) */ }
-        out.push({ slot: i + 1, userId: e.userId, charId: e.charId, before: before[i], after, delta: after - before[i], gsp, gspTotal,
+        const rankBefore = fighterRankOf(before[i]);
+        const rankAfter = fighterRankOf(after);
+        out.push({ slot: i + 1, userId: e.userId, charId: e.charId, before: before[i], after, delta, gsp, gspTotal,
+          // ランク情報 (UI 共通仕様): 現在ランク・次ランク到達値・歴代最高・連勝。
+          rank: rankAfter.rank, rankBefore: rankBefore.rank, nextRankAt: rankAfter.nextRankAt,
+          rankUp: rankAfter.rank !== rankBefore.rank && after > before[i],
+          rankDown: rankAfter.rank !== rankBefore.rank && after < before[i],
+          provisionalLeft: Math.max(0, FIGHTER_PROVISIONAL_GAMES - (winsBefore + winInc + lossesBefore + lossInc)),
+          peak: peakAfter, streak: streakAfter, bestStreak: bestStreakAfter,
+          // 増減の内訳 (結果画面の説明用)。expected は試合前の期待勝率。
+          expected: Math.round(expected * 1000) / 1000, kFactor, decayMult,
+          streakBonus, upsetBonus, protection, comebackBonus, returnBonus, lossCushion, disconnectPenalty,
           // O-ELITE-WIN: 試合前後の勝敗数 (fighterEndMatch のエリート出入り判定で
           // 勝率補正を試合前後それぞれに掛けるため)。
-          winsBefore: rows[i] ? rows[i].wins : 0, lossesBefore: rows[i] ? rows[i].losses : 0,
-          winsAfter: (rows[i] ? rows[i].wins : 0) + winInc, lossesAfter: (rows[i] ? rows[i].losses : 0) + lossInc,
-          // O-NEW134: 相手切断による凍結の理由 (表示は任意。現行は delta 0 のまま)。
-          ...(freezeByDisconnect ? { frozenReason: "opponent-disconnect" } : {}) });
+          winsBefore, lossesBefore,
+          winsAfter: winsBefore + winInc, lossesAfter: lossesBefore + lossInc,
+          // 凍結の理由 (opponent-disconnect / short-match / desync /
+          // disconnect-both / coop)。凍結でなければ載せない。
+          ...(freeze ? { frozen: true, frozenReason } : {}) });
+      }
+      // 連戦減衰の記録は「誰かのレートが実際に動いた 1v1」だけ数える
+      // (無効・凍結のみの試合で減衰が進むと正規の再戦が痩せるため)。
+      if (entries.length === 2 && ratedSomeone) {
+        fighterPairRecord(entries[0].userId, entries[1].userId, now);
       }
       return out;
     } catch (e) {
-      process.stderr.write("[error] fighter ratings failed: " + (e instanceof Error ? e.message : String(e)) + "\\n");
+      process.stderr.write("[error] fighter ratings failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
       return [];
     }
   }
@@ -34163,11 +34371,13 @@ app.prepare().then(() => {
     return true;
   }
 
-  // P1-1: 待機時間に応じたレート差の許容幅。±200 から始め、30秒ごとに
-  // ±100 ずつ広げ、最大 ±600 まで。
+  // P1-1: 待機時間に応じたレート差の許容幅。±150 から始め、15秒ごとに
+  // ±50 ずつ段階的に広げ、格差上限 ±600 まで (135秒で上限)。
+  // 最寄り選択 (fighterQuickplayTryMatch) と組み合わせ、待機が短いうちは
+  // 近い戦闘力同士を優先し、長く待つほど相手の幅を広げる。
   function fighterQuickplayAllowedDiff(entry, now) {
     const waitSec = Math.max(0, Math.floor((now - entry.joinedAt) / 1000));
-    return Math.min(600, 200 + 100 * Math.floor(waitSec / 30));
+    return Math.min(600, 150 + 50 * Math.floor(waitSec / 15));
   }
 
   // O-NEW97: タイム制の制限時間を 120/150/180 のいずれかに寄せる (不正値は 180)。
@@ -34754,8 +34964,12 @@ app.prepare().then(() => {
     for (let i = 0; i < entries.length; i++) {
       const a = entries[i];
       if (!fighterQuickplayQueue.has(a.userId)) continue;
+      // 最寄り選択: 条件を満たす候補の中で戦闘力差が一番小さい相手と組む
+      // (同差なら長く待っている方)。古い順の a から処理するため、長く
+      // 待った人ほど優先して近い相手を確保できる。
       for (let pass = 0; pass < 2; pass++) {
-        let matched = false;
+        let best = null;
+        let bestDiff = Infinity;
         for (let j = i + 1; j < entries.length; j++) {
           const b = entries[j];
           if (!fighterQuickplayQueue.has(b.userId)) continue;
@@ -34763,6 +34977,8 @@ app.prepare().then(() => {
           // N-FFA-ONLINE: 1v1 の組み合わせは playerCount 2 の entry 同士だけ
           // (3/4 人希望は下の FFA パスで組む)。
           if ((a.playerCount || 2) !== 2 || (b.playerCount || 2) !== 2) continue;
+          // coop エントリーは下の coop パスで組む (playerCount 4 のはずだが防御)。
+          if (a.coopCharId || b.coopCharId) continue;
           if (fighterIsBlockedPair(a, b)) continue;
           if (pass === 0 && !fighterRegionsCompatible(a, b)) continue;
           if (!!a.elite !== !!b.elite) {
@@ -34770,13 +34986,14 @@ app.prepare().then(() => {
             if (now - eliteEntry.joinedAt < FIGHTER_ELITE_FALLBACK_WAIT_MS) continue;
           }
           const allowed = Math.min(fighterQuickplayAllowedDiff(a, now), fighterQuickplayAllowedDiff(b, now));
-          if (Math.abs(a.rating - b.rating) > allowed) continue;
+          const diff = Math.abs(a.rating - b.rating);
+          if (diff > allowed) continue;
           // O-RULEMATCH: ルール (ストック・制限時間・体力制) が近い相手を優先する。
           // 待機時間で緩和するため、長く待てばルールの違う相手とも当たる。
           if (!fighterRulesCompatible(a, b, now)) continue;
-          if (fighterStartQuickplayMatch(a, b)) { matched = true; break; }
+          if (diff < bestDiff) { best = b; bestDiff = diff; }
         }
-        if (matched) break;
+        if (best && fighterStartQuickplayMatch(a, best)) break;
       }
     }
     // O-COOP: 協力プレイ (2v2) の組み合わせ。coop エントリー同士をペアにし、
@@ -34788,6 +35005,9 @@ app.prepare().then(() => {
       for (let i = 0; i < coopEntries.length; i++) {
         const ca = coopEntries[i];
         if (!fighterQuickplayQueue.has(ca.userId)) continue;
+        // 最寄り選択: GSP 合算の差が一番小さい相手と組む (1v1 と同じ)。
+        let bestCoop = null;
+        let bestCoopDiff = Infinity;
         for (let j = i + 1; j < coopEntries.length; j++) {
           const cb = coopEntries[j];
           if (!fighterQuickplayQueue.has(cb.userId)) continue;
@@ -34801,10 +35021,12 @@ app.prepare().then(() => {
           const allowedCoop = Math.min(fighterQuickplayAllowedDiff(ca, now), fighterQuickplayAllowedDiff(cb, now));
           const gspA = (ca.rating || 1500) + (ca.coopRating || 1500);
           const gspB = (cb.rating || 1500) + (cb.coopRating || 1500);
-          if (Math.abs(gspA - gspB) > allowedCoop) continue;
+          const diff = Math.abs(gspA - gspB);
+          if (diff > allowedCoop) continue;
           if (!fighterRulesCompatible(ca, cb, now)) continue;
-          if (fighterStartQuickplayCoopMatch(ca, cb)) break;
+          if (diff < bestCoopDiff) { bestCoop = cb; bestCoopDiff = diff; }
         }
+        if (bestCoop) fighterStartQuickplayCoopMatch(ca, bestCoop);
       }
     }
     // N-FFA-ONLINE: 3〜8人乱闘の組み合わせ (playerCount 3〜8 の entry 同士)。
@@ -34815,8 +35037,10 @@ app.prepare().then(() => {
       const ffa = entries.filter((e) => !e.coopCharId && (e.playerCount || 2) === target && fighterQuickplayQueue.has(e.userId));
       if (ffa.length < target) continue;
       const group = [ffa[0]];
-      for (let k = 1; k < ffa.length && group.length < target; k++) {
-        const cand = ffa[k];
+      // 最寄り選択: 種 (最古参) の戦闘力に近い候補から順に加える。
+      const ffaByNear = ffa.slice(1).sort((x, y) => Math.abs(x.rating - ffa[0].rating) - Math.abs(y.rating - ffa[0].rating));
+      for (let k = 0; k < ffaByNear.length && group.length < target; k++) {
+        const cand = ffaByNear[k];
         if (group.some((g) => fighterIsBlockedPair(g, cand))) continue;
         if (group.some((g) => !fighterRegionsCompatible(g, cand))) continue;
         if (group.some((g) => !!g.elite !== !!cand.elite && now - (g.elite ? g : cand).joinedAt < FIGHTER_ELITE_FALLBACK_WAIT_MS)) continue;
@@ -36631,29 +36855,123 @@ function tetrisRatingK(games, rating) {
   return rating >= 2100 ? 24 : 32;
 }
 // 勝敗の増減を計算する純関数。winner/loser は { rating, wins, losses, streak }。
-// - 開始8秒未満の退出・切断は無効試合 (事故・稼ぎ防止)。KO は対象外。
+// - 開始8秒未満 (カウントダウン3秒込み) の決着は理由を問わず無効試合。
+//   KO でも実プレイ5秒未満のトップアウトは意図的な自滅でしか起きない
+//   (サブ垢で即死させて稼ぐ手口の封じ。事故・稼ぎ防止)。
 // - 退出・切断勝ちは勝者の増加が半分、連勝ボーナスなし (敗者は通常通り減る)。
-// - 同じ相手とのリマッチ連戦は増減が 1 → 0.7 → 0.5 倍に減衰する。
-// - 3連勝目から連勝ボーナス +2 ずつ (最大 +8)。
-function tetrisComputeDeltas(winner, loser, reason, durationMs, rematchCount) {
-  if (reason !== "ko" && durationMs < 8000) {
-    return { voidMatch: true, winnerDelta: 0, loserDelta: 0, streakBonus: 0 };
+// - 同じ相手との連戦 (リマッチ＋30分以内の再マッチ) は増減が
+//   1 → 0.7 → 0.5 → 0.35 → 0.25 倍に減衰する (サブ垢稼ぎ対策)。
+// - 3連勝目から連勝ボーナス +2 ずつ (最大 +8)。KO勝ちのみ。
+// - 格上撃破ボーナス: KOで格上に勝つと、戦闘力差の1%
+//   (K=32換算で最大+2) が上乗せされる。格上の敗者も同じ分だけ余分に減る
+//   (Kが違う場合は各自のKで換算)。退出・切断勝ちには付かない (稼ぎ防止)。
+// - 格上相手の敗北保護: KOで格上に負けたとき、減少が
+//   戦闘力差の1% (K=32換算で最大2) だけ軽くなる。退出・切断負けには付かない。
+//   ただし KO 負けは最低でも K=32換算-5 下がる。
+//   例 (K=32・初戦): 同格 +16/-16、100差格上撃破 +21、200差 +26、400差 +31。
+//   逆に100差格上に負けたら -11、200差 -6、400差 -5。
+// extraMult は同一IP疑い等の追加減衰 (既定1)。
+function tetrisComputeDeltas(winner, loser, reason, durationMs, rematchCount, extraMult) {
+  if (durationMs < 8000) {
+    return { voidMatch: true, voidReason: "short", winnerDelta: 0, loserDelta: 0, streakBonus: 0, upsetBonus: 0, protection: 0, comebackBonus: 0, returnBonus: 0, lossCushion: 0 };
   }
-  const mult = rematchCount <= 0 ? 1 : rematchCount === 1 ? 0.7 : 0.5;
+  const decayTable = [1, 0.7, 0.5, 0.35, 0.25];
+  const mult = decayTable[Math.min(Math.max(0, rematchCount || 0), decayTable.length - 1)]
+    * (typeof extraMult === "number" && extraMult > 0 && extraMult <= 1 ? extraMult : 1);
   const ew = tetrisEloExpected(winner.rating, loser.rating);
   const kw = tetrisRatingK(winner.wins + winner.losses, winner.rating);
   const kl = tetrisRatingK(loser.wins + loser.losses, loser.rating);
   let winnerDelta = Math.max(1, Math.round(kw * (1 - ew) * mult));
-  const loserDelta = -Math.max(1, Math.round(kl * (1 - ew) * mult)); // 敗者の期待勝率は 1-ew
+  let loserMagnitude = Math.max(1, Math.round(kl * (1 - ew) * mult)); // 敗者の期待勝率は 1-ew
   let streakBonus = 0;
+  let upsetBonus = 0;
+  let protection = 0;
+  let comebackBonus = 0;
+  let returnBonus = 0;
+  let lossCushion = 0;
+  const ratingDiff = loser.rating - winner.rating; // 正 = 勝者が格下 (格上撃破)
   if (reason === "ko") {
-    const streakAfter = (winner.streak || 0) + 1;
-    if (streakAfter >= 3) streakBonus = Math.min(8, (streakAfter - 2) * 2);
+    // streak は符号付き (負 = 連敗中)。連勝数は正のときだけ数える。
+    const streakAfter = (winner.streak || 0) > 0 ? winner.streak + 1 : 1;
+    if (streakAfter >= 3) streakBonus = Math.round(Math.min(8, (streakAfter - 2) * 2) * mult);
+    // 波 (2026-12-15、src/lib/ratingFun.ts と同式): 3連敗以上からの勝利は
+    // 復活+4、歴代最高から150以上落ちた状態の勝利は復帰+3 (合計最大+6)。
+    if ((winner.streak || 0) <= -3) comebackBonus = 4;
+    if ((winner.peak || winner.rating) - winner.rating >= 150) returnBonus = 3;
+    if (comebackBonus + returnBonus > 6) returnBonus = Math.max(0, 6 - comebackBonus);
+    comebackBonus = Math.round(comebackBonus * mult);
+    returnBonus = Math.round(returnBonus * mult);
+    // 連敗の緩和: 3連敗目から減少を 2/4/6 軽くする。
+    const lossStreakAfter = (loser.streak || 0) < 0 ? -loser.streak + 1 : 1;
+    if (lossStreakAfter >= 3) {
+      lossCushion = Math.min(6, (lossStreakAfter - 2) * 2);
+    }
+    if (ratingDiff > 0) {
+      upsetBonus = Math.round(Math.min(2, ratingDiff * 0.01) * (kw / 32) * mult);
+      loserMagnitude += Math.round(Math.min(2, ratingDiff * 0.01) * (kl / 32) * mult);
+    } else if (ratingDiff < 0) {
+      protection = Math.round(Math.min(2, -ratingDiff * 0.01) * (kl / 32) * mult);
+    }
+    // KO負けの下限: 最低でも K=32換算-5 (K・連戦減衰で比例)。
+    // 保護・緩和はこの下限を割らない範囲でだけ効く (実効分だけ記録)。
+    const lossFloor = Math.max(1, Math.round(5 * (kl / 32) * mult));
+    let relief = Math.min(protection + lossCushion, Math.max(0, loserMagnitude - lossFloor));
+    lossCushion = Math.max(0, relief - protection);
+    protection = Math.min(protection, relief);
+    loserMagnitude = Math.max(lossFloor, loserMagnitude - relief);
   } else {
     winnerDelta = Math.floor(winnerDelta / 2);
   }
-  return { voidMatch: false, winnerDelta: winnerDelta + streakBonus, loserDelta, streakBonus };
+  return {
+    voidMatch: false,
+    winnerDelta: winnerDelta + streakBonus + upsetBonus + comebackBonus + returnBonus,
+    loserDelta: -loserMagnitude,
+    streakBonus,
+    upsetBonus,
+    protection,
+    comebackBonus,
+    returnBonus,
+    lossCushion,
+  };
 }
+// 同一相手との連戦履歴 (サブ垢稼ぎ対策)。リマッチだけでなく、キューに
+// 戻って同じ相手と再マッチした場合も減衰させる。30分窓・インメモリ
+// (再起動でリセットされるが稼ぎ防止としては十分。fighter と同方式)。
+const TETRIS_PAIR_WINDOW_MS = 30 * 60 * 1000;
+const tetrisPairHistory = new Map(); // "userA|userB" (昇順) -> { count, lastAt }
+function tetrisPairKey(a, b) { return a < b ? a + "|" + b : b + "|" + a; }
+function tetrisPairRecentCount(userA, userB, now) {
+  const h = tetrisPairHistory.get(tetrisPairKey(userA, userB));
+  if (!h || now - h.lastAt > TETRIS_PAIR_WINDOW_MS) return 0;
+  return h.count;
+}
+function tetrisPairRecord(userA, userB, now) {
+  const key = tetrisPairKey(userA, userB);
+  const h = tetrisPairHistory.get(key);
+  if (!h || now - h.lastAt > TETRIS_PAIR_WINDOW_MS) tetrisPairHistory.set(key, { count: 1, lastAt: now });
+  else { h.count += 1; h.lastAt = now; }
+  if (tetrisPairHistory.size > 5000) {
+    for (const [k, v] of tetrisPairHistory) if (now - v.lastAt > TETRIS_PAIR_WINDOW_MS) tetrisPairHistory.delete(k);
+  }
+}
+// 操作量の記録 (試合ごと)。moves は落下中ピースの横移動・回転の回数
+// (スナップショットの active 変化から数える)、locks は固定報告の回数、
+// states は受け取ったスナップショット数。どちらかが極端に動いていない
+// 試合 (サブ垢を放置して勝つ/自滅させる) を無効にする判定に使う。
+function tetrisNewActivity() {
+  return { states: 0, moves: 0, locks: 0, prevActive: null };
+}
+// 極端な無操作か。誤判定を避けるため条件は厳しめ:
+// 15秒以上 (カウントダウン込み)・スナップショット50件以上受けていて、
+// ピースが4個以上固定されたのに横移動・回転が合計2回以下。
+// 普通に遊べば数秒でこの回数を超える。旧クライアント等で
+// スナップショットが来ていない場合は判定しない (unknown 扱い)。
+function tetrisIsIdleActivity(activity, durationMs) {
+  if (!activity || durationMs < 15000) return false;
+  if (activity.states < 50 || activity.locks < 4) return false;
+  return activity.moves <= 2;
+}
+
 // 待機時間に応じた戦闘力差の許容幅。±150 から 1 秒ごとに ±25 広がり、
 // 25 秒待ったら誰とでも当たる (人が少ない時間帯でも試合が始まる)。
 function tetrisMatchWindow(waitMs) {
@@ -36693,7 +37011,9 @@ async function tetrisGetRating(userId) {
 // 基本: Single 0 / Double 1 / Triple 2 / Tetris 4。
 // T-Spin フル: Single 2 / Double 4 / Triple 6。ミニ: Single 0 / Double 1 / Triple 0
 // (Wiki 一般表にミニ Triple の項目なしのため 0)。
-// コンボ加算 max(0, combo-1)、B2B +1 (難しい消去のとき)、パーフェクトクリア +10。
+// REN 加算はテトリス99 の階段表 (REN=combo-1: 0,1,1,2,2,3,3,4,4,4,5)、
+// B2B +1 (難しい消去のとき)、パーフェクトクリア +10、1 回の送信は最大 20 行。
+// エンジン側 garbageForClear (src/lib/tetrisEngine.ts) と同じ表にすること。
 // b2b 引数は消去「前」の backToBack 状態。LockEvent.backToBack は消去後の値のため、
 // ハンドラは前回報告の b2b を prevB2b として渡すこと (初回 Tetris に +1 しないため)。
 function tetrisGarbageForClear(clear, prevB2b) {
@@ -36710,11 +37030,11 @@ function tetrisGarbageForClear(clear, prevB2b) {
   if (tspin === "none") base = [0, 0, 1, 2, 4][lines];
   else if (tspin === "full") base = [0, 2, 4, 6, 6][lines];
   else base = [0, 0, 1, 0, 0][lines]; // mini
-  const comboBonus = Math.max(0, combo - 1);
+  const renBonus = lines > 0 ? [0, 1, 1, 2, 2, 3, 3, 4, 4, 4, 5][Math.min(Math.max(0, combo - 1), 10)] : 0;
   const difficult = lines === 4 || (tspin !== "none" && lines > 0);
   const b2bBonus = b2b && difficult ? 1 : 0;
   const pcBonus = pc && lines > 0 ? 10 : 0;
-  return base + comboBonus + b2bBonus + pcBonus;
+  return Math.min(base + renBonus + b2bBonus + pcBonus, 20);
 }
 
 // 試合オブジェクト (インメモリ)。
@@ -36774,7 +37094,7 @@ function tetrisPublicPlayer(p) {
   };
 }
 
-function tetrisNewPlayer(socket) {
+function tetrisNewPlayer(socket, ip) {
   return {
     userId: socket.data.userId,
     name: socket.data.displayName || "プレイヤー",
@@ -36786,6 +37106,13 @@ function tetrisNewPlayer(socket) {
     lastGarbageSeq: 0,
     lastGarbageAt: 0,
     totalGarbageSent: 0,
+    prevB2b: false,
+    // 同一IP疑いの判定用 (メモリ内のみ。tetrisPublicPlayer には出さない)。
+    ip: ip || "unknown",
+    activity: tetrisNewActivity(),
+    // 受け予定ガベージ [{amount, readyAt}]。相殺・せり上がりの
+    // サーバー側計算用 (クライアント申告の量は信用しない)。
+    pendingGarbage: [],
     rating: null,
     wins: null,
     losses: null,
@@ -36826,6 +37153,7 @@ function tetrisMaybeStart(match) {
   if (!match.players[0].ready || !match.players[1].ready) return false;
   match.status = "playing";
   match.startedAt = Date.now();
+  for (const p of match.players) if (p) p.activity = tetrisNewActivity();
   const startsAt = Date.now() + 3000; // 3 秒のカウントダウン表示用
   for (let i = 0; i < 2; i++) {
     const p = match.players[i];
@@ -36879,11 +37207,30 @@ function tetrisFinishMatch(match, winnerUserId, loserUserId, reason) {
 async function tetrisApplyRating(match, winnerUserId, loserUserId, reason) {
   const [w, l] = await Promise.all([tetrisGetRating(winnerUserId), tetrisGetRating(loserUserId)]);
   const durationMs = Math.max(0, (match.finishedAt || Date.now()) - (match.startedAt || match.finishedAt || Date.now()));
-  const d = tetrisComputeDeltas(w, l, reason, durationMs, match.rematchCount || 0);
+  const winnerPlayer = match.players.find((p) => p && p.userId === winnerUserId);
+  const loserPlayer = match.players.find((p) => p && p.userId === loserUserId);
+  // サブ垢対策1: 同じ相手との連戦はリマッチでなくても減衰させる。
+  const pairRecent = tetrisPairRecentCount(winnerUserId, loserUserId, Date.now());
+  const effectiveRematch = Math.max(match.rematchCount || 0, pairRecent);
+  // サブ垢対策2: 同一IP同士の再戦はさらに半分。初戦は減らさない
+  // (学校NAT等で同一IPの正規対戦が多いため。IPはメモリ内のみで公開しない)。
+  const sameIp = !!(winnerPlayer && loserPlayer && winnerPlayer.ip && loserPlayer.ip
+    && winnerPlayer.ip !== "unknown" && winnerPlayer.ip === loserPlayer.ip);
+  const extraMult = sameIp && pairRecent >= 1 ? 0.5 : 1;
+  let d = tetrisComputeDeltas(w, l, reason, durationMs, effectiveRematch, extraMult);
+  // サブ垢対策3: どちらかの操作が極端に少ない KO は無効試合
+  // (放置したサブ垢に勝つ / 自滅させる稼ぎを止める。勝敗数も動かさない)。
+  if (!d.voidMatch && reason === "ko"
+    && (tetrisIsIdleActivity(winnerPlayer && winnerPlayer.activity, durationMs)
+      || tetrisIsIdleActivity(loserPlayer && loserPlayer.activity, durationMs))) {
+    d = { voidMatch: true, voidReason: "idle", winnerDelta: 0, loserDelta: 0, streakBonus: 0, upsetBonus: 0, protection: 0, comebackBonus: 0, returnBonus: 0, lossCushion: 0 };
+  }
+  if (!d.voidMatch) tetrisPairRecord(winnerUserId, loserUserId, Date.now());
   const clamp = (v) => Math.min(TETRIS_RATING_MAX, Math.max(TETRIS_RATING_MIN, v));
   const wAfter = clamp(w.rating + d.winnerDelta);
   const lAfter = clamp(l.rating + d.loserDelta);
-  const wStreak = d.voidMatch ? w.streak : w.streak + 1;
+  const wStreak = d.voidMatch ? w.streak : (w.streak > 0 ? w.streak + 1 : 1);
+  const lStreak = d.voidMatch ? l.streak : (l.streak < 0 ? l.streak - 1 : -1);
   if (!d.voidMatch) {
     await prisma.$transaction([
       prisma.tetrisRating.upsert({
@@ -36893,27 +37240,34 @@ async function tetrisApplyRating(match, winnerUserId, loserUserId, reason) {
       }),
       prisma.tetrisRating.upsert({
         where: { userId: loserUserId },
-        create: { userId: loserUserId, rating: lAfter, wins: 0, losses: 1, peak: TETRIS_RATING_INITIAL, streak: 0, bestStreak: 0 },
-        update: { rating: lAfter, losses: { increment: 1 }, streak: 0 },
+        create: { userId: loserUserId, rating: lAfter, wins: 0, losses: 1, peak: TETRIS_RATING_INITIAL, streak: lStreak, bestStreak: 0 },
+        update: { rating: lAfter, losses: { increment: 1 }, streak: lStreak },
       }),
     ]);
   }
-  const info = (before, after, delta, wins, losses, streak) => ({
+  const info = (before, after, isWinner, wins, losses, streak) => ({
     matchId: match.id,
     ranked: true,
     voidMatch: d.voidMatch,
+    voidReason: d.voidMatch ? (d.voidReason || null) : null,
     before,
     after,
     delta: after - before,
-    streakBonus: delta === d.winnerDelta ? d.streakBonus : 0,
+    streakBonus: isWinner ? d.streakBonus : 0,
+    upsetBonus: isWinner ? d.upsetBonus : 0,
+    protection: isWinner ? 0 : d.protection,
+    comebackBonus: isWinner ? d.comebackBonus : 0,
+    returnBonus: isWinner ? d.returnBonus : 0,
+    lossCushion: isWinner ? 0 : d.lossCushion,
+    provisionalLeft: Math.max(0, TETRIS_PROVISIONAL_GAMES - (wins + losses)),
     wins,
     losses,
     streak,
     rankUp: tetrisRankName(after) !== tetrisRankName(before) && after > before ? tetrisRankName(after) : null,
     rankDown: tetrisRankName(after) !== tetrisRankName(before) && after < before ? tetrisRankName(after) : null,
   });
-  const wInfo = info(w.rating, wAfter, d.winnerDelta, w.wins + (d.voidMatch ? 0 : 1), w.losses, wStreak);
-  const lInfo = info(l.rating, lAfter, d.loserDelta, l.wins, l.losses + (d.voidMatch ? 0 : 1), 0);
+  const wInfo = info(w.rating, wAfter, true, w.wins + (d.voidMatch ? 0 : 1), w.losses, wStreak);
+  const lInfo = info(l.rating, lAfter, false, l.wins, l.losses + (d.voidMatch ? 0 : 1), lStreak);
   // 試合オブジェクト側の表示値も新しい戦闘力に揃える (リマッチ画面用)。
   for (const p of match.players) {
     if (!p) continue;
@@ -36962,6 +37316,10 @@ function tetrisTryMatchQueue() {
       lastGarbageSeq: 0,
       lastGarbageAt: 0,
       totalGarbageSent: 0,
+      prevB2b: false,
+      pendingGarbage: [],
+      ip: q.ip || "unknown",
+      activity: tetrisNewActivity(),
       rating: q.rating ?? TETRIS_RATING_INITIAL,
       wins: q.wins ?? 0,
       losses: q.losses ?? 0,
@@ -37681,22 +38039,10 @@ setInterval(() => {
         const imageUrl = typeof payload?.imageUrl === "string" ? payload.imageUrl : "";
         const userId = socket.data.userId;
         if (gameRateLimited(`game:submit:${userId}`, 20, 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
-        // 描画は /api/upload ("games") 経由の PNG のみ。ImageKit の URL が
-        // 設定済みならそのホストに限定し、外部 URL の差し替えを防ぐ。
-        // 2026-11-22 05:41 #3 (09:41 #3 集約): エンドポイント未設定時は
-        // ホストを検証できないため fail-closed にする (未設定のまま https
-        // なら何でも通る fail-open だった)。アップロード経路自体が
-        // ImageKit 前提のため、未設定時に正規の描画が通ることはない。
-        let urlOk = /^https:\/\//i.test(imageUrl) && imageUrl.length <= 2048;
-        if (!process.env.IMAGEKIT_URL_ENDPOINT) {
-          urlOk = false;
-        } else if (urlOk) {
-          try {
-            const expected = new URL(String(process.env.IMAGEKIT_URL_ENDPOINT).replace(/\/$/, ""));
-            urlOk = new URL(imageUrl).hostname === expected.hostname;
-          } catch { urlOk = false; }
-        }
-        if (!urlOk) return reply({ ok: false, error: "invalid-image" });
+        // 描画は /api/upload ("games") 経由の PNG のみ。自アカウント配下
+        // games/ フォルダ・PNG・クエリ無しまで検証する
+        // (isValidGameDrawingUrl。REST 版 gameApi.ts と同規則)。
+        if (!isValidGameDrawingUrl(imageUrl)) return reply({ ok: false, error: "invalid-image" });
         const game = await loadGameFull(gameId);
         if (!game) return reply({ ok: false, error: "not-found" });
         // 2026-11-27 日次 #37: game:sync / game:join と同じくチャンネル参加権限を
@@ -38509,9 +38855,9 @@ setInterval(() => {
         fighterQuickplayTryMatch();
         if (!fighterQuickplayQueue.has(userId)) {
           // すぐマッチした場合は fighter:start が既に送られている。
-          return reply({ ok: true, matched: true, elite, ...warningPart });
+          return reply({ ok: true, matched: true, rating, elite, ...fighterRankOf(rating), ...warningPart });
         }
-        reply({ ok: true, queued: true, rating, elite, allowedDiff: 200, ...warningPart });
+        reply({ ok: true, queued: true, rating, elite, allowedDiff: fighterQuickplayAllowedDiff(entry, Date.now()), ...fighterRankOf(rating), ...warningPart });
       } catch (e) {
         process.stderr.write("[error] fighter:quickplay failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
         reply({ ok: false, error: "failed" });
@@ -38537,10 +38883,12 @@ setInterval(() => {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
         // B1 (2026-11-21 01:41 #11): 1回あたり最大 ~34 クエリのため 10回/分で制限する。
         if (gameRateLimited("fighter:ratings:" + socket.data.userId, 10, 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
-        const rows = await prisma.fighterRating.findMany({ where: { userId: socket.data.userId }, select: { charId: true, rating: true, wins: true, losses: true } });
-        // O-RGSP: ロースターGSP (全キャラの平均。未プレイは 1500) も載せる。
+        const rows = await prisma.fighterRating.findMany({ where: { userId: socket.data.userId }, select: { charId: true, rating: true, wins: true, losses: true, peak: true, streak: true, bestStreak: true } });
+        // O-RGSP: 総合戦闘力 = ロースターGSP (全キャラの平均。未プレイは 1500)。
         const rosterGsp = await fighterGetRosterGsp(socket.data.userId);
+        const rosterRank = fighterRankOf(rosterGsp);
         // NEW-5: 各行に GSP カウント表示用の gsp / gspTotal を載せる。
+        // ランク情報 (rank / nextRankAt / peak / streak) も各行に載せる。
         const ratings = [];
         for (const r of rows) {
           let gsp = null, gspTotal = null;
@@ -38549,9 +38897,17 @@ setInterval(() => {
             const below = await prisma.fighterRating.count({ where: { charId: r.charId, rating: { lt: r.rating } } });
             gsp = below + 1;
           } catch { /* カウント失敗時は null のまま */ }
-          ratings.push({ ...r, elite: fighterIsElite(r.charId, r.rating, r.wins, r.losses), gsp, gspTotal });
+          const rk = fighterRankOf(r.rating);
+          ratings.push({ ...r, elite: fighterIsElite(r.charId, r.rating, r.wins, r.losses), gsp, gspTotal, rank: rk.rank, nextRankAt: rk.nextRankAt });
         }
-        reply({ ok: true, ratings, rosterGsp });
+        // 最高キャラ (戦闘力が一番高いキャラ。未プレイなら null)。
+        const best = ratings.reduce((m, r) => (!m || r.rating > m.rating ? r : m), null);
+        const bestChar = best ? {
+          charId: best.charId, rating: best.rating, wins: best.wins, losses: best.losses,
+          peak: best.peak, streak: best.streak, bestStreak: best.bestStreak,
+          rank: best.rank, nextRankAt: best.nextRankAt, elite: best.elite,
+        } : null;
+        reply({ ok: true, ratings, rosterGsp, rosterRank: rosterRank.rank, rosterNextRankAt: rosterRank.nextRankAt, bestChar });
       } catch (e) {
         process.stderr.write("[error] fighter:ratings failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
         reply({ ok: false, error: "failed" });
@@ -43332,7 +43688,7 @@ setInterval(() => {
         const r = await tetrisGetRating(userId);
         // 読み込み中に別タブ等でキュー入りしていたら二重に入れない。
         if (tetrisQueue.some((q) => q.userId === userId)) return reply({ ok: true, queued: true, rating: r.rating });
-        tetrisQueue.push({ socketId: socket.id, userId, name: socket.data.displayName || "プレイヤー", enqueuedAt: Date.now(), rating: r.rating, wins: r.wins, losses: r.losses, streak: r.streak });
+        tetrisQueue.push({ socketId: socket.id, userId, name: socket.data.displayName || "プレイヤー", enqueuedAt: Date.now(), rating: r.rating, wins: r.wins, losses: r.losses, streak: r.streak, ip: socketHandshakeIp(socket) });
         tetrisTryMatchQueue();
         const pos = tetrisQueue.findIndex((q) => q.userId === userId);
         if (pos === -1) return reply({ ok: true, queued: false, matched: true, rating: r.rating });
@@ -43373,7 +43729,7 @@ setInterval(() => {
           ranked: false,
           rematchCount: 0,
           ratingApplied: false,
-          players: [tetrisNewPlayer(socket), null],
+          players: [tetrisNewPlayer(socket, socketHandshakeIp(socket)), null],
           seed: tetrisMakeSeed(),
           createdAt: Date.now(),
           startedAt: 0,
@@ -43414,6 +43770,7 @@ setInterval(() => {
           const p = match.players[slot];
           tetrisClearDisconnectTimer(match, userId);
           p.socketId = socket.id;
+          p.ip = socketHandshakeIp(socket);
           socket.data.tetrisMatchId = match.id;
           const other = tetrisOtherPlayer(match, userId);
           if (other && match.status === "playing") io.to(other.socketId).emit("tetris:opponent-rejoined", { matchId: match.id, opponent: tetrisPublicPlayer(p) });
@@ -43425,7 +43782,7 @@ setInterval(() => {
         if (match.players[0] && match.players[1]) return reply({ ok: false, error: "room-full" });
         tetrisRemoveFromQueue(userId);
         const emptySlot = match.players[0] ? 1 : 0;
-        match.players[emptySlot] = tetrisNewPlayer(socket);
+        match.players[emptySlot] = tetrisNewPlayer(socket, socketHandshakeIp(socket));
         match.status = "ready";
         match.createdAt = Date.now();
         socket.data.tetrisMatchId = match.id;
@@ -43529,6 +43886,17 @@ setInterval(() => {
         p.lastStateSeq = seq;
         p.lastStateAt = now;
         p.lastState = { score, lines, level, combo, garbagePending, alive };
+        // 操作量 (サブ垢の放置判定用): 落下中ピースの横移動・回転を数える。
+        // 新しいピースの出現 (y が戻る) や落下 (y だけ増える) は数えない。
+        if (!p.activity) p.activity = tetrisNewActivity();
+        p.activity.states += 1;
+        if (active && p.activity.prevActive
+          && active.kind === p.activity.prevActive.kind
+          && active.y >= p.activity.prevActive.y
+          && (active.x !== p.activity.prevActive.x || active.rot !== p.activity.prevActive.rot)) {
+          p.activity.moves += 1;
+        }
+        p.activity.prevActive = active;
         io.to(other.socketId).emit("tetris:opponent-state", {
           matchId: match.id,
           seq,
@@ -43576,25 +43944,52 @@ setInterval(() => {
         if (garbage === null) { recordInvalidAttempt(socket, "tetris:garbage"); return reply({ ok: false, error: "invalid-clear" }); }
         const now = Date.now();
         if (now - p.lastGarbageAt < TETRIS_GARBAGE_MIN_INTERVAL_MS) return reply({ ok: false, error: "too-fast" });
+        if (!Array.isArray(p.pendingGarbage)) p.pendingGarbage = [];
+        if (!Array.isArray(other.pendingGarbage)) other.pendingGarbage = [];
+        // 本家の相殺・せり上がり (サーバー側計算):
+        // - ライン消去あり: 攻撃はまず自分の受け予定を古い順に消し、
+        //   余った分だけ相手へ送る。
+        // - ライン消去なしの固定: 到着済み (readyAt 経過) の受け予定が
+        //   盤面にせり上がるので、追跡から外す。遅延中は残る。
+        let amount = garbage;
+        let cancelled = 0;
+        if (payload.lines > 0) {
+          let rest = garbage;
+          while (rest > 0 && p.pendingGarbage.length > 0) {
+            const head = p.pendingGarbage[0];
+            const take = Math.min(head.amount, rest);
+            head.amount -= take;
+            rest -= take;
+            cancelled += take;
+            if (head.amount <= 0) p.pendingGarbage.shift();
+          }
+          amount = rest;
+        } else {
+          p.pendingGarbage = p.pendingGarbage.filter((g) => g.readyAt > now);
+        }
         // 累計レート検証: 試合経過 1 秒あたり 2 行 + 20 行の余裕を超えたら拒否する。
         const elapsedSec = Math.max(1, Math.floor((now - (match.startedAt || now)) / 1000));
-        if (p.totalGarbageSent + garbage > elapsedSec * 2 + 20) return reply({ ok: false, error: "invalid-clear" });
+        if (p.totalGarbageSent + amount > elapsedSec * 2 + 20) return reply({ ok: false, error: "invalid-clear" });
         p.lastGarbageSeq = seq;
         p.lastGarbageAt = now;
-        p.totalGarbageSent += garbage;
+        p.totalGarbageSent += amount;
+        if (!p.activity) p.activity = tetrisNewActivity();
+        p.activity.locks += 1;
         p.prevB2b = payload.b2b === true;
-        const amount = garbage;
-        const timer = setTimeout(() => {
-          try {
-            const m = tetrisMatches.get(match.id);
-            if (!m || m.status !== "playing") return;
-            const o = tetrisOtherPlayer(m, userId);
-            if (!o) return;
-            io.to(o.socketId).emit("tetris:garbage-incoming", { matchId: m.id, amount, at: Date.now() });
-          } catch { /* noop */ }
-        }, TETRIS_GARBAGE_DELAY_MS);
-        if (timer.unref) timer.unref();
-        return reply({ ok: true, garbage: amount });
+        if (amount > 0) {
+          // 受け予定は最大 12 行 (テトリス99)。超過分は消える。
+          const pendingTotal = other.pendingGarbage.reduce((a, g) => a + g.amount, 0);
+          const accepted = Math.min(amount, Math.max(0, 12 - pendingTotal));
+          if (accepted > 0) {
+            const readyAt = now + TETRIS_GARBAGE_DELAY_MS;
+            other.pendingGarbage.push({ amount: accepted, readyAt });
+            // 予告は即時に送り、at = せり上がり可能時刻。クライアントは
+            // この間に相殺でき、色 (灰→黄→赤) で近さを表す。
+            io.to(other.socketId).emit("tetris:garbage-incoming", { matchId: match.id, amount: accepted, at: readyAt });
+          }
+          return reply({ ok: true, garbage: accepted, cancelled });
+        }
+        return reply({ ok: true, garbage: 0, cancelled });
       } catch (e) {
         process.stderr.write("[error] tetris:garbage failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
         reply({ ok: false, error: "failed" });
@@ -43676,6 +44071,9 @@ setInterval(() => {
             p.lastGarbageSeq = 0;
             p.lastGarbageAt = 0;
             p.totalGarbageSent = 0;
+            p.prevB2b = false;
+            p.pendingGarbage = [];
+            p.activity = tetrisNewActivity();
           }
           const startsAt = Date.now() + 3000;
           for (let i = 0; i < 2; i++) {
@@ -43754,6 +44152,7 @@ setInterval(() => {
         // 同じソケットからの再送では通知しない (UI のちらつき防止)。
         const socketChanged = p.socketId !== socket.id;
         p.socketId = socket.id;
+        p.ip = socketHandshakeIp(socket);
         socket.data.tetrisMatchId = match.id;
         const other = tetrisOtherPlayer(match, userId);
         if (other && match.status === "playing" && socketChanged) io.to(other.socketId).emit("tetris:opponent-rejoined", { matchId: match.id, opponent: tetrisPublicPlayer(p) });
