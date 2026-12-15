@@ -1625,7 +1625,7 @@ export default function MusicPage() {
         </div>
 
         {/* 再生バー */}
-        <div className="sticky bottom-0 z-20 mt-6">
+        <div className="music-player-sticky sticky bottom-0 z-20 mt-6">
           <div className="music-player-dock card p-3 flex flex-wrap items-center gap-3 shadow-lg">
             {player.playing && player.audioBlocked && (
               <div className="w-full text-xs font-bold text-amber-600 dark:text-amber-400">
