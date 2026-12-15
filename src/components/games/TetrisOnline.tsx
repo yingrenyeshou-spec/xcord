@@ -536,11 +536,9 @@ export default function TetrisOnline({
     if (reportedRef.current === state.matchKey) return;
     reportedRef.current = state.matchKey;
     clearFallbackTimer();
-    reportGameResult(
-      "tetris",
-      state.result.win ? "win" : "lose",
-      state.opponentId ? { opponentId: state.opponentId } : {},
-    );
+    // opponentId は送らない (2026-12-15): サーバーは相補記録が無いと 400 で
+    // 弾くため、先に送った側・相手が送らない場合は永久に記録されなかった。
+    reportGameResult("tetris", state.result.win ? "win" : "lose");
     if (state.result.myScore > 0) updateScoreRecord("tetris:score", state.result.myScore);
   }, [state.result, state.matchKey, state.opponentId, clearFallbackTimer]);
 

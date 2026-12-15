@@ -17,6 +17,7 @@ import type { TournamentCandidate, TournamentMatch, TournamentSettings } from "@
 import {
   championOf,
   formatRemaining,
+  formatScheduleDateTime,
   groupMatchesByRound,
   isVoteOpen,
   isWinnerSlot,
@@ -298,7 +299,8 @@ function MatchCard({
   const open = isVoteOpen(match, now) && votingOpen;
   const decided = match.status === "decided" || match.status === "closed";
   const remain = remainingMs(match.deadlineAt, now);
-  const remainText = match.status === "open" ? formatRemaining(remain) : "";
+  const opensInFuture = !!match.opensAt && Date.parse(match.opensAt) > now;
+  const remainText = match.status === "open" && !opensInFuture ? formatRemaining(remain) : "";
   const urgent = remain !== null && remain > 0 && remain <= 60_000;
   const bye = isByeMatch(match);
   const a = match.candidateAId ? candidatesById.get(match.candidateAId) : undefined;
@@ -322,9 +324,11 @@ function MatchCard({
       : match.status === "closed"
         ? "終了"
         : match.status === "open"
-          ? votingOpen
-            ? "投票受付中"
-            : "投票開始前"
+          ? opensInFuture
+            ? `${formatScheduleDateTime(match.opensAt)}開始`
+            : votingOpen
+              ? "投票受付中"
+              : "投票開始前"
           : "開始前";
   const matchLabel =
     match.kind === "third-place" ? "3位決定戦" : isFinal ? "決勝" : `第${match.position}試合`;

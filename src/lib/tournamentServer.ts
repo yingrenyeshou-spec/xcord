@@ -8,11 +8,19 @@ import {
   MIN_TOURNAMENT_PARTICIPANTS,
   bracketSeedOrder,
   buildTournamentExport,
+  computeRoundWindow,
   feedTargetForTotalRounds,
+  formatScheduleDateTime,
+  isJstWeekendOrHoliday,
   isVotingOpen,
+  normalizeRoundSchedule,
+  normalizeScheduleNotice,
   parseVoteStartAt,
   roundCount,
+  roundLabelForTotalRounds,
+  roundScheduleKey,
   seedCandidates,
+  skipHolidaysForward,
 } from "./tournamentTypes";
 import type {
   MatchKind,
@@ -135,6 +143,11 @@ export function normalizeTournamentSettings(
     thirdPlace: boolField("thirdPlace", false),
     losersBracket: boolField("losersBracket", false),
     voteStartAt: parsedVoteStart.ok ? parsedVoteStart.value : null,
+    // 2026-12-15 日程スキップ: 休日自動スキップは新規作成の既定ON。
+    // PATCH は既存 settings を下敷きに送るため、既存大会の OFF は保たれる。
+    skipHolidays: boolField("skipHolidays", true),
+    roundSchedule: normalizeRoundSchedule(pick("roundSchedule")),
+    scheduleNotice: normalizeScheduleNotice(pick("scheduleNotice")),
   };
   return { settings, errors };
 }
@@ -168,6 +181,10 @@ export function settingsOf(t: TournamentRow): TournamentSettings {
     thirdPlace: !!s.thirdPlace,
     losersBracket: !!s.losersBracket,
     voteStartAt,
+    // 既存大会 (未設定) は従来通り OFF。勝手に日程を変えない。
+    skipHolidays: (s as any).skipHolidays === true,
+    roundSchedule: normalizeRoundSchedule((s as any).roundSchedule),
+    scheduleNotice: normalizeScheduleNotice((s as any).scheduleNotice),
   };
 }
 
@@ -197,7 +214,7 @@ export function shapeCandidate(c: CandidateRow, nominator?: { id: string; userna
 export function shapeMatch(
   m: MatchRow,
   votes: VoteRow[],
-  opts: { myUserId?: string | null; showLiveCounts?: boolean; isCreator?: boolean; firstToVotes?: number | null } = {},
+  opts: { myUserId?: string | null; showLiveCounts?: boolean; isCreator?: boolean; firstToVotes?: number | null; opensAt?: string | null } = {},
 ): SharedMatch {
   const votesA = votes.filter((v) => v.candidateId === m.candidateAId).length;
   const votesB = votes.filter((v) => v.candidateId === m.candidateBId).length;
@@ -216,6 +233,7 @@ export function shapeMatch(
     winnerId: m.winnerId,
     status: (m.status === "open" || m.status === "closed" || m.status === "decided" ? m.status : "upcoming") as MatchStatus,
     deadlineAt: m.deadlineAt ? m.deadlineAt.toISOString() : null,
+    opensAt: opts.opensAt ?? null,
     firstToVotes: opts.firstToVotes ?? null,
   };
 }
@@ -249,6 +267,7 @@ export async function shapeTournamentDetail(
       showLiveCounts: settings.showLiveCounts,
       isCreator,
       firstToVotes: settings.winMode === "firstTo" ? settings.firstToVotes : null,
+      opensAt: settings.roundSchedule[roundScheduleKey(m.kind === "third-place" ? "third-place" : "main", m.round)]?.opensAt ?? null,
     }),
   );
   const final = matches
@@ -271,6 +290,7 @@ export async function shapeTournamentDetail(
     // (cron 不要。開始時刻を過ぎれば次の GET から true になる)。
     voteStartAt: settings.voteStartAt,
     votingOpen: isVotingOpen(settings.voteStartAt),
+    scheduleNotice: settings.scheduleNotice,
     candidates: candidates.map((c) => shapeCandidate(c, c.nominatorId ? nominators.get(c.nominatorId) ?? null : null)),
     matches: shapedMatches,
     championId: final?.winnerId ?? null,
@@ -321,6 +341,109 @@ async function totalRoundsInTx(tx: Tx, tournamentId: string): Promise<number> {
   return Math.max(0, ...rows.map((r) => r.round));
 }
 
+/** 休日自動スキップで開始が後ろへずれたラウンドの日程を settings に残す。
+ * 参加者表示 (opensAt・お知らせ) のため。tx 内で呼ぶこと。 */
+async function recordAutoScheduleInTx(
+  tx: Tx,
+  tournament: TournamentRow,
+  kind: MatchKind,
+  round: number,
+  totalRounds: number,
+  win: { opensAtMs: number; deadlineAtMs: number | null },
+  now: Date,
+) {
+  const fresh = await tx.tournament.findUnique({ where: { id: tournament.id } });
+  if (!fresh) return;
+  const settings = settingsOf(fresh as TournamentRow);
+  const key = roundScheduleKey(kind, round);
+  if (settings.roundSchedule[key]) return;
+  const label = roundLabelForTotalRounds(totalRounds, round, kind);
+  const opensAt = new Date(win.opensAtMs).toISOString();
+  settings.roundSchedule[key] = {
+    opensAt,
+    deadlineAt: win.deadlineAtMs ? new Date(win.deadlineAtMs).toISOString() : null,
+    shiftedDays: 0,
+    updatedAt: now.toISOString(),
+  };
+  settings.scheduleNotice = {
+    text: `${label}は土日・祝日を避けて${formatScheduleDateTime(opensAt)}から投票開始にしました`,
+    at: now.toISOString(),
+  };
+  await tx.tournament.update({ where: { id: tournament.id }, data: { settings: settings as any } });
+}
+
+/**
+ * 休日自動スキップを ON にしたとき、進行中・開始前のラウンドへ即反映する。
+ * 開始前で開始日が休日なら開始・締切を次の平日へ、投票中で締切が休日なら
+ * 締切だけ次の平日まで延ばす。票には触らない。tx 内で呼ぶこと。
+ * 戻り値はお知らせ文 (変更なしなら null)。
+ */
+export async function applyHolidaySkipInTx(tx: Tx, tournamentId: string, now: Date): Promise<string | null> {
+  const t = await tx.tournament.findUnique({ where: { id: tournamentId } });
+  if (!t) return null;
+  const settings = settingsOf(t as TournamentRow);
+  if (!settings.skipHolidays) return null;
+  const matches = await tx.tournamentMatch.findMany({ where: { tournamentId } });
+  const totalRounds = Math.max(0, ...matches.filter((m) => m.kind === "main").map((m) => m.round));
+  const groups = new Map<string, { kind: MatchKind; round: number; rows: typeof matches }>();
+  for (const m of matches) {
+    if (m.status === "decided" || m.status === "closed") continue;
+    const kind = (m.kind === "third-place" ? "third-place" : "main") as MatchKind;
+    const key = roundScheduleKey(kind, m.round);
+    const g = groups.get(key) ?? { kind, round: m.round, rows: [] as typeof matches };
+    g.rows.push(m);
+    groups.set(key, g);
+  }
+  const notes: string[] = [];
+  for (const [key, g] of groups) {
+    const sched = settings.roundSchedule[key];
+    const opensMs = sched?.opensAt ? Date.parse(sched.opensAt) : null;
+    const deadlineMs = Math.max(
+      0,
+      ...g.rows.map((m) => m.deadlineAt?.getTime() ?? 0),
+      sched?.deadlineAt ? Date.parse(sched.deadlineAt) : 0,
+    ) || null;
+    let nextOpensMs = opensMs;
+    let nextDeadlineMs = deadlineMs;
+    if (opensMs !== null && opensMs > now.getTime() && isJstWeekendOrHoliday(opensMs)) {
+      nextOpensMs = skipHolidaysForward(opensMs);
+      if (nextDeadlineMs !== null) nextDeadlineMs += nextOpensMs - opensMs;
+    } else if (deadlineMs !== null && deadlineMs > now.getTime() && isJstWeekendOrHoliday(deadlineMs)) {
+      nextDeadlineMs = skipHolidaysForward(deadlineMs);
+    }
+    if (nextOpensMs === opensMs && nextDeadlineMs === deadlineMs) continue;
+    const shifted =
+      nextOpensMs !== null && opensMs !== null
+        ? Math.round((nextOpensMs - opensMs) / 86_400_000)
+        : nextDeadlineMs !== null && deadlineMs !== null
+          ? Math.round((nextDeadlineMs - deadlineMs) / 86_400_000)
+          : 0;
+    settings.roundSchedule[key] = {
+      opensAt: nextOpensMs !== null ? new Date(nextOpensMs).toISOString() : null,
+      deadlineAt: nextDeadlineMs !== null ? new Date(nextDeadlineMs).toISOString() : null,
+      shiftedDays: (sched?.shiftedDays ?? 0) + shifted,
+      updatedAt: now.toISOString(),
+    };
+    for (const m of g.rows) {
+      await tx.tournamentMatch.update({
+        where: { id: m.id },
+        data: { deadlineAt: nextDeadlineMs !== null ? new Date(nextDeadlineMs) : null },
+      });
+    }
+    const label = roundLabelForTotalRounds(totalRounds, g.round, g.kind);
+    notes.push(
+      nextOpensMs !== null && nextOpensMs !== opensMs
+        ? `${label}は${formatScheduleDateTime(new Date(nextOpensMs).toISOString())}から投票開始`
+        : `${label}の締切は${formatScheduleDateTime(new Date(nextDeadlineMs as number).toISOString())}まで延長`,
+    );
+  }
+  if (notes.length === 0) return null;
+  const text = `土日・祝日を避けて日程をずらしました（${notes.join("・")}）`;
+  settings.scheduleNotice = { text, at: now.toISOString() };
+  await tx.tournament.update({ where: { id: tournamentId }, data: { settings: settings as any } });
+  return text;
+}
+
 async function openNextRoundSlot(tx: Tx, tournament: TournamentRow, match: MatchRow, winnerId: string, now: Date, totalRounds: number) {
   const settings = settingsOf(tournament);
   const target = feedTargetForTotalRounds(totalRounds, match.round, match.position, "main");
@@ -333,8 +456,20 @@ async function openNextRoundSlot(tx: Tx, tournament: TournamentRow, match: Match
   const otherFilled = target.slot === "A" ? next.candidateBId : next.candidateAId;
   if (otherFilled) {
     data.status = "open";
-    const mins = settings.roundDeadlineMinutes[target.round];
-    data.deadlineAt = mins === null || mins === undefined ? null : new Date(now.getTime() + mins * 60_000);
+    // 2026-12-15 日程スキップ: 主催者の日程上書き・休日自動スキップを反映。
+    // opensAt が未来でも status は open のまま、投票だけ開始時刻で止める
+    // (票は消えず、締切も一緒に後ろへずれる)。
+    const win = computeRoundWindow({
+      nowMs: now.getTime(),
+      durationMinutes: settings.roundDeadlineMinutes[target.round],
+      skipHolidays: settings.skipHolidays,
+      schedule: settings.roundSchedule[roundScheduleKey("main", target.round)] ?? null,
+    });
+    data.deadlineAt = win.deadlineAtMs ? new Date(win.deadlineAtMs) : null;
+    // 自動で休日を飛ばした場合は日程として残し、参加者に見えるようにする。
+    if (!settings.roundSchedule[roundScheduleKey("main", target.round)] && win.opensAtMs > now.getTime()) {
+      await recordAutoScheduleInTx(tx, tournament, "main", target.round, totalRounds, win, now);
+    }
   }
   await tx.tournamentMatch.update({ where: { id: next.id }, data: data as any });
 }
@@ -369,7 +504,12 @@ export async function decideMatchInTx(tx: Tx, tournament: TournamentRow, match: 
           where: { tournamentId: tournament.id, kind: "third-place" },
         });
         if (!existing) {
-          const mins = settings.roundDeadlineMinutes[totalRounds];
+          const win = computeRoundWindow({
+            nowMs: now.getTime(),
+            durationMinutes: settings.roundDeadlineMinutes[totalRounds],
+            skipHolidays: settings.skipHolidays,
+            schedule: settings.roundSchedule[roundScheduleKey("third-place", 0)] ?? null,
+          });
           await tx.tournamentMatch.create({
             data: {
               tournamentId: tournament.id,
@@ -379,9 +519,12 @@ export async function decideMatchInTx(tx: Tx, tournament: TournamentRow, match: 
               candidateAId: losers[0],
               candidateBId: losers[1],
               status: "open",
-              deadlineAt: mins === null || mins === undefined ? null : new Date(now.getTime() + mins * 60_000),
+              deadlineAt: win.deadlineAtMs ? new Date(win.deadlineAtMs) : null,
             },
           });
+          if (!settings.roundSchedule[roundScheduleKey("third-place", 0)] && win.opensAtMs > now.getTime()) {
+            await recordAutoScheduleInTx(tx, tournament, "third-place", 0, totalRounds, win, now);
+          }
         }
       }
     }
@@ -516,8 +659,13 @@ export async function createBracketInTx(
     const seed = seedOrder[slotIndex];
     return seed <= n ? (seeded[seed - 1] as unknown as CandidateRow | undefined) : undefined;
   };
-  const firstMins = settings.roundDeadlineMinutes[1];
-  const firstDeadline = firstMins === null || firstMins === undefined ? null : new Date(now.getTime() + firstMins * 60_000);
+  const firstWin = computeRoundWindow({
+    nowMs: now.getTime(),
+    durationMinutes: settings.roundDeadlineMinutes[1],
+    skipHolidays: settings.skipHolidays,
+    schedule: settings.roundSchedule[roundScheduleKey("main", 1)] ?? null,
+  });
+  const firstDeadline = firstWin.deadlineAtMs ? new Date(firstWin.deadlineAtMs) : null;
   // 全ラウンド分の枠を先に作る。1回戦以外は候補未定の upcoming。
   for (let r = 1; r <= totalRounds; r++) {
     const count = 2 ** (totalRounds - r);
@@ -565,6 +713,9 @@ export async function createBracketInTx(
   for (const m of byeMatches) {
     if (!m.winnerId) continue;
     await openNextRoundSlot(tx, tournament, m as MatchRow, m.winnerId, now, totalRounds);
+  }
+  if (!settings.roundSchedule[roundScheduleKey("main", 1)] && firstWin.opensAtMs > now.getTime()) {
+    await recordAutoScheduleInTx(tx, tournament, "main", 1, totalRounds, firstWin, now);
   }
   await tx.tournament.update({ where: { id: tournament.id }, data: { status: "running" } });
   return seeded;

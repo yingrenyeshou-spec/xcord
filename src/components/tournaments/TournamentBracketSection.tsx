@@ -7,13 +7,14 @@
 "use client";
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import useSWR from "swr";
-import { ArrowDown, ArrowUp, Crown, Play } from "lucide-react";
+import { ArrowDown, ArrowUp, CalendarClock, Crown, Play } from "lucide-react";
 import BracketView from "@/components/tournaments/BracketView";
 import TournamentVoteRules from "@/components/tournaments/TournamentVoteRules";
 import { getSocket } from "@/lib/socket";
 import {
   advanceMatch,
   startTournament,
+  updateTournamentSchedule,
   unvoteMatch,
   voteMatch,
 } from "@/lib/tournamentApi";
@@ -27,8 +28,12 @@ import {
   applyVoteOptimistic,
   approvedCandidates,
   championOf,
+  formatScheduleDateTime,
+  groupMatchesByRound,
+  isVoteOpen,
   isVotingOpen,
   resolveVoteAction,
+  roundScheduleKey,
 } from "@/lib/tournamentTypes";
 
 
@@ -61,13 +66,17 @@ function normalizeDetail(data: any): {
   matches: TournamentMatch[];
   championId: string | null;
   voteStartAt: string | null;
+  scheduleNotice: { text: string; at: string } | null;
 } {
   const t = data?.tournament ?? data ?? {};
   const settings = (data?.settings ?? t?.settings ?? null) as TournamentSettings | null;
   const matches = (Array.isArray(data?.matches) ? data.matches : (Array.isArray(t?.matches) ? t.matches : [])) as TournamentMatch[];
   const championId = (data?.championId ?? t?.championId ?? championOf(matches)) as string | null;
   const voteStartAt = (data?.voteStartAt ?? t?.voteStartAt ?? settings?.voteStartAt ?? null) as string | null;
-  return { settings, matches, championId, voteStartAt };
+  const scheduleNotice = (data?.scheduleNotice ?? t?.scheduleNotice ?? settings?.scheduleNotice ?? null) as
+    | { text: string; at: string }
+    | null;
+  return { settings, matches, championId, voteStartAt, scheduleNotice };
 }
 
 // 投票開始時刻の短い表示 (例: 12/7 21:00)。
@@ -89,7 +98,7 @@ export default function TournamentBracketSection({
   isCreator: boolean;
 }) {
   const { data, mutate } = useSWR(tournamentId ? `/api/tournaments/${tournamentId}` : null, fetcher);
-  const { settings, matches, championId, voteStartAt } = useMemo(() => normalizeDetail(data), [data]);
+  const { settings, matches, championId, voteStartAt, scheduleNotice } = useMemo(() => normalizeDetail(data), [data]);
   const candidatesById = useMemo(() => new Map(candidates.map((c) => [c.id, c])), [candidates]);
   const [now, setNow] = useState(() => Date.now());
   // 投票開始時刻 (F班契約: settings.voteStartAt / 詳細 voteStartAt。未指定=すぐ投票可)。
@@ -266,7 +275,7 @@ export default function TournamentBracketSection({
   }
 
   const champion = championId ? candidatesById.get(championId) : undefined;
-  const openMatches = matches.filter((m) => m.status === "open" && m.candidateAId && m.candidateBId);
+  const openMatches = matches.filter((m) => isVoteOpen(m, now));
   const approved = approvedCandidates(candidates);
   const orderedManual = useMemo(() => {
     const byId = new Map(approved.map((c) => [c.id, c]));
@@ -297,6 +306,20 @@ export default function TournamentBracketSection({
         <p className="mb-3 text-sm text-secondary">
           投票開始 {formatVoteStart(voteStartAt)}・あと{voteStartInMin}分
         </p>
+      )}
+      {scheduleNotice && (
+        <p className="mb-3 flex items-start gap-2 rounded-2xl border border-app bg-[var(--accent-soft)] px-4 py-3 text-sm font-bold text-[var(--accent)]">
+          <CalendarClock size={16} className="mt-0.5 shrink-0" aria-hidden />
+          <span>日程変更：{scheduleNotice.text}</span>
+        </p>
+      )}
+      {isCreator && tournament.status === "running" && matches.length > 0 && (
+        <TournamentSchedulePanel
+          tournamentId={tournamentId}
+          matches={matches}
+          settings={settings}
+          onChanged={() => void mutate()}
+        />
       )}
       {/* 投票ルールの説明 (2026-12-08)。設定が読めたら表示する。 */}
       {settings && <TournamentVoteRules settings={settings} voteStartAt={voteStartAt} />}
@@ -416,5 +439,161 @@ export default function TournamentBracketSection({
         </div>
       )}
     </section>
+  );
+}
+
+/** 主催者用の日程パネル (2026-12-15)。ラウンドごとに1日スキップ・前倒し・
+ * 日時指定ができる。投票中のラウンドでも票は消えない。 */
+function TournamentSchedulePanel({
+  tournamentId,
+  matches,
+  settings,
+  onChanged,
+}: {
+  tournamentId: string;
+  matches: TournamentMatch[];
+  settings: TournamentSettings | null;
+  onChanged: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [inputs, setInputs] = useState<Record<string, { opens: string; deadline: string }>>({});
+  const groups = groupMatchesByRound(matches).filter((g) => g.matches.length > 0);
+
+  const toLocalInput = (iso: string | null | undefined) => {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+
+  async function run(key: string, payload: Parameters<typeof updateTournamentSchedule>[1]) {
+    if (busyKey) return;
+    setBusyKey(key);
+    try {
+      await updateTournamentSchedule(tournamentId, payload);
+      setInputs({});
+      toast("日程を変更しました");
+      onChanged();
+    } catch (err: any) {
+      toast(err?.message || "日程を変更できませんでした");
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  return (
+    <div className="mb-4 rounded-2xl border border-app bg-secondary px-4 py-3">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="flex min-h-[44px] w-full items-center gap-2 text-left text-sm font-bold"
+      >
+        <CalendarClock size={16} aria-hidden />
+        日程を変更する（1日スキップ・前倒し）
+        {settings?.skipHolidays && (
+          <span className="rounded-full bg-tertiary px-2 py-0.5 text-[11px] font-normal text-muted">
+            土日・祝日は自動スキップ中
+          </span>
+        )}
+      </button>
+      {open && (
+        <div className="mt-2 space-y-3">
+          <p className="text-xs text-secondary">
+            投票中のラウンドをずらしても、入っている票は消えません。開始を後ろへずらすと、その時刻まで投票が止まります。
+          </p>
+          {groups.map((g) => {
+            const key = roundScheduleKey(g.kind, g.round);
+            const sched = settings?.roundSchedule?.[key];
+            const deadlineAt =
+              sched?.deadlineAt ??
+              g.matches.map((m) => m.deadlineAt).filter(Boolean).sort().slice(-1)[0] ??
+              null;
+            const opensAt = sched?.opensAt ?? g.matches[0]?.opensAt ?? null;
+            const finished = g.matches.every((m) => m.status === "decided" || m.status === "closed");
+            const input = inputs[key] ?? { opens: toLocalInput(opensAt), deadline: toLocalInput(deadlineAt) };
+            const setInput = (patch: Partial<{ opens: string; deadline: string }>) =>
+              setInputs((prev) => ({ ...prev, [key]: { ...input, ...patch } }));
+            return (
+              <div key={key} className="rounded-xl border border-app bg-primary/40 px-3 py-2.5">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <span className="text-sm font-black">{g.label}</span>
+                  <span className="text-xs text-secondary">
+                    {finished
+                      ? "終了"
+                      : opensAt && Date.parse(opensAt) > Date.now()
+                        ? `${formatScheduleDateTime(opensAt)}から投票開始`
+                        : "投票受付中・開始前"}
+                    {deadlineAt && !finished ? `・${formatScheduleDateTime(deadlineAt)}締切` : ""}
+                    {sched && sched.shiftedDays !== 0
+                      ? `（累計${sched.shiftedDays > 0 ? "+" : ""}${sched.shiftedDays}日）`
+                      : ""}
+                  </span>
+                </div>
+                {!finished && (
+                  <>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={busyKey === key}
+                        onClick={() => run(key, { kind: g.kind, round: g.round, shiftDays: -1 })}
+                        className="min-h-[44px] rounded-full border border-app px-4 text-sm font-bold hover:bg-tertiary disabled:opacity-50"
+                      >
+                        1日前倒し
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyKey === key}
+                        onClick={() => run(key, { kind: g.kind, round: g.round, shiftDays: 1 })}
+                        className="min-h-[44px] rounded-full bg-accent px-4 text-sm font-bold text-white disabled:opacity-50"
+                      >
+                        1日スキップ
+                      </button>
+                    </div>
+                    <div className="mt-2 flex flex-wrap items-end gap-2">
+                      <label className="text-xs text-secondary">
+                        投票開始
+                        <input
+                          type="datetime-local"
+                          value={input.opens}
+                          onChange={(e) => setInput({ opens: e.target.value })}
+                          className="mt-0.5 block rounded-lg border border-app bg-secondary px-2 py-2 text-sm text-primary"
+                        />
+                      </label>
+                      <label className="text-xs text-secondary">
+                        締切
+                        <input
+                          type="datetime-local"
+                          value={input.deadline}
+                          onChange={(e) => setInput({ deadline: e.target.value })}
+                          className="mt-0.5 block rounded-lg border border-app bg-secondary px-2 py-2 text-sm text-primary"
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        disabled={busyKey === key}
+                        onClick={() =>
+                          run(key, {
+                            kind: g.kind,
+                            round: g.round,
+                            opensAt: input.opens ? new Date(input.opens).toISOString() : null,
+                            deadlineAt: input.deadline ? new Date(input.deadline).toISOString() : null,
+                          })
+                        }
+                        className="min-h-[44px] rounded-full border border-app px-4 text-sm font-bold hover:bg-tertiary disabled:opacity-50"
+                      >
+                        この日程にする
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
   );
 }

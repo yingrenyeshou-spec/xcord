@@ -703,9 +703,9 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
       const oppScore = snap.scores[mySlot === 0 ? 1 : 0] ?? 0;
       const won = snap.winnerSlot === mySlot;
       try {
-        const opponentId =
-          !won && typeof snap.winnerId === "string" && snap.winnerId ? snap.winnerId : undefined;
-        reportGameResult("tabletennis", won ? "win" : "lose", opponentId ? { opponentId } : {});
+        // opponentId は送らない (2026-12-15): 勝者は相手IDを知らず相補記録が
+        // 作られないため、敗北報告が常に 400 で弾かれていた。
+        reportGameResult("tabletennis", won ? "win" : "lose");
       } catch {
         /* 記録できなくても結果は表示する */
       }

@@ -37,6 +37,8 @@ export default function TournamentVoteRules({
     showLiveCounts ? "票数はリアルタイムで表示" : "票数は表示されない",
   ];
   if (start) items.push(`投票開始: ${formatVoteStart(start)}〜`);
+  if (settings?.skipHolidays) items.push("土日・祝日は自動でスキップ（次の平日にずれる）");
+  if (settings?.scheduleNotice?.text) items.push(`日程変更: ${settings.scheduleNotice.text}`);
 
   return (
     <div className="mb-4 rounded-2xl border border-app bg-secondary px-4 py-3">

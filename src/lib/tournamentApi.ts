@@ -242,3 +242,22 @@ export async function advanceMatch(
   if (data?.match) return null;
   return null;
 }
+
+/** ラウンド日程の変更 (作成者のみ)。shiftDays=+1 で1日スキップ、-1 で前倒し。
+ * opensAt/deadlineAt を渡すと日時を直接指定する。応答は更新後の detail。 */
+export async function updateTournamentSchedule(
+  id: string,
+  payload: {
+    kind?: "main" | "third-place";
+    round: number;
+    shiftDays?: number;
+    opensAt?: string | null;
+    deadlineAt?: string | null;
+  },
+): Promise<any> {
+  return api<any>(`/api/tournaments/${encodeURIComponent(id)}/schedule`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}

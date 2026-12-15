@@ -11,6 +11,7 @@ import { getClientIp } from "@/lib/clientIp";
 import { isRateLimited } from "@/lib/rateLimit";
 import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 import {
+  applyHolidaySkipInTx,
   emitTournament,
   normalizeTournamentSettings,
   settleDueMatches,
@@ -111,12 +112,14 @@ export async function PATCH(req: Request, context: Ctx) {
     "firstToVotes",
     "thirdPlace",
     "losersBracket",
+    "skipHolidays",
   ] as const;
   const hasSettingsInput =
     body.settings !== undefined ||
     SETTINGS_KEYS.some((k) => body[k] !== undefined || nestedSettings?.[k] !== undefined);
   // running 中に締切が変わったラウンド (延長反映用)。ラウンド単位で比較する。
   const changedDeadlineRounds = new Map<number, number | null>();
+  let holidaySkipJustEnabled = false;
   if (hasSettingsInput) {
     const current = settingsOf(t as any);
     // roundDeadlineMinutes の部分送信 (例: {2: 60}) で他ラウンドが既定値
@@ -186,6 +189,7 @@ export async function PATCH(req: Request, context: Ctx) {
     ) {
       errors.push("投票開始時刻は今より後の時刻にしてください");
     }
+    holidaySkipJustEnabled = !current.skipHolidays && settings.skipHolidays;
     for (let r = 1; r <= MAX_TOURNAMENT_ROUNDS; r++) {
       if (settings.roundDeadlineMinutes[r] !== current.roundDeadlineMinutes[r]) {
         changedDeadlineRounds.set(r, settings.roundDeadlineMinutes[r]);
@@ -199,7 +203,7 @@ export async function PATCH(req: Request, context: Ctx) {
   // 対戦の deadlineAt に延長方向だけ反映する (短縮はしない)。
   // 将来ラウンドは開くときに settings から読まれるため何もしない。
   // deadlineAt=null (締切なし) の対戦は無期限なので締切を付けない。
-  const deadlineUpdates: ReturnType<typeof prisma.tournamentMatch.update>[] = [];
+  const deadlineUpdates: { id: string; deadlineAt: Date }[] = [];
   if (t.status === "running" && changedDeadlineRounds.size > 0) {
     const now = Date.now();
     const openMatches = await prisma.tournamentMatch.findMany({
@@ -224,16 +228,30 @@ export async function PATCH(req: Request, context: Ctx) {
       if (!m.deadlineAt) continue;
       const candidate = new Date(now + newMins * 60_000);
       if (candidate.getTime() > m.deadlineAt.getTime()) {
-        deadlineUpdates.push(
-          prisma.tournamentMatch.update({ where: { id: m.id }, data: { deadlineAt: candidate } }),
-        );
+        deadlineUpdates.push({ id: m.id, deadlineAt: candidate });
       }
     }
   }
-  const [updated] = await prisma.$transaction([
-    prisma.tournament.update({ where: { id: t.id }, data: data as any, include: { creator: { select: { id: true, username: true, displayName: true, avatarUrl: true, isVerified: true } } } }),
-    ...deadlineUpdates,
-  ]);
+  const updated = await prisma.$transaction(async (tx) => {
+    const row = await tx.tournament.update({
+      where: { id: t.id },
+      data: data as any,
+      include: { creator: { select: { id: true, username: true, displayName: true, avatarUrl: true, isVerified: true } } },
+    });
+    for (const u of deadlineUpdates) {
+      await tx.tournamentMatch.update({ where: { id: u.id }, data: { deadlineAt: u.deadlineAt } });
+    }
+    // 休日自動スキップを ON にしたら、進行中ラウンドの日程へ即反映する。
+    if (holidaySkipJustEnabled && t.status === "running") {
+      await applyHolidaySkipInTx(tx as any, t.id, new Date());
+      const fresh = await tx.tournament.findUnique({
+        where: { id: t.id },
+        include: { creator: { select: { id: true, username: true, displayName: true, avatarUrl: true, isVerified: true } } },
+      });
+      return fresh ?? row;
+    }
+    return row;
+  });
   emitTournament(t.id, "tournament:update", { reason: "settings" });
   const detail: any = await shapeTournamentDetail(updated as any, session.user.id);
   detail.canCreate = true;

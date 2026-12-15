@@ -230,6 +230,17 @@ export default function TournamentNewPage() {
                 </label>
                 <p className="mt-0.5 pl-6 text-xs text-secondary">オフにすると票数は表示されない</p>
               </div>
+              <div>
+                <label className="flex items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={form.skipHolidays}
+                    onChange={(e) => set("skipHolidays", e.target.checked)}
+                  />
+                  土日・祝日を自動でスキップする
+                </label>
+                <p className="mt-0.5 pl-6 text-xs text-secondary">休日はみんな見ないので、ラウンド開始が休日なら次の平日へ、締切が休日なら次の平日まで延ばす</p>
+              </div>
               <label className="flex items-center gap-2 text-sm">
                 <input
                   type="checkbox"

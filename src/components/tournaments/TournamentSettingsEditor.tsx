@@ -40,6 +40,7 @@ interface FormState {
   showLiveCounts: boolean;
   thirdPlace: boolean;
   losersBracket: boolean;
+  skipHolidays: boolean;
 }
 
 /** ISO → datetime-local 用のローカル時刻文字列（過去の値もそのまま表示する）。 */
@@ -69,6 +70,7 @@ function formFromProps(title: string, description: string | null | undefined, se
     showLiveCounts: settings.showLiveCounts,
     thirdPlace: settings.thirdPlace,
     losersBracket: settings.losersBracket,
+    skipHolidays: settings.skipHolidays === true,
   };
 }
 
@@ -181,6 +183,7 @@ export default function TournamentSettingsEditor({
       showLiveCounts: form.showLiveCounts,
       thirdPlace: locked.thirdPlace ? settings.thirdPlace : form.thirdPlace,
       losersBracket: locked.losersBracket ? settings.losersBracket : form.losersBracket,
+      skipHolidays: form.skipHolidays,
     };
 
     setSaving(true);
@@ -379,6 +382,19 @@ export default function TournamentSettingsEditor({
               3位決定戦を行う
               <LockChip reason={locked.thirdPlace} />
             </label>
+            <div>
+              <label className="flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={form.skipHolidays}
+                  onChange={(e) => set("skipHolidays", e.target.checked)}
+                />
+                土日・祝日を自動でスキップする
+              </label>
+              <p className="mt-0.5 pl-6 text-xs text-secondary">
+                休日はみんな見ないので、ラウンド開始が休日なら次の平日へ、締切が休日なら次の平日まで延ばす。オンにした時点で進行中のラウンドにも反映される
+              </p>
+            </div>
             <label className="flex items-center gap-2 text-sm">
               <input
                 type="checkbox"

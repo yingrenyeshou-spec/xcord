@@ -373,6 +373,16 @@ export type WinMode = "majority" | "firstTo";
 export type MatchStatus = "upcoming" | "open" | "closed" | "decided";
 export type MatchKind = "main" | "third-place";
 
+/** ラウンドごとの日程 (2026-12-15 日程スキップ)。key は roundScheduleKey。
+ * opensAt 前は投票できない (票は消えない)。deadlineAt は対戦の deadlineAt と同じ値。 */
+export interface RoundSchedule {
+  opensAt: string | null;
+  deadlineAt: string | null;
+  /** 手動でずらした累計日数 (+で後ろ倒し / -で前倒し) */
+  shiftedDays: number;
+  updatedAt: string;
+}
+
 export interface TournamentSettings {
   // 2026-12-07 D班: size は廃止。参加人数は承認済み候補数で決まる。
   // 既存行の settings JSON に size が残っていても settingsOf が無視する。
@@ -388,6 +398,14 @@ export interface TournamentSettings {
   losersBracket: boolean;
   /** 投票開始時刻 (ISO 8601)。null・未指定＝すぐ投票可。2026-12-07 F班 */
   voteStartAt: string | null;
+  /** 土日・祝日を自動でスキップするか (2026-12-15)。休日はみんなサイトを
+   * 見ないため、ラウンド開始が休日に当たったら次の平日へ、締切が休日に
+   * 当たったら次の平日まで延ばす。既存大会は未設定=false、新規作成は既定ON。 */
+  skipHolidays: boolean;
+  /** ラウンドごとの日程上書き (1日スキップ・前倒し・日時指定) */
+  roundSchedule: Record<string, RoundSchedule>;
+  /** 直近の日程変更のお知らせ (参加者向け表示)。なければ null */
+  scheduleNotice: { text: string; at: string } | null;
 }
 
 export interface TournamentMatch {
@@ -407,6 +425,9 @@ export interface TournamentMatch {
   status: MatchStatus;
   /** この対戦の投票締切 (ISO 8601)。null=締切なし */
   deadlineAt: string | null;
+  /** このラウンドの投票開始 (ISO 8601)。未来ならまだ投票できない。
+   * 日程スキップで後ろ倒しされた場合に入る。null/未指定=開始済み扱い */
+  opensAt?: string | null;
   /** winMode=firstTo のときの到達票数 (設定の firstToVotes を写したもの) */
   firstToVotes: number | null;
 }
@@ -423,6 +444,8 @@ export interface TournamentDetail extends Tournament {
   voteStartAt?: string | null;
   /** 今投票できるか (未指定または現在時刻 >= voteStartAt なら true。GET のたびに計算) */
   votingOpen?: boolean;
+  /** 直近の日程変更のお知らせ (settings.scheduleNotice と同じ値) */
+  scheduleNotice?: { text: string; at: string } | null;
 }
 
 export interface CreateTournamentInput {
@@ -437,6 +460,8 @@ export interface CreateTournamentInput {
   firstToVotes: number;
   thirdPlace: boolean;
   losersBracket: boolean;
+  /** 土日・祝日を自動でスキップするか (既定ON) */
+  skipHolidays: boolean;
 }
 
 /** 作成 POST の送り形。A班がこの形で受け取る想定 (要結合確認)。 */
@@ -452,6 +477,7 @@ export function buildCreateTournamentPayload(input: CreateTournamentInput): Reco
     firstToVotes: input.winMode === "firstTo" ? input.firstToVotes : null,
     thirdPlace: input.thirdPlace,
     losersBracket: input.losersBracket,
+    skipHolidays: input.skipHolidays,
   };
 }
 
@@ -623,6 +649,7 @@ export function isVotingOpen(voteStartAt: string | null | undefined, now: number
 export function isVoteOpen(match: TournamentMatch, now: number = Date.now()): boolean {
   if (match.status !== "open") return false;
   if (!match.candidateAId || !match.candidateBId) return false;
+  if (match.opensAt && Date.parse(match.opensAt) > now) return false;
   if (isPastDeadline(match.deadlineAt, now)) return false;
   return true;
 }
@@ -678,6 +705,9 @@ export function resolveVoteAction(args: {
     return { action: "blocked", reason: "この対戦は終了しました" };
   }
   if (match.status !== "open") return { action: "blocked", reason: "まだ投票できません" };
+  if (match.opensAt && Date.parse(match.opensAt) > now) {
+    return { action: "blocked", reason: `${formatScheduleDateTime(match.opensAt)}から投票できます` };
+  }
   if (!isVotingOpen(args.voteStartAt, now)) {
     return { action: "blocked", reason: "投票はまだ始まっていません" };
   }
@@ -835,6 +865,7 @@ export function defaultCreateForm(): CreateTournamentInput {
     firstToVotes: 10,
     thirdPlace: false,
     losersBracket: false,
+    skipHolidays: true,
   };
 }
 
@@ -894,4 +925,228 @@ export function lockedTournamentSettings(
 /** 候補を削除できるか。開始前 (collecting / ready) のみ true。 */
 export function canDeleteCandidate(status: TournamentStatus): boolean {
   return status === "collecting" || status === "ready";
+}
+
+// ---------------------------------------------------------------------------
+// ラウンド日程スキップ・休日自動スキップ (2026-12-15)
+// 「決勝1日スキップとかできるようにして。休日はみんなこのサイト見ないから」
+// 日時はすべて JST (Asia/Tokyo) の暦で判定する。JST に夏時間はないため
+// 1日 = 86400000ms の加算で時刻はそのまま保たれる。
+// ---------------------------------------------------------------------------
+
+export const DAY_MS = 86_400_000;
+
+/** roundSchedule のキー。main はラウンド番号、3位決定戦は専用キー。 */
+export function roundScheduleKey(kind: MatchKind, round: number): string {
+  return kind === "third-place" ? "third-place" : `main:${round}`;
+}
+
+/** JST の年月日・曜日 (0=日)。 */
+export function jstDateParts(ms: number): { year: number; month: number; day: number; weekday: number } {
+  const d = new Date(ms + 9 * 3_600_000);
+  return { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1, day: d.getUTCDate(), weekday: d.getUTCDay() };
+}
+
+function nthWeekdayOfMonth(year: number, month: number, weekday: number, n: number): number {
+  const first = new Date(Date.UTC(year, month - 1, 1)).getUTCDay();
+  return 1 + ((weekday - first + 7) % 7) + (n - 1) * 7;
+}
+
+/** その年の祝日 (振替・国民の休日を除く基本分)。key="M-D"。 */
+function jpBaseHolidays(year: number): Map<string, string> {
+  const h = new Map<string, string>();
+  const put = (m: number, d: number, name: string) => h.set(`${m}-${d}`, name);
+  put(1, 1, "元日");
+  put(1, nthWeekdayOfMonth(year, 1, 1, 2), "成人の日");
+  put(2, 11, "建国記念の日");
+  put(2, 23, "天皇誕生日");
+  // 春分・秋分 (1980-2099 の近似式)
+  put(3, Math.floor(20.8431 + 0.242194 * (year - 1980) - Math.floor((year - 1980) / 4)), "春分の日");
+  put(4, 29, "昭和の日");
+  put(5, 3, "憲法記念日");
+  put(5, 4, "みどりの日");
+  put(5, 5, "こどもの日");
+  put(7, nthWeekdayOfMonth(year, 7, 1, 3), "海の日");
+  put(8, 11, "山の日");
+  put(9, nthWeekdayOfMonth(year, 9, 1, 3), "敬老の日");
+  put(9, Math.floor(23.2488 + 0.242194 * (year - 1980) - Math.floor((year - 1980) / 4)), "秋分の日");
+  put(10, nthWeekdayOfMonth(year, 10, 1, 2), "スポーツの日");
+  put(11, 3, "文化の日");
+  put(11, 23, "勤労感謝の日");
+  return h;
+}
+
+/** JST のその日が祝日なら名前、違えば null。振替休日・国民の休日も含む。 */
+export function jpHolidayName(year: number, month: number, day: number): string | null {
+  const base = jpBaseHolidays(year);
+  const direct = base.get(`${month}-${day}`);
+  if (direct) return direct;
+  const dateMs = Date.UTC(year, month - 1, day);
+  const weekday = new Date(dateMs).getUTCDay();
+  // 振替休日: 祝日が日曜なら、その後の最初の平日 (祝日でない日) が休み。
+  for (let back = 1; back <= 3; back++) {
+    const prev = new Date(dateMs - back * DAY_MS);
+    if (prev.getUTCDay() !== 0) continue;
+    const prevName = jpBaseHolidays(prev.getUTCFullYear()).get(`${prev.getUTCMonth() + 1}-${prev.getUTCDate()}`);
+    if (!prevName) continue;
+    // 間の日に祝日でない平日があれば、振替はその日で消化済み。
+    let blocked = false;
+    for (let i = 1; i < back; i++) {
+      const mid = new Date(dateMs - i * DAY_MS);
+      if (!jpBaseHolidays(mid.getUTCFullYear()).has(`${mid.getUTCMonth() + 1}-${mid.getUTCDate()}`)) blocked = true;
+    }
+    if (!blocked && weekday !== 0) return "振替休日";
+  }
+  // 国民の休日: 前後が祝日の平日。
+  if (weekday >= 1 && weekday <= 5) {
+    const prev = new Date(dateMs - DAY_MS);
+    const next = new Date(dateMs + DAY_MS);
+    const prevH = jpBaseHolidays(prev.getUTCFullYear()).has(`${prev.getUTCMonth() + 1}-${prev.getUTCDate()}`);
+    const nextH = jpBaseHolidays(next.getUTCFullYear()).has(`${next.getUTCMonth() + 1}-${next.getUTCDate()}`);
+    if (prevH && nextH) return "国民の休日";
+  }
+  return null;
+}
+
+/** JST で土日または祝日か。 */
+export function isJstWeekendOrHoliday(ms: number): boolean {
+  const { year, month, day, weekday } = jstDateParts(ms);
+  if (weekday === 0 || weekday === 6) return true;
+  return jpHolidayName(year, month, day) !== null;
+}
+
+/** 休日に当たっていたら次の平日の同じ時刻へ送る (平日ならそのまま)。 */
+export function skipHolidaysForward(ms: number): number {
+  let t = ms;
+  for (let i = 0; i < 14 && isJstWeekendOrHoliday(t); i++) t += DAY_MS;
+  return t;
+}
+
+/** 休日に当たっていたら前の平日の同じ時刻へ戻す (平日ならそのまま)。 */
+export function skipHolidaysBackward(ms: number): number {
+  let t = ms;
+  for (let i = 0; i < 14 && isJstWeekendOrHoliday(t); i++) t -= DAY_MS;
+  return t;
+}
+
+/**
+ * ラウンドが開くときの開始・締切を決める。
+ * - 日程上書き (schedule) があればそれを使う (主催者の明示指定なので
+ *   休日自動スキップは重ねない)。
+ * - なければ今から開始。skipHolidays なら開始が休日なら次の平日へ送り、
+ *   締切が休日に当たったら次の平日まで延ばす (投票できる日を減らさない)。
+ * - durationMinutes が null/0 以下なら締切なし。
+ */
+export function computeRoundWindow(args: {
+  nowMs: number;
+  durationMinutes: number | null | undefined;
+  skipHolidays: boolean;
+  schedule?: RoundSchedule | null;
+}): { opensAtMs: number; deadlineAtMs: number | null } {
+  const durationMs =
+    args.durationMinutes !== null && args.durationMinutes !== undefined && args.durationMinutes > 0
+      ? args.durationMinutes * 60_000
+      : null;
+  const schedOpens = args.schedule?.opensAt ? Date.parse(args.schedule.opensAt) : NaN;
+  if (!Number.isNaN(schedOpens)) {
+    const schedDeadline = args.schedule?.deadlineAt ? Date.parse(args.schedule.deadlineAt) : NaN;
+    return {
+      opensAtMs: schedOpens,
+      deadlineAtMs: !Number.isNaN(schedDeadline) ? schedDeadline : durationMs ? schedOpens + durationMs : null,
+    };
+  }
+  const opensAtMs = args.skipHolidays ? skipHolidaysForward(args.nowMs) : args.nowMs;
+  let deadlineAtMs = durationMs ? opensAtMs + durationMs : null;
+  if (deadlineAtMs !== null && args.skipHolidays) deadlineAtMs = skipHolidaysForward(deadlineAtMs);
+  return { opensAtMs, deadlineAtMs };
+}
+
+/**
+ * 既存の日程を shiftDays 日ずらす (正=スキップ / 負=前倒し)。
+ * 開始と締切を同じだけ動かして投票期間の長さを保つ。skipHolidays なら
+ * ずらした先が休日でもさらに平日へ寄せる (後ろ倒しは次、前倒しは前)。
+ * 前倒しで開始が過去になる場合は今すぐ開始に丸める (締切も同じだけ戻す)。
+ * 票には触らない (呼び出し側は deadlineAt と schedule だけ更新する)。
+ */
+export function shiftRoundWindow(args: {
+  opensAtMs: number | null;
+  deadlineAtMs: number | null;
+  shiftDays: number;
+  skipHolidays: boolean;
+  nowMs: number;
+  durationMinutes?: number | null;
+}): { opensAtMs: number; deadlineAtMs: number | null; deltaMs: number } {
+  const durationMs =
+    args.durationMinutes !== null && args.durationMinutes !== undefined && args.durationMinutes > 0
+      ? args.durationMinutes * 60_000
+      : null;
+  const baseOpens =
+    args.opensAtMs ?? (args.deadlineAtMs !== null && durationMs ? args.deadlineAtMs - durationMs : args.nowMs);
+  let nextOpens = baseOpens + args.shiftDays * DAY_MS;
+  if (args.skipHolidays) {
+    nextOpens = args.shiftDays > 0 ? skipHolidaysForward(nextOpens) : skipHolidaysBackward(nextOpens);
+  }
+  if (nextOpens < args.nowMs) nextOpens = args.nowMs;
+  const deltaMs = nextOpens - baseOpens;
+  let deadlineAtMs: number | null;
+  if (args.deadlineAtMs !== null) {
+    deadlineAtMs = args.deadlineAtMs + deltaMs;
+    // 前倒しで締切が休日に落ちたら、次の平日まで延ばす。
+    if (args.skipHolidays) deadlineAtMs = skipHolidaysForward(deadlineAtMs);
+  } else if (durationMs) {
+    deadlineAtMs = nextOpens + durationMs;
+    if (args.skipHolidays) deadlineAtMs = skipHolidaysForward(deadlineAtMs);
+  } else {
+    deadlineAtMs = null;
+  }
+  return { opensAtMs: nextOpens, deadlineAtMs, deltaMs };
+}
+
+/** 日程上書き JSON の検証・正規化 (サーバー保存用。不正な項目は落とす)。 */
+export function normalizeRoundSchedule(raw: unknown): Record<string, RoundSchedule> {
+  const out: Record<string, RoundSchedule> = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    const isMain = /^main:[1-9]$/.test(key);
+    if (!isMain && key !== "third-place") continue;
+    if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+    const v = value as Record<string, unknown>;
+    const isoOrNull = (x: unknown): string | null => {
+      if (typeof x !== "string" || x.trim() === "") return null;
+      const t = Date.parse(x);
+      return Number.isNaN(t) ? null : new Date(t).toISOString();
+    };
+    const opensAt = isoOrNull(v.opensAt);
+    const deadlineAt = isoOrNull(v.deadlineAt);
+    if (!opensAt && !deadlineAt) continue;
+    if (opensAt && deadlineAt && Date.parse(deadlineAt) <= Date.parse(opensAt)) continue;
+    out[key] = {
+      opensAt,
+      deadlineAt,
+      shiftedDays: Number.isInteger(v.shiftedDays) ? Math.max(-60, Math.min(60, v.shiftedDays as number)) : 0,
+      updatedAt: isoOrNull(v.updatedAt) ?? new Date(0).toISOString(),
+    };
+  }
+  return out;
+}
+
+export function normalizeScheduleNotice(raw: unknown): { text: string; at: string } | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const v = raw as Record<string, unknown>;
+  if (typeof v.text !== "string" || v.text.trim() === "") return null;
+  const at = typeof v.at === "string" && !Number.isNaN(Date.parse(v.at)) ? new Date(v.at).toISOString() : null;
+  if (!at) return null;
+  return { text: v.text.trim().slice(0, 200), at };
+}
+
+/** 「12/22(月) 9:00」形式 (JST)。 */
+export function formatScheduleDateTime(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return "";
+  const { month, day, weekday } = jstDateParts(t);
+  const d = new Date(t + 9 * 3_600_000);
+  const hh = d.getUTCHours();
+  const mm = String(d.getUTCMinutes()).padStart(2, "0");
+  return `${month}/${day}(${"日月火水木金土"[weekday]}) ${hh}:${mm}`;
 }

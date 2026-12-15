@@ -7,6 +7,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { decideMatchInTx, emitTournament, shapeMatch, settingsOf } from "@/lib/tournamentServer";
 import { isRateLimited } from "@/lib/rateLimit";
+import { formatScheduleDateTime, roundScheduleKey } from "@/lib/tournamentTypes";
 
 type Ctx = { params: Promise<{ id: string; mid: string }> };
 
@@ -25,6 +26,17 @@ export async function POST(_req: Request, context: Ctx) {
   if (!m) return NextResponse.json({ error: "対戦が見つかりません" }, { status: 404 });
   if (m.status === "decided") return NextResponse.json({ error: "この対戦はすでに確定しています" }, { status: 400 });
   if (m.status !== "open") return NextResponse.json({ error: "まだ対戦相手が決まっていません" }, { status: 400 });
+  // 日程スキップで開始前へずらしたラウンドは、開始前に確定させない。
+  const roundOpensAt =
+    settingsOf(t as any).roundSchedule[
+      roundScheduleKey(m.kind === "third-place" ? "third-place" : "main", m.round)
+    ]?.opensAt ?? null;
+  if (roundOpensAt && Date.parse(roundOpensAt) > Date.now()) {
+    return NextResponse.json(
+      { error: `投票開始は${formatScheduleDateTime(roundOpensAt)}です。先に日程を前倒ししてください` },
+      { status: 400 },
+    );
+  }
   const now = new Date();
   const decided = await prisma.$transaction(async (tx) => {
     const fresh = await tx.tournamentMatch.findUnique({ where: { id: m.id } });

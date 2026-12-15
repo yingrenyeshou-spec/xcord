@@ -9,7 +9,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
 import { Crown, Gem, Medal, Star, Trophy, Users } from "lucide-react";
-import { GAME_KEYS, GAME_LABELS, LEADERBOARD_JUMP_STORAGE_KEY, MINESWEEPER_DIFFICULTIES, MINESWEEPER_DIFFICULTY_LABELS, isMinesweeperDifficulty, loadStats, type GameKey, type MinesweeperDifficulty } from "@/lib/gameStats";
+import { GAME_KEYS, GAME_LABELS, LEADERBOARD_JUMP_STORAGE_KEY, MINESWEEPER_DIFFICULTIES, MINESWEEPER_DIFFICULTY_LABELS, RESULT_SYNCED_EVENT, flushGameResultQueue, isMinesweeperDifficulty, loadStats, type GameKey, type MinesweeperDifficulty } from "@/lib/gameStats";
 import { detectRankUp, loadPrevRanks, rankStorageKey, watchLeaderboardRank } from "@/lib/rankWatch";
 import { scoreGapText, tierForGame, tierScaleText, TIERS, TIER_ICONS, type TierInfo } from "@/lib/rankTiers";
 import {isAllowedPostImageUrl, optimizedAvatarUrl} from "@/lib/imagekitUrl";
@@ -194,9 +194,20 @@ export default function Leaderboard() {
   const { data, error, isLoading, mutate } = useSWR<LeaderboardData>(
     `/api/games/leaderboard?game=${game}&period=${period}${game === "minesweeper" ? `&difficulty=${difficulty}` : ""}${friendsOnly ? "&friends=1" : ""}`,
     fetcher,
-    { keepPreviousData: true },
+    // 2026-12-15: ベスト更新直後に開いても古い順位が出ないよう、キャッシュを
+    // 使わず毎回取り直す (表示中も 30 秒ごとに更新)。
+    { keepPreviousData: true, dedupingInterval: 0, revalidateOnMount: true, revalidateOnFocus: true, refreshInterval: 30_000 },
   );
   const versus = VERSUS_GAMES.includes(game);
+  // 未送信キュー (送信失敗したベスト等) を先に送ってから取り直す。
+  // 送信成功イベントでも再取得し、更新したベストがすぐ順位に反映される。
+  useEffect(() => {
+    void flushGameResultQueue().then(() => mutate());
+    const onSynced = () => void mutate();
+    window.addEventListener(RESULT_SYNCED_EVENT, onSynced);
+    return () => window.removeEventListener(RESULT_SYNCED_EVENT, onSynced);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   // この端末での自分の対戦数 (ローカル戦績)。API は 3 戦未満の自分を
   // me=null で返すため、サーバー側の戦数はここからは分からない。
   // 通算 (period=all) で 1〜2 戦のときだけ「あとN戦」を出す。0 戦・

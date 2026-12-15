@@ -14,7 +14,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
-import { isVotingOpen } from "@/lib/tournamentTypes";
+import { formatScheduleDateTime, isVotingOpen, roundScheduleKey } from "@/lib/tournamentTypes";
 import {
   emitTournament,
   maybeDecideByFirstTo,
@@ -77,6 +77,18 @@ export async function POST(req: Request, context: Ctx) {
   }
   if (fresh.status !== "open") {
     return NextResponse.json({ error: fresh.status === "decided" ? "この対戦は終了しました" : "まだ投票できません" }, { status: 400 });
+  }
+  // 2026-12-15 日程スキップ: ラウンド開始が未来へずらされていたら投票不可。
+  // 既に入っている票はそのまま残る (消さない)。
+  const roundOpensAt =
+    settingsOf(t as any).roundSchedule[
+      roundScheduleKey(fresh.kind === "third-place" ? "third-place" : "main", fresh.round)
+    ]?.opensAt ?? null;
+  if (roundOpensAt && Date.parse(roundOpensAt) > Date.now()) {
+    return NextResponse.json(
+      { error: `${formatScheduleDateTime(roundOpensAt)}から投票できます（日程変更）` },
+      { status: 400 },
+    );
   }
   if (fresh.deadlineAt && fresh.deadlineAt.getTime() <= Date.now()) {
     return NextResponse.json({ error: "投票は締め切られました" }, { status: 400 });

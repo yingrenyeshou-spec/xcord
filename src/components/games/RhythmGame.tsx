@@ -852,6 +852,9 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
     if (!v) {
       reportGameResult("rhythm", rank === "S" || rank === "A" ? "win" : "lose", {
         record: { key: `rhythm:score:${s.id}:${chart.difficulty}`, value: score, lowerIsBetter: false },
+        // 精度 (0〜10000) を直接送る。譜面再取得での変換失敗時に生スコアが
+        // 送られてランキング集計から除外される問題 (2026-12-15) の回避。
+        serverScore: Math.round(Math.min(1, Math.max(0, accuracy)) * 10000),
       });
     }
     setResult({

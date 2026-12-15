@@ -321,6 +321,9 @@ export type RecordOptions = {
   /** P0-2: 対戦相手のユーザーID (分かる場合のみ。サーバーは /api/games/results で
    * 検証し、GameResult.opponentId に保存する。未指定でも記録される)。 */
   opponentId?: string;
+  /** サーバーへ送るスコアを直接指定する (リズムの精度 0〜10000 等)。
+   * 指定時は record.value からの変換・譜面取得を行わない。 */
+  serverScore?: number;
 };
 
 /** 1 ゲームの結果を記録する。XP 加算・実績解除・デイリー達成までまとめて行う。 */
@@ -437,12 +440,19 @@ const SCORE_SYNC_GAMES: Record<string, GameKey> = {
 /** 2048 のようにスコアを競うゲームの最高記録だけを更新する (勝敗は付けない)。 */
 export function updateScoreRecord(key: string, value: number) {
   const stats = loadStats();
-  if (value > (stats.records[key] ?? 0)) {
+  const isNewBest = value > (stats.records[key] ?? 0);
+  if (isNewBest) {
     stats.records[key] = value;
     for (const a of ACHIEVEMENTS) {
       if (!stats.achievements[a.id] && a.check(stats)) stats.achievements[a.id] = Date.now();
     }
     saveStats(stats);
+  }
+  {
+    // 2026-12-15 ユーザー報告「ベストスコア更新してもランキング更新されない」:
+    // 従来はローカルベスト更新時しか送らなかったため、送信失敗・DB復旧等で
+    // サーバー側に無いベストは二度と送られなかった。「最後に送信成功した値」
+    // と比べて未送信なら、ベスト更新でなくても送り直す (成功時に記録)。
     // ベスト更新時のみサーバーへも送る (全体ランキング用。reportGameResult
     // を通らない記録でも、途中でリセットしたときのスコアが反映される)。
     // 記録が伸びたときだけ POST するため、呼び出しが頻繁でも
@@ -450,13 +460,14 @@ export function updateScoreRecord(key: string, value: number) {
     // DB の score は BigInt のため、1e300 で丸める (2026-11-19: 旧 INT_MAX 丸めを撤廃。
     // クリッカーの累計は 2.1B をすぐに超え、ランキングが上限に張り付いていた)。
     const syncGame = SCORE_SYNC_GAMES[key];
-    if (syncGame) {
+    const effective = Math.max(value, stats.records[key] ?? 0);
+    if (syncGame && effective > loadSyncedScores()[key]) {
       // 2026-12-11 日次スイープ #2/#19: ベストスコアの同期は「score」行で送る。
       // 以前の "draw" 行は reportGameResult の win/loss 行と別行になり、
       // played が 2 回数えられていた。score 行は集計で played に数えず、
       // _max.score にだけ寄与する (leaderboard / my-ranks 側で対応済み)。
       syncResultToServer(syncGame, "score", {
-        record: { key, value: Math.min(value, 1e300) },
+        record: { key, value: Math.min(effective, 1e300) },
       });
     }
   }
@@ -508,8 +519,58 @@ const RESULT_EVENT = "xcord:gameresult";
 type ServerResult = GameResult | "score";
 
 const RESULT_QUEUE_KEY = "xcord:game-result-queue-v1";
+const SYNCED_SCORES_KEY = "xcord:game-score-synced-v1";
+/** サーバー送信成功時に発火。ランキング画面が再取得する。 */
+export const RESULT_SYNCED_EVENT = "xcord:gameresult-synced";
 
-type QueuedResult = { game: GameKey; result: string; score?: number; opponentId?: string; difficulty?: string };
+type QueuedResult = {
+  game: GameKey;
+  result: string;
+  score?: number;
+  opponentId?: string;
+  difficulty?: string;
+  /** updateScoreRecord の記録キー (送信成功時に synced へ記録。サーバーへは送らない)。 */
+  syncKey?: string;
+  queuedAt?: number;
+};
+
+/** 記録キーごとに「最後にサーバー送信成功した値」。未送信は -Infinity 扱い。 */
+function loadSyncedScores(): Record<string, number> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.localStorage.getItem(SYNCED_SCORES_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    const out: Record<string, number> = {};
+    if (parsed && typeof parsed === "object") {
+      for (const [k, v] of Object.entries(parsed)) {
+        if (typeof v === "number" && Number.isFinite(v)) out[k] = v;
+      }
+    }
+    return new Proxy(out, { get: (t, k) => (typeof k === "string" && k in t ? t[k] : -Infinity) });
+  } catch {
+    return new Proxy({}, { get: () => -Infinity });
+  }
+}
+
+function markScoreSynced(key: string, value: number) {
+  if (typeof window === "undefined") return;
+  try {
+    const cur: Record<string, number> = {};
+    const raw = window.localStorage.getItem(SYNCED_SCORES_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    if (parsed && typeof parsed === "object") {
+      for (const [k, v] of Object.entries(parsed)) {
+        if (typeof v === "number" && Number.isFinite(v)) cur[k] = v;
+      }
+    }
+    if (value > (cur[key] ?? -Infinity)) {
+      cur[key] = value;
+      window.localStorage.setItem(SYNCED_SCORES_KEY, JSON.stringify(cur));
+    }
+  } catch {
+    /* noop */
+  }
+}
 
 function loadResultQueue(): QueuedResult[] {
   if (typeof window === "undefined") return [];
@@ -517,8 +578,18 @@ function loadResultQueue(): QueuedResult[] {
     const raw = window.localStorage.getItem(RESULT_QUEUE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
+    const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
     return Array.isArray(parsed)
-      ? parsed.filter((e) => e && typeof e.game === "string" && typeof e.result === "string")
+      ? parsed.filter(
+          (e) =>
+            e &&
+            typeof e.game === "string" &&
+            typeof e.result === "string" &&
+            // 2026-12-15: opponentId 付きの旧キューはサーバーの相補記録チェックで
+            // 永久に 400 になる毒キュー (卓球の敗北・テトリス先行送信)。捨てる。
+            !e.opponentId &&
+            (typeof e.queuedAt !== "number" || e.queuedAt >= weekAgo),
+        )
       : [];
   } catch {
     return [];
@@ -535,38 +606,88 @@ function saveResultQueue(queue: QueuedResult[]) {
   }
 }
 
-// #23: 送信結果を確認する。失敗時は 1 回だけ 3 秒後に再試行し、
-// それでもダメなら localStorage にキューして次回送信時に送り直す。
-// (以前は fire-and-forget で 429/401/500 を黙って捨てていた。)
-function postGameResult(body: QueuedResult, attempt = 0): void {
-  if (typeof window === "undefined" || typeof fetch !== "function") return;
-  const onFailure = () => {
-    if (attempt === 0) {
-      setTimeout(() => postGameResult(body, 1), 3000);
-    } else {
-      saveResultQueue([...loadResultQueue(), body]);
+/** 失敗分をキューへ。score 行は同一ゲームで最大値だけ残す (古い小さい値で
+ * レート制限を食わない)。 */
+function enqueueResult(body: QueuedResult) {
+  let queue = loadResultQueue();
+  if (body.result === "score" && typeof body.score === "number") {
+    queue = queue.filter(
+      (e) => !(e.result === "score" && e.game === body.game && (e.score ?? -Infinity) <= body.score!),
+    );
+    if (queue.some((e) => e.result === "score" && e.game === body.game && (e.score ?? -Infinity) > body.score!)) {
+      saveResultQueue(queue);
+      return;
     }
-  };
+  }
+  saveResultQueue([...queue, { ...body, queuedAt: Date.now() }]);
+}
+
+// #23 + 2026-12-15 修正: 400 等の恒久エラーはキューに入れない。従来は
+// opponentId の相補チェック 400 等が永久にキューに残り、送信のたびに
+// 再送されて 30回/分のレート制限を食い、新しいベストまで 429 で
+// 弾かれてランキングが更新されなかった。429/5xx/通信失敗だけ再試行する。
+async function postGameResultOnce(body: QueuedResult): Promise<"ok" | "drop" | "retry"> {
+  const { syncKey, queuedAt: _q, ...payload } = body;
   try {
-    fetch("/api/games/results", {
+    const res = await fetch("/api/games/results", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    })
-      .then((res) => {
-        if (!res.ok) onFailure();
-      })
-      .catch(onFailure);
+      body: JSON.stringify(payload),
+    });
+    if (res.ok) {
+      if (syncKey && typeof body.score === "number") markScoreSynced(syncKey, body.score);
+      try {
+        window.dispatchEvent(new CustomEvent(RESULT_SYNCED_EVENT, { detail: { game: body.game } }));
+      } catch {
+        /* noop */
+      }
+      return "ok";
+    }
+    // 401 (未ログイン) はログイン後に送れるので保持。それ以外の 4xx は恒久エラー。
+    if (res.status >= 400 && res.status < 500 && res.status !== 401 && res.status !== 429) return "drop";
+    return "retry";
   } catch {
-    onFailure();
+    return "retry";
+  }
+}
+
+function postGameResult(body: QueuedResult, attempt = 0): void {
+  if (typeof window === "undefined" || typeof fetch !== "function") return;
+  void postGameResultOnce(body).then((r) => {
+    if (r !== "retry") return;
+    if (attempt === 0) setTimeout(() => postGameResult(body, 1), 3000);
+    else enqueueResult(body);
+  });
+}
+
+let flushingQueue = false;
+/** キューに溜まった失敗分を順番に送り直す。ランキング画面を開いたときにも
+ * 呼ぶ (次回プレイまでベストが反映されない問題の解消)。429 で止まったら
+ * 残りはキューに戻す。 */
+export async function flushGameResultQueue(): Promise<void> {
+  if (typeof window === "undefined" || typeof fetch !== "function" || flushingQueue) return;
+  const queue = loadResultQueue();
+  if (queue.length === 0) return;
+  flushingQueue = true;
+  saveResultQueue([]);
+  const remain: QueuedResult[] = [];
+  try {
+    for (const body of queue) {
+      if (remain.length > 0) {
+        remain.push(body);
+        continue;
+      }
+      const r = await postGameResultOnce(body);
+      if (r === "retry") remain.push(body);
+    }
+  } finally {
+    flushingQueue = false;
+    if (remain.length > 0) saveResultQueue([...remain, ...loadResultQueue()]);
   }
 }
 
 function flushResultQueue(): void {
-  const queue = loadResultQueue();
-  if (queue.length === 0) return;
-  saveResultQueue([]);
-  for (const body of queue) postGameResult(body);
+  void flushGameResultQueue();
 }
 
 function syncResultToServer(game: GameKey, result: ServerResult, options: RecordOptions) {
@@ -582,10 +703,15 @@ function syncResultToServer(game: GameKey, result: ServerResult, options: Record
       // 難易度は minesweeper のときだけ送る (他ゲームの行に reason を付けない)。
       ...(game === "minesweeper" && options.difficulty ? { difficulty: options.difficulty } : {}),
       ...(options.opponentId ? { opponentId: options.opponentId } : {}),
+      ...(resultForServer === "score" && rec?.key ? { syncKey: rec.key } : {}),
     });
   };
   let score: number | undefined;
   const rec = options.record;
+  if (typeof options.serverScore === "number" && Number.isFinite(options.serverScore)) {
+    post(Math.round(options.serverScore));
+    return;
+  }
   if (rec && Number.isFinite(rec.value) && rec.value >= 0) {
     score = rec.lowerIsBetter ? -Math.round(rec.value) : Math.round(rec.value);
   }
@@ -594,34 +720,38 @@ function syncResultToServer(game: GameKey, result: ServerResult, options: Record
   // プレイ側 (RhythmGame.tsx) と同じく applyKeyPoints を適用してから
   // totalJudgments を読むこと。適用しないと注入ノーツ分だけ分母が小さくなり
   // 精度が水増しされる (#4 2026-11-27。695/1276組み合わせで注入あり)。
-  // rhythmCharts は RhythmGame が読み込み済みのため、動的 import は
-  // 追加の取得を発生させない (未読込の場合は 1 回だけ遅延読込)。
-  // 取得・計算に失敗した場合は生スコアのまま送る (旧挙動)。
+  // 譜面データは対象曲の分だけ API から取得する (P-01。プレイ直後なら
+  // RhythmGame 側のキャッシュに当たる)。
+  // 取得・計算に失敗した場合は送らない (生スコアは集計除外され無意味なため)。
   if (game === "rhythm" && rec && typeof rec.key === "string" && score !== undefined && score > 0) {
     const m = /^rhythm:score:([^:]+):(easy|normal|hard|expert)$/.exec(rec.key);
     if (m) {
       const [, songId, difficulty] = m;
-      Promise.all([import("@/lib/rhythmCharts"), import("@/lib/rhythmKeyPoints")])
-        .then(([{ rhythmSongById, generateChart }, { applyKeyPoints }]) => {
+      Promise.all([
+        import("@/lib/rhythmCharts"),
+        import("@/lib/rhythmKeyPointLogic"),
+        import("@/lib/rhythmChartData"),
+      ])
+        .then(async ([{ rhythmSongById, generateChart }, { applyKeyPoints }, { loadRhythmChartData }]) => {
           try {
             const song = rhythmSongById(songId);
-            if (!song) {
-              post(score);
-              return;
-            }
-            const chart = applyKeyPoints(generateChart(song, difficulty as "easy" | "normal" | "hard" | "expert"), song).chart;
+            if (!song) return;
+            const data = await loadRhythmChartData(song.id);
+            const chart = applyKeyPoints(
+              generateChart(song, difficulty as "easy" | "normal" | "hard" | "expert", data.onsets),
+              song,
+              data.keyPoints,
+            ).chart;
             const total = chart.totalJudgments;
-            if (!total || total <= 0) {
-              post(score);
-              return;
-            }
+            if (!total || total <= 0) return;
             const acc = Math.min(1, Math.max(0, score / (total * 1000)));
             post(Math.round(acc * 10000));
           } catch {
-            post(score);
+            // 生スコア (>10000) を送ってもランキング集計から除外されるため送らない。
+            // 次回プレイの報告 (serverScore 付き) で反映される。
           }
         })
-        .catch(() => post(score));
+        .catch(() => {});
       return;
     }
   }

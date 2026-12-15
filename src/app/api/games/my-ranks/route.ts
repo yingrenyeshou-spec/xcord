@@ -122,5 +122,5 @@ export async function GET(req: Request) {
     ranks[`${game}:all`] = allRanks[game] ?? null;
     ranks[`${game}:week`] = weekRanks[game] ?? null;
   }
-  return NextResponse.json({ ranks });
+  return NextResponse.json({ ranks }, { headers: { "Cache-Control": "no-store" } });
 }

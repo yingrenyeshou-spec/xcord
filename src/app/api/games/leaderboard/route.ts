@@ -276,5 +276,5 @@ export async function GET(req: Request) {
       ? { rank: prevMeIndex + 1, bestScore: prevMeRow.bestScore }
       : { rank: null, bestScore: null };
   }
-  return NextResponse.json(body);
+  return NextResponse.json(body, { headers: { "Cache-Control": "no-store" } });
 }
