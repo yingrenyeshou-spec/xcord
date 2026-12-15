@@ -3,7 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { canViewLiveStream } from "@/lib/liveStreamAccess";
-import { broadcastLiveEvent, deleteObsIngress, liveKitRoomService } from "@/lib/liveKitServer";
+import { broadcastLiveEvent, liveKitRoomService } from "@/lib/liveKitServer";
 import { parseLiveSettings } from "@/lib/liveSettings";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import { isRateLimited } from "@/lib/rateLimit";
@@ -145,7 +145,9 @@ export async function PATCH(req: Request, context: Ctx) {
       select: { id: true, status: true, endedAt: true },
     });
     const service = liveKitRoomService();
-    if (service) void deleteObsIngress(stream.ingressId); void service.deleteRoom(stream.roomName).catch((err) => console.error("[live.end] room cleanup failed", err));
+    if (service) {
+      void service.deleteRoom(stream.roomName).catch((err) => console.error("[live.end] room cleanup failed", err));
+    }
     return NextResponse.json(updated);
   }
   return NextResponse.json({ error: "状態が不正です" }, { status: 400 });
@@ -160,6 +162,8 @@ export async function DELETE(_req: Request, context: Ctx) {
   if (stream.creatorId !== session.user.id) return NextResponse.json({ error: "配信者のみ操作できます" }, { status: 403 });
   await prisma.liveStream.update({ where: { id }, data: { status: "ended", endedAt: new Date() } });
   const service = liveKitRoomService();
-  if (service) void deleteObsIngress(stream.ingressId); void service.deleteRoom(stream.roomName).catch((err) => console.error("[live.end] room cleanup failed", err));
+  if (service) {
+    void service.deleteRoom(stream.roomName).catch((err) => console.error("[live.end] room cleanup failed", err));
+  }
   return NextResponse.json({ ok: true });
 }

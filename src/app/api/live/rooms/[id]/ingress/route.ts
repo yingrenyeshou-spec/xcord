@@ -4,12 +4,19 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
-import { createObsIngress, deleteObsIngress, getLiveKitConfig, liveKitMissingEnv } from "@/lib/liveKitServer";
+import {
+  createObsIngress,
+  getLiveKitConfig,
+  getObsIngress,
+  liveKitIngressClient,
+  liveKitMissingEnv,
+  updateObsIngress,
+} from "@/lib/liveKitServer";
 
 type Ctx = { params: Promise<{ id: string }> };
 
-// OBS (RTMP) ingress for the host only. The stream key is returned once at
-// creation/regeneration; only its hash is stored, never the key itself.
+// OBS (RTMP) ingress for the host only. Reuse one RTMP ingress across broadcasts
+// by updating its destination room; LiveKit keeps the stream key for reusable RTMP inputs.
 export async function POST(req: Request, context: Ctx) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
@@ -19,26 +26,113 @@ export async function POST(req: Request, context: Ctx) {
   if (!getLiveKitConfig()) {
     return NextResponse.json({ error: "ライブ配信サービスが未設定です", missingEnv: liveKitMissingEnv() }, { status: 503 });
   }
+
   const { id } = await context.params;
-  const stream = await prisma.liveStream.findUnique({ where: { id }, select: { id: true, roomName: true, creatorId: true, status: true, ingressId: true, ingressUrl: true } });
-  if (!stream) return NextResponse.json({ error: "配信が見つかりません" }, { status: 404 });
-  if (stream.creatorId !== session.user.id) return NextResponse.json({ error: "配信者のみ操作できます" }, { status: 403 });
-  if (stream.status === "ended") return NextResponse.json({ error: "終了済みの配信です" }, { status: 409 });
   let regenerate = false;
-  try { const body = await req.json().catch(() => ({})); regenerate = body?.regenerate === true; } catch { /* empty body ok */ }
-  if (stream.ingressId && !regenerate) {
-    return NextResponse.json({ url: stream.ingressUrl, streamKey: null, keyShownOnce: true }, { headers: { "Cache-Control": "no-store" } });
-  }
   try {
-    if (stream.ingressId) await deleteObsIngress(stream.ingressId);
-    const info = await createObsIngress(stream.roomName, session.user.id, session.user.name || session.user.id);
-    await prisma.liveStream.update({
-      where: { id },
-      data: { ingressId: info.ingressId, ingressUrl: info.url, streamKeyHash: createHash("sha256").update(info.streamKey).digest("hex") },
-    });
-    return NextResponse.json({ url: info.url, streamKey: info.streamKey, keyShownOnce: true }, { headers: { "Cache-Control": "no-store" } });
+    const body = await req.json().catch(() => ({}));
+    regenerate = body?.regenerate === true;
+  } catch { /* empty body ok */ }
+
+  const client = liveKitIngressClient();
+  if (!client) return NextResponse.json({ error: "ライブ配信サービスが設定されていません" }, { status: 503 });
+
+  try {
+    // Serialize provisioning across app instances. Without this lock, two rapid clicks
+    // could both observe "no ingress" and allocate two persistent LiveKit ingress slots.
+    return await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${"live-ingress:" + session.user.id}))`;
+
+      const stream = await tx.liveStream.findUnique({
+        where: { id },
+        select: { id: true, roomName: true, creatorId: true, status: true, ingressId: true },
+      });
+      if (!stream) return NextResponse.json({ error: "配信が見つかりません" }, { status: 404 });
+      if (stream.creatorId !== session.user.id) return NextResponse.json({ error: "配信者のみ操作できます" }, { status: 403 });
+      if (stream.status === "ended") return NextResponse.json({ error: "終了済みの配信です" }, { status: 409 });
+
+      const latestIngressStream = stream.ingressId
+        ? null
+        : await tx.liveStream.findFirst({
+            where: { creatorId: stream.creatorId, ingressId: { not: null } },
+            orderBy: { createdAt: "desc" },
+            select: { ingressId: true },
+          });
+      let reusableIngressId = stream.ingressId || latestIngressStream?.ingressId || null;
+
+      // Explicit rotation only: delete the old reusable endpoint and issue a new key.
+      if (regenerate && reusableIngressId) {
+        const existing = await getObsIngress(reusableIngressId);
+        if (existing) await client.deleteIngress(reusableIngressId);
+        reusableIngressId = null;
+      }
+
+      if (reusableIngressId) {
+        let info = await getObsIngress(reusableIngressId);
+        if (info) {
+          if (!info.streamKey || !info.url) {
+            return NextResponse.json({ error: "LiveKitからOBS接続情報を取得できませんでした。管理者に確認してください。" }, { status: 503 });
+          }
+
+          // Only move an inactive RTMP ingress. LiveKit rejects UpdateIngress while OBS
+          // is still publishing, so ask the streamer to stop OBS instead of minting a new key.
+          if (info.roomName !== stream.roomName) {
+            try {
+              await updateObsIngress(
+                reusableIngressId,
+                stream.roomName,
+                session.user.id,
+                session.user.name || session.user.id,
+              );
+            } catch (err) {
+              console.warn("[live.ingress] reusable ingress update failed", err instanceof Error ? err.message : err);
+              return NextResponse.json({
+                error: "前回のOBS接続がまだ切断されていません。OBSで「配信終了」を押してから、もう一度取得してください。",
+              }, { status: 409 });
+            }
+            info = await getObsIngress(reusableIngressId);
+          }
+
+          if (!info?.streamKey || !info.url) {
+            return NextResponse.json({ error: "LiveKitからOBS接続情報を取得できませんでした。少し待って再試行してください。" }, { status: 503 });
+          }
+
+          await tx.liveStream.update({
+            where: { id },
+            data: {
+              ingressId: info.ingressId,
+              ingressUrl: info.url,
+              streamKeyHash: createHash("sha256").update(info.streamKey).digest("hex"),
+            },
+          });
+          return NextResponse.json({
+            url: info.url,
+            streamKey: info.streamKey,
+            keyShownOnce: true,
+            reused: true,
+          }, { headers: { "Cache-Control": "no-store" } });
+        }
+      }
+
+      // First use, or LiveKit no longer has the previously saved endpoint.
+      const info = await createObsIngress(stream.roomName, session.user.id, session.user.name || session.user.id);
+      await tx.liveStream.update({
+        where: { id },
+        data: {
+          ingressId: info.ingressId,
+          ingressUrl: info.url,
+          streamKeyHash: createHash("sha256").update(info.streamKey).digest("hex"),
+        },
+      });
+      return NextResponse.json({
+        url: info.url,
+        streamKey: info.streamKey,
+        keyShownOnce: true,
+        reused: false,
+      }, { headers: { "Cache-Control": "no-store" } });
+    }, { maxWait: 5_000, timeout: 20_000 });
   } catch (err) {
-    console.error("[live.ingress] create failed", err instanceof Error ? err.message : err);
-    return NextResponse.json({ error: "OBS用配信キーを発行できませんでした。LiveKit側でIngressが有効か確認してください" }, { status: 503 });
+    console.error("[live.ingress] create/reuse failed", err instanceof Error ? err.message : err);
+    return NextResponse.json({ error: "OBS用配信キーを取得できませんでした。LiveKitのIngress設定と接続状態を確認してください。" }, { status: 503 });
   }
 }
