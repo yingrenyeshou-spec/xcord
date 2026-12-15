@@ -411,7 +411,7 @@ export default function NotificationsPage() {
   }, [mutate]);
 
   return (
-    <div className="flex-1 overflow-y-auto">
+    <div className="notification-center flex-1 overflow-y-auto">
       {/* 2026-11-27 AI-UI第2波 2-5 (3-5): 行ホバーを bg-tertiary 相当の
           明確な変化にする。globals.css は触らない。
           Tailwind の hover:bg-tertiary だけでは効かないことを確認済み:
