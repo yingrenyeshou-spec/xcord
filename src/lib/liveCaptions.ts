@@ -171,8 +171,12 @@ function captionToHiragana(value: string): string {
   );
 }
 function escapeCaptionRegExp(value: string): string {
-  return value.replace(/[.*+?^$()|[\]\\]/g, "\\export type CaptionAlternative = { transcript: string; confidence?: number };
-");
+  let escaped = "";
+  for (const character of value) {
+    if ("\\^$.*+?()[]{}|".includes(character)) escaped += "\\";
+    escaped += character;
+  }
+  return escaped;
 }
 
 const AUTO_FIGHTER_REPLACEMENTS: Array<[RegExp, string]> = SMASH_FIGHTERS
