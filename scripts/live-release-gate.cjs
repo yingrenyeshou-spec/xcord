@@ -381,6 +381,8 @@ section("字幕ロジック");
     room.includes('publishCaption("", "", true)') && room.includes("function stopCaptions"));
   ok("画面遷移時に字幕ストアとタイマーをリセット",
     room.includes("clearCaptionSnapshot();") && room.includes("captionClearTimer = null;"));
+  ok("複数の確定結果で最後の信頼度を文全体に適用しない",
+    room.includes("let finalCount = 0;") && room.includes("finalCount === 1 ? confidence : undefined"));
 }
 
 /* ---------- 5. 状態遷移の存在確認 ---------- */
