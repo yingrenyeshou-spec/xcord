@@ -36,11 +36,9 @@ type Stream = {
 const btnClass = "inline-flex items-center gap-2 rounded-xl border-2 border-[color-mix(in_srgb,var(--text-primary)_28%,transparent)] bg-[var(--bg-secondary)] px-3.5 py-2 text-sm font-bold text-[var(--text-primary)] transition hover:border-rose-500";
 const primaryBtnClass = "inline-flex items-center gap-2 rounded-xl bg-rose-600 px-5 py-2.5 font-extrabold text-white shadow-lg shadow-rose-600/30 transition hover:bg-rose-500 disabled:opacity-50";
 
-// 配信画質（2026-12-15）。従来は SDK 既定のカメラ720p/1.7Mbps・
-// 画面共有1080p15fps/2.5Mbpsで、画質不足とカクつきの主因だった。
-// 1080p30を上限に simulcast 3層（360/720/1080）を出し、dynacast で
-// 見られていない層の送信を止める。カメラが720pまでしか無い場合は
-// ブラウザがその解像度で出す（無理に引き伸ばさない）。
+// 高画質配信: カメラと画面共有は360/720/1080pの3層を送信し、
+// 視聴側は表示サイズ/DPRに応じて必要なレイヤーを選択する。
+// カメラ入力が1080p対応なら1080p30、画面共有は1080p60を上限にする。
 const CAMERA_CAPTURE = { resolution: { width: 1920, height: 1080, frameRate: 30 } };
 const CAMERA_CAPTURE_FALLBACK = { resolution: { width: 1280, height: 720, frameRate: 30 } };
 const CAMERA_PUBLISH = {
@@ -51,21 +49,23 @@ const CAMERA_PUBLISH = {
   videoSimulcastLayers: [
     new VideoPreset(640, 360, 600_000, 30),
     new VideoPreset(1280, 720, 2_200_000, 30),
+    new VideoPreset(1920, 1080, 4_000_000, 30),
   ],
   degradationPreference: "balanced" as const,
 };
 const SCREEN_CAPTURE = {
-  resolution: { width: 1920, height: 1080, frameRate: 30 },
-  contentHint: "detail" as const,
+  resolution: { width: 1920, height: 1080, frameRate: 60 },
+  contentHint: "motion" as const,
 };
 const SCREEN_PUBLISH = {
   simulcast: true,
   videoCodec: "h264" as const,
   backupCodec: { codec: "vp8" as const },
-  screenShareEncoding: { maxBitrate: 6_000_000, maxFramerate: 30, priority: "high" as const },
+  screenShareEncoding: { maxBitrate: 8_000_000, maxFramerate: 60, priority: "high" as const },
   screenShareSimulcastLayers: [
-    new VideoPreset(640, 360, 600_000, 15),
-    new VideoPreset(1280, 720, 2_200_000, 30),
+    new VideoPreset(640, 360, 800_000, 30),
+    new VideoPreset(1280, 720, 3_000_000, 60),
+    new VideoPreset(1920, 1080, 7_000_000, 60),
   ],
   degradationPreference: "maintain-resolution" as const,
 };
