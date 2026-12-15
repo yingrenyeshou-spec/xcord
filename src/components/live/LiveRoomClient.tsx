@@ -2,10 +2,10 @@
 
 import Link from "next/link";
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
-import { Room, RoomEvent, Track } from "livekit-client";
+import { Room, RoomEvent } from "livekit-client";
 import { ArrowLeft, Camera, CameraOff, Mic, MicOff, Radio, Send, Users } from "lucide-react";
 
-type Message = { id: string; body: string; createdAt: string; author: { id: string; username: string; displayName: string | null } };
+type Message = { id: string; content: string; createdAt: string; user: { id: string; username: string; displayName: string | null } };
 type Stream = { id: string; title: string; description: string | null; status: string; viewerCount: number; creator: { id: string; username: string; displayName: string | null } };
 
 export default function LiveRoomClient({ streamId }: { streamId: string }) {
@@ -86,7 +86,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     event.preventDefault();
     const body = chat.trim();
     if (!body) return;
-    const res = await fetch(`/api/live/rooms/${streamId}/chat`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ body }) });
+    const res = await fetch(`/api/live/rooms/${streamId}/chat`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: body }) });
     const data = await res.json();
     if (!res.ok) { setError(data.error || "コメントを送信できませんでした"); return; }
     setMessages(prev => prev.some(m => m.id === data.message.id) ? prev : [...prev, data.message].slice(-100));
@@ -119,8 +119,8 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
       </section>
       <aside className="flex min-h-[420px] flex-col rounded-xl border">
         <h2 className="border-b p-4 font-semibold">ライブチャット <span className="font-normal text-muted-foreground">({messages.length})</span></h2>
-        <div className="flex-1 space-y-3 overflow-y-auto p-4" aria-live="polite">{messages.map(m => <article key={m.id} className="text-sm"><p><strong>{m.author.displayName || m.author.username}</strong><span className="ml-2 text-xs text-muted-foreground">{new Date(m.createdAt).toLocaleTimeString()}</span></p><p className="break-words">{m.body}</p></article>)}{messages.length === 0 && <p className="text-sm text-muted-foreground">コメントはまだありません。</p>}</div>
-        <form onSubmit={sendChat} className="flex gap-2 border-t p-3"><input value={chat} onChange={e => setChat(e.target.value)} maxLength={300} className="min-w-0 flex-1 rounded-lg border bg-background px-3 py-2 text-sm" placeholder="コメントを書く" aria-label="コメント"/><button disabled={!chat.trim()} aria-label="送信" className="rounded-lg bg-primary p-2 text-primary-foreground disabled:opacity-50"><Send size={17}/></button></form>
+        <div className="flex-1 space-y-3 overflow-y-auto p-4" aria-live="polite">{messages.map(m => <article key={m.id} className="text-sm"><p><strong>{m.user.displayName || m.user.username}</strong><span className="ml-2 text-xs text-muted-foreground">{new Date(m.createdAt).toLocaleTimeString()}</span></p><p className="break-words">{m.content}</p></article>)}{messages.length === 0 && <p className="text-sm text-muted-foreground">コメントはまだありません。</p>}</div>
+        <form onSubmit={sendChat} className="flex gap-2 border-t p-3"><input value={chat} onChange={e => setChat(e.target.value)} maxLength={500} className="min-w-0 flex-1 rounded-lg border bg-background px-3 py-2 text-sm" placeholder="コメントを書く" aria-label="コメント"/><button disabled={!chat.trim()} aria-label="送信" className="rounded-lg bg-primary p-2 text-primary-foreground disabled:opacity-50"><Send size={17}/></button></form>
       </aside>
     </div>
   </main>;
