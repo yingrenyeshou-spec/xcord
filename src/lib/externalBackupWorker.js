@@ -300,15 +300,15 @@ async function snapshotTable(tableName) {
   // Waiting for this lock also waits for earlier writers to commit, so the
   // SELECT and createdAt form a reliable per-table replay boundary.
   const safeTable = String(tableName).replace(/"/g, '""');
-  const snapshotStartedAt = Date.now();
   const snapshot = await prisma.$transaction(async (tx) => {
+    const lockStartedAt = Date.now();
     await tx.$executeRawUnsafe(`LOCK TABLE "public"."${safeTable}" IN SHARE MODE`);
     const lockAcquiredAt = Date.now();
     const rows = await tx.$queryRawUnsafe(`SELECT row_to_json(t) AS row FROM "public"."${safeTable}" t`);
     return {
       rows,
       createdAt: new Date().toISOString(),
-      lockWaitMs: lockAcquiredAt - snapshotStartedAt,
+      lockWaitMs: lockAcquiredAt - lockStartedAt,
       tableReadMs: Date.now() - lockAcquiredAt,
     };
   }, { timeout: 120000, maxWait: 30000 });
