@@ -97,6 +97,7 @@ export default function AlbumPage() {
   const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
   const [nowPlayingMode, setNowPlayingMode] = useState<NowPlayingMode>("player");
   const [bgmSetAt, setBgmSetAt] = useState(0);
+  const lastSongId = useLastPlayedSongId(player.songId);
   const prevVolumeRef = useRef(1);
   const lastRecordedRef = useRef<string | null>(null);
   const lastQueueRef = useRef<{ ids: string[]; index: number }>({ ids: [], index: 0 });
@@ -178,7 +179,6 @@ export default function AlbumPage() {
   const currentSong = player.songId ? getMusicSong(player.songId) ?? null : null;
   // 再生バーに表示する曲。停止中 (songId が null) は最後に再生していた曲を
   // 出す (まだ何も選んでいないときだけプレースホルダー)。
-  const lastSongId = useLastPlayedSongId(player.songId);
   const displaySong = currentSong ?? (lastSongId ? getMusicSong(lastSongId) ?? null : null);
   const displaySubtitle = displaySong
     ? `${getMusicArtist(displaySong.artist).name}・${displaySong.album}${displaySong.audioFile ? `・${player.quality}` : ""}${!player.songId ? "・停止中" : !player.playing ? "・一時停止中" : ""}`

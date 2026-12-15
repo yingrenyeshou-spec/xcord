@@ -375,6 +375,14 @@ section("字幕ロジック");
   const room = read("src/components/live/LiveRoomClient.tsx");
   ok("字幕候補5件・候補選択あり", /maxAlternatives = 5/.test(room) && /chooseBestCaptionAlternative/.test(room));
   ok("字幕表示は外部ストアで再描画を閉じる", /useSyncExternalStore/.test(room) && /CaptionOverlay/.test(room));
+  ok("途中字幕に独立した自動消去タイマーあり",
+    room.includes("captionInterimClearTimer") && room.includes("captionSnapshot.interim !== expectedInterim"));
+  ok("字幕停止時に視聴者へクリア通知",
+    room.includes('publishCaption("", "", true)') && room.includes("function stopCaptions"));
+  ok("画面遷移時に字幕ストアとタイマーをリセット",
+    room.includes("clearCaptionSnapshot();") && room.includes("captionClearTimer = null;"));
+  ok("複数の確定結果で最後の信頼度を文全体に適用しない",
+    room.includes("let finalCount = 0;") && room.includes("finalCount === 1 ? confidence : undefined"));
 }
 
 /* ---------- 5. 状態遷移の存在確認 ---------- */

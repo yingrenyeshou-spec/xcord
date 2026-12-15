@@ -76,6 +76,7 @@ type CaptionSnapshot = { final: string; interim: string };
 let captionSnapshot: CaptionSnapshot = { final: "", interim: "" };
 const captionListeners = new Set<() => void>();
 let captionClearTimer: number | null = null;
+let captionInterimClearTimer: number | null = null;
 function emitCaption() { captionListeners.forEach((fn) => fn()); }
 function subscribeCaption(fn: () => void) {
   captionListeners.add(fn);
@@ -88,16 +89,44 @@ function showCaptionSnapshot(finalText: string, interimText: string) {
   captionSnapshot = { final: nextFinal, interim: interimText };
   if (finalText) {
     if (captionClearTimer) window.clearTimeout(captionClearTimer);
+    const expectedFinal = finalText;
     captionClearTimer = window.setTimeout(() => {
+      captionClearTimer = null;
+      if (captionSnapshot.final !== expectedFinal) return;
       captionSnapshot = { ...captionSnapshot, final: "" };
       emitCaption();
     }, captionDisplayMs(finalText));
   }
+  // 認識途中の文は、音声が止まったあとも画面に残らないよう独立して消す。
+  if (interimText) {
+    if (captionInterimClearTimer) window.clearTimeout(captionInterimClearTimer);
+    const expectedInterim = interimText;
+    captionInterimClearTimer = window.setTimeout(() => {
+      captionInterimClearTimer = null;
+      if (captionSnapshot.interim !== expectedInterim) return;
+      captionSnapshot = { ...captionSnapshot, interim: "" };
+      emitCaption();
+    }, 1800);
+  } else {
+    if (captionInterimClearTimer) window.clearTimeout(captionInterimClearTimer);
+    captionInterimClearTimer = null;
+  }
   emitCaption();
 }
 function clearCaptionInterim() {
+  if (captionInterimClearTimer) window.clearTimeout(captionInterimClearTimer);
+  captionInterimClearTimer = null;
   if (!captionSnapshot.interim) return;
   captionSnapshot = { ...captionSnapshot, interim: "" };
+  emitCaption();
+}
+function clearCaptionSnapshot() {
+  if (captionClearTimer) window.clearTimeout(captionClearTimer);
+  if (captionInterimClearTimer) window.clearTimeout(captionInterimClearTimer);
+  captionClearTimer = null;
+  captionInterimClearTimer = null;
+  if (!captionSnapshot.final && !captionSnapshot.interim) return;
+  captionSnapshot = { final: "", interim: "" };
   emitCaption();
 }
 
@@ -498,7 +527,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
         }
       })();
     }, 30000);
-    return () => { alive = false; window.clearInterval(poll); if (recognitionRestartRef.current.timer) window.clearTimeout(recognitionRestartRef.current.timer); recognitionRef.current?.stop(); recognitionRef.current = null; roomRef.current?.disconnect(); roomRef.current = null; };
+    return () => { alive = false; window.clearInterval(poll); if (recognitionRestartRef.current.timer) window.clearTimeout(recognitionRestartRef.current.timer); recognitionRestartRef.current.timer = null; clearCaptionSnapshot(); recognitionRef.current?.stop(); recognitionRef.current = null; roomRef.current?.disconnect(); roomRef.current = null; };
   }, [load, loadChat]);
 
   async function join(mode: "browser" | "obs" = "browser") {
@@ -718,6 +747,8 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     restart.timer = null; restart.failures = 0;
     recognitionRef.current?.stop(); recognitionRef.current = null;
     setCaptioning(false); lastCaptionInterimRef.current = ""; clearCaptionInterim();
+    // 視聴者側に残った途中字幕も消す。確定字幕は表示時間が終わるまで残す。
+    publishCaption("", "", true);
   }
 
   async function toggleCaptions() {
@@ -732,6 +763,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     rec.onresult = (ev: any) => {
       recognitionRestartRef.current.failures = 0;
       let finalRaw = ""; let interimRaw = ""; let confidence: number | undefined;
+      let finalCount = 0;
       for (let i = ev.resultIndex; i < ev.results.length; i++) {
         const result = ev.results[i];
         // 信頼度だけでなく、既知用語・直前の文脈・ノイズらしさで候補を選ぶ
@@ -740,10 +772,11 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
           confidence: result[j].confidence as number | undefined,
         }));
         const best = chooseBestCaptionAlternative(alternatives, lastCaptionFinalRef.current);
-        if (result.isFinal) { finalRaw += best.transcript; confidence = best.confidence; }
+        if (result.isFinal) { finalRaw += best.transcript; confidence = best.confidence; finalCount++; }
         else interimRaw += best.transcript;
       }
-      const cleanedFinal = cleanCaptionText(finalRaw, { final: true, confidence });
+      // 複数の確定結果を結合した場合、最後の断片の信頼度を文全体に適用しない。
+      const cleanedFinal = cleanCaptionText(finalRaw, { final: true, confidence: finalCount === 1 ? confidence : undefined });
       const finalText = cleanedFinal ? dedupeCaptionOverlap(lastCaptionFinalRef.current, cleanedFinal) : "";
       const interimText = stabilizeInterim(
         lastCaptionInterimRef.current,
