@@ -300,16 +300,25 @@ async function snapshotTable(tableName) {
   // Waiting for this lock also waits for earlier writers to commit, so the
   // SELECT and createdAt form a reliable per-table replay boundary.
   const safeTable = String(tableName).replace(/"/g, '""');
+  const snapshotStartedAt = Date.now();
   const snapshot = await prisma.$transaction(async (tx) => {
     await tx.$executeRawUnsafe(`LOCK TABLE "public"."${safeTable}" IN SHARE MODE`);
+    const lockAcquiredAt = Date.now();
     const rows = await tx.$queryRawUnsafe(`SELECT row_to_json(t) AS row FROM "public"."${safeTable}" t`);
-    return { rows, createdAt: new Date().toISOString() };
+    return {
+      rows,
+      createdAt: new Date().toISOString(),
+      lockWaitMs: lockAcquiredAt - snapshotStartedAt,
+      tableReadMs: Date.now() - lockAcquiredAt,
+    };
   }, { timeout: 120000, maxWait: 30000 });
   const header = JSON.stringify({ format: "xcord-table-snapshot-v1", tableName, createdAt: snapshot.createdAt }) + "\n";
   const body = header + snapshot.rows.map(r => JSON.stringify(r.row)).join("\n") + (snapshot.rows.length ? "\n" : "");
   const safeName = String(tableName).replace(/[^a-zA-Z0-9_-]/g, "_");
   const key = `${PREFIX}/snapshots/${new Date().toISOString().replace(/[:.]/g, "-")}/${safeName}.jsonl.gz`;
+  const uploadStartedAt = Date.now();
   await putB2Object(key, gzipSync(Buffer.from(body)), "application/gzip");
+  console.info(`[backup] table snapshot metrics table=${safeName} rows=${snapshot.rows.length} lockWaitMs=${snapshot.lockWaitMs} tableReadMs=${snapshot.tableReadMs} uploadMs=${Date.now() - uploadStartedAt}`);
 }
 
 async function takeBaselineSnapshot() {
