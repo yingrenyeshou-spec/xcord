@@ -1213,12 +1213,13 @@ export type TeamSize = 1 | 2 | 3 | 4;
 
 /**
  * ゲームモード（P8・2026-11-25 前提条件）。
- * br = バトルロイヤル（建築あり・100人）、zeroBuild = ゼロビルド、
- * creative = クリエ（自由建築）、duel = 1v1。
+ * br = バトルロイヤル（建築あり・80人）、zeroBuild = ゼロビルド、
+ * creative = クリエ（自由建築）、duel = 1v1、
+ * reload = リロード（建築あり・40人・小さいストーム。Doomsday Island）。
  * createGame(seed, { mode }) で指定する。既存の createGame(seed) は
  * デフォルト mode "br"・botCount 99・storm true で従来通り動く。
  */
-export type GameMode = "br" | "zeroBuild" | "creative" | "duel";
+export type GameMode = "br" | "zeroBuild" | "creative" | "duel" | "reload";
 
 export interface CreateGameOptions {
   mode?: GameMode;

@@ -31,6 +31,7 @@ const MODE_LABELS: Record<CompeteEventDef["mode"], string> = {
   zeroBuild: "ゼロビルド",
   creative: "クリエ",
   duel: "1v1",
+  reload: "リロード",
 };
 
 function formatDateTime(iso: string): string {

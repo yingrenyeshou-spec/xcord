@@ -1040,7 +1040,7 @@ export const REBOOT_CHANNEL_TIME_ZERO_BUILD = 10;
  * creative / duel はバン自体が無いため 10秒を返す（未使用）。
  */
 export function rebootChannelTime(mode: GameMode): number {
-  return mode === "br" ? REBOOT_CHANNEL_TIME_BR : REBOOT_CHANNEL_TIME_ZERO_BUILD;
+  return mode === "zeroBuild" ? REBOOT_CHANNEL_TIME_ZERO_BUILD : REBOOT_CHANNEL_TIME_BR;
 }
 /**
  * ストーム死のキルクレジット有効時間窓（秒。1302 S-4）。
@@ -2781,7 +2781,7 @@ export function createGame(
   // br / zeroBuild のときだけ有効。duel / creative は強制ソロ（1）。
   // ソロ既定（teamSize 1）の呼び出しは従来通り。
   const teamSize: TeamSize =
-    mode === "br" || mode === "zeroBuild" ? (opts.teamSize ?? 1) : 1;
+    mode === "br" || mode === "zeroBuild" || mode === "reload" ? (opts.teamSize ?? 1) : 1;
   // クリエ：平らな空き島（400×400m・高低差なし・プロップなし）。
   // ボットなし・ストームなしが既定（opts で明示された値があればそちらを優先）。
   const world = mode === "creative" ? createCreativeWorld(seed) : createWorld(seed);
@@ -2796,7 +2796,7 @@ export function createGame(
       ? Math.max(0, Math.min(99, Math.floor(opts.botCount ?? 1)))
       : Math.max(
           0,
-          Math.min(99, Math.floor(opts.botCount ?? (mode === "creative" ? 0 : 79))),
+          Math.min(99, Math.floor(opts.botCount ?? (mode === "creative" ? 0 : mode === "reload" ? 39 : 79))),
         );
   const stormEnabled =
     mode === "duel" ? false : (opts.storm ?? (mode !== "creative"));
@@ -2888,7 +2888,7 @@ export function createGame(
   // リブート到達不能）の解消が目的。プレイヤーに味方ボットは作らない
   // ため aliveAllies は引き続き常に空。
   if (
-    (mode === "br" || mode === "zeroBuild") &&
+    (mode === "br" || mode === "zeroBuild" || mode === "reload") &&
     teamSize > 1 &&
     state.bots.length > 0
   ) {
@@ -2906,7 +2906,7 @@ export function createGame(
   // なく、撃破時に王冠を落とすだけ（XP ボーナス・クラウンド勝利なし）。
   // 1v1・クリエではクラウンは無い。C-57 の実装時に本物の Infinite へ
   // 置き換えること。
-  if (mode === "br" || mode === "zeroBuild") {
+  if (mode === "br" || mode === "zeroBuild" || mode === "reload") {
     // プレイヤーは王冠を持たない（v44.00 で持ち越しは廃止）。
     // ensureFighterState でも false に正規化されるが、ここで明示する。
     state.player.hasCrown = false;
@@ -2978,7 +2978,7 @@ export function createGame(
   // リブートバン（DBNO・2026-11-26 A班）：POI の先頭 3か所の近くに置く。
   // 本家は POI 付近の固定位置。br / zeroBuild のみ。クリエ・1v1 は無し。
   // 運転はできない（固定の復活装置。運転できるバンは未実装・報告書に明記）。
-  if (mode === "br" || mode === "zeroBuild") {
+  if (mode === "br" || mode === "zeroBuild" || mode === "reload") {
     for (const poi of world.pois.slice(0, REBOOT_VAN_COUNT)) {
       const x = poi.x + REBOOT_VAN_OFFSET_X;
       const z = poi.z;
@@ -3030,7 +3030,7 @@ export function createGame(
 
   // その他コンテナ・ラマ・乗り物・建物パーツ（2026-11-26 Team B）。
   // br / zeroBuild のみ。クリエ・1v1 は対象外。
-  if (mode === "br" || mode === "zeroBuild") {
+  if (mode === "br" || mode === "zeroBuild" || mode === "reload") {
     const nearBuilding = (): { x: number; z: number } => {
       const b = world.buildings[Math.floor(rng() * world.buildings.length)];
       const ang = rng() * Math.PI * 2;
@@ -3205,7 +3205,7 @@ export const SPAWN_ISLAND_RADIUS = 12;
  * これを呼ぶとスポーン島付きの開始になる。3人目への申し送り。
  */
 export function startSpawnIsland(state: GameState): void {
-  if (state.mode !== "br" && state.mode !== "zeroBuild") return;
+  if (state.mode !== "br" && state.mode !== "zeroBuild" && state.mode !== "reload") return;
   state.phase = "spawn";
   state.spawnT = SPAWN_ISLAND_SECONDS;
   state.spawnPieceIdStart = state.nextId;
@@ -3836,7 +3836,7 @@ function handleDuelDeath(
  * 全滅のため、この簡略化で同じ結果になる）。
  */
 export function dbnoEligible(state: GameState, victim: FighterState): boolean {
-  if (state.mode !== "br" && state.mode !== "zeroBuild") return false;
+  if (state.mode !== "br" && state.mode !== "zeroBuild" && state.mode !== "reload") return false;
   if (state.teamSize <= 1) return false;
   if ((victim.teamId ?? 0) === 0) return false;
   for (const other of [state.player, ...state.bots]) {

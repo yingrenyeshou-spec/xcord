@@ -43,10 +43,16 @@ import {
 import {
   FORTNITE_SECRET_EMOTE_ID,
   FORTNITE_SECRET_EMOTE_MSG,
-  FORTNITE_SECRET_HINT,
   checkTitleClicks,
 } from "@/lib/fortniteSecrets";
 import { getVCoinBalance } from "@/lib/fortniteCurrency";
+import {
+  isDoomsdayAvailable,
+  loadDoomsdayFaction,
+  saveDoomsdayFaction,
+  winterfestPhase,
+  type DoomsdayFaction,
+} from "@/lib/fortniteWinterfest";
 // シーズン表示（1902 #1）：ロビー上部にシーズン名・テーマ＋終了日を出す。
 import { getSeasonDisplay, type FortniteSeasonDisplay } from "@/lib/fortniteSeason";
 import { useFullscreen } from "@/lib/useFullscreen";
@@ -78,11 +84,16 @@ import {
   onOnlineError,
   onOnlinePeerJoined,
 } from "@/lib/fortniteOnlineNet";
-import FortniteLocker from "./FortniteLocker";
-import FortniteShop from "./FortniteShop";
-import FortniteBattlePass from "./FortniteBattlePass";
-import FortniteQuests from "./FortniteQuests";
-import FortniteCompete from "./FortniteCompete";
+import dynamic from "next/dynamic";
+// ロビーの初回表示を軽くする：ショップ／ロッカー／バトルパス／クエスト／
+// Compete／Winterfest はタブを開いたときだけ読む（静的 import だと
+// ロビーを開く前に全画面ぶんの JS を読み切るまで待たされる）。
+const FortniteLocker = dynamic(() => import("./FortniteLocker"), { ssr: false });
+const FortniteShop = dynamic(() => import("./FortniteShop"), { ssr: false });
+const FortniteBattlePass = dynamic(() => import("./FortniteBattlePass"), { ssr: false });
+const FortniteQuests = dynamic(() => import("./FortniteQuests"), { ssr: false });
+const FortniteCompete = dynamic(() => import("./FortniteCompete"), { ssr: false });
+const FortniteWinterfest = dynamic(() => import("./FortniteWinterfest"), { ssr: false });
 import FortniteSkinFigure from "./FortniteSkinFigure";
 // ロビーの 3D プレビューに顔を付ける（B-A1）。頭メッシュ生成直後に流用する。
 import { buildFortniteFace, buildStrawHat, faceParamsForSkin, isStrawHatEnabled, setStrawHatEnabled } from "@/lib/fortniteFace";
@@ -102,7 +113,7 @@ export interface FortniteLobbyProps {
   onOpenSettings?: () => void;
 }
 
-type LobbyTab = "play" | "locker" | "shop" | "battlepass" | "quests" | "compete" | "career";
+type LobbyTab = "play" | "locker" | "shop" | "battlepass" | "quests" | "compete" | "career" | "winterfest";
 
 /** 最後に選んだモードの保存先（2302 #10：本家は直前のモードを表示する）。 */
 export const LAST_MODE_KEY = "xcord:fortnite:lastMode";
@@ -116,7 +127,8 @@ export function loadLastMode(): GameMode {
       raw === "br" ||
       raw === "zeroBuild" ||
       raw === "creative" ||
-      raw === "duel"
+      raw === "duel" ||
+      raw === "reload"
     ) {
       return raw;
     }
@@ -140,14 +152,15 @@ export function saveLastMode(mode: GameMode): void {
 const MODE_CARDS: {
   id: GameMode;
   label: string;
-  desc: string;
-  available: boolean;
+  sub: string;
+  color: string;
   testId: string;
 }[] = [
-  { id: "br", label: "バトルロイヤル", desc: "建築ありの100人バトルロイヤル", available: true, testId: "fortnite-mode-br" },
-  { id: "zeroBuild", label: "ゼロビルド", desc: "建築なし・オーバーシールド50で戦う", available: true, testId: "fortnite-mode-zerobuild" },
-  { id: "creative", label: "クリエ", desc: "自由に建築できる自分の島", available: true, testId: "fortnite-mode-creative" },
-  { id: "duel", label: "1v1", desc: "ボット相手の1対1デュエル", available: true, testId: "fortnite-mode-duel" },
+  { id: "br", label: "バトルロイヤル", sub: "80人", color: "#1565c0", testId: "fortnite-mode-br" },
+  { id: "zeroBuild", label: "ゼロビルド", sub: "80人", color: "#00838f", testId: "fortnite-mode-zerobuild" },
+  { id: "reload", label: "リロード", sub: "ドゥームズデイ・アイランド", color: "#4a148c", testId: "fortnite-mode-reload" },
+  { id: "creative", label: "クリエ", sub: "自分の島", color: "#2e7d32", testId: "fortnite-mode-creative" },
+  { id: "duel", label: "1v1", sub: "デュエル", color: "#c62828", testId: "fortnite-mode-duel" },
 ];
 
 const MODE_PLAY_LABELS: Record<GameMode, string> = {
@@ -155,13 +168,14 @@ const MODE_PLAY_LABELS: Record<GameMode, string> = {
   zeroBuild: "ゼロビルドでプレイ",
   creative: "クリエでプレイ",
   duel: "1v1でプレイ",
+  reload: "リロードでプレイ",
 };
 
 /**
  * マッチメイキング表示から自動で試合を開始するまでの時間（ms。19巡 L-3）。
  * 対戦相手がボットで即開始できるため、待機時間は演出だけの短いものにする。
  */
-export const QUEUE_AUTO_START_MS = 3000;
+export const QUEUE_AUTO_START_MS = 800;
 
 const TABS: { id: LobbyTab; label: string }[] = [
   { id: "play", label: "プレイ" },
@@ -171,6 +185,7 @@ const TABS: { id: LobbyTab; label: string }[] = [
   { id: "quests", label: "クエスト" },
   { id: "compete", label: "Compete" },
   { id: "career", label: "Career" },
+  { id: "winterfest", label: "🎁 Winterfest" },
 ];
 
 const QUALITY_LABELS: Record<FortniteLobbyProps["quality"], string> = {
@@ -490,8 +505,16 @@ export function SkinPreview3D({
         // 別途回転を足す（蓄積はエモート終了でリセットする）。旧実装は
         // 0.008rad/frame の全回転で、開いて約3秒で顔が横を向いていた。
         let spinAccum = 0;
+        let frameCount = 0;
         const tick = () => {
           if (cancelled) return;
+          // 弱いPC対策：タブ非表示中は描画しない。エモート再生中でなければ
+          // ゆっくり揺れるだけなので 30fps で十分（描画回数を半分にする）。
+          frameCount += 1;
+          if (document.hidden || (!emoteRef.current && frameCount % 2 === 1)) {
+            rafId = requestAnimationFrame(tick);
+            return;
+          }
           const em0 = emoteRef.current;
           if (em0 && em0.motion === "spin") spinAccum += 0.05;
           else if (!em0) spinAccum = 0;
@@ -695,6 +718,10 @@ export default function FortniteLobby({
   const [selectedMode, setSelectedMode] = useState<GameMode>(() => loadLastMode());
   /** チーム人数（Plan A・味方ボット。1=ソロ／2=デュオ／3=トリオ／4=スクワッド。既定はソロ）。 */
   const [teamSize, setTeamSize] = useState<TeamSize>(1);
+  /** Doomsday Island の陣営（L-49。アベンジャーズ／ドゥーム）。 */
+  const [faction, setFaction] = useState<DoomsdayFaction>(() => loadDoomsdayFaction());
+  const doomsdayAvailable = isDoomsdayAvailable();
+  const winterfestVisible = winterfestPhase() !== "ended";
   /** 1v1 の設定（先取・ライバルのレベル・サイフォン。既定は先取5・Lv7・オン）。 */
   const [duelFirstTo, setDuelFirstTo] = useState<DuelFirstTo>(5);
   const [duelBotLevel, setDuelBotLevel] = useState<DuelBotLevel>(7);
@@ -992,7 +1019,7 @@ export default function FortniteLobby({
         ? { firstTo: duelFirstTo, botLevel: duelBotLevel, siphon: duelSiphon }
         : undefined,
       // チーム人数は br / zeroBuild のときだけ渡す（duel / creative は渡さない）。
-      selectedMode === "br" || selectedMode === "zeroBuild" ? teamSize : undefined,
+      selectedMode === "br" || selectedMode === "zeroBuild" || selectedMode === "reload" ? teamSize : undefined,
       // オンライン 1v1 の部屋（1v1 で部屋があるときだけ。無ければボット戦）。
       selectedMode === "duel" ? onlineSession : undefined,
     );
@@ -1208,7 +1235,7 @@ export default function FortniteLobby({
 
       {/* ===== タブ ===== */}
       <div style={{ display: "flex", gap: 6, padding: "12px 18px 0", flexWrap: "wrap" }}>
-        {TABS.map((t) => (
+        {TABS.filter((t) => t.id !== "winterfest" || winterfestVisible).map((t) => (
           <button
             key={t.id}
             data-testid={`fortnite-lobby-tab-${t.id}`}
@@ -1351,40 +1378,42 @@ export default function FortniteLobby({
               }}
             >
               <div>
-                <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 8 }}>モード選択</div>
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
                   {MODE_CARDS.map((m) => {
                     const selected = selectedMode === m.id;
+                    const locked = m.id === "reload" && !doomsdayAvailable;
                     return (
                       <button
                         key={m.id}
                         data-testid={m.testId}
-                        disabled={!m.available}
-                        title={m.available ? undefined : "近日公開"}
+                        disabled={locked}
+                        title={locked ? "12月17日開始" : undefined}
                         aria-pressed={selected}
                         onClick={() => {
                           setSelectedMode(m.id);
                           saveLastMode(m.id);
                         }}
                         style={{
-                          padding: "10px 8px",
-                          borderRadius: 10,
-                          border: selected
-                            ? "2px solid #ffd54f"
-                            : "1px solid rgba(255,255,255,0.25)",
-                          background: selected
-                            ? "rgba(255,213,79,0.25)"
-                            : "transparent",
-                          color: m.available ? "#fff" : "rgba(255,255,255,0.45)",
-                          fontSize: 15,
-                          fontWeight: selected ? 800 : 400,
-                          cursor: m.available ? "pointer" : "not-allowed",
+                          padding: "14px 12px",
+                          borderRadius: 12,
+                          border: selected ? "3px solid #ffd54f" : "3px solid transparent",
+                          background: `linear-gradient(135deg, ${m.color} 0%, rgba(0,0,0,0.45) 130%)`,
+                          color: "#fff",
+                          fontSize: 17,
+                          fontWeight: 900,
+                          fontStyle: "italic",
+                          cursor: locked ? "not-allowed" : "pointer",
                           textAlign: "left",
+                          opacity: locked ? 0.45 : 1,
+                          transform: selected ? "translateY(-2px)" : undefined,
+                          boxShadow: selected ? "0 10px 24px rgba(0,0,0,0.45)" : "0 4px 12px rgba(0,0,0,0.3)",
+                          transition: "transform 120ms ease, box-shadow 120ms ease",
+                          textShadow: "0 2px 4px rgba(0,0,0,0.5)",
                         }}
                       >
                         {m.label}
-                        <span style={{ display: "block", fontSize: 11, fontWeight: 400, marginTop: 2 }}>
-                          {m.available ? m.desc : "近日公開"}
+                        <span style={{ display: "block", fontSize: 11, fontWeight: 700, fontStyle: "normal", marginTop: 3, opacity: 0.85 }}>
+                          {locked ? "12月17日開始" : m.sub}
                         </span>
                       </button>
                     );
@@ -1432,8 +1461,43 @@ export default function FortniteLobby({
                     <div style={{ fontSize: 13, opacity: 0.8 }}>スプライトはまだありません</div>
                   </div>
                 )}
+                {/* Doomsday Island の陣営選択（L-49）。 */}
+                {selectedMode === "reload" && (
+                  <div data-testid="fortnite-doomsday-faction" style={{ marginTop: 8, display: "flex", gap: 8 }}>
+                    {([
+                      { id: "avengers" as DoomsdayFaction, label: "アベンジャーズ", color: "#1565c0" },
+                      { id: "doom" as DoomsdayFaction, label: "ドクター・ドゥーム", color: "#2e7d32" },
+                    ]).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        data-testid={`fortnite-faction-${f.id}`}
+                        aria-pressed={faction === f.id}
+                        onClick={() => {
+                          setFaction(f.id);
+                          saveDoomsdayFaction(f.id);
+                        }}
+                        style={{
+                          flex: 1,
+                          padding: "12px 8px",
+                          borderRadius: 12,
+                          border: faction === f.id ? "3px solid #ffd54f" : "3px solid transparent",
+                          background: `linear-gradient(135deg, ${f.color} 0%, rgba(0,0,0,0.5) 130%)`,
+                          color: "#fff",
+                          fontSize: 15,
+                          fontWeight: 900,
+                          fontStyle: "italic",
+                          cursor: "pointer",
+                          textShadow: "0 2px 4px rgba(0,0,0,0.5)",
+                        }}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 {/* チーム人数（Plan A・味方ボット。br / zeroBuild 選択時のみ表示）。 */}
-                {(selectedMode === "br" || selectedMode === "zeroBuild") && (
+                {(selectedMode === "br" || selectedMode === "zeroBuild" || selectedMode === "reload") && (
                   <div data-testid="fortnite-team-size" style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 8, background: "rgba(255,255,255,0.08)", borderRadius: 10, padding: "10px 12px" }}>
                     <div style={{ fontSize: 13, fontWeight: 700 }}>チーム人数</div>
                     <div style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 13 }}>
@@ -1454,7 +1518,6 @@ export default function FortniteLobby({
                         </button>
                       ))}
                     </div>
-                    <div style={{ fontSize: 11, opacity: 0.7 }}>デュオ／トリオ／スクワッドは味方ボットとチームを組みます。友達とのプレイは今後の対応です</div>
                   </div>
                 )}
                 {/* 1v1 の設定（1v1選択時のみ表示。先取・ライバルLv・サイフォン）。 */}
@@ -1567,9 +1630,6 @@ export default function FortniteLobby({
                     </div>
                   </div>
                 )}
-                <div style={{ fontSize: 11, opacity: 0.6, marginTop: 6 }}>
-                  デュオ／トリオ／スクワッドは味方ボットとチームを組みます。友達とのプレイは今後の対応です
-                </div>
               </div>
 
               {/* マッチメイキングの待機表示（19巡 L-3）。キュー中はプレイ
@@ -1593,9 +1653,6 @@ export default function FortniteLobby({
                       {Math.floor(queueElapsed / 60)}:
                       {String(queueElapsed % 60).padStart(2, "0")}
                     </span>
-                  </div>
-                  <div style={{ fontSize: 12, opacity: 0.7 }}>
-                    対戦相手を探しています。まもなく試合が始まります。
                   </div>
                   <div style={{ display: "flex", gap: 8 }}>
                     <button
@@ -1639,14 +1696,18 @@ export default function FortniteLobby({
                   data-testid="fortnite-play-button"
                   onClick={handlePlay}
                   style={{
-                    fontSize: 20,
-                    fontWeight: 800,
-                    padding: "12px 36px",
-                    borderRadius: 999,
+                    fontSize: 24,
+                    fontWeight: 900,
+                    fontStyle: "italic",
+                    letterSpacing: 1,
+                    padding: "16px 48px",
+                    borderRadius: 6,
                     border: "none",
-                    background: "#ffd54f",
+                    background: "linear-gradient(180deg,#ffe082 0%,#ffd54f 55%,#ffb300 100%)",
                     color: "#222",
                     cursor: "pointer",
+                    transform: "skewX(-8deg)",
+                    boxShadow: "0 8px 24px rgba(0,0,0,0.45)",
                   }}
                 >
                   {MODE_PLAY_LABELS[selectedMode]}
@@ -1673,7 +1734,6 @@ export default function FortniteLobby({
                   </button>
                 ))}
               </div>
-              <div style={{ fontSize: 12, opacity: 0.6 }}>低=描画250m・影なし / 中=350m・影なし / 高=500m・影あり</div>
 
               <div
                 data-testid="fortnite-saved-stats"
@@ -1688,8 +1748,6 @@ export default function FortniteLobby({
                 通算戦績： {savedStats.matches}戦 {savedStats.wins}勝 ・ キル {savedStats.kills} ・ 最高順位{" "}
                 {savedStats.bestPlacement > 0 ? `#${savedStats.bestPlacement}` : "—"}
               </div>
-              {/* 裏技 F1/F2 のヒント（答えの回数・正確な場所は書かない）。 */}
-              <div style={{ fontSize: 12, opacity: 0.7 }}>{FORTNITE_SECRET_HINT}</div>
             </div>
           </div>
         )}
@@ -1698,6 +1756,7 @@ export default function FortniteLobby({
         {tab === "battlepass" && <FortniteBattlePass />}
         {tab === "quests" && <FortniteQuests />}
         {tab === "compete" && <FortniteCompete />}
+        {tab === "winterfest" && winterfestVisible && <FortniteWinterfest />}
         {tab === "career" && (
           <div data-testid="fortnite-career" style={{ display: "flex", flexDirection: "column", gap: 12, maxWidth: 560 }}>
             <div style={{ fontSize: 20, fontWeight: 800 }}>Career</div>

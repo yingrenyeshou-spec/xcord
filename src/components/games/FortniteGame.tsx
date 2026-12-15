@@ -263,7 +263,9 @@ import {
   type FortniteActionId,
   type FortniteSettings,
 } from "@/lib/fortniteSettings";
-import FortniteSettingsPanel from "./FortniteSettings";
+import dynamic from "next/dynamic";
+// 設定画面は開いたときだけ読む（ロビー初回表示を軽くする）。
+const FortniteSettingsPanel = dynamic(() => import("./FortniteSettings"), { ssr: false });
 import { applyMatchResult, type MatchRewards } from "@/lib/fortniteProgress";
 import { reportGameResult } from "@/lib/gameStats";
 import {
@@ -301,6 +303,13 @@ import {
   type Vec3,
   type WeaponInst,
 } from "@/lib/fortniteTypes";
+
+/** パッドの前フレーム押下状態を既存配列へ書き込む（毎フレームの配列確保を避ける）。 */
+function writePadPrev(ref: { current: boolean[] }, pad: Gamepad): void {
+  const prev = ref.current;
+  prev.length = pad.buttons.length;
+  for (let i = 0; i < pad.buttons.length; i++) prev[i] = pad.buttons[i].pressed;
+}
 
 type Quality = "low" | "medium" | "high";
 type Screen = "lobby" | "bus" | "playing" | "paused" | "victory" | "defeat";
@@ -3120,7 +3129,7 @@ export default function FortniteGame() {
       mode: gameMode,
       duel: gameMode === "duel" ? duelOptsRef.current : undefined,
       teamSize:
-        gameMode === "br" || gameMode === "zeroBuild" ? teamSizeRef.current : undefined,
+        gameMode === "br" || gameMode === "zeroBuild" || gameMode === "reload" ? teamSizeRef.current : undefined,
     });
     stateRef.current = state;
     resultSavedRef.current = false;
@@ -3291,7 +3300,7 @@ export default function FortniteGame() {
   const playFromLobby = useCallback(
     (mode: GameMode, duelOpts?: DuelOptions, teamSize?: TeamSize, onlineSession?: FortniteOnlineSession | null) => {
       if (duelOpts) duelOptsRef.current = duelOpts;
-      if (teamSize !== undefined && (mode === "br" || mode === "zeroBuild")) {
+      if (teamSize !== undefined && (mode === "br" || mode === "zeroBuild" || mode === "reload")) {
         teamSizeRef.current = teamSize;
       }
       if (onlineSession) {
@@ -3532,7 +3541,7 @@ export default function FortniteGame() {
           }
         }
         if (b(1) && !prev[1]) closeEmoteWheel();
-        padWheelPrevRef.current = pad.buttons.map((x) => x.pressed);
+        writePadPrev(padWheelPrevRef, pad);
         return;
       }
       // ホイールが閉じている間：D-pad 下の長押しで開く（playing/victory のみ）。
@@ -3556,7 +3565,7 @@ export default function FortniteGame() {
           dpadDownWheelOpenedRef.current = false;
         }
       }
-      padWheelPrevRef.current = pad.buttons.map((x) => x.pressed);
+      writePadPrev(padWheelPrevRef, pad);
     };
     const loop = (now: number) => {
       if (disposed) return;
@@ -3740,7 +3749,7 @@ export default function FortniteGame() {
               if (b(1) && !prev[1]) resetEdit(state, p);
             }
             if (b(8) && !prev[8]) autoRunRef.current = !autoRunRef.current;
-            gamepadPrevRef.current = pad.buttons.map((x) => x.pressed);
+            writePadPrev(gamepadPrevRef, pad);
             // K-77：D-pad 下の長押しでエモートホイールを開く＋ホイール内の
             // パッド選択（左右で移動・Aで決定・Bで閉じる）。
             pollPadEmoteWheel(pad, now);
@@ -7333,8 +7342,21 @@ export default function FortniteGame() {
   // showHint() が走り、最大で約12秒ヒントが出続けていた）。
   useEffect(() => {
     if (screen === "playing" || screen === "bus") {
-      if (shouldAutoShowHint(screen, hintShownThisMatchRef.current)) {
+      // 操作ヒントの自動表示は人生で最初の1試合だけ（本家はプレイ画面に
+      // 説明を重ねない。再表示はロビーの「？」／設定から）。
+      let hintSeenEver = false;
+      try {
+        hintSeenEver = localStorage.getItem("xcord:fortnite:hintSeen") === "1";
+      } catch {
+        hintSeenEver = false;
+      }
+      if (!hintSeenEver && shouldAutoShowHint(screen, hintShownThisMatchRef.current)) {
         hintShownThisMatchRef.current = true;
+        try {
+          localStorage.setItem("xcord:fortnite:hintSeen", "1");
+        } catch {
+          // 保存失敗時は次回も出るだけ
+        }
         showHint();
       }
     } else {
