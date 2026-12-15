@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AudioPresets, Room, RoomEvent, Track, VideoPreset, type RemoteTrackPublication, type RemoteVideoTrack } from "livekit-client";
-import { ArrowLeft, BadgeCheck, Bell, BellOff, Camera, CameraOff, Captions, CaptionsOff, Check, Copy, Eye, Gauge, Heart, Mic, MicOff, Radio, Send, Settings2, Share2, UserCheck, UserPlus, Users, Monitor, X } from "lucide-react";
+import { ArrowLeft, BadgeCheck, Bell, BellOff, Camera, CameraOff, Captions, CaptionsOff, Check, Copy, Eye, Gauge, Heart, Mic, MicOff, Radio, RefreshCw, Send, Settings2, Share2, UserCheck, UserPlus, Users, Monitor, X } from "lucide-react";
 import LiveSettingsForm, { type LiveSettingsValues } from "@/components/live/LiveSettingsForm";
 import LiveObsDockPanel from "@/components/live/LiveObsDockPanel";
 import { formatLiveElapsed, liveNameColor } from "@/lib/liveSettings";
@@ -93,6 +93,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   const [screenShareOn, setScreenShareOn] = useState(false);
   const [obsPresent, setObsPresent] = useState(false);
   const [error, setError] = useState("");
+  const [loadSlow, setLoadSlow] = useState(false);
   const [busy, setBusy] = useState(false);
   const [captionFinal, setCaptionFinal] = useState("");
   const [captionInterim, setCaptionInterim] = useState("");
@@ -237,6 +238,13 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     }, 6000);
     return () => window.clearTimeout(timer);
   }, [followAlertQueue]);
+
+  // 読み込みが長引いたら再試行ボタンを出す（固まった画面に見せない）。
+  useEffect(() => {
+    if (stream) { setLoadSlow(false); return; }
+    const timer = window.setTimeout(() => setLoadSlow(true), 8000);
+    return () => window.clearTimeout(timer);
+  }, [stream]);
 
   const applyQualityToPublication = useCallback((pub: RemoteTrackPublication, selected: LiveQualityId) => {
     try {
@@ -808,15 +816,58 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     setChat("");
   }
 
-  if (error && !stream) return <main className="mx-auto max-w-4xl p-6"><p role="alert">{error}</p><Link href="/live" className="mt-4 inline-flex items-center gap-2"><ArrowLeft size={16}/>配信一覧へ</Link></main>;
-  if (!stream) return <main className="p-10 text-center font-extrabold text-[var(--text-primary)]">読み込み中…</main>;
-
-  const chatEnabled = stream.chatEnabled !== false;
-  const currentFollowAlert = followAlertQueue[0] || null;
+  // hooksは早期returnより前で毎回同じ順序で呼ぶこと。
+  // 以前は読み込み中の早期returnの後にuseMemoがあり、stream取得後に
+  // hooks数が増えてReact error #310で配信画面が落ちていた。
   const chatItems = useMemo<Array<{ kind: "message"; at: string; message: Message } | { kind: "follow"; at: string; event: FollowEvent }>>(() => [
     ...messages.map(message => ({ kind: "message" as const, at: message.createdAt, message })),
     ...followEvents.map(event => ({ kind: "follow" as const, at: event.createdAt, event })),
   ].sort((a, b) => a.at.localeCompare(b.at)), [messages, followEvents]);
+
+  async function retryLoad() {
+    setError(""); setLoadSlow(false);
+    try {
+      const s = await load();
+      if (s.status === "live") await loadChat();
+    } catch (e) { setError(e instanceof Error ? e.message : "読み込みに失敗しました"); }
+  }
+
+  if (!stream) return (
+    <main className="mx-auto max-w-7xl px-4 py-6">
+      <Link href="/live" className="mb-5 inline-flex items-center gap-2 rounded-full border-2 border-[color-mix(in_srgb,var(--text-primary)_25%,transparent)] bg-[var(--bg-secondary)] px-3.5 py-1.5 text-sm font-extrabold text-[var(--text-primary)] transition hover:border-rose-500"><ArrowLeft size={16}/>配信一覧</Link>
+      <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_360px]">
+        <section className="min-w-0">
+          <div className="relative flex aspect-video items-center justify-center overflow-hidden rounded-2xl bg-black text-center text-white shadow-2xl ring-1 ring-white/10" role="status" aria-live="polite">
+            <div className="px-6 py-5">
+              <Radio className="mx-auto mb-3 animate-pulse text-rose-500" size={40}/>
+              <p className="font-extrabold">{error ? "配信を読み込めませんでした" : "配信を読み込み中…"}</p>
+              {error && <p role="alert" className="mt-2 text-sm font-semibold text-white/75">{error}</p>}
+              {(error || loadSlow) && (
+                <button type="button" onClick={() => void retryLoad()} className="mt-4 inline-flex items-center gap-2 rounded-xl bg-rose-600 px-5 py-2.5 font-extrabold text-white shadow-lg shadow-rose-600/30 transition hover:bg-rose-500">
+                  <RefreshCw size={16}/>再試行
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="mt-5 space-y-3" aria-hidden="true">
+            <div className="h-7 w-2/3 animate-pulse rounded-lg bg-[var(--bg-secondary)]"/>
+            <div className="h-4 w-1/3 animate-pulse rounded-lg bg-[var(--bg-secondary)]"/>
+          </div>
+        </section>
+        <aside className="flex min-h-[320px] flex-col rounded-2xl border border-[color-mix(in_srgb,var(--text-primary)_14%,transparent)] bg-[var(--bg-secondary)] p-4 lg:min-h-[520px]" aria-hidden="true">
+          <div className="h-5 w-24 animate-pulse rounded bg-[color-mix(in_srgb,var(--text-primary)_12%,transparent)]"/>
+          <div className="mt-4 flex-1 space-y-3">
+            <div className="h-4 w-5/6 animate-pulse rounded bg-[color-mix(in_srgb,var(--text-primary)_10%,transparent)]"/>
+            <div className="h-4 w-2/3 animate-pulse rounded bg-[color-mix(in_srgb,var(--text-primary)_10%,transparent)]"/>
+            <div className="h-4 w-3/4 animate-pulse rounded bg-[color-mix(in_srgb,var(--text-primary)_10%,transparent)]"/>
+          </div>
+        </aside>
+      </div>
+    </main>
+  );
+
+  const chatEnabled = stream.chatEnabled !== false;
+  const currentFollowAlert = followAlertQueue[0] || null;
   return <main className="mx-auto max-w-7xl px-4 py-6">
     <style>{`
       @keyframes liveFollowPop {
