@@ -1122,7 +1122,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
 
   const chatEnabled = stream.chatEnabled !== false;
   const currentFollowAlert = followAlertQueue[0] || null;
-  return <main className="mx-auto max-w-7xl px-4 py-6">
+  return <main className="xcord-live-room mx-auto max-w-7xl px-4 py-6">
     <style>{`
       @keyframes liveFollowPop {
         0% { opacity: 0; transform: translateY(-14px) scale(.94); }
