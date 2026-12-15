@@ -706,7 +706,7 @@ export default function MusicPage() {
     player.repeat === "all" ? "すべて繰り返し" : player.repeat === "one" ? "1曲繰り返し" : "繰り返しなし";
 
   return (
-    <div className="flex-1 overflow-y-auto">
+    <div className="music-main-page flex-1 overflow-y-auto">
       <MusicKeyboardSeek />
       <div className="max-w-6xl mx-auto px-4 py-5 pb-8">
         <div className="sticky top-0 z-20 -mx-4 px-4 pt-2 pb-3 mb-4 bg-[var(--bg-primary)]/95 backdrop-blur">
@@ -1625,8 +1625,8 @@ export default function MusicPage() {
         </div>
 
         {/* 再生バー */}
-        <div className="sticky bottom-0 z-20 mt-6">
-          <div className="card p-3 flex flex-wrap items-center gap-3 shadow-lg">
+        <div className="music-player-sticky sticky bottom-0 z-20 mt-6">
+          <div className="music-player-dock card p-3 flex flex-wrap items-center gap-3 shadow-lg">
             {player.playing && player.audioBlocked && (
               <div className="w-full text-xs font-bold text-amber-600 dark:text-amber-400">
                 ブラウザの自動再生制限で音が出ていません。画面をタップすると再生されます。

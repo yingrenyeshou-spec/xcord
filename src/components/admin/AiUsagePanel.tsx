@@ -9,6 +9,7 @@ const PROVIDER_META: Record<string, { color: string }> = {
   gemini: { color: "#8B5CF6" },
   groq: { color: "#F97316" },
   openrouter: { color: "#3BA55D" },
+  xai: { color: "#111827" },
 };
 
 const REASON_LABEL: Record<string, string> = {
@@ -19,7 +20,7 @@ const REASON_LABEL: Record<string, string> = {
 };
 
 function providerLabel(p: string) {
-  return p === "gemini" ? "Gemini" : p === "groq" ? "Groq" : p === "openrouter" ? "OpenRouter" : p;
+  return p === "gemini" ? "Gemini" : p === "groq" ? "Groq" : p === "openrouter" ? "OpenRouter" : p === "xai" ? "xAI / Grok" : p;
 }
 
 // 管理者用: 各AIプロバイダ(Gemini / Groq / OpenRouter)の本日・今月の使用量、
@@ -34,6 +35,8 @@ export default function AiUsagePanel() {
   const [msg, setMsg] = useState("");
   const [posting, setPosting] = useState(false);
   const [postMsg, setPostMsg] = useState("");
+  const [xaiTesting, setXaiTesting] = useState(false);
+  const [xaiTest, setXaiTest] = useState<any>(null);
   const seeded = useRef(false);
 
   const runAutoPostNow = async () => {
@@ -57,6 +60,22 @@ export default function AiUsagePanel() {
       setPostMsg(e instanceof Error ? e.message : "実行に失敗しました");
     } finally {
       setPosting(false);
+    }
+  };
+
+  const runXaiConnectionTest = async () => {
+    setXaiTesting(true);
+    setXaiTest(null);
+    try {
+      const response = await fetch("/api/admin/ai/xai-test", { method: "POST" });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || "xAI接続テストに失敗しました");
+      setXaiTest(result);
+      mutate();
+    } catch (error) {
+      setXaiTest({ ok: false, error: error instanceof Error ? error.message : "接続テストに失敗しました" });
+    } finally {
+      setXaiTesting(false);
     }
   };
 
@@ -139,6 +158,52 @@ export default function AiUsagePanel() {
         </div>
       </div>
 
+      {data.apiStatus && (
+        <div className="rounded-2xl border border-app bg-tertiary/25 p-3">
+          <div className="mb-2 text-sm font-extrabold">API接続設定（キーの値は表示しません）</div>
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+            {[
+              ["xAI / Grok", data.apiStatus.xai],
+              ["Groq", data.apiStatus.groq],
+              ["OpenRouter", data.apiStatus.openrouter],
+              ["Gemini", data.apiStatus.gemini],
+            ].map(([label, status]: any) => (
+              <div key={label} className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-app bg-secondary/55 px-3 py-2 text-xs">
+                <span className="font-bold text-primary">{label}{label === "xAI / Grok" && status?.model ? ` · ${status.model}` : ""}</span>
+                <span className={status?.configured ? "shrink-0 font-bold text-emerald-500" : "shrink-0 font-bold text-muted"}>
+                  {status?.configured ? "設定済み" : "未設定"}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+      {data.apiStatus?.xai && (
+        <div className="rounded-2xl border border-app bg-tertiary/20 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-sm font-extrabold">Grok API接続テスト</div>
+              <p className="mt-1 text-xs text-muted">短いテスト要求を1回送信します。検索・コード実行は無効です。API利用量は発生します。</p>
+            </div>
+            <button type="button" onClick={() => void runXaiConnectionTest()} disabled={!data.apiStatus.xai.configured || xaiTesting}
+              className="btn-ghost border border-app px-3 py-2 text-xs font-bold disabled:opacity-45">
+              {xaiTesting ? "接続確認中…" : "接続テスト"}
+            </button>
+          </div>
+          {xaiTest && (
+            <div role={xaiTest.ok ? "status" : "alert"} className={`mt-3 rounded-xl border px-3 py-2 text-xs ${xaiTest.ok ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-600" : "border-rose-500/35 bg-rose-500/10 text-rose-500"}`}>
+              {xaiTest.ok ? (
+                <div className="space-y-1">
+                  <div className="font-extrabold">接続成功 · {xaiTest.model}</div>
+                  <div>応答: {xaiTest.preview} · 入力 {Number(xaiTest.usage?.inputTokens || 0).toLocaleString()} / 出力 {Number(xaiTest.usage?.outputTokens || 0).toLocaleString()} tokens</div>
+                  {xaiTest.responseId && <div className="break-all font-mono text-[10px]">ID: {xaiTest.responseId}</div>}
+                </div>
+              ) : xaiTest.error}
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="grid gap-3 sm:grid-cols-3">
         {data.providers.map((p: any) => (
           <div key={p.provider} className="rounded-2xl border border-app p-3 space-y-2">
@@ -172,6 +237,11 @@ export default function AiUsagePanel() {
               <span>今月 {p.monthCount.toLocaleString()}</span>
               {p.rateLimitedToday > 0 && <span className="text-red-400">429エラー: {p.rateLimitedToday}件</span>}
             </div>
+            {p.monthTotalTokens > 0 && (
+              <div className="rounded-lg bg-tertiary/45 px-2.5 py-2 text-[11px] text-muted">
+                今月のトークン: 入力 {p.monthInputTokens.toLocaleString()} / 出力 {p.monthOutputTokens.toLocaleString()} / 合計 {p.monthTotalTokens.toLocaleString()}
+              </div>
+            )}
           </div>
         ))}
       </div>

@@ -301,10 +301,11 @@ section("画質プリセット (OBS高画質入力を落とさない)");
   ok("OBS Ingress トランスコード有効", /enableTranscoding:\s*true/.test(server));
 
   ok("カメラ取得 1920x1080@30", /CAMERA_CAPTURE = \{ resolution: \{ width: 1920, height: 1080, frameRate: 30 \} \}/.test(room));
-  ok("カメラ publish >= 4.5Mbps simulcast",
-    /videoEncoding: \{ maxBitrate: 4_500_000/.test(room) && /simulcast: true/.test(room));
-  ok("画面共有取得 1920x1080@30", /SCREEN_CAPTURE = \{\s*\n?\s*resolution: \{ width: 1920, height: 1080, frameRate: 30 \}/.test(room));
-  ok("画面共有 publish >= 6Mbps", /screenShareEncoding: \{ maxBitrate: 6_000_000/.test(room));
+  ok("カメラ publish >= 4.5Mbps・1080p layerあり",
+    /videoEncoding: \{ maxBitrate: 4_500_000/.test(room) && /new VideoPreset\(1920, 1080, 4_000_000, 30\)/.test(room));
+  ok("画面共有取得 1920x1080@60", /SCREEN_CAPTURE = \{\s*\n?\s*resolution: \{ width: 1920, height: 1080, frameRate: 60 \}/.test(room));
+  ok("画面共有 publish >= 8Mbps・1080p60 layerあり",
+    /screenShareEncoding: \{ maxBitrate: 8_000_000, maxFramerate: 60/.test(room) && /new VideoPreset\(1920, 1080, 7_000_000, 60\)/.test(room));
   ok("dynacast 有効 (見られてない層を止める)", /dynacast: true/.test(room));
   ok("adaptiveStream 有効", /adaptiveStream:/.test(room));
   // 視聴側で60fps入力を30fpsに潰していないこと (OBS 1080p60対応の要)
@@ -312,6 +313,66 @@ section("画質プリセット (OBS高画質入力を落とさない)");
     "setVideoFPS(30) があるとOBSの60fpsが視聴者に届かない");
   ok("OBS案内文が1080p60・8000kbps以上", /1920×1080・60fps・映像ビットレート(8000|9000)kbps/.test(room),
     "案内文が古い30fps/6000kbpsのままだと配信者が低画質で送る");
+}
+
+
+/* ---------- 4b. ライブアーカイブ・全画面・モバイル ---------- */
+section("ライブアーカイブ / 全画面 / モバイル");
+{
+  const settings = read("src/lib/liveSettings.ts");
+  const form = read("src/components/live/LiveSettingsForm.tsx");
+  const create = read("src/app/api/live/rooms/route.ts");
+  const update = read("src/app/api/live/rooms/[id]/route.ts");
+  const archiveList = read("src/app/api/live/archives/route.ts");
+  const playback = read("src/app/api/live/rooms/[id]/archive/route.ts");
+  const access = read("src/lib/liveStreamAccess.ts");
+  const room = read("src/components/live/LiveRoomClient.tsx");
+  const mobile = read("src/app/globals.css");
+  ok("アーカイブは既定ON・配信前にOFF可能",
+    /archiveEnabled: body\?\.archiveEnabled !== false/.test(settings) && /アーカイブを残す/.test(form));
+  ok("録画設定は配信前のみ変更可能",
+    /archiveEditable=\{stream\.status === "starting"\}/.test(room) && /アーカイブ設定は配信開始前のみ変更できます/.test(update));
+  ok("録画設定を新規配信で保存",
+    /archiveEnabled: settings\.archiveEnabled/.test(create) && /archiveStatus: settings\.archiveEnabled \? "waiting" : "disabled"/.test(create));
+  ok("配信中の詳細変更が録画状態をリセットしない",
+    /stream\.status === "starting"[\s\S]{0,260}archiveStatus/.test(update));
+  ok("保存待ちの配信もアーカイブ一覧に表示",
+    /"waiting"/.test(archiveList) && /archiveStatus === "waiting"/.test(read("src/components/live/LiveArchives.tsx")));
+  ok("録画映像は公開範囲・ブロック状態で認証",
+    /canViewLiveArchive/.test(playback) && /canViewLiveArchive/.test(access) && /Range: range/.test(playback));
+  ok("終了済み配信画面からアーカイブを再生",
+    /stream\.status === "ended" && stream\.archiveStatus === "ready"/.test(room) && /api\/live\/rooms\/\$\{encodeURIComponent\(streamId\)\}\/archive/.test(room));
+  ok("全画面 API と iOS向けフォールバック",
+    /requestFullscreen/.test(room) && /webkitRequestFullscreen/.test(room) && /setVideoFullscreen\(true\)/.test(room));
+  ok("Escape / fullscreenchange で全画面状態を同期",
+    /fullscreenchange/.test(room) && /event\.key === "Escape"/.test(room));
+  ok("配信画面・音楽・AI・通知に統一モバイルCSS",
+    /xcord-live-room/.test(mobile) && /music-main-page/.test(mobile) && /notification-center/.test(mobile) && /ai-studio-shell/.test(mobile) && /safe-area-inset-bottom/.test(mobile));
+}
+
+/* ---------- 4c. Grok API 利用量・管理可視化 ---------- */
+section("Grok API 可視化");
+{
+  const ai = read("src/lib/ai.ts");
+  const usage = read("src/lib/xaiUsage.ts");
+  const ui = read("src/components/AiStudioChat.tsx");
+  const route = read("src/app/api/ai/chat/route.ts");
+  const models = read("src/app/api/ai/models/route.ts");
+  const admin = read("src/app/api/admin/ai/xai-test/route.ts");
+  const adminUi = read("src/components/admin/AiUsagePanel.tsx");
+  ok("Grokモデルは設定済みキーがある場合だけ表示",
+    /id: "grok"/.test(ai) && /apiKeyEnv: \["XAI_API_KEYS", "XAI_API_KEY"\]/.test(ai) &&
+    /listAvailableChatModelIds/.test(ai) && /listAvailableChatModelIds/.test(models));
+  ok("Grokは公式Responses APIのWeb検索だけを有効化",
+    /api\.x\.ai\/v1\/responses/.test(ai) && /type: "web_search"/.test(ai) && /grokTools\.webSearch/.test(route));
+  ok("xAI API利用量に推論・キャッシュ・検索回数",
+    /reasoningTokens/.test(usage) && /cachedInputTokens/.test(usage) && /webSearchCalls/.test(usage) && /codeExecutionCalls/.test(usage));
+  ok("回答UIにトークン・Response ID・Web出典を表示",
+    /Response ID/.test(ui) && /m\.usage\.totalTokens/.test(ui) && /m\.sources\.map/.test(ui));
+  ok("APIキーを返さない管理者向け接続テスト",
+    /requireAdminSession/.test(admin) && /admin-xai-test/.test(admin) && !/apiKey:/.test(admin));
+  ok("管理画面からGrok接続テストを実行可能",
+    /xai-test/.test(adminUi) && /runXaiConnectionTest/.test(adminUi));
 }
 
 /* ---------- 4. 視聴者画質選択ロジック ---------- */
@@ -383,6 +444,18 @@ section("字幕ロジック");
     room.includes("clearCaptionSnapshot();") && room.includes("captionClearTimer = null;"));
   ok("複数の確定結果で最後の信頼度を文全体に適用しない",
     room.includes("let finalCount = 0;") && room.includes("finalCount === 1 ? confidence : undefined"));
+  ok("スマブラのファイター・必殺ワザ・対戦用語を大量登録",
+    c.getCaptionVocabularyStats().fighters >= 85 &&
+    c.getCaptionVocabularyStats().specialMoves >= 150 &&
+    c.getCaptionVocabularyStats().techTerms >= 100);
+  ok("動的なユーザー名を候補先頭へ・かな読みを登録",
+    c.buildCaptionRecognitionHints(["配信者Yusei"], 260)[0].phrase === "配信者Yusei" &&
+    c.buildCaptionRecognitionHints(["Yusei"], 260).some((hint) => hint.phrase === "そら"));
+  ok("配信者・視聴者・コメント投稿者を辞書へ反映",
+    /normalizeCaptionNameHints/.test(room) && /participantNames/.test(room) &&
+    /captionPreferredTermsRef/.test(room));
+  ok("Web Speech context phrasesは対応ブラウザのみで利用",
+    /SpeechRecognitionPhrase/.test(room) && /phrases/.test(room) && /非対応ブラウザ/.test(room));
 }
 
 /* ---------- 5. 状態遷移の存在確認 ---------- */

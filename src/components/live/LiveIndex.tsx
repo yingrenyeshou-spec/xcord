@@ -91,6 +91,10 @@ export default function LiveIndex() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <Link href="/live/archives"
+              className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-white/35 bg-white/10 px-4 py-2.5 text-sm font-extrabold text-white shadow transition hover:bg-white/20">
+              アーカイブ
+            </Link>
             <button onClick={() => setCreateOpen((v) => !v)}
               className="inline-flex items-center gap-2 rounded-xl bg-rose-500 px-4 py-2.5 text-sm font-extrabold text-white shadow-lg ring-1 ring-white/30 transition hover:bg-rose-400"
               aria-expanded={createOpen} aria-controls="live-create-panel">
@@ -129,7 +133,7 @@ export default function LiveIndex() {
           </button>
         </h2>
         <LiveSettingsForm
-          initial={{ title: "", description: "", category: "雑談", thumbnailUrl: null, tags: [], visibility: "public", chatEnabled: true, captionsDefault: true }}
+          initial={{ title: "", description: "", category: "雑談", thumbnailUrl: null, tags: [], visibility: "public", chatEnabled: true, captionsDefault: true, archiveEnabled: true }}
           submitLabel="配信ルームを作成"
           busy={creating}
           onSubmit={(v) => void createStream(v)}

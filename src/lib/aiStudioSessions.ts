@@ -44,6 +44,22 @@ export interface StudioMessage {
   answerToken?: string; // AI Studio回答カード投稿用の出所トークン(assistantメッセージのみ。2026-11-17 11:41 #2)
   displayText?: string; // ユーザーが実際に入力したテキスト(添付ファイルの中身を含まない表示用)
   attachments?: StudioAttachmentMeta[]; // ユーザーが添付したファイルのメタ情報(表示用)
+  model?: string; // 返信に使用した実モデル名
+  usage?: {
+    inputTokens: number;
+    outputTokens: number;
+    totalTokens: number;
+    sourceCount: number;
+    serverToolCount: number;
+    reasoningTokens?: number;
+    cachedInputTokens?: number;
+    webSearchCalls?: number;
+    xSearchCalls?: number;
+    codeExecutionCalls?: number;
+  };
+  responseId?: string;
+  serviceTier?: string;
+  sources?: { url: string; title?: string }[]; // Web検索で使った出典
 }
 
 export interface StudioSession {

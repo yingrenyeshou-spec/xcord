@@ -1,4 +1,8 @@
-import { AccessToken, DataPacket_Kind, IngressClient, IngressInput, IngressVideoEncodingOptions, IngressVideoOptions, RoomServiceClient, VideoCodec } from "livekit-server-sdk";
+import { createHash, createHmac } from "node:crypto";
+import {
+  AccessToken, DataPacket_Kind, EgressClient, EncodedFileOutput, IngressClient, IngressInput,
+  IngressVideoEncodingOptions, IngressVideoOptions, RoomServiceClient, S3Upload, VideoCodec,
+} from "livekit-server-sdk";
 
 export type LiveKitConfig = { url: string; httpUrl: string; apiKey: string; apiSecret: string };
 
@@ -133,3 +137,114 @@ export async function updateObsIngress(ingressId: string, roomName: string, crea
     video: obsIngressVideoOptions(),
   });
 }
+
+export type LiveArchiveStorageConfig = {
+  bucket: string;
+  accessKey: string;
+  secret: string;
+  region: string;
+  endpoint: string;
+};
+
+export function liveArchiveMissingEnv(): string[] {
+  const missing: string[] = [];
+  if (!(process.env.LIVE_ARCHIVE_S3_BUCKET || "").trim()) missing.push("LIVE_ARCHIVE_S3_BUCKET");
+  if (!(process.env.LIVE_ARCHIVE_S3_ACCESS_KEY || "").trim()) missing.push("LIVE_ARCHIVE_S3_ACCESS_KEY");
+  if (!(process.env.LIVE_ARCHIVE_S3_SECRET || "").trim()) missing.push("LIVE_ARCHIVE_S3_SECRET");
+  if (!(process.env.LIVE_ARCHIVE_S3_ENDPOINT || "").trim()) missing.push("LIVE_ARCHIVE_S3_ENDPOINT");
+  return missing;
+}
+
+export function getLiveArchiveStorageConfig(): LiveArchiveStorageConfig | null {
+  const bucket = (process.env.LIVE_ARCHIVE_S3_BUCKET || "").trim();
+  const accessKey = (process.env.LIVE_ARCHIVE_S3_ACCESS_KEY || "").trim();
+  const secret = (process.env.LIVE_ARCHIVE_S3_SECRET || "").trim();
+  const endpointRaw = (process.env.LIVE_ARCHIVE_S3_ENDPOINT || "").trim().replace(/\/+$/, "");
+  const region = (process.env.LIVE_ARCHIVE_S3_REGION || "us-west-004").trim();
+  if (!bucket || !accessKey || !secret || !endpointRaw || !region) return null;
+  try {
+    const endpoint = new URL(endpointRaw);
+    if (endpoint.protocol !== "https:" || endpoint.username || endpoint.password) return null;
+    return { bucket, accessKey, secret, region, endpoint: endpoint.origin + endpoint.pathname.replace(/\/+$/, "") };
+  } catch {
+    return null;
+  }
+}
+
+export function liveArchiveStorageReady(): boolean {
+  return getLiveArchiveStorageConfig() !== null;
+}
+
+export async function startLiveArchiveEgress(roomName: string, objectKey: string) {
+  const livekit = getLiveKitConfig();
+  const storage = getLiveArchiveStorageConfig();
+  if (!livekit) throw new Error("LiveKitが設定されていません");
+  if (!storage) throw new Error("アーカイブ保存先が未設定です");
+  const egress = new EgressClient(livekit.httpUrl, livekit.apiKey, livekit.apiSecret);
+  const file = new EncodedFileOutput({
+    filepath: objectKey,
+    output: {
+      case: "s3",
+      value: new S3Upload({
+        accessKey: storage.accessKey,
+        secret: storage.secret,
+        bucket: storage.bucket,
+        region: storage.region,
+        endpoint: storage.endpoint,
+        forcePathStyle: true,
+      }),
+    },
+  });
+  return egress.startRoomCompositeEgress(roomName, file, { layout: "speaker" });
+}
+
+export async function stopLiveArchiveEgress(egressId: string | null | undefined): Promise<void> {
+  if (!egressId) return;
+  const livekit = getLiveKitConfig();
+  if (!livekit) return;
+  const egress = new EgressClient(livekit.httpUrl, livekit.apiKey, livekit.apiSecret);
+  await egress.stopEgress(egressId);
+}
+
+function awsEncode(value: string): string {
+  return encodeURIComponent(value).replace(/[!'()*]/g, (char) => "%" + char.charCodeAt(0).toString(16).toUpperCase());
+}
+
+function hmacSha256(key: Buffer | string, value: string): Buffer {
+  return createHmac("sha256", key).update(value).digest();
+}
+
+export function createLiveArchiveDownloadUrl(objectKey: string, expiresInSeconds = 300): string {
+  const storage = getLiveArchiveStorageConfig();
+  if (!storage) throw new Error("アーカイブ保存先が未設定です");
+  const endpoint = new URL(storage.endpoint);
+  const now = new Date();
+  const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
+  const dateStamp = amzDate.slice(0, 8);
+  const scope = `${dateStamp}/${storage.region}/s3/aws4_request`;
+  const expires = Math.max(60, Math.min(900, Math.floor(expiresInSeconds)));
+  const basePath = endpoint.pathname.replace(/\/+$/, "");
+  const objectPath = objectKey.split("/").filter(Boolean).map(awsEncode).join("/");
+  const canonicalUri = `${basePath}/${awsEncode(storage.bucket)}/${objectPath}`;
+  const query = [
+    ["X-Amz-Algorithm", "AWS4-HMAC-SHA256"],
+    ["X-Amz-Credential", `${storage.accessKey}/${scope}`],
+    ["X-Amz-Date", amzDate],
+    ["X-Amz-Expires", String(expires)],
+    ["X-Amz-SignedHeaders", "host"],
+  ].sort(([a], [b]) => a.localeCompare(b));
+  const canonicalQuery = query.map(([key, value]) => `${awsEncode(key)}=${awsEncode(value)}`).join("&");
+  const canonicalRequest = [
+    "GET", canonicalUri, canonicalQuery, `host:${endpoint.host}\n`, "host", "UNSIGNED-PAYLOAD",
+  ].join("\n");
+  const stringToSign = [
+    "AWS4-HMAC-SHA256", amzDate, scope, createHash("sha256").update(canonicalRequest).digest("hex"),
+  ].join("\n");
+  const kDate = hmacSha256(`AWS4${storage.secret}`, dateStamp);
+  const kRegion = hmacSha256(kDate, storage.region);
+  const kService = hmacSha256(kRegion, "s3");
+  const signingKey = hmacSha256(kService, "aws4_request");
+  const signature = hmacSha256(signingKey, stringToSign).toString("hex");
+  return `${endpoint.origin}${canonicalUri}?${canonicalQuery}&X-Amz-Signature=${signature}`;
+}
+

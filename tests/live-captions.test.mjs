@@ -71,3 +71,71 @@ test("keeps short captions visible for less time than long captions", () => {
       captions.captionDisplayMs("今日はテトリスをやってからスマブラもやります"),
   );
 });
+
+test("contains the full Smash roster and a broad move glossary", () => {
+  const stats = captions.getCaptionVocabularyStats();
+  assert.ok(stats.fighters >= 85, `expected broad fighter roster, got ${stats.fighters}`);
+  assert.ok(stats.specialMoves >= 150, `expected broad move vocabulary, got ${stats.specialMoves}`);
+  assert.ok(stats.techTerms >= 100, `expected broad competitive vocabulary, got ${stats.techTerms}`);
+  assert.ok(stats.canonicalTerms >= 400, `expected hundreds of known terms, got ${stats.canonicalTerms}`);
+  assert.ok(captions.SMASH_FIGHTERS.includes("ソラ"));
+  assert.ok(captions.SMASH_FIGHTERS.includes("スティーブ"));
+  assert.ok(captions.SMASH_FIGHTERS.includes("アレックス"));
+  assert.ok(captions.SMASH_FIGHTERS.includes("ホムラ"));
+  assert.ok(captions.SMASH_FIGHTERS.includes("ヒカリ"));
+});
+
+test("normalizes Smash fighter and signature-move pronunciations", () => {
+  assert.equal(
+    captions.applyCaptionDictionary("きゃぷてんふぁるこんのふぁるこんぱんち"),
+    "キャプテン・ファルコンのファルコンパンチ",
+  );
+  assert.equal(
+    captions.applyCaptionDictionary("そらでさいそくふうじんけん"),
+    "ソラで最速風神拳",
+  );
+  assert.equal(
+    captions.applyCaptionDictionary("みすたーげーむあんどうぉっち"),
+    "Mr.ゲーム&ウォッチ",
+  );
+  assert.equal(captions.applyCaptionDictionary("だーくさむす"), "ダークサムス");
+});
+
+test("builds bounded context hints with dynamic streamer and participant names first", () => {
+  const hints = captions.buildCaptionRecognitionHints(["ゆうせい", "Yusei", "Xcord"], 260);
+  assert.equal(hints[0].phrase, "ゆうせい");
+  assert.ok(hints.some((hint) => hint.phrase === "Yusei"));
+  assert.ok(hints.some((hint) => hint.phrase === "マリオ"));
+  assert.ok(hints.some((hint) => hint.phrase === "ソラ"));
+  assert.ok(hints.some((hint) => hint.phrase === "そら"));
+  assert.ok(hints.length <= 260);
+});
+
+test("normalizes and deduplicates dynamic participant names", () => {
+  assert.deepEqual(
+    captions.normalizeCaptionNameHints([
+      " ゆうせい ",
+      "ゆうせい",
+      "Yusei",
+      "",
+      "https://example.com",
+      "www.example.com",
+      "A\u0001B",
+      null,
+    ]),
+    ["ゆうせい", "Yusei", "AB"],
+  );
+});
+
+test("prefers a currently relevant username when otherwise similar candidates compete", () => {
+  const selected = captions.chooseBestCaptionAlternative(
+    [
+      { transcript: "ゆうせいさんです", confidence: 0.52 },
+      { transcript: "優勢さんです", confidence: 0.62 },
+    ],
+    "",
+    ["ゆうせい"],
+  );
+  assert.equal(selected.transcript, "ゆうせいさんです");
+});
+

@@ -25,12 +25,13 @@ export const AI_PROVIDER_LABELS: Record<AiProvider, string> = {
   aihorde: "AI Horde（外部）",
   inferway: "Inferway（外部）",
   kitani: "Kitani（外部）",
+  xai: "xAI / Grok",
 };
 
 // 管理画面の使用量表示に出す全プロバイダ。自動フェイルオーバーの候補は
 // 従来通り AI_PROVIDERS (gemini/groq/openrouter) のみで、外部モデルは
 // ユーザーがAI Studioで明示選択した場合だけ使う。
-export const AI_USAGE_PROVIDERS: AiProvider[] = [...AI_PROVIDERS, "aihorde", "inferway", "kitani"];
+export const AI_USAGE_PROVIDERS: AiProvider[] = [...AI_PROVIDERS, "aihorde", "inferway", "kitani", "xai"];
 
 export interface AiSettingData {
   id: string;
@@ -162,7 +163,7 @@ async function getTodayUsageCounts(forceRefresh = false): Promise<Record<AiProvi
     where: { createdAt: { gte: startOfTodayUTC() } },
     _count: { _all: true },
   });
-  const counts: Record<AiProvider, number> = { gemini: 0, groq: 0, openrouter: 0, aihorde: 0, inferway: 0, kitani: 0 };
+  const counts: Record<AiProvider, number> = { gemini: 0, groq: 0, openrouter: 0, aihorde: 0, inferway: 0, kitani: 0, xai: 0 };
   for (const g of grouped) {
     if (AI_USAGE_PROVIDERS.includes(g.provider as AiProvider)) {
       counts[g.provider] = g._count._all;
@@ -351,6 +352,11 @@ export function recordAiUsage(params: {
   rateLimited?: boolean;
   // P2-8: 呼び出し元のユーザー。システム経路 (自動投稿・学習など) は未指定のまま。
   userId?: string | null;
+  inputTokens?: number;
+  outputTokens?: number;
+  totalTokens?: number;
+  sourceCount?: number;
+  serverToolCount?: number;
 }): Promise<void> {
   return prisma.aiUsageEvent
     .create({
@@ -361,6 +367,11 @@ export function recordAiUsage(params: {
         success: params.success,
         rateLimited: !!params.rateLimited,
         userId: params.userId ?? null,
+        inputTokens: Number.isFinite(params.inputTokens) ? Math.max(0, Math.floor(params.inputTokens!)) : null,
+        outputTokens: Number.isFinite(params.outputTokens) ? Math.max(0, Math.floor(params.outputTokens!)) : null,
+        totalTokens: Number.isFinite(params.totalTokens) ? Math.max(0, Math.floor(params.totalTokens!)) : null,
+        sourceCount: Number.isFinite(params.sourceCount) ? Math.max(0, Math.floor(params.sourceCount!)) : null,
+        serverToolCount: Number.isFinite(params.serverToolCount) ? Math.max(0, Math.floor(params.serverToolCount!)) : null,
       },
     })
     .then(() => undefined)
@@ -378,6 +389,9 @@ export interface AiProviderOverviewItem {
   usedPct: number;
   rateLimitedToday: number;
   overThreshold: boolean;
+  monthInputTokens: number;
+  monthOutputTokens: number;
+  monthTotalTokens: number;
 }
 
 export interface AiUsageOverview {
@@ -391,7 +405,12 @@ export interface AiUsageOverview {
 export async function getAiUsageOverview(): Promise<AiUsageOverview> {
   const settings = await getAiSettings(true);
   const [monthGrouped, todayGrouped, rateLimitedGrouped] = await Promise.all([
-    prisma.aiUsageEvent.groupBy({ by: ["provider"], where: { createdAt: { gte: startOfMonthUTC() } }, _count: { _all: true } }),
+    prisma.aiUsageEvent.groupBy({
+      by: ["provider"],
+      where: { createdAt: { gte: startOfMonthUTC() } },
+      _count: { _all: true },
+      _sum: { inputTokens: true, outputTokens: true, totalTokens: true },
+    }),
     prisma.aiUsageEvent.groupBy({ by: ["provider"], where: { createdAt: { gte: startOfTodayUTC() } }, _count: { _all: true } }),
     prisma.aiUsageEvent.groupBy({
       by: ["provider"],
@@ -420,6 +439,9 @@ export async function getAiUsageOverview(): Promise<AiUsageOverview> {
       usedPct,
       rateLimitedToday: rateLimitedCounts[provider] || 0,
       overThreshold: usedPct >= settings.failoverThresholdPct,
+      monthInputTokens: monthGrouped.find((g) => g.provider === provider)?._sum.inputTokens ?? 0,
+      monthOutputTokens: monthGrouped.find((g) => g.provider === provider)?._sum.outputTokens ?? 0,
+      monthTotalTokens: monthGrouped.find((g) => g.provider === provider)?._sum.totalTokens ?? 0,
     };
   });
 

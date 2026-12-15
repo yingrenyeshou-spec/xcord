@@ -6,7 +6,7 @@
 // そのため色は CSS 変数と明示色で指定し、背景と同化しないようにする。
 
 import { FormEvent, useRef, useState } from "react";
-import { Captions, Globe, ImagePlus, Loader2, Lock, MessageSquare, X } from "lucide-react";
+import { Captions, Film, Globe, ImagePlus, Loader2, Lock, MessageSquare, X } from "lucide-react";
 import { LIVE_CATEGORIES, normalizeLiveTags, type LiveSettingsInput } from "@/lib/liveSettings";
 
 export type LiveSettingsValues = LiveSettingsInput;
@@ -19,17 +19,18 @@ const inputClass =
 const labelClass = "block text-sm font-bold text-[var(--text-primary)]";
 
 function Toggle({
-  on, onChange, icon, label, sub,
+  on, onChange, icon, label, sub, disabled = false,
 }: {
-  on: boolean; onChange: (v: boolean) => void; icon: React.ReactNode; label: string; sub: string;
+  on: boolean; onChange: (v: boolean) => void; icon: React.ReactNode; label: string; sub: string; disabled?: boolean;
 }) {
   return (
     <button
       type="button"
       role="switch"
       aria-checked={on}
+      disabled={disabled}
       onClick={() => onChange(!on)}
-      className={`flex w-full items-center gap-3 rounded-xl border-2 px-3.5 py-3 text-left transition ${
+      className={`flex w-full items-center gap-3 rounded-xl border-2 px-3.5 py-3 text-left transition disabled:cursor-not-allowed disabled:opacity-55 ${
         on
           ? "border-rose-500/70 bg-rose-500/10"
           : "border-[color-mix(in_srgb,var(--text-primary)_22%,transparent)] bg-[var(--bg-primary)]"
@@ -48,12 +49,13 @@ function Toggle({
 }
 
 export default function LiveSettingsForm({
-  initial, submitLabel, busy, onSubmit,
+  initial, submitLabel, busy, onSubmit, archiveEditable = true,
 }: {
   initial: LiveSettingsValues;
   submitLabel: string;
   busy: boolean;
   onSubmit: (values: LiveSettingsValues) => void;
+  archiveEditable?: boolean;
 }) {
   const [title, setTitle] = useState(initial.title);
   const [description, setDescription] = useState(initial.description);
@@ -63,6 +65,7 @@ export default function LiveSettingsForm({
   const [visibility, setVisibility] = useState<"public" | "followers">(initial.visibility);
   const [chatEnabled, setChatEnabled] = useState(initial.chatEnabled);
   const [captionsDefault, setCaptionsDefault] = useState(initial.captionsDefault);
+  const [archiveEnabled, setArchiveEnabled] = useState(initial.archiveEnabled !== false);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
@@ -87,7 +90,7 @@ export default function LiveSettingsForm({
     onSubmit({
       title: title.trim(), description: description.trim(), category,
       thumbnailUrl, tags: normalizeLiveTags(tagsText), visibility,
-      chatEnabled, captionsDefault,
+      chatEnabled, captionsDefault, archiveEnabled,
     });
   }
 
@@ -185,6 +188,9 @@ export default function LiveSettingsForm({
           label="コメント" sub={chatEnabled ? "視聴者がコメントできます" : "コメント欄を閉じます"} />
         <Toggle on={captionsDefault} onChange={setCaptionsDefault} icon={<Captions size={19} />}
           label="字幕の初期表示" sub={captionsDefault ? "開いたとき字幕ON" : "開いたとき字幕OFF"} />
+        <Toggle on={archiveEnabled} onChange={setArchiveEnabled} icon={<Film size={19} />}
+          label="アーカイブを残す" disabled={!archiveEditable}
+          sub={!archiveEditable ? "配信開始後は変更できません" : archiveEnabled ? "配信の映像と音声を録画し、終了後に自分だけ再生できます" : "この配信は録画・保存しません"} />
       </div>
 
       <button disabled={busy || uploading || !title.trim()}
