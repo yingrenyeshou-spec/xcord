@@ -292,6 +292,8 @@ export default function TetrisOnline({
   const [myRank, setMyRank] = useState<number | null>(null);
   const [rankTop, setRankTop] = useState<TetrisRankTopEntry[]>([]);
   const [oppInfo, setOppInfo] = useState<TetrisPlayerInfo | null>(null);
+  const oppInfoRef = useRef<TetrisPlayerInfo | null>(null);
+  oppInfoRef.current = oppInfo;
   const [ranked, setRanked] = useState(false);
   const [ratingDelta, setRatingDelta] = useState<(TetrisRatingDelta & { voidMatch?: boolean; voidReason?: string }) | null>(null);
   const refreshRank = useCallback(async () => {
@@ -538,7 +540,12 @@ export default function TetrisOnline({
     clearFallbackTimer();
     // opponentId は送らない (2026-12-15): サーバーは相補記録が無いと 400 で
     // 弾くため、先に送った側・相手が送らない場合は永久に記録されなかった。
-    reportGameResult("tetris", state.result.win ? "win" : "lose");
+    // 相手が独立サイトのゲストの試合は勝敗記録を送らない (フリー対戦。
+    // ゲスト相手に勝ちを稼いで戦績を盛るのを防ぐ。戦闘力はサーバー側でも
+    // ゲスト含み試合では一切動かない)。
+    if (!oppInfoRef.current?.isGuest) {
+      reportGameResult("tetris", state.result.win ? "win" : "lose");
+    }
     if (state.result.myScore > 0) updateScoreRecord("tetris:score", state.result.myScore);
   }, [state.result, state.matchKey, state.opponentId, clearFallbackTimer]);
 

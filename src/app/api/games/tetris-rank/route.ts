@@ -6,6 +6,7 @@ import {
   withCors,
 } from "@/lib/tetrisStandaloneAuth";
 import { isRateLimited } from "@/lib/rateLimit";
+import { getClientIp } from "@/lib/clientIp";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import { TETRIS_RATING_DEFAULT } from "@/lib/tetrisRank";
 
@@ -16,6 +17,9 @@ import { TETRIS_RATING_DEFAULT } from "@/lib/tetrisRank";
 // セッション Cookie に加えて Bearer トークン認証と CORS
 // (CORS_ALLOWED_ORIGINS のリスト内 Origin のみ) を追加した。
 // Cookie 経路の挙動は不変 (resolveUserId は Cookie を優先する)。
+// 同日: ランキング自体は公開情報のため未ログインでも読めるようにした
+// (ユーザー要望)。未ログイン時は me=null / myRank=null で top のみ返す。
+// 書き込み経路は無いため公開しても戦闘力は動かせない。
 
 const TOP_N = 20;
 const CORS_METHODS = "GET, OPTIONS";
@@ -30,34 +34,41 @@ export async function GET(req: Request) {
 
 async function getTetrisRank(req: Request) {
   const userId = await resolveUserId(req);
-  if (!userId) return NextResponse.json({ error: "未認証" }, { status: 401 });
-  if (isRateLimited(`game:tetris-rank:${userId}`, 60, 60 * 1000)) {
+  // 未ログインは IP 単位、ログイン済みはユーザー単位で間引く。
+  const rateKey = userId
+    ? `game:tetris-rank:${userId}`
+    : `game:tetris-rank:anon:${getClientIp(req.headers)}`;
+  if (isRateLimited(rateKey, userId ? 60 : 120, 60 * 1000)) {
     return NextResponse.json({ error: "rate-limited" }, { status: 429 });
   }
   try {
     const [meRow, topRows] = await Promise.all([
-      prisma.tetrisRating.findUnique({ where: { userId } }),
+      userId
+        ? prisma.tetrisRating.findUnique({ where: { userId } })
+        : Promise.resolve(null),
       prisma.tetrisRating.findMany({
         where: { OR: [{ wins: { gt: 0 } }, { losses: { gt: 0 } }] },
         orderBy: [{ rating: "desc" }, { wins: "desc" }, { updatedAt: "asc" }],
         take: TOP_N,
       }),
     ]);
-    const me = meRow
-      ? {
-          rating: meRow.rating,
-          wins: meRow.wins,
-          losses: meRow.losses,
-          peak: meRow.peak,
-          streak: meRow.streak,
-          bestStreak: meRow.bestStreak,
-        }
-      : { ...TETRIS_RATING_DEFAULT };
-    const played = me.wins + me.losses > 0;
+    const me = !userId
+      ? null
+      : meRow
+        ? {
+            rating: meRow.rating,
+            wins: meRow.wins,
+            losses: meRow.losses,
+            peak: meRow.peak,
+            streak: meRow.streak,
+            bestStreak: meRow.bestStreak,
+          }
+        : { ...TETRIS_RATING_DEFAULT };
+    const played = !!me && me.wins + me.losses > 0;
     const myRank = played
       ? (await prisma.tetrisRating.count({
           where: {
-            rating: { gt: me.rating },
+            rating: { gt: me?.rating ?? 0 },
             OR: [{ wins: { gt: 0 } }, { losses: { gt: 0 } }],
           },
         })) + 1
@@ -87,6 +98,10 @@ async function getTetrisRank(req: Request) {
     return NextResponse.json({ me, myRank, top });
   } catch {
     // migration 未着地でもロビーを壊さない (初期値で返す)。
-    return NextResponse.json({ me: { ...TETRIS_RATING_DEFAULT }, myRank: null, top: [] });
+    return NextResponse.json({
+      me: userId ? { ...TETRIS_RATING_DEFAULT } : null,
+      myRank: null,
+      top: [],
+    });
   }
 }
