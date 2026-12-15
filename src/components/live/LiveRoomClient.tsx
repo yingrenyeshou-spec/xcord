@@ -763,6 +763,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     rec.onresult = (ev: any) => {
       recognitionRestartRef.current.failures = 0;
       let finalRaw = ""; let interimRaw = ""; let confidence: number | undefined;
+      let finalCount = 0;
       for (let i = ev.resultIndex; i < ev.results.length; i++) {
         const result = ev.results[i];
         // 信頼度だけでなく、既知用語・直前の文脈・ノイズらしさで候補を選ぶ
@@ -771,10 +772,11 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
           confidence: result[j].confidence as number | undefined,
         }));
         const best = chooseBestCaptionAlternative(alternatives, lastCaptionFinalRef.current);
-        if (result.isFinal) { finalRaw += best.transcript; confidence = best.confidence; }
+        if (result.isFinal) { finalRaw += best.transcript; confidence = best.confidence; finalCount++; }
         else interimRaw += best.transcript;
       }
-      const cleanedFinal = cleanCaptionText(finalRaw, { final: true, confidence });
+      // 複数の確定結果を結合した場合、最後の断片の信頼度を文全体に適用しない。
+      const cleanedFinal = cleanCaptionText(finalRaw, { final: true, confidence: finalCount === 1 ? confidence : undefined });
       const finalText = cleanedFinal ? dedupeCaptionOverlap(lastCaptionFinalRef.current, cleanedFinal) : "";
       const interimText = stabilizeInterim(
         lastCaptionInterimRef.current,
