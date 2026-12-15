@@ -7,7 +7,7 @@ import { ArrowLeft, BadgeCheck, Bell, BellOff, Camera, CameraOff, Captions, Capt
 import LiveSettingsForm, { type LiveSettingsValues } from "@/components/live/LiveSettingsForm";
 import LiveObsDockPanel from "@/components/live/LiveObsDockPanel";
 import { formatLiveElapsed, liveNameColor } from "@/lib/liveSettings";
-import { CAPTION_SIZES, captionDisplayMs, chooseBestCaptionAlternative, cleanCaptionText, dedupeCaptionOverlap, splitCaptionLines, stabilizeInterim, type CaptionSizeId } from "@/lib/liveCaptions";
+import { CAPTION_SIZES, buildCaptionRecognitionHints, captionDisplayMs, chooseBestCaptionAlternative, cleanCaptionText, dedupeCaptionOverlap, normalizeCaptionNameHints, splitCaptionLines, stabilizeInterim, type CaptionSizeId } from "@/lib/liveCaptions";
 import { getCallDeviceId, setCallDeviceId } from "@/lib/callDevices";
 import { liveSharePath } from "@/lib/liveStreamState";
 import CallDeviceSettings from "@/components/CallDeviceSettings";
@@ -180,6 +180,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   const [captionsOn, setCaptionsOn] = useState(true);
   const [captionSize, setCaptionSize] = useState<CaptionSizeId>("m");
   const [captioning, setCaptioning] = useState(false);
+  const [captionHintCount, setCaptionHintCount] = useState(0);
   const [obs, setObs] = useState<{ url: string | null; streamKey: string | null } | null>(null);
   const [obsBusy, setObsBusy] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -200,6 +201,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   const chatPinnedRef = useRef(true);
   const captionsDefaultAppliedRef = useRef(false);
   const recognitionRef = useRef<any>(null);
+  const captionPreferredTermsRef = useRef<string[]>([]);
   const lastCaptionFinalRef = useRef("");
   const lastCaptionInterimRef = useRef("");
   const captionSeqRef = useRef(0);
@@ -232,6 +234,42 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     if (isLiveQualityId(savedQuality)) { setQuality(savedQuality); qualityRef.current = savedQuality; }
     qualityLoadedRef.current = true;
   }, []);
+
+  // 配信者本人・最近のチャット参加者・フォロー通知・現在のLiveKit参加者を
+  // 字幕の固有名詞候補にする。新しいコメントや参加者が来たら認識中のヒントも更新する。
+  useEffect(() => {
+    const room = roomRef.current;
+    const participantNames = room
+      ? [...room.remoteParticipants.values()].map((participant) => participant.name)
+      : [];
+    const ownName = room?.localParticipant?.name;
+    const names = normalizeCaptionNameHints([
+      stream?.creator.displayName,
+      stream?.creator.username,
+      ownName,
+      ...participantNames,
+      ...messages.slice(-30).flatMap((message) => [message.user.displayName, message.user.username]),
+      ...followEvents.slice(-12).flatMap((event) => [event.follower.displayName, event.follower.username]),
+    ]);
+    captionPreferredTermsRef.current = names;
+
+    const rec = recognitionRef.current;
+    const PhraseCtor = (window as any).SpeechRecognitionPhrase;
+    if (!rec || !PhraseCtor || !("phrases" in rec)) return;
+    const allTerms = normalizeCaptionNameHints([
+      ...names,
+      stream?.title,
+      stream?.category,
+      ...(stream?.tags || []),
+    ]);
+    const hints = buildCaptionRecognitionHints(allTerms, 260);
+    try {
+      rec.phrases = hints.map((hint) => new PhraseCtor(hint.phrase, hint.boost));
+      setCaptionHintCount(hints.length);
+    } catch {
+      // phrasesは実験的API。未対応ブラウザでもローカル候補選択・辞書補正は継続する。
+    }
+  }, [stream, messages, followEvents, connected]);
 
   // コメントは下に張り付いているときだけ自動スクロール（読み返し中は邪魔しない）
   useEffect(() => {
@@ -746,7 +784,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     if (restart.timer) window.clearTimeout(restart.timer);
     restart.timer = null; restart.failures = 0;
     recognitionRef.current?.stop(); recognitionRef.current = null;
-    setCaptioning(false); lastCaptionInterimRef.current = ""; clearCaptionInterim();
+    setCaptioning(false); setCaptionHintCount(0); lastCaptionInterimRef.current = ""; clearCaptionInterim();
     // 視聴者側に残った途中字幕も消す。確定字幕は表示時間が終わるまで残す。
     publishCaption("", "", true);
   }
@@ -760,6 +798,35 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     if (!roomRef.current) { setError("字幕を送るための接続ができませんでした。先に配信へ接続してください。"); return; }
     const rec = new Ctor();
     rec.lang = "ja-JP"; rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 5;
+    const room = roomRef.current;
+    const participantNames = room
+      ? [...room.remoteParticipants.values()].map((participant) => participant.name)
+      : [];
+    const preferredNames = normalizeCaptionNameHints([
+      stream?.creator.displayName,
+      stream?.creator.username,
+      room?.localParticipant?.name,
+      ...participantNames,
+      ...messages.slice(-30).flatMap((message) => [message.user.displayName, message.user.username]),
+      ...followEvents.slice(-12).flatMap((event) => [event.follower.displayName, event.follower.username]),
+    ]);
+    captionPreferredTermsRef.current = preferredNames;
+    const contextualTerms = normalizeCaptionNameHints([
+      ...preferredNames,
+      stream?.title,
+      stream?.category,
+      ...(stream?.tags || []),
+    ]);
+    const recognitionHints = buildCaptionRecognitionHints(contextualTerms, 260);
+    setCaptionHintCount(recognitionHints.length);
+    const PhraseCtor = (window as any).SpeechRecognitionPhrase;
+    if (PhraseCtor && "phrases" in rec) {
+      try {
+        rec.phrases = recognitionHints.map((hint) => new PhraseCtor(hint.phrase, hint.boost));
+      } catch {
+        // Web Speech contextual phrases非対応でも、下の候補再順位付けはそのまま動作する。
+      }
+    }
     rec.onresult = (ev: any) => {
       recognitionRestartRef.current.failures = 0;
       let finalRaw = ""; let interimRaw = ""; let confidence: number | undefined;
@@ -771,7 +838,11 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
           transcript: result[j].transcript as string,
           confidence: result[j].confidence as number | undefined,
         }));
-        const best = chooseBestCaptionAlternative(alternatives, lastCaptionFinalRef.current);
+        const best = chooseBestCaptionAlternative(
+          alternatives,
+          lastCaptionFinalRef.current,
+          captionPreferredTermsRef.current,
+        );
         if (result.isFinal) { finalRaw += best.transcript; confidence = best.confidence; finalCount++; }
         else interimRaw += best.transcript;
       }
@@ -1137,6 +1208,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
             {CAPTION_SIZES.map(s => <button key={s.id} aria-pressed={captionSize === s.id} onClick={() => { setCaptionSize(s.id); window.localStorage.setItem("xcord-live-caption-size", s.id); }} className={`rounded-lg border-2 px-2.5 py-2 text-sm font-bold ${captionSize === s.id ? "border-rose-600 bg-rose-600 text-white" : "border-[color-mix(in_srgb,var(--text-primary)_28%,transparent)] bg-[var(--bg-secondary)] text-[var(--text-primary)]"}`}>{s.label}</button>)}
           </span>}
           {isHost && stream.status !== "ended" && !connected && <button onClick={() => void toggleCaptions()} aria-pressed={captioning} className={btnClass}><Captions size={16}/>{captioning ? "字幕を止める" : "リアルタイム字幕（OBSでも可）"}</button>}
+          {captioning && <span role="status" className="inline-flex items-center rounded-lg border border-[color-mix(in_srgb,var(--text-primary)_18%,transparent)] bg-[var(--bg-secondary)] px-2.5 py-2 text-xs font-bold text-[color-mix(in_srgb,var(--text-primary)_78%,transparent)]">認識補助語彙 {captionHintCount}件</span>}
           {connected && isHost && <>
             <button onClick={() => void toggleCamera()} aria-pressed={cameraOn} className={btnClass}>{cameraOn ? <Camera size={16}/> : <CameraOff size={16}/>}カメラ{cameraOn ? "ON" : "OFF"}</button>
             {obsPresent && (cameraOn || screenShareOn) && (
