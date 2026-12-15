@@ -1853,7 +1853,16 @@ export async function GET(req: Request) {
       // 無いと新着 (スコア1) が数時間前の反応付き投稿の下に埋まり、
       // 投稿しても見える範囲に出てこなかった。
       const freshBonus = 1.5 * Math.pow(0.5, ageHours / 1);
-      return Math.pow(0.5, ageHours / 6) * (1 + Math.log1p(engagement)) + freshBonus;
+      // 2026-12-15 再修正: 自分の直近の投稿はおすすめでも先頭付近に
+      // 残す。freshBonus だけでは反応の付いた数時間前の投稿群
+      // (スコア3〜5) の下に沈み、投稿直後・再読込・更新のたびに
+      // 「投稿したのにタイムラインに出ない」になっていた。
+      // 投稿直後 +20、2時間で半減し、半日でほぼ消える。
+      const ownBonus =
+        meId && p.authorId === meId && !p.repostedBy
+          ? 20 * Math.pow(0.5, ageHours / 2)
+          : 0;
+      return Math.pow(0.5, ageHours / 6) * (1 + Math.log1p(engagement)) + freshBonus + ownBonus;
     };
     const sortedPage = [
       ...page.slice(0, boostedCount),

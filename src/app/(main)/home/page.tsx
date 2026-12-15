@@ -20,6 +20,23 @@ import { useSession } from "next-auth/react";
 // 一覧を維持する (空配列にするとタイムラインが丸ごと消える)。
 const fetcher = (url: string) => fetch(url).then((r) => (r.ok ? r.json() : undefined));
 
+// 2026-12-15 再修正: 先頭ページ取得が 429 (30回/分) / 5xx で失敗すると
+// タイムラインが古いまま・空のまま止まっていたため、短い間隔で
+// 最大2回まで自動で取り直す (それでも駄目なら従来どおりエラー表示)。
+const fetcherRetry = async (url: string) => {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const r = await fetch(url);
+      if (r.ok) return r.json();
+      if (r.status !== 429 && r.status < 500) return undefined;
+    } catch {
+      // 通信失敗も同じく取り直す
+    }
+    if (attempt < 2) await new Promise((res) => window.setTimeout(res, 1500 * (attempt + 1)));
+  }
+  return undefined;
+};
+
 // 2026-12-14 連続スイープ 1941 #11: 補助フィルタ (ミュート／ブロック・
 // feedHide・ミュートワード・センシティブ設定) 用の厳密 fetcher。
 // 従来は非OKで undefined を返し SWR は成功扱いのため再試行せず、
@@ -688,7 +705,11 @@ export default function HomePage() {
       if (!prev || prev.length === 0) return prev;
       let changed = false;
       const next = prev.flatMap((p: any) => {
-        if (muted.has(p.author?.id) || blocked.has(p.author?.id)) { changed = true; return []; }
+        // 2026-12-15 再修正: 自分の投稿は自分のミュート/ブロック行で消さない
+        // (visiblePosts / mergeSnapshotRows の免除がこの除去 effect に無く、
+        //  補助データ到着時に自分の投稿だけ消えていた)。
+        const isOwnRow = !!session?.user?.id && p.author?.id === session.user.id && !p.repostedBy;
+        if (!isOwnRow && (muted.has(p.author?.id) || blocked.has(p.author?.id))) { changed = true; return []; }
         if (p.repostedBy?.id && (muted.has(p.repostedBy.id) || blocked.has(p.repostedBy.id))) { changed = true; return []; }
         // 2026-12-08 0341 #5: ミュート／ブロックした作者を引用した行は、
         // 行は残して引用枠だけ隠す (REST の shapePost と同じ表示)。
@@ -701,7 +722,7 @@ export default function HomePage() {
       });
       return changed ? next : prev;
     });
-  }, [blocksData, dropNewPillKeys]);
+  }, [blocksData, dropNewPillKeys, session?.user?.id]);
   // 2026-12-13 連続スイープ 1941 #24: 別タブ／別画面で「興味なし」に
   // した作者・投稿も、ミュート／ブロックと同じく表示済み行を即座に外す。
   // 従来は feedHide の更新が到着判定 ref にしか効かず、表示済み行が
@@ -722,7 +743,10 @@ export default function HomePage() {
       let changed = false;
       const next = prev.flatMap((p: any) => {
         if (hiddenPostIds.has(p.id)) { changed = true; return []; }
-        if (hiddenAuthorIds.has(p.author?.id)) { changed = true; return []; }
+        // 2026-12-15 再修正: 作者単位の「興味なし」に自分が入っていても
+        // 自分の投稿は消さない (投稿単位で隠した分は従来どおり消す)。
+        const isOwnRow = !!session?.user?.id && p.author?.id === session.user.id && !p.repostedBy;
+        if (!isOwnRow && hiddenAuthorIds.has(p.author?.id)) { changed = true; return []; }
         if (p.repostedBy?.id && hiddenAuthorIds.has(p.repostedBy.id)) { changed = true; return []; }
         // 引用先が「興味なし」対象なら行は残して引用枠だけ隠す
         // (ミュート／ブロックの除去・REST の shapePost と同じ表示)。
@@ -734,7 +758,7 @@ export default function HomePage() {
       });
       return changed ? next : prev;
     });
-  }, [feedHideData, dropNewPillKeys]);
+  }, [feedHideData, dropNewPillKeys, session?.user?.id]);
   // 03:41 #7: センシティブ「表示しない」設定で PostCard が null を返す投稿を
   // 除いた、実際に描かれる投稿。visiblePosts があっても描画が 0 件なら
   // 空表示ではなく設定による非表示の注記を出す。
@@ -848,7 +872,7 @@ export default function HomePage() {
   // 全タブが複合カーソル (createdAt, id) の時系列で、追加読み込みが崩れない。
   const fetchFirstPage = useCallback(async () => {
     if (scope.startsWith("list:")) {
-      const data = await fetcher(`/api/lists/${scope.slice(5)}/timeline`);
+      const data = await fetcherRetry(`/api/lists/${scope.slice(5)}/timeline`);
       // 03:41 #1: 取得失敗時は undefined を返す。空配列にすると呼び出し側が
       // タイムラインを空にしてしまう。
       if (!data) return undefined;
@@ -865,7 +889,7 @@ export default function HomePage() {
       listPageRef.current = { hasMore: data.length >= PAGE_SIZE, nextCursor: null, nextCursorId: null };
       return data;
     }
-    const data = await fetcher(`/api/posts?scope=${scope}`);
+    const data = await fetcherRetry(`/api/posts?scope=${scope}`);
     if (!data) return undefined;
     // 2026-12-06 日次 #18: おすすめ/フォロー中/すべて は {items, hasMore}
     // 形 (scope=all と同じ)。旧形式の配列のまま返るスコープも両対応する。
@@ -1009,6 +1033,19 @@ export default function HomePage() {
         const k = postKey(p);
         return !beforeKeys.has(k) && !snapshotKeys.has(k);
       });
+      // 2026-12-15 再修正: 投稿直後に refresh が走ると、自分の投稿は
+      // beforeKeys に入っているため arrived 救済の対象外で、スナップ
+      // ショット先頭50件に無い (おすすめの並び替え・取得タイミング) と
+      // そのまま消えていた。直近10分の自分の素の投稿は先頭に残す
+      // (削除済み墓標がある分は除く)。
+      const ownRecent = (postsRef.current || []).filter((p: any) => {
+        if (!session?.user?.id || p.author?.id !== session.user.id || p.repostedBy || p.parentId) return false;
+        if (snapshotKeys.has(postKey(p))) return false;
+        const ageMs = Date.now() - new Date(p.createdAt || 0).getTime();
+        if (!(ageMs >= 0 && ageMs < 10 * 60_000)) return false;
+        const tombAt = tombstoneRef.current.get(p.id);
+        return !(tombAt && Date.now() - tombAt <= 60_000);
+      });
       const arrivedKeys = new Set(arrived.map(postKey));
       // 2026-12-13 連続スイープ 0341 #8: ピルに残すのは、取得中に数えて
       // スナップショットにも挿入済み行にも無いキーだけ (キー集合ごと
@@ -1027,7 +1064,7 @@ export default function HomePage() {
       // 単位で畳む (従来は前者しか畳まず2行並んだ)。
       // 1941 #4: 取得中に削除・ミュート・編集・いいねされた分を
       // スナップショットで巻き戻さない (墓標・除外・ライブ更新を合流)。
-      const merged = dedupeFeedRows(mergeSnapshotRows([...arrived, ...list], startedAt));
+      const merged = dedupeFeedRows(mergeSnapshotRows([...ownRecent, ...arrived, ...list], startedAt));
       setPosts(merged);
       loadedScopeRef.current = scope;
       setFeedError(false);
@@ -1054,7 +1091,7 @@ export default function HomePage() {
       if (refreshOwnerRef.current === requestId) setRefreshing(false);
       if (refreshingRef.current === requestId) refreshingRef.current = 0;
     }
-  }, [fetchFirstPage, refreshing, scope, applyFirstPageMeta, fetchListMembers, resetNewPill, mergeSnapshotRows]);
+  }, [fetchFirstPage, refreshing, scope, applyFirstPageMeta, fetchListMembers, resetNewPill, mergeSnapshotRows, session?.user?.id]);
 
   useEffect(() => {
     loadFirstPage();
@@ -1076,8 +1113,19 @@ export default function HomePage() {
     if (scope.startsWith("list:")) {
       const actorId = post.repostedBy?.id ?? post.author?.id;
       if (!listMembersLoadedRef.current || !actorId || !listMemberIdsRef.current.has(actorId)) {
-        if (isOwnNewPost && !post.parentId) setScope("recommended");
-        else return;
+        if (isOwnNewPost && !post.parentId) {
+          // 2026-12-15 再修正: その場で挿入しても scope 切替の
+          // loadFirstPage が一覧を置き換えて消えるため、切替先スコープ
+          // 向けに保留し、読込完了後に合流させる。
+          ownPostedKeysRef.current.add(post.id);
+          pendingPrependRef.current = [
+            ...pendingPrependRef.current.filter((e) => e.post.id !== post.id),
+            { scope: "recommended", post },
+          ];
+          setScope("recommended");
+          return;
+        }
+        return;
       }
     }
     // 2026-12-11 連続スイープ 1941 #1: 「すべて」／「親しい友達」タブは
@@ -1088,8 +1136,16 @@ export default function HomePage() {
     // 2026-11-29 19:41 #6: 親しい友達タブでは close 限定の投稿だけ先頭に出す
     // (onNew の close 判定と同じ条件。公開投稿が close タブに入るのを防ぐ)。
     if (scope === "close" && post.visibility !== "close") {
-      if (isOwnNewPost && !post.parentId) setScope("recommended");
-      else return;
+      if (isOwnNewPost && !post.parentId) {
+        ownPostedKeysRef.current.add(post.id);
+        pendingPrependRef.current = [
+          ...pendingPrependRef.current.filter((e) => e.post.id !== post.id),
+          { scope: "recommended", post },
+        ];
+        setScope("recommended");
+        return;
+      }
+      return;
     }
     // 2026-12-07 日次 #2: このタブで投稿した投稿のキーを記録する (ソケット
     // の post:new エコーと区別するため。別端末・別タブの自分の投稿は
@@ -1139,7 +1195,12 @@ export default function HomePage() {
       ];
       return;
     }
-    if (isOwnNewPost) scrollRef.current?.scrollTo({ top: 0 });
+    if (isOwnNewPost) {
+      scrollRef.current?.scrollTo({ top: 0 });
+      // windowing の描画範囲も即座に先頭へ戻す (scroll イベントの
+      // rAF 待ちだと先頭行が描画範囲外のまま一瞬見えない)。
+      setTimelineScrollTop(0);
+    }
     setPosts((prev) => {
       // 初回読込中はAPIの正規レスポンスを優先し、完了済みの一覧だけを即時更新する。
       if (!prev) return prev;
@@ -2328,6 +2389,18 @@ export default function HomePage() {
     // prependPost は scope を閉じ込めるため deps に入れる (タブ切替で
     // ハンドラを登録し直し、古いスコープへの誤挿入を防ぐ)。
   }, [session?.user?.id, prependPost, countNewPost, dropNewPillKeys, ensureFollowingIds, recordLivePatch]);
+
+  // 2026-12-15 再修正: 補助フィルタが揃わない間 post:new は保留されるが、
+  // 補助APIが落ち続けると他人の新着が一切反映されなかった。保留分が
+  // ある間は30秒ごとにサーバー側で除外済みの一覧を取り直し、ライブ
+  // 判定を緩めずに新着を反映する。
+  useEffect(() => {
+    if (auxReady) return;
+    const t = window.setInterval(() => {
+      if (pendingLiveRef.current.length > 0) void refresh();
+    }, 30000);
+    return () => window.clearInterval(t);
+  }, [auxReady, refresh]);
 
   // 1941 #11: 補助フィルタが揃ったら、保留していた post:new を
   // 通常判定で流し直す。
