@@ -142,6 +142,19 @@ export async function middleware(req: NextRequest) {
       /^\/api\/tournaments\/[^/]+\/candidates$/.test(pathname));
   if (isPublicTournamentGet) return NextResponse.next();
 
+  // OBSカスタムブラウザドック (2026-12-15): OBS側でログインし直さなくて
+  // 済むよう、配信者が発行した署名付き・期限付き・読み取り専用トークンで
+  // 開く専用ページと、その読み取りAPIだけ未認証で通す。トークンの検証は
+  // API側が行い、トークンなし・期限切れ・改ざんは401になる。
+  // 発行API (dock-link) は通常通りログイン必須のまま。
+  const isLiveDockPage =
+    (req.method === "GET" || req.method === "HEAD") &&
+    /^\/live-dock\/[^/]+$/.test(pathname);
+  const isLiveDockApi =
+    (req.method === "GET" || req.method === "HEAD") &&
+    /^\/api\/live\/rooms\/[^/]+\/dock$/.test(pathname);
+  if (isLiveDockPage || isLiveDockApi) return NextResponse.next();
+
   // CSRF チェック: 非 GET の /api/* で Origin/Referer が自サイトと違うものは 403。
   const isBearerResultsPost =
     req.method === "POST" &&

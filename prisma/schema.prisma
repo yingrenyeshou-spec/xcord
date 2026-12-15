@@ -2251,6 +2251,8 @@ model LiveStream {
   ingressId   String?
   ingressUrl  String?
   streamKeyHash String?
+  // OBSドック用チャットURLの再発行世代。進めると旧URLが無効になる。
+  dockTokenVersion Int @default(0)
   // 2026-12-15 ライブ詳細設定: カテゴリ/サムネイル/タグ/コメント可否/字幕既定/いいね数
   category    String   @default("雑談") @db.VarChar(30)
   thumbnailUrl String?

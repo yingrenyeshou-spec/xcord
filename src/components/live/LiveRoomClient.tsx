@@ -5,6 +5,7 @@ import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "re
 import { AudioPresets, Room, RoomEvent, Track, VideoPreset, type RemoteTrackPublication, type RemoteVideoTrack } from "livekit-client";
 import { ArrowLeft, BadgeCheck, Bell, BellOff, Camera, CameraOff, Captions, CaptionsOff, Check, Copy, Eye, Gauge, Heart, Mic, MicOff, Radio, Send, Settings2, Share2, UserCheck, UserPlus, Users, Monitor, X } from "lucide-react";
 import LiveSettingsForm, { type LiveSettingsValues } from "@/components/live/LiveSettingsForm";
+import LiveObsDockPanel from "@/components/live/LiveObsDockPanel";
 import { formatLiveElapsed, liveNameColor } from "@/lib/liveSettings";
 import { CAPTION_SIZES, captionDisplayMs, cleanCaptionText, splitCaptionLines, type CaptionSizeId } from "@/lib/liveCaptions";
 import { getCallDeviceId, setCallDeviceId } from "@/lib/callDevices";
@@ -929,6 +930,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
             <li>画質のおすすめ：出力1920×1080・30fps・映像ビットレート6000kbps・キーフレーム間隔2秒。OBS側の出力が画質の上限になります。既に発行済みのキーは、再発行すると新しい高画質設定（1080p30・3層）になります</li>
             <li>字幕はこの画面で「リアルタイム字幕」を押すと、OBS配信中でもあなたのマイクの声が字幕になります（Chrome推奨）</li>
           </ol>
+          <LiveObsDockPanel streamId={streamId} />
           {!obs ? <button disabled={obsBusy} onClick={() => void fetchObsKey()} className={`mt-3 ${primaryBtnClass}`}>{obsBusy ? "発行中…" : "OBS用配信キーを発行"}</button> :
           <div className="mt-3 space-y-2 text-sm">
             <label className="block font-bold text-[var(--text-primary)]">サーバー<span className="mt-1 flex gap-2"><input readOnly value={obs.url || ""} className="min-w-0 flex-1 rounded-lg border-2 border-[color-mix(in_srgb,var(--text-primary)_30%,transparent)] bg-[var(--bg-primary)] px-3 py-2 font-mono text-xs font-semibold text-[var(--text-primary)]"/><button aria-label="サーバーをコピー" onClick={() => void navigator.clipboard?.writeText(obs.url || "")} className="rounded-lg border-2 border-[color-mix(in_srgb,var(--text-primary)_28%,transparent)] bg-[var(--bg-secondary)] p-2 text-[var(--text-primary)]"><Copy size={15}/></button></span></label>
