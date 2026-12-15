@@ -106,6 +106,7 @@ export default function ArtistPage() {
     : undefined;
 
   const [player, setPlayer] = useState<IllitPlayerState>(() => getIllitPlayerState());
+  const lastSongId = useLastPlayedSongId(player.songId);
   const [progress, setProgress] = useState(0);
   const [times, setTimes] = useState({ positionSec: 0, durationSec: 0 });
   const [volume, setVolume] = useState(1);
@@ -295,7 +296,6 @@ export default function ArtistPage() {
   const currentSong = player.songId ? getMusicSong(player.songId) ?? null : null;
   // 再生バーに表示する曲。停止中 (songId が null) は最後に再生していた曲を
   // 出す (まだ何も選んでいないときだけプレースホルダー)。
-  const lastSongId = useLastPlayedSongId(player.songId);
   const displaySong = currentSong ?? (lastSongId ? getMusicSong(lastSongId) ?? null : null);
   const displaySubtitle = displaySong
     ? `${getMusicArtist(displaySong.artist).name}・${displaySong.album}${!player.songId ? "・停止中" : !player.playing ? "・一時停止中" : ""}`
