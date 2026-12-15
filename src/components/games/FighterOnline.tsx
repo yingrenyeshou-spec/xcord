@@ -160,7 +160,7 @@ function TauntSettingsSection({ settings, onChange }: {
         ))}
       </div>
       {pickerDir !== null && (
-        <div className="max-h-48 space-y-1 overflow-y-auto">
+        <div className="max-h-48 space-y-1 overflow-y-auto overscroll-contain">
           {catalog.map((m) => (
             <button key={m.id} type="button"
               onClick={() => {
@@ -19909,7 +19909,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
           {((pastOpponents && pastOpponents.length > 0) || (!pastOpponents && smashTags.length > 0)) && (
             <div className="rounded-2xl bg-white/5 p-3">
               <div className="text-xs font-bold text-white">最近対戦した相手</div>
-              <div className="mt-2 max-h-64 space-y-1 overflow-y-auto">
+              <div className="mt-2 max-h-64 space-y-1 overflow-y-auto overscroll-contain">
                 {pastOpponents && pastOpponents.length > 0
                   ? pastOpponents.map((t) => {
                       const friendState = pastFriendStates[t.userId] ?? t.friendState;
@@ -19973,7 +19973,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                 <div className="text-xs font-bold text-white">スマッシュタグ</div>
                 <span className="text-xs font-black text-yellow-300">🪙 {gold.toLocaleString()} G</span>
               </div>
-              <div className="mt-2 max-h-48 space-y-1 overflow-y-auto">
+              <div className="mt-2 max-h-48 space-y-1 overflow-y-auto overscroll-contain">
                 {smashTags.map((t) => (
                   <div key={t.id} className="flex items-center justify-between gap-2 text-xs text-white">
                     <span className="min-w-0 flex-1 truncate"><span className="font-bold text-white">{t.name}</span>（{t.charName}）</span>
@@ -20607,7 +20607,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
       {showHelp && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="操作方法">
           <div className="absolute inset-0 bg-black/70" onClick={() => setShowHelp(false)} />
-          <div className="relative max-h-[85vh] w-full max-w-lg overflow-y-auto rounded-3xl bg-slate-900 p-4 ring-1 ring-white/20">
+          <div className="relative max-h-[85dvh] w-full max-w-lg overflow-y-auto overscroll-contain rounded-3xl bg-slate-900 p-4 ring-1 ring-white/20">
             <div className="flex items-center justify-between">
               <div className="text-lg font-black text-white">操作方法</div>
               <button type="button" onClick={() => setShowHelp(false)} aria-label="閉じる" className="rounded-full bg-white/10 p-1.5 text-white hover:bg-white/20">
@@ -20641,7 +20641,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
       {reportTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="通報">
           <div className="absolute inset-0 bg-black/70" onClick={() => { if (!reportBusy) setReportTarget(null); }} />
-          <div className="relative max-h-[85vh] w-full max-w-md overflow-y-auto rounded-3xl bg-slate-900 p-4 ring-1 ring-white/20">
+          <div className="relative max-h-[85dvh] w-full max-w-md overflow-y-auto overscroll-contain rounded-3xl bg-slate-900 p-4 ring-1 ring-white/20">
             <div className="flex items-center justify-between">
               <div className="text-lg font-black text-white">{reportTarget.name} を通報</div>
               <button type="button" onClick={() => setReportTarget(null)} aria-label="閉じる" disabled={reportBusy} className="rounded-full bg-white/10 p-1.5 text-white hover:bg-white/20 disabled:opacity-50">
