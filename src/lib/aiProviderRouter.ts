@@ -22,7 +22,15 @@ export const AI_PROVIDER_LABELS: Record<AiProvider, string> = {
   gemini: "Gemini",
   groq: "Groq",
   openrouter: "OpenRouter",
+  aihorde: "AI Horde（外部）",
+  inferway: "Inferway（外部）",
+  kitani: "Kitani（外部）",
 };
+
+// 管理画面の使用量表示に出す全プロバイダ。自動フェイルオーバーの候補は
+// 従来通り AI_PROVIDERS (gemini/groq/openrouter) のみで、外部モデルは
+// ユーザーがAI Studioで明示選択した場合だけ使う。
+export const AI_USAGE_PROVIDERS: AiProvider[] = [...AI_PROVIDERS, "aihorde", "inferway", "kitani"];
 
 export interface AiSettingData {
   id: string;
@@ -154,9 +162,9 @@ async function getTodayUsageCounts(forceRefresh = false): Promise<Record<AiProvi
     where: { createdAt: { gte: startOfTodayUTC() } },
     _count: { _all: true },
   });
-  const counts: Record<AiProvider, number> = { gemini: 0, groq: 0, openrouter: 0 };
+  const counts: Record<AiProvider, number> = { gemini: 0, groq: 0, openrouter: 0, aihorde: 0, inferway: 0, kitani: 0 };
   for (const g of grouped) {
-    if (g.provider === "gemini" || g.provider === "groq" || g.provider === "openrouter") {
+    if (AI_USAGE_PROVIDERS.includes(g.provider as AiProvider)) {
       counts[g.provider] = g._count._all;
     }
   }
@@ -167,7 +175,8 @@ async function getTodayUsageCounts(forceRefresh = false): Promise<Record<AiProvi
 function limitForProvider(settings: AiSettingData, provider: AiProvider): number {
   if (provider === "gemini") return settings.geminiDailyLimit;
   if (provider === "groq") return settings.groqDailyLimit;
-  return settings.openrouterDailyLimit;
+  if (provider === "openrouter") return settings.openrouterDailyLimit;
+  return 0; // 外部モデルは目安上限なし（ユーザー単位上限のみ適用）
 }
 
 function pctUsed(count: number, limit: number): number {
@@ -398,7 +407,7 @@ export async function getAiUsageOverview(): Promise<AiUsageOverview> {
   const rateLimitedCounts: Record<string, number> = {};
   for (const g of rateLimitedGrouped) rateLimitedCounts[g.provider] = g._count._all;
 
-  const providers: AiProviderOverviewItem[] = AI_PROVIDERS.map((provider) => {
+  const providers: AiProviderOverviewItem[] = AI_USAGE_PROVIDERS.map((provider) => {
     const dailyLimit = limitForProvider(settings, provider);
     const todayCount = todayCounts[provider] || 0;
     const usedPct = pctUsed(todayCount, dailyLimit);

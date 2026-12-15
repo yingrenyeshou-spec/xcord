@@ -407,6 +407,24 @@ section("状態遷移");
   for (const [name, v] of cases) ok(name, v);
 }
 
+
+/* ---------- 5b. 外部・上位モデル (xcordAI) ---------- */
+section("外部・上位モデル");
+{
+  const ai = read("src/lib/ai.ts");
+  const ui = read("src/components/AiStudioChat.tsx");
+  const route = read("src/app/api/ai/chat/route.ts");
+  const ids = [...ai.matchAll(/id: "(ext-[^"]+)"/g)].map((m) => m[1]);
+  ok("外部モデルは上位だけ少数", ids.length >= 2 && ids.length <= 6, ids.join(","));
+  ok("外部モデルidがUIと一致", ids.every((id) => ui.includes(`id: "${id}"`)), ids.join(","));
+  ok("弱い/未検証モデルを含めない", !/Stheno|free-ai|uncensored-llm-70b/.test(ids.join(",")));
+  ok("外部モデルは24B以上表記", (ai.match(/外部・上位/g) || []).length >= ids.length);
+  ok("キー未設定エラーあり", /キー未設定のため使えません/.test(ai) && /INFERWAY_API_KEY/.test(ai) && /KITANI_API_KEY/.test(ai));
+  ok("混雑/空応答エラーあり", /混雑中/.test(ai) && /空の応答/.test(ai));
+  ok("外部へ本人コンテキストを送らない", /needsSelfContext && !modelOption\.external/.test(route));
+  ok("UIに外部送信の注意あり", /個人情報や秘密は送らない/.test(ui) && /外部・上位モデル/.test(ui));
+}
+
 /* ---------- 6. tsc (任意) ---------- */
 if (WITH_TSC) {
   section("tsc --noEmit");

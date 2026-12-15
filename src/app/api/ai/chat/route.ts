@@ -8,6 +8,9 @@ import {
   callOpenRouterWithTools,
   callGroqWithTools,
   findChatModelOption,
+  callExternalChatModel,
+  ExternalAiError,
+  isExternalAiProvider,
   safeAiCall,
   type ChatMessage,
   type OpenRouterAgentMessage,
@@ -341,7 +344,8 @@ export async function POST(req: Request) {
     /(投稿|ツイート|ポスト)/.test(latestUserText) &&
     /(検索|探して|探す|見せて|見つけ|一覧|最新|誰が|どの投稿|調べて|使われている)/.test(latestUserText);
   let xcordPreflight = "";
-  if (looksLikeXcordSearch) {
+  // 外部モデルにはXcord内検索データや本人コンテキストを送らない（外部事業者へ渡るため）。
+  if (looksLikeXcordSearch && !modelOption.external) {
     try {
       const limitMatch = latestUserText.match(/(?:上位|最大|以内|まで)\s*(\d+)\s*(?:個|件|つ)?/);
       const requestedLimit = limitMatch ? Math.min(Number(limitMatch[1]), 10) : 3;
@@ -368,7 +372,7 @@ export async function POST(req: Request) {
     // 本人分析・記憶系の明示依頼以外では、プロフィール/投稿履歴などの自己コンテキストを
     // 自動注入しない。普通の質問に別人の投稿や過去の話題が混ざるのを防ぐ。
     const needsSelfContext = /(自分(?:について|の投稿|のプロフィール)|本人(?:について|の投稿)|私(?:について|の投稿)|僕(?:について|の投稿)|俺(?:について|の投稿)|どんな人|性格|趣味|好み|価値観|覚えて|記憶)/i.test(latestUserText);
-    if (needsSelfContext) {
+    if (needsSelfContext && !modelOption.external) {
       selfContext = await buildAiStudioSelfContext(
         session.user.id,
         history.filter((m) => m.role === "user").map((m) => m.content)
@@ -536,14 +540,25 @@ export async function POST(req: Request) {
     }
   }
 
-  // ここに到達するのはGemini(tool calling未対応)のみ。OpenRouter系は上のuseToolsループで処理済み。
+  // ここに到達するのはGeminiと外部モデル(tool calling未対応)。OpenRouter系は上のuseToolsループで処理済み。
   try {
-    const transcript = [
-      `[system]\n${systemPrompt}`,
-      ...(selfContext ? [`[system]\n${SELF_ANALYSIS_SYSTEM_PROMPT}`, `[system]\n${selfContext}`] : []),
-      ...history.map((m) => `[${m.role}]\n${m.content}`),
-    ].join("\n\n");
-    const reply = await callGemini(transcript, MAX_REPLY_TOKENS, "chat", session.user.id);
+    let reply: string;
+    if (modelOption.external && isExternalAiProvider(modelOption.provider)) {
+      reply = await callExternalChatModel(
+        modelOption,
+        [{ role: "system", content: systemPrompt }, ...history],
+        MAX_REPLY_TOKENS,
+        "studio-external",
+        session.user.id
+      );
+    } else {
+      const transcript = [
+        `[system]\n${systemPrompt}`,
+        ...(selfContext ? [`[system]\n${SELF_ANALYSIS_SYSTEM_PROMPT}`, `[system]\n${selfContext}`] : []),
+        ...history.map((m) => `[${m.role}]\n${m.content}`),
+      ].join("\n\n");
+      reply = await callGemini(transcript, MAX_REPLY_TOKENS, "chat", session.user.id);
+    }
     return NextResponse.json({
       reply,
       model: modelOption.id,
@@ -554,6 +569,9 @@ export async function POST(req: Request) {
   } catch (err) {
     if (err instanceof AiCapExceededError) {
       return NextResponse.json({ error: err.message }, { status: 429 });
+    }
+    if (err instanceof ExternalAiError) {
+      return NextResponse.json({ error: err.message }, { status: err.status });
     }
     logger.error("AI Studio chat failed", {
       message: err instanceof Error ? err.message : String(err),

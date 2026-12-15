@@ -51,11 +51,17 @@ import { renderAiMarkdown, stripAiMarkdown } from "@/lib/aiMarkdown";
 // サーバー側(src/lib/ai.ts の CHAT_MODEL_OPTIONS)と id を揃えること。
 // 無料枠で実際に動作するモデルのみ(gpt-oss-20b / gemma-4-31b)+ Gemini。
 const MODEL_OPTIONS = [
-  { id: "auto", label: "おまかせ(自動フォールバック)", hint: "OpenRouter → Groqへ自動切替。失敗時も会話を継続", agent: true },
-  { id: "gpt-oss-20b", label: "GPT-OSS 20B", hint: "軽量・高速・コード生成もOK", agent: true },
-  { id: "gemma-4-31b", label: "Gemma 4 31B", hint: "やや高性能・コード生成もOK", agent: true },
-  { id: "gemini", label: "Gemini", hint: "要約/翻訳と同じモデル", agent: false },
+  { id: "auto", label: "おまかせ(自動フォールバック)", hint: "OpenRouter → Groqへ自動切替。失敗時も会話を継続", agent: true, external: false },
+  { id: "gpt-oss-20b", label: "GPT-OSS 20B", hint: "軽量・高速・コード生成もOK", agent: true, external: false },
+  { id: "gemma-4-31b", label: "Gemma 4 31B", hint: "やや高性能・コード生成もOK", agent: true, external: false },
+  { id: "gemini", label: "Gemini", hint: "要約/翻訳と同じモデル", agent: false, external: false },
+  // 外部・上位モデルだけ (24B〜35B級)。弱い/未検証モデルは並べない。
+  { id: "ext-horde-qwen4-35b", label: "Qwen4 35B-A3B (AI Horde)", hint: "キー不要・35B級。ボランティアGPUのため遅い/混雑することがあります", agent: false, external: true },
+  { id: "ext-horde-qwen35-35b", label: "Qwen3.5 35B-A3B (AI Horde)", hint: "キー不要・35B級。ボランティアGPUのため遅い/混雑することがあります", agent: false, external: true },
+  { id: "ext-inferway-qwen4-35b", label: "Qwen4 35B-A3B (Inferway・キー必要)", hint: "35B級。サーバーにInferwayキー未設定の場合は使えません", agent: false, external: true },
+  { id: "ext-kitani-qwen4-35b", label: "Qwen4 35B-A3B (Kitani・キー必要)", hint: "35B級。サーバーにKitaniキー未設定の場合は使えません", agent: false, external: true },
 ];
+const MODEL_PREF_KEY = "xcord-ai-studio-model";
 
 const TOOL_META: Record<string, { label: string; icon: typeof Search }> = {
   web_search: { label: "Web検索", icon: Search },
@@ -668,6 +674,12 @@ export default function AiStudioChat() {
   useEffect(() => {
     const saved = readSessions();
     setSessions(saved);
+    try {
+      const preferred = window.localStorage.getItem(MODEL_PREF_KEY);
+      if (preferred && MODEL_OPTIONS.some((m) => m.id === preferred)) {
+        setCurrent((c) => (c.messages.length === 0 ? { ...c, model: preferred } : c));
+      }
+    } catch {}
     setHydrated(true);
     (async () => {
       try {
@@ -1123,12 +1135,15 @@ export default function AiStudioChat() {
   };
 
   const setModel = (model: string) => {
+    try { window.localStorage.setItem(MODEL_PREF_KEY, model); } catch {}
     const updated = { ...current, model };
     setCurrent(updated);
     if (updated.messages.length > 0) persist(updated);
   };
 
-  const isAgentModel = current.model !== "gemini";
+  const selectedModel = MODEL_OPTIONS.find((m) => m.id === current.model);
+  const isExternalModel = !!selectedModel?.external;
+  const isAgentModel = !!selectedModel?.agent;
   const messages = current.messages;
   const lastMessage = messages[messages.length - 1];
   const showFollowUps =
@@ -1337,14 +1352,29 @@ export default function AiStudioChat() {
             <select
               value={current.model}
               onChange={(e) => setModel(e.target.value)}
-              className="input w-auto text-sm py-1.5 pr-7"
+              className="input w-auto max-w-full text-sm py-1.5 pr-7"
+              aria-label="モデル選択"
             >
-              {MODEL_OPTIONS.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.label}
-                </option>
-              ))}
+              <optgroup label="標準モデル">
+                {MODEL_OPTIONS.filter((m) => !m.external).map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="外部・上位モデル">
+                {MODEL_OPTIONS.filter((m) => m.external).map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label}
+                  </option>
+                ))}
+              </optgroup>
             </select>
+            {isExternalModel && (
+              <span className="text-xs text-amber-600 dark:text-amber-400">
+                外部モデル: 入力は外部事業者/ボランティアへ送られます。個人情報や秘密は送らないでください。{selectedModel?.hint}
+              </span>
+            )}
             {messages.length === 0 && (
               <span className="text-xs text-muted hidden lg:inline">
                 {imageMode

@@ -6,6 +6,8 @@
 //   GEMINI_API_KEY(S)      … AI要約/AI翻訳
 //   GROQ_API_KEY(S)        … AIメンション/AIチャンネル/AI Studio(LPU推論の高速レスポンス・音声文字起こし・プロンプトインジェクション検知)
 // Pollinations AI(画像生成)はAPIキー不要。
+// 外部・上位モデル(AI Studio選択時のみ): AI Hordeはキー不要(匿名キー)、
+//   Inferwayは INFERWAY_API_KEY(S)、Kitaniは KITANI_API_KEY(S) が設定されている場合のみ利用可。
 //
 // 複数キー対応:
 //   OPENROUTER_API_KEYS="key1,key2,key3" / GROQ_API_KEYS="key1,key2" のようにカンマ区切りで複数登録すると、
@@ -23,7 +25,18 @@ import { recordAiUsage, reserveAiUserCap, AiCapExceededError } from "./aiProvide
 import { readCappedBody, fetchWithDeadline } from "./safeRemoteImage";
 import { checkImageBytes } from "./uploadValidation";
 
-export type AiProvider = "openrouter" | "gemini" | "groq";
+export type AiProvider =
+  | "openrouter"
+  | "gemini"
+  | "groq"
+  | "aihorde"
+  | "inferway"
+  | "kitani";
+
+export const EXTERNAL_AI_PROVIDERS: AiProvider[] = ["aihorde", "inferway", "kitani"];
+export function isExternalAiProvider(provider: AiProvider): boolean {
+  return EXTERNAL_AI_PROVIDERS.includes(provider);
+}
 
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
 // OpenRouterの無料枠モデル。将来的にサーバー設定から切替できるようにモデル名だけここに集約する。
@@ -98,6 +111,14 @@ export interface ChatModelOption {
   provider: AiProvider;
   openRouterModel?: string;
   coding?: boolean;
+  // 外部モデル (awesome-uncensored-ai-apis 由来の上位モデルのみ)
+  external?: boolean;
+  apiModel?: string;
+  baseUrl?: string;
+  apiKeyEnv?: string[];
+  anonymousKey?: string;
+  timeoutMs?: number;
+  requiresKey?: boolean;
 }
 
 // 選択肢は迷わせすぎないよう用途別に厳選している(2024年〜の運用実績ベース):
@@ -137,6 +158,71 @@ export const CHAT_MODEL_OPTIONS: ChatModelOption[] = [
     provider: "groq",
     openRouterModel: "groq/compound",
     coding: true,
+  },
+  {
+    id: "gpt-oss-20b",
+    label: "GPT-OSS 20B",
+    hint: "軽量・高速・コード生成もOK",
+    provider: "groq",
+    openRouterModel: "openai/gpt-oss-20b",
+    coding: true,
+  },
+  {
+    id: "gemma-4-31b",
+    label: "Gemma 4 31B",
+    hint: "やや高性能・コード生成もOK",
+    provider: "openrouter",
+    openRouterModel: "google/gemma-4-31b-it:free",
+    coding: true,
+  },
+  // ---- 外部・上位モデル (RitOnchain/awesome-uncensored-ai-apis) ----
+  // 弱い/小さい/未検証モデルは並べず、実際にAPIで呼べる上位寄りだけに絞る。
+  // AI HordeはボランティアGPUのため遅く、モデルが入れ替わることがある。
+  {
+    id: "ext-horde-qwen4-35b",
+    label: "外部・上位 Qwen4 35B-A3B (AI Horde)",
+    hint: "キー不要・35B級。ボランティアGPUのため遅い/混雑することがあります",
+    provider: "aihorde",
+    external: true,
+    apiModel: "Qwen/Qwen4-35B-A3B",
+    baseUrl: "https://oai.aihorde.net/v1",
+    anonymousKey: "0000000000",
+    timeoutMs: 180000,
+  },
+  {
+    id: "ext-horde-qwen35-35b",
+    label: "外部・上位 Qwen3.5 35B-A3B (AI Horde)",
+    hint: "キー不要・35B級。ボランティアGPUのため遅い/混雑することがあります",
+    provider: "aihorde",
+    external: true,
+    apiModel: "koboldcpp/Qwen3.5-35B-A3B-heretic-v2",
+    baseUrl: "https://oai.aihorde.net/v1",
+    anonymousKey: "0000000000",
+    timeoutMs: 180000,
+  },
+  {
+    id: "ext-inferway-qwen4-35b",
+    label: "外部・上位 Qwen4 35B-A3B (Inferway)",
+    hint: "35B級。サーバーにInferwayキー設定時のみ利用可",
+    provider: "inferway",
+    external: true,
+    apiModel: "qwen/qwen4-35b-a3b-uncensored",
+    baseUrl: "https://api.inferway.ai/v1",
+    apiKeyEnv: ["INFERWAY_API_KEYS", "INFERWAY_API_KEY"],
+    requiresKey: true,
+    timeoutMs: 90000,
+  },
+  {
+    id: "ext-kitani-qwen4-35b",
+    label: "外部・上位 Qwen4 35B-A3B (Kitani)",
+    hint: "35B級。サーバーにKitaniキー設定時のみ利用可",
+    provider: "kitani",
+    external: true,
+    apiModel: "qwen/qwen4-35b-a3b-uncensored",
+    baseUrl: "https://api.kitani.ai/v1",
+    apiKeyEnv: ["KITANI_API_KEYS", "KITANI_API_KEY"],
+    requiresKey: true,
+    timeoutMs: 90000,
   },
   {
     id: "gemini",
@@ -684,6 +770,127 @@ export async function callGemini(prompt: string, maxTokens = 500, feature = "cha
   return callGeminiParts([{ text: prompt }], maxTokens, feature, userId);
 }
 
+
+// ---- 外部・上位モデル (OpenAI互換) ----
+// RitOnchain/awesome-uncensored-ai-apis 由来。弱い/小さい/未検証モデルは載せず、
+// 実際にAPIで呼べる上位寄り (24B〜35B級) だけを CHAT_MODEL_OPTIONS に入れている。
+// プロンプトは外部事業者/ボランティアへ送られるため、呼び出し側UIで注意表示する。
+export class ExternalAiError extends Error {
+  readonly status: number;
+  constructor(message: string, status = 502) {
+    super(message);
+    this.name = "ExternalAiError";
+    this.status = status;
+  }
+}
+
+function externalApiKeys(option: ChatModelOption): string[] {
+  if (option.anonymousKey) return [option.anonymousKey];
+  const envs = option.apiKeyEnv || [];
+  for (const name of envs) {
+    const keys = parseList(process.env[name]);
+    if (keys.length) return keys;
+  }
+  return [];
+}
+
+export function externalModelKeyConfigured(option: ChatModelOption): boolean {
+  return externalApiKeys(option).length > 0;
+}
+
+function externalErrorMessage(label: string, status: number, body: string): ExternalAiError {
+  if (status === 401 || status === 403) {
+    return new ExternalAiError(`${label} の認証に失敗しました。サーバー側のAPIキー設定を確認してください`, 503);
+  }
+  if (status === 404) {
+    return new ExternalAiError(`${label} でこのモデルが現在提供されていません。別のモデルを選んでください`, 503);
+  }
+  if (status === 429) {
+    return new ExternalAiError(`${label} が混雑中です（レート制限）。しばらくしてから試すか、別のモデルを選んでください`, 429);
+  }
+  if (status >= 500) {
+    return new ExternalAiError(`${label} 側で障害が発生しています。しばらくしてから試すか、別のモデルを選んでください`, 502);
+  }
+  return new ExternalAiError(`${label} の呼び出しに失敗しました（${status}）。別のモデルを選んでください`, 502);
+}
+
+export async function callExternalChatModel(
+  option: ChatModelOption,
+  messages: ChatMessage[],
+  maxTokens = 2000,
+  feature = "studio-external",
+  userId?: string | null
+): Promise<string> {
+  if (!option.external || !option.apiModel || !option.baseUrl) {
+    throw new ExternalAiError("外部モデル設定が不正です。別のモデルを選んでください", 500);
+  }
+  const label = option.label;
+  const keys = externalApiKeys(option);
+  if (!keys.length) {
+    const envName = (option.apiKeyEnv || []).filter((n) => n.endsWith("_API_KEY"))[0] || "APIキー";
+    throw new ExternalAiError(
+      `${label} はキー未設定のため使えません（サーバーに ${envName} の設定が必要です）。別のモデルを選んでください`,
+      503
+    );
+  }
+  const url = `${option.baseUrl.replace(/\/$/, "")}/chat/completions`;
+  const timeoutMs = option.timeoutMs || 90000;
+  return withUsageLogging(option.provider, feature, option.apiModel, async () => {
+    let lastErr: unknown;
+    for (const apiKey of keys) {
+      try {
+        const res = await fetchWithTimeout(
+          url,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${apiKey}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              model: option.apiModel,
+              messages,
+              max_tokens: maxTokens,
+              temperature: 0.7,
+            }),
+          },
+          timeoutMs
+        );
+        if (!res.ok) {
+          const text = await res.text().catch(() => "");
+          throw externalErrorMessage(label, res.status, text);
+        }
+        const data = await res.json().catch(() => null);
+        const raw = data?.choices?.[0]?.message?.content;
+        const content = Array.isArray(raw)
+          ? raw.map((part: any) => (typeof part?.text === "string" ? part.text : "")).join("")
+          : raw;
+        if (!content || !String(content).trim()) {
+          throw new ExternalAiError(`${label} から空の応答が返りました。もう一度試すか、別のモデルを選んでください`, 502);
+        }
+        return String(content).trim();
+      } catch (err) {
+        lastErr = err;
+        const message = err instanceof Error ? err.message : String(err);
+        logger.error("External AI model failed", { provider: option.provider, model: option.apiModel, message });
+        // 認証/モデル不在は別キーでも直らないことが多いが、複数キー運用時は次を試す。
+        if (err instanceof ExternalAiError && (err.status === 404)) break;
+      }
+    }
+    if (lastErr instanceof ExternalAiError) throw lastErr;
+    const message = lastErr instanceof Error ? lastErr.message : String(lastErr);
+    if (/abort|timeout|timed out|deadline/i.test(message)) {
+      throw new ExternalAiError(
+        option.provider === "aihorde"
+          ? `${label} が混雑中で時間内に返りませんでした。しばらくしてから試すか、別のモデルを選んでください`
+          : `${label} が時間内に返りませんでした。しばらくしてから試すか、別のモデルを選んでください`,
+        504
+      );
+    }
+    throw new ExternalAiError(`${label} へ接続できませんでした。しばらくしてから試すか、別のモデルを選んでください`, 502);
+  }, userId);
+}
+
 // ---- Pollinations AI (画像生成: AI Studio) ----
 // APIキー不要。プロンプトをURLエンコードしてGET一発で画像バイトが返る。
 export function buildPollinationsUrl(prompt: string, opts?: { width?: number; height?: number; seed?: number; model?: string }) {
@@ -739,6 +946,13 @@ export async function chatComplete(
   }
   if (provider === "groq") {
     return callGroq(messages, maxTokens, modelsOverride, feature, userId);
+  }
+  if (isExternalAiProvider(provider)) {
+    const option = CHAT_MODEL_OPTIONS.find(
+      (m) => m.provider === provider && (!modelsOverride?.length || m.apiModel === modelsOverride[0])
+    );
+    if (!option) throw new ExternalAiError("外部モデルが見つかりません。別のモデルを選んでください", 500);
+    return callExternalChatModel(option, messages, maxTokens, feature, userId);
   }
   return callOpenRouter(messages, maxTokens, modelsOverride, feature, userId);
 }
