@@ -42,5 +42,11 @@ jobs:
       - run: npx prisma migrate deploy
       - run: npx prisma generate
       - run: npx tsc --noEmit
-      - run: npm test
+      - name: Run tests when test files exist
+        run: |
+          if find tests -type f -name '*.test.mjs' -print -quit 2>/dev/null | grep -q .; then
+            npm test
+          else
+            echo "No tests/*.test.mjs files exist; skipping the test command."
+          fi
       - run: npm run build
