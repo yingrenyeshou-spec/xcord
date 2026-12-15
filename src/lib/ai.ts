@@ -31,7 +31,8 @@ export type AiProvider =
   | "groq"
   | "aihorde"
   | "inferway"
-  | "kitani";
+  | "kitani"
+  | "xai";
 
 export const EXTERNAL_AI_PROVIDERS: AiProvider[] = ["aihorde", "inferway", "kitani"];
 export function isExternalAiProvider(provider: AiProvider): boolean {
@@ -128,6 +129,14 @@ export interface ChatModelOption {
 //  - groq-agent: groq/compound。モデル自身がWeb検索・コード実行を内蔵したエージェント特化モデル
 //  - gemini: 要約/翻訳と同じモデル(tool calling非対応)
 export const CHAT_MODEL_OPTIONS: ChatModelOption[] = [
+  {
+    id: "grok",
+    label: "Grok 4.7 (xAI)",
+    hint: "xAI Responses API。Web検索・X検索・コード実行を個別に選択できます。",
+    provider: "xai",
+    apiModel: process.env.XAI_MODEL || "grok-4.7",
+    coding: true,
+  },
   {
     id: "auto",
     label: "おまかせ(無料・標準)",
@@ -330,12 +339,21 @@ async function callWithKeyFailover<T>(
 // P2-8: userId が渡された場合は、呼び出し前にユーザー単位の上限をチェックする。
 // 上限超過ならプロバイダを呼ばず AiCapExceededError を投げ、弾いた試行も
 // rateLimited=true のイベントとして記録する (管理画面で上限到達が見えるようにする)。
+export type AiUsageMetrics = {
+  inputTokens?: number;
+  outputTokens?: number;
+  totalTokens?: number;
+  sourceCount?: number;
+  serverToolCount?: number;
+};
+
 async function withUsageLogging<T>(
   provider: AiProvider,
   feature: string,
   modelHint: string | undefined,
   fn: () => Promise<T>,
-  userId?: string | null
+  userId?: string | null,
+  usageFromResult?: (result: T) => AiUsageMetrics
 ): Promise<T> {
   // 2026-12-13 連続スイープ 2341 #33: チェックだけでは並列送信で
   // 上限を突破できるため、呼び出し前に予約として数える。成功時は
@@ -352,7 +370,8 @@ async function withUsageLogging<T>(
   }
   try {
     const result = await fn();
-    await recordAiUsage({ provider, model: modelHint, feature, success: true, userId: userId ?? null });
+    const usage = usageFromResult?.(result) ?? {};
+    await recordAiUsage({ provider, model: modelHint, feature, success: true, userId: userId ?? null, ...usage });
     return result;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -770,6 +789,154 @@ export async function callGemini(prompt: string, maxTokens = 500, feature = "cha
   return callGeminiParts([{ text: prompt }], maxTokens, feature, userId);
 }
 
+
+// ---- xAI Responses API (Grok) ----
+// APIキーは必ずサーバー環境変数で管理する。ブラウザへ返す値は応答本文と利用量のみ。
+export type XaiToolSettings = { webSearch?: boolean; xSearch?: boolean; codeExecution?: boolean };
+export type XaiUsageMetrics = AiUsageMetrics & {
+  webSearchCalls: number;
+  xSearchCalls: number;
+  codeExecutionCalls: number;
+};
+export type XaiSource = { url: string; title?: string };
+export type XaiToolStep = { tool: string; args: Record<string, unknown>; result: string };
+export type XaiChatResult = {
+  reply: string;
+  model: string;
+  usage: XaiUsageMetrics;
+  sources: XaiSource[];
+  steps: XaiToolStep[];
+};
+
+function boundedCount(value: unknown): number {
+  const number = Number(value);
+  return Number.isFinite(number) ? Math.max(0, Math.min(2_000_000_000, Math.floor(number))) : 0;
+}
+
+export async function callXaiResponses(
+  messages: ChatMessage[],
+  options: { tools?: XaiToolSettings; maxOutputTokens?: number; userId?: string | null; feature?: string } = {}
+): Promise<XaiChatResult> {
+  const apiKey = (process.env.XAI_API_KEY || "").trim();
+  if (!apiKey) throw new ExternalAiError("Grokを使うにはサーバーにXAI_API_KEYの設定が必要です。", 503);
+
+  const model = (process.env.XAI_MODEL || "grok-4.7").trim();
+  const tools: Array<{ type: string }> = [];
+  if (options.tools?.webSearch) tools.push({ type: "web_search" });
+  if (options.tools?.xSearch) tools.push({ type: "x_search" });
+  if (options.tools?.codeExecution) tools.push({ type: "code_interpreter" });
+
+  return withUsageLogging(
+    "xai",
+    options.feature || "studio-grok",
+    model,
+    async () => {
+      const response = await fetchWithTimeout(
+        "https://api.x.ai/v1/responses",
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            model,
+            input: messages.map((message) => ({ role: message.role, content: message.content })),
+            max_output_tokens: Math.max(256, Math.min(12000, Math.floor(options.maxOutputTokens || 3000))),
+            tools,
+            tool_choice: "auto",
+            // xAI stores Responses by default. Xcord supplies the full history each turn,
+            // so server-side conversation retention is not needed.
+            store: false,
+          }),
+        },
+        120_000,
+        4_000_000
+      );
+      if (!response.ok) {
+        const body = await response.text().catch(() => "");
+        if (response.status === 401 || response.status === 403) {
+          throw new ExternalAiError("xAI APIの認証に失敗しました。XAI_API_KEYを確認してください。", 503);
+        }
+        if (response.status === 429) {
+          throw new ExternalAiError("Grok APIの利用上限または混雑状態です。少し待って再試行してください。", 429);
+        }
+        if (response.status >= 500) {
+          throw new ExternalAiError("xAI側で一時的な障害が発生しました。別のモデルか時間をおいてお試しください。", 502);
+        }
+        throw new ExternalAiError(`Grok APIエラー（HTTP ${response.status}）：${body.slice(0, 240)}`, 502);
+      }
+
+      const data: any = await response.json().catch(() => null);
+      if (!data || typeof data !== "object") throw new ExternalAiError("Grok APIから不正な応答が返りました。", 502);
+      if (data.status === "incomplete") {
+        throw new ExternalAiError("Grokの回答が出力上限に達しました。質問を短くするか、もう一度お試しください。", 502);
+      }
+
+      const output = Array.isArray(data.output) ? data.output : [];
+      const reply = output
+        .filter((item: any) => item?.type === "message" && Array.isArray(item.content))
+        .flatMap((item: any) => item.content)
+        .filter((part: any) => part?.type === "output_text" && typeof part.text === "string")
+        .map((part: any) => part.text)
+        .join("\n")
+        .trim();
+      if (!reply) throw new ExternalAiError("Grokから空の回答が返りました。もう一度お試しください。", 502);
+
+      const sources: XaiSource[] = [];
+      const sourceSeen = new Set<string>();
+      for (const item of output) {
+        for (const part of Array.isArray(item?.content) ? item.content : []) {
+          for (const annotation of Array.isArray(part?.annotations) ? part.annotations : []) {
+            const rawUrl = typeof annotation?.url === "string" ? annotation.url : annotation?.url_citation?.url;
+            if (typeof rawUrl !== "string") continue;
+            try {
+              const parsed = new URL(rawUrl);
+              if (parsed.protocol !== "https:" && parsed.protocol !== "http:") continue;
+              if (sourceSeen.has(parsed.href)) continue;
+              sourceSeen.add(parsed.href);
+              sources.push({
+                url: parsed.href,
+                title: typeof annotation.title === "string" ? annotation.title.slice(0, 180) : undefined,
+              });
+            } catch { /* invalid citation URL */ }
+          }
+        }
+      }
+
+      const usageData = data.usage || {};
+      const detail = usageData.server_side_tool_usage_details || {};
+      const usage: XaiUsageMetrics = {
+        inputTokens: boundedCount(usageData.input_tokens),
+        outputTokens: boundedCount(usageData.output_tokens),
+        totalTokens: boundedCount(usageData.total_tokens),
+        sourceCount: boundedCount(usageData.num_sources_used) || sources.length,
+        serverToolCount: boundedCount(usageData.num_server_side_tools_used),
+        webSearchCalls: boundedCount(detail.web_search_calls),
+        xSearchCalls: boundedCount(detail.x_search_calls),
+        codeExecutionCalls: boundedCount(detail.code_interpreter_calls),
+      };
+
+      const steps: XaiToolStep[] = [];
+      if (usage.webSearchCalls > 0) steps.push({ tool: "web_search", args: {}, result: `Web検索を${usage.webSearchCalls}回実行` });
+      if (usage.xSearchCalls > 0) steps.push({ tool: "x_search", args: {}, result: `X検索を${usage.xSearchCalls}回実行` });
+      if (usage.codeExecutionCalls > 0) steps.push({ tool: "code_interpreter", args: {}, result: `コード実行を${usage.codeExecutionCalls}回実行` });
+      if (steps.length === 0 && usage.serverToolCount > 0) {
+        steps.push({ tool: "server_tools", args: {}, result: `サーバーツールを${usage.serverToolCount}回実行` });
+      }
+
+      return {
+        reply,
+        model: typeof data.model === "string" ? data.model : model,
+        usage,
+        sources,
+        steps,
+      };
+    },
+    options.userId,
+    (result) => result.usage
+  );
+}
 
 // ---- 外部・上位モデル (OpenAI互換) ----
 // RitOnchain/awesome-uncensored-ai-apis 由来。弱い/小さい/未検証モデルは載せず、
