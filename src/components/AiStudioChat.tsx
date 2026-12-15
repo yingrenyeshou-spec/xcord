@@ -74,9 +74,6 @@ const TOOL_META: Record<string, { label: string; icon: typeof Search }> = {
   xcord_search_posts: { label: "Xcord内検索", icon: MessageSquare },
   xcord_recent_posts: { label: "Xcordの投稿を閲覧", icon: MessageSquare },
   delegate_subtask: { label: "別のAIに作業を分担", icon: Bot },
-  web_search: { label: "Grok Web検索", icon: Search },
-  x_search: { label: "X検索", icon: Globe },
-  code_interpreter: { label: "コード実行", icon: Calculator },
   server_tools: { label: "Grokサーバーツール", icon: Wrench },
 };
 
@@ -661,7 +658,7 @@ export default function AiStudioChat() {
   const [template, setTemplate] = useState<Template>("icon");
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
-  const [grokTools, setGrokTools] = useState({ webSearch: false, xSearch: false, codeExecution: false });
+  const [grokTools, setGrokTools] = useState({ webSearch: false });
   const [loadingPrompt, setLoadingPrompt] = useState("");
   const [imgProgress, setImgProgress] = useState(0);
   const [dots, setDots] = useState("");
@@ -1390,22 +1387,12 @@ export default function AiStudioChat() {
               <div className="flex w-full flex-wrap items-center gap-2 rounded-xl border border-app bg-tertiary/35 p-2.5">
                 <span className="mr-1 text-xs font-extrabold text-primary">Grokの追加機能</span>
                 <button type="button" aria-pressed={grokTools.webSearch}
-                  onClick={() => setGrokTools((value) => ({ ...value, webSearch: !value.webSearch }))}
+                  onClick={() => setGrokTools((value) => ({ webSearch: !value.webSearch }))}
                   className={`min-h-10 rounded-lg border px-3 py-2 text-xs font-bold transition ${grokTools.webSearch ? "border-accent bg-accent/15 text-primary" : "border-app bg-secondary text-muted"}`}>
                   <Search size={13} className="mr-1 inline" />Web検索 {grokTools.webSearch ? "ON" : "OFF"}
                 </button>
-                <button type="button" aria-pressed={grokTools.xSearch}
-                  onClick={() => setGrokTools((value) => ({ ...value, xSearch: !value.xSearch }))}
-                  className={`min-h-10 rounded-lg border px-3 py-2 text-xs font-bold transition ${grokTools.xSearch ? "border-accent bg-accent/15 text-primary" : "border-app bg-secondary text-muted"}`}>
-                  <Globe size={13} className="mr-1 inline" />X検索 {grokTools.xSearch ? "ON" : "OFF"}
-                </button>
-                <button type="button" aria-pressed={grokTools.codeExecution}
-                  onClick={() => setGrokTools((value) => ({ ...value, codeExecution: !value.codeExecution }))}
-                  className={`min-h-10 rounded-lg border px-3 py-2 text-xs font-bold transition ${grokTools.codeExecution ? "border-accent bg-accent/15 text-primary" : "border-app bg-secondary text-muted"}`}>
-                  <Calculator size={13} className="mr-1 inline" />コード実行 {grokTools.codeExecution ? "ON" : "OFF"}
-                </button>
                 <p className="w-full text-[11px] leading-relaxed text-muted">
-                  入力はxAI APIへ送信されます。追加機能はAPI使用量が増える場合があるため、必要な時だけONにしてください。個人情報や秘密は入力しないでください。
+                  Web検索をONにするとxAIの検索ツールを利用します。検索内容はxAIへ送られ、利用量・料金が増える場合があります。個人情報や秘密は入力しないでください。
                 </p>
               </div>
             )}
@@ -1592,8 +1579,7 @@ export default function AiStudioChat() {
                           {Number(m.usage.sourceCount || 0) > 0 && <span>出典 {Number(m.usage.sourceCount).toLocaleString()}件</span>}
                           {Number(m.usage.serverToolCount || 0) > 0 && <span>内蔵ツール {Number(m.usage.serverToolCount).toLocaleString()}回</span>}
                           {Number(m.usage.webSearchCalls || 0) > 0 && <span>Web検索 {Number(m.usage.webSearchCalls).toLocaleString()}回</span>}
-                          {Number(m.usage.xSearchCalls || 0) > 0 && <span>X検索 {Number(m.usage.xSearchCalls).toLocaleString()}回</span>}
-                          {Number(m.usage.codeExecutionCalls || 0) > 0 && <span>コード実行 {Number(m.usage.codeExecutionCalls).toLocaleString()}回</span>}
+
                         </div>
                         {(m.responseId || m.serviceTier) && (
                           <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 px-1 text-[10px] text-muted/80" aria-label="APIレスポンス情報">
