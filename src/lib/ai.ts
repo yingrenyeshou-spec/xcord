@@ -290,6 +290,7 @@ async function fetchWithTimeout(
 let openRouterCursor = 0;
 let geminiCursor = 0;
 let groqCursor = 0;
+let xaiCursor = 0;
 
 interface Cursor {
   get: () => number;
@@ -817,8 +818,8 @@ export async function callXaiResponses(
   messages: ChatMessage[],
   options: { tools?: XaiToolSettings; maxOutputTokens?: number; userId?: string | null; feature?: string } = {}
 ): Promise<XaiChatResult> {
-  const apiKey = (process.env.XAI_API_KEY || "").trim();
-  if (!apiKey) throw new ExternalAiError("Grokを使うにはサーバーにXAI_API_KEYの設定が必要です。", 503);
+  const apiKeys = parseList(process.env.XAI_API_KEYS || process.env.XAI_API_KEY);
+  if (!apiKeys.length) throw new ExternalAiError("Grokを使うにはサーバーにXAI_API_KEYまたはXAI_API_KEYSの設定が必要です。", 503);
 
   const model = (process.env.XAI_MODEL || "grok-4.7").trim();
   const tools: Array<{ type: string }> = [];
@@ -830,7 +831,10 @@ export async function callXaiResponses(
     "xai",
     options.feature || "studio-grok",
     model,
-    async () => {
+    async () => callWithKeyFailover<XaiChatResult>("xAI", apiKeys, {
+      get: () => xaiCursor,
+      set: (next) => { xaiCursor = next; },
+    }, async (apiKey) => {
       const response = await fetchWithTimeout(
         "https://api.x.ai/v1/responses",
         {
@@ -932,7 +936,7 @@ export async function callXaiResponses(
         sources,
         steps,
       };
-    },
+    }),
     options.userId,
     (result) => result.usage
   );
