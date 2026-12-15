@@ -444,6 +444,18 @@ section("字幕ロジック");
     room.includes("clearCaptionSnapshot();") && room.includes("captionClearTimer = null;"));
   ok("複数の確定結果で最後の信頼度を文全体に適用しない",
     room.includes("let finalCount = 0;") && room.includes("finalCount === 1 ? confidence : undefined"));
+  ok("スマブラのファイター・必殺ワザ・対戦用語を大量登録",
+    c.getCaptionVocabularyStats().fighters >= 85 &&
+    c.getCaptionVocabularyStats().specialMoves >= 150 &&
+    c.getCaptionVocabularyStats().techTerms >= 100);
+  ok("動的なユーザー名を候補先頭へ・かな読みを登録",
+    c.buildCaptionRecognitionHints(["配信者Yusei"], 260)[0].phrase === "配信者Yusei" &&
+    c.buildCaptionRecognitionHints(["Yusei"], 260).some((hint) => hint.phrase === "そら"));
+  ok("配信者・視聴者・コメント投稿者を辞書へ反映",
+    /normalizeCaptionNameHints/.test(room) && /participantNames/.test(room) &&
+    /captionPreferredTermsRef/.test(room));
+  ok("Web Speech context phrasesは対応ブラウザのみで利用",
+    /SpeechRecognitionPhrase/.test(room) && /phrases/.test(room) && /非対応ブラウザ/.test(room));
 }
 
 /* ---------- 5. 状態遷移の存在確認 ---------- */
