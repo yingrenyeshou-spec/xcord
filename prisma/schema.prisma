@@ -2260,6 +2260,16 @@ model LiveStream {
   chatEnabled Boolean  @default(true)
   captionsDefault Boolean @default(true)
   likeCount   Int      @default(0)
+  // 配信アーカイブ。動画は非公開S3互換ストレージへ保存し、再生時だけ短期署名URLを発行する。
+  archiveEnabled Boolean @default(true)
+  archiveStatus String @default("waiting") // waiting | starting | recording | processing | ready | unavailable | failed | disabled
+  archiveEgressId String?
+  archiveObjectKey String?
+  archiveFileSizeBytes BigInt?
+  archiveDurationSec Int?
+  archiveStartedAt DateTime?
+  archiveReadyAt DateTime?
+  archiveError String? @db.VarChar(500)
   messages    LiveStreamMessage[]
   likes       LiveStreamLike[]
   createdAt   DateTime @default(now())
