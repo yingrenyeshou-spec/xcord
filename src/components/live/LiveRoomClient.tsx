@@ -2,8 +2,8 @@
 
 import Link from "next/link";
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
-import { Room, RoomEvent } from "livekit-client";
-import { ArrowLeft, Camera, CameraOff, Mic, MicOff, Radio, Send, Users } from "lucide-react";
+import { Room, RoomEvent, Track } from "livekit-client";
+import { ArrowLeft, Camera, CameraOff, Mic, MicOff, Radio, Send, Users, Monitor } from "lucide-react";
 
 type Message = { id: string; content: string; createdAt: string; user: { id: string; username: string; displayName: string | null } };
 type Stream = { id: string; title: string; description: string | null; status: string; viewerCount: number; creator: { id: string; username: string; displayName: string | null } };
@@ -18,6 +18,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   const [connected, setConnected] = useState(false);
   const [cameraOn, setCameraOn] = useState(false);
   const [micOn, setMicOn] = useState(false);
+  const [screenShareOn, setScreenShareOn] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -64,6 +65,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
         videoRef.current.appendChild(element);
       });
       room.on(RoomEvent.TrackUnsubscribed, (track) => { track.detach().forEach(element => element.remove()); });
+      room.on(RoomEvent.LocalTrackUnpublished, (publication) => { if (publication.source === Track.Source.ScreenShare) setScreenShareOn(false); });
       room.on(RoomEvent.DataReceived, (payload) => {
         try {
           const event = JSON.parse(new TextDecoder().decode(payload));
@@ -124,6 +126,16 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
           {connected && isHost && <>
             <button onClick={async () => { const next = !cameraOn; await roomRef.current?.localParticipant.setCameraEnabled(next); setCameraOn(next); }} className="inline-flex items-center gap-2 rounded-lg border px-3 py-2">{cameraOn ? <Camera size={16}/> : <CameraOff size={16}/>}カメラ</button>
             <button onClick={async () => { const next = !micOn; await roomRef.current?.localParticipant.setMicrophoneEnabled(next); setMicOn(next); }} className="inline-flex items-center gap-2 rounded-lg border px-3 py-2">{micOn ? <Mic size={16}/> : <MicOff size={16}/>}マイク</button>
+            <button onClick={async () => {
+              try {
+                const next = !screenShareOn;
+                await roomRef.current?.localParticipant.setScreenShareEnabled(next);
+                setScreenShareOn(next);
+                setError("");
+              } catch (e) {
+                setError(e instanceof Error ? e.message : "画面共有を開始できませんでした");
+              }
+            }} className="inline-flex items-center gap-2 rounded-lg border px-3 py-2"><Monitor size={16}/>{screenShareOn ? "画面共有を停止" : "画面を共有"}</button>
             <button disabled={busy} onClick={() => void endStream()} className="rounded-lg bg-rose-600 px-4 py-2 text-white">配信を終了</button>
           </>}
           {connected && !isHost && <button onClick={() => { roomRef.current?.startAudio(); }} className="rounded-lg border px-3 py-2">音声を有効にする</button>}
