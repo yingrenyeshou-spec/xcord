@@ -1,7 +1,7 @@
 # 🚀 SocialHub — リアルタイムSNS
 
 アカウント名とパスワードだけで始められる、モダンなソーシャルプラットフォーム。
-Next.js 14 + PostgreSQL + Socket.IO で構築された、リアルタイム対応の本格SNSです。
+Next.js 15 + PostgreSQL + Socket.IO で構築された、リアルタイム対応の本格SNSです。
 
 ## ✨ 主な機能
 
@@ -35,15 +35,15 @@ Next.js 14 + PostgreSQL + Socket.IO で構築された、リアルタイム対�
 - 任意のアクセントカラーを設定可能
 
 ### 🛡 プロキシ対応
-- `Content-Security-Policy: frame-ancestors *` により iframe 埋め込みOK
-- CORS フルオープン設定
+- `Content-Security-Policy: frame-ancestors 'self'` により同一オリジンの iframe のみ許可
+- CORS はフルオープンではなく、APIごとの設定を確認してください
 - どのプロキシサイトから開いても動作します
 
 ## 🏗 技術スタック
 
 | 層 | 技術 |
 |---|---|
-| フロントエンド | Next.js 14 (App Router) / React 18 / TypeScript |
+| フロントエンド | Next.js 15 (App Router) / React 18 / TypeScript |
 | スタイル | Tailwind CSS + CSS変数によるテーマ |
 | バックエンド | Next.js API Routes + Prisma ORM |
 | データベース | PostgreSQL |
@@ -112,13 +112,12 @@ http://localhost:3000 でアクセスできます。
 
 ## 🌐 プロキシサイトから開く
 
-`next.config.js` で以下のヘッダーを設定済みなので、iframe埋め込み可能です:
-```
-Content-Security-Policy: frame-ancestors *;
-Access-Control-Allow-Origin: *
+`next.config.js` ではクリックジャッキング対策として、iframe 埋め込みを同一オリジンに制限しています。
+```http
+Content-Security-Policy: frame-ancestors 'self'; object-src 'none'; base-uri 'self'; form-action 'self';
 ```
 
-学校の校内プロキシなど、多くのプロキシサイト(mathsspot, interstellar, holy-unblocker 等)からそのまま開けます。
+外部サイトからの埋め込みや、全APIへのCORS許可は設定していません。
 
 ## 📁 ディレクトリ構造
 
