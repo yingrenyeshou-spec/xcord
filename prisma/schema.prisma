@@ -78,6 +78,7 @@ model User {
   comments              Comment[]
   postReactions         PostReaction[]
   superReactionUsages   SuperReactionUsage[]
+  uploadLedgers         UploadLedger[]
   channelReactions      ChannelReaction[]
   dmReactions           DMReaction[]
   groupMessageReactions GroupMessageReaction[]
@@ -248,6 +249,14 @@ model Post {
   createdAt      DateTime   @default(now())
   // P1-9: 編集済みフラグ用 (null = 未編集)。
   editedAt       DateTime?
+  // 2026-12-15 連続スイープ 0341 #1: 編集競合検出用の版。本文・画像だけでなく
+  // 公開範囲・返信制限・センシティブだけの編集でも進める (editedAt は
+  // 「編集済み」表示用で内容変更時しか進まないため、版としては使えない)。
+  version        Int        @default(0)
+  // 2026-12-15 連続スイープ 0341 #4: 作成の冪等キー (クライアント生成)。
+  // 応答が届かず再送されても (authorId, clientRequestId) の一意制約で
+  // 二重投稿にならず、既存投稿を返す。キー無しの旧クライアントは NULL。
+  clientRequestId String?
   // I-5 (2026-11-24 フォトP1): スレッド内での返信ピン留め (親投稿の作者が最大3件まで)。
   // null = ピン留めなし。スレッド表示では pinnedReplyAt 付きを先頭に並べる。
   pinnedReplyAt  DateTime?
@@ -286,6 +295,7 @@ model Post {
   @@index([quotePostId])
   @@index([authorId, deletedAt])
   @@index([deletedAt])
+  @@unique([authorId, clientRequestId])
 }
 
 // AI翻訳結果のキャッシュ(同じ投稿・言語への再翻訳でGemini APIを呼ばないようにする)
@@ -294,6 +304,10 @@ model PostTranslation {
   postId    String
   lang      String
   content   String
+  // 2026-12-15 連続スイープ 0341 #6: 翻訳元本文のハッシュ。生成中に編集
+  // された旧本文の訳がキャッシュに復活しないよう、保存・参照時に照合する。
+  // 既存行は NULL (照合対象外。次回編集で PATCH がキャッシュを捨てる)。
+  sourceHash String?
   post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
   createdAt DateTime @default(now())
 
@@ -305,6 +319,9 @@ model PostAiSummary {
   id        String   @id @default(cuid())
   postId    String   @unique
   summary   String
+  // 2026-12-15 連続スイープ 0341 #6: 要約元 (本文・画像) のハッシュ。
+  // PostTranslation.sourceHash と同じ照合用。既存行は NULL。
+  sourceHash String?
   post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
   createdAt DateTime @default(now())
 }
@@ -524,10 +541,33 @@ model DirectMessage {
   replyTo    DirectMessage?  @relation("DMReplies", fields: [replyToId], references: [id], onDelete: NoAction)
   replies    DirectMessage[] @relation("DMReplies")
   reactions  DMReaction[]
+  // 2026-12-15 連続スイープ 0541 DM #5: 冪等キー (クライアント生成)。
+  // 応答喪失時の再送で同じキーが来たら保存済み行を返す。
+  clientMessageId String?
   createdAt  DateTime        @default(now())
 
+  @@unique([senderId, clientMessageId])
   @@index([senderId, receiverId, createdAt])
   @@index([receiverId, senderId, createdAt])
+}
+
+// 2026-12-15 連続スイープ 0541 DM #6: アップロード台帳。
+// /api/upload が成功のたびに記録し、server.js の定期掃除が
+// 7日以上どこからも参照されていない分を ImageKit から消す
+// (送らなかった DM 添付などが永久残存していた)。
+// 参照が確認できた行は台帳から外す (採用済み。以後の削除は
+// 各削除経路が担当する)。
+model UploadLedger {
+  id        String   @id @default(cuid())
+  userId    String
+  url       String   @unique
+  fileId    String?
+  folder    String
+  attempts  Int      @default(0)
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([createdAt])
 }
 
 // 注意: game_hosted に限り (recipientId, type, entityId) の部分ユニーク
@@ -840,12 +880,17 @@ model Channel {
 }
 
 // 非公開チャンネルの閲覧を許可するロール(isPrivate=trueのチャンネルにのみ意味を持つ)
-// チャンネルごとの権限上書き（B-52）。行の存在自体が「閲覧を許可するロール」。
+// チャンネルごとの権限上書き（B-52）。
+// 2026-12-15 日次 #1: 閲覧許可は canView 列で表す。従来は「行の存在＝閲覧許可」
+// だったため、送信拒否などの上書きだけを付けたロールにも閲覧権が付いてしまった。
+// 上書きだけの行は canView=false で残す。既存行は移行時に全て canView=true
+// （従来の意味を壊さない。既存の上書きだけの行は判別不能なため閲覧許可のまま）。
 // allow/deny はチャンネル単位で上書きできる権限（送信・管理）のみ。
 model ChannelRoleAccess {
   id        String   @id @default(cuid())
   channelId String
   roleId    String
+  canView   Boolean  @default(true)
   allow     String[] @default([])
   deny      String[] @default([])
   channel   Channel  @relation(fields: [channelId], references: [id], onDelete: Cascade)
@@ -860,6 +905,8 @@ model ChannelMemberAccess {
   id             String       @id @default(cuid())
   channelId      String
   serverMemberId String
+  // 2026-12-15 日次 #1: ChannelRoleAccess.canView と同じ。false は上書きだけの行。
+  canView        Boolean      @default(true)
   allow          String[]     @default([])
   deny           String[]     @default([])
   channel        Channel      @relation(fields: [channelId], references: [id], onDelete: Cascade)
@@ -1416,6 +1463,9 @@ model ScheduledPost {
   // ("normal" | "image-only") を公開時に引き継ぐための列。
   quoteMode      String   @default("normal")
   isSensitive    Boolean  @default(false)
+  // 2026-12-15 連続スイープ 0341 #4: 予約作成の冪等キー (Post.clientRequestId
+  // と同じ。応答喪失時の再送で予約が二重にならない)。
+  clientRequestId String?
   scheduledAt    DateTime
   createdAt      DateTime @default(now())
   // 2026-12-12 連続スイープ 1941 #15: 予約編集と公開ワーカーの競合検出用
@@ -1424,6 +1474,7 @@ model ScheduledPost {
 
   @@index([scheduledAt])
   @@index([authorId, scheduledAt])
+  @@unique([authorId, clientRequestId])
 }
 
 // 通報（投稿・ユーザー・チャンネルメッセージ）。
@@ -1610,10 +1661,17 @@ model PushSubscription {
   p256dh    String
   auth      String
   userAgent String?
+  // 2026-12-14 連続スイープ 2341 #1: 端末ログアウト時にその端末の
+  // 購読だけを消せるよう、登録端末の deviceId (xcord.device Cookie /
+  // LoginSession.deviceId と同じ値) を持つ。既存行は null のまま互換
+  // (null 行は端末を特定できないため、端末ログアウト時に安全側で
+  // 一緒に削除し、現端末は再登録で deviceId 付きになる)。
+  deviceId  String?
   createdAt DateTime @default(now())
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+  @@index([userId, deviceId])
 }
 
 model SupportTicket {
