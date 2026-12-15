@@ -3,15 +3,20 @@
 import Link from "next/link";
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Room, RoomEvent, Track } from "livekit-client";
-import { ArrowLeft, BadgeCheck, Camera, CameraOff, Captions, CaptionsOff, Check, Copy, Eye, Heart, Mic, MicOff, Radio, Send, Settings2, Share2, UserCheck, UserPlus, Users, Monitor, X } from "lucide-react";
+import { ArrowLeft, BadgeCheck, Bell, BellOff, Camera, CameraOff, Captions, CaptionsOff, Check, Copy, Eye, Heart, Mic, MicOff, Radio, Send, Settings2, Share2, UserCheck, UserPlus, Users, Monitor, X } from "lucide-react";
 import LiveSettingsForm, { type LiveSettingsValues } from "@/components/live/LiveSettingsForm";
 import { formatLiveElapsed, liveNameColor } from "@/lib/liveSettings";
 import { CAPTION_SIZES, captionDisplayMs, cleanCaptionText, splitCaptionLines, type CaptionSizeId } from "@/lib/liveCaptions";
 import { getCallDeviceId, setCallDeviceId } from "@/lib/callDevices";
 import { liveSharePath } from "@/lib/liveStreamState";
 import CallDeviceSettings from "@/components/CallDeviceSettings";
+import { getSocket } from "@/lib/socket";
 
 type Message = { id: string; content: string; createdAt: string; user: { id: string; username: string; displayName: string | null; avatarUrl?: string | null; isVerified?: boolean } };
+type FollowEvent = {
+  id: string; streamId: string; hostId: string; followerCount?: number; createdAt: string;
+  follower: { id: string; username: string; displayName: string | null; avatarUrl?: string | null; isVerified?: boolean };
+};
 type RelatedStream = { id: string; title: string; category: string; thumbnailUrl: string | null; tags: string[]; likeCount: number; startedAt: string | null; creator: { id: string; username: string; displayName: string | null; avatarUrl: string | null; isVerified: boolean } };
 type Stream = {
   id: string; title: string; description: string | null; status: string; viewerCount: number;
@@ -53,6 +58,13 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   const [shareUrl, setShareUrl] = useState("");
   const [shareCopied, setShareCopied] = useState(false);
   const [now, setNow] = useState(() => Date.now());
+  const [followEvents, setFollowEvents] = useState<FollowEvent[]>([]);
+  const [followAlertQueue, setFollowAlertQueue] = useState<FollowEvent[]>([]);
+  const [followSoundOn, setFollowSoundOn] = useState(true);
+  const seenFollowEventIdsRef = useRef<Set<string>>(new Set());
+  const isHostRef = useRef(false);
+  const followSoundOnRef = useRef(true);
+  const followAudioRef = useRef<AudioContext | null>(null);
   const chatScrollRef = useRef<HTMLDivElement>(null);
   const chatPinnedRef = useRef(true);
   const captionsDefaultAppliedRef = useRef(false);
@@ -63,7 +75,14 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   const lastInterimSentRef = useRef(0);
   const recognitionRestartRef = useRef<{ timer: number | null; failures: number }>({ timer: null, failures: 0 });
 
+  useEffect(() => { isHostRef.current = isHost; }, [isHost]);
   useEffect(() => {
+    followSoundOnRef.current = followSoundOn;
+    window.localStorage.setItem("xcord-live-follow-sound", followSoundOn ? "on" : "off");
+  }, [followSoundOn]);
+
+  useEffect(() => {
+    if (window.localStorage.getItem("xcord-live-follow-sound") === "off") setFollowSoundOn(false);
     const saved = window.localStorage.getItem("xcord-live-caption-size");
     if (saved && CAPTION_SIZES.some(s => s.id === saved)) setCaptionSize(saved as CaptionSizeId);
   }, []);
@@ -77,7 +96,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   useEffect(() => {
     const el = chatScrollRef.current;
     if (el && chatPinnedRef.current) el.scrollTop = el.scrollHeight;
-  }, [messages]);
+  }, [messages, followEvents]);
 
   const showCaption = useCallback((finalText: string, interimText: string) => {
     if (finalText) {
@@ -87,6 +106,78 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     }
     setCaptionInterim(interimText);
   }, []);
+
+  const playFollowSound = useCallback(() => {
+    if (!followSoundOnRef.current) return;
+    try {
+      const Ctor = window.AudioContext || (window as any).webkitAudioContext;
+      if (!Ctor) return;
+      const ctx = followAudioRef.current ?? new Ctor();
+      followAudioRef.current = ctx;
+      void ctx.resume().catch(() => undefined);
+      // 短く静かな2音（うるさくならない音量）。
+      [880, 1318].forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        const start = ctx.currentTime + i * 0.12;
+        osc.type = "sine";
+        osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0.0001, start);
+        gain.gain.exponentialRampToValueAtTime(0.06, start + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.22);
+        osc.connect(gain).connect(ctx.destination);
+        osc.start(start);
+        osc.stop(start + 0.25);
+      });
+    } catch { /* 音が出なくても通知表示は続ける */ }
+  }, []);
+
+  // 配信中フォロー通知（2026-12-15）。配信者本人は user 部屋から、
+  // 視聴者は live 部屋から同じイベントを受ける。表示は配信者だけ
+  // 大きなバナー＋音、視聴者はコメント欄のシステム行のみ。
+  useEffect(() => {
+    const socket = getSocket();
+    const joinLive = () => socket.emit("join:live", streamId);
+    const onFollow = (event: FollowEvent) => {
+      if (!event || event.streamId !== streamId || !event.follower?.id) return;
+      if (seenFollowEventIdsRef.current.has(event.id)) return;
+      seenFollowEventIdsRef.current.add(event.id);
+      setFollowEvents(prev => [...prev, event].slice(-30));
+      if (typeof event.followerCount === "number") {
+        setStream(prev => prev ? { ...prev, followerCount: event.followerCount } : prev);
+      }
+      if (isHostRef.current) {
+        setFollowAlertQueue(prev => [...prev, event].slice(-10));
+        playFollowSound();
+        // ブラウザ通知は許可済みのときだけ補助的に使う（許可は求めない）。
+        try {
+          if (document.hidden && "Notification" in window && Notification.permission === "granted") {
+            new Notification(`${event.follower.displayName || event.follower.username}さんがフォローしました`, {
+              body: "配信中に新しいフォロワーが増えました",
+              tag: `live-follow-${streamId}`,
+            });
+          }
+        } catch { /* noop */ }
+      }
+    };
+    joinLive();
+    socket.on("connect", joinLive);
+    socket.on("live:follow", onFollow);
+    return () => {
+      socket.off("connect", joinLive);
+      socket.off("live:follow", onFollow);
+      socket.emit("leave:live", streamId);
+    };
+  }, [streamId, playFollowSound]);
+
+  // フォロー通知バナーは1件ずつ6秒表示して次へ（複数来ても見失わない）。
+  useEffect(() => {
+    if (followAlertQueue.length === 0) return;
+    const timer = window.setTimeout(() => {
+      setFollowAlertQueue(prev => prev.slice(1));
+    }, 6000);
+    return () => window.clearTimeout(timer);
+  }, [followAlertQueue]);
 
   const load = useCallback(async () => {
     const res = await fetch(`/api/live/rooms/${streamId}`, { cache: "no-store" });
@@ -389,7 +480,25 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   if (!stream) return <main className="p-10 text-center font-extrabold text-[var(--text-primary)]">読み込み中…</main>;
 
   const chatEnabled = stream.chatEnabled !== false;
+  const currentFollowAlert = followAlertQueue[0] || null;
+  const chatItems: Array<{ kind: "message"; at: string; message: Message } | { kind: "follow"; at: string; event: FollowEvent }> = [
+    ...messages.map(message => ({ kind: "message" as const, at: message.createdAt, message })),
+    ...followEvents.map(event => ({ kind: "follow" as const, at: event.createdAt, event })),
+  ].sort((a, b) => a.at.localeCompare(b.at));
   return <main className="mx-auto max-w-7xl px-4 py-6">
+    <style>{`
+      @keyframes liveFollowPop {
+        0% { opacity: 0; transform: translateY(-14px) scale(.94); }
+        12% { opacity: 1; transform: translateY(0) scale(1.03); }
+        20% { transform: translateY(0) scale(1); }
+        88% { opacity: 1; }
+        100% { opacity: 0; transform: translateY(-6px) scale(.98); }
+      }
+      .live-follow-alert { animation: liveFollowPop 6s ease both; }
+      @media (prefers-reduced-motion: reduce) {
+        .live-follow-alert { animation: none; }
+      }
+    `}</style>
     <Link href="/live" className="mb-5 inline-flex items-center gap-2 rounded-full border-2 border-[color-mix(in_srgb,var(--text-primary)_25%,transparent)] bg-[var(--bg-secondary)] px-3.5 py-1.5 text-sm font-extrabold text-[var(--text-primary)] transition hover:border-rose-500"><ArrowLeft size={16}/>配信一覧</Link>
     <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_360px]">
       <section className="min-w-0">
@@ -401,6 +510,34 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
           {!connected && <div className="relative z-10 rounded-2xl bg-black/70 px-6 py-5 backdrop-blur-sm"><Radio className="mx-auto mb-3 text-rose-500" size={40}/><p className="font-extrabold">{stream.status === "ended" ? "この配信は終了しました" : stream.status === "starting" && !isHost ? "まもなく開始します。このまま待ってね" : "ライブ映像は接続後に表示されます"}</p></div>}
           {stream.status === "live" && <span className="absolute left-3 top-3 z-20 inline-flex items-center gap-1.5 rounded-md bg-rose-600 px-2.5 py-1 text-xs font-black tracking-wider text-white shadow-lg"><span className="h-1.5 w-1.5 animate-pulse rounded-full bg-white"/>LIVE</span>}
           {stream.status === "live" && <span className="absolute right-3 top-3 z-20 inline-flex items-center gap-3 rounded-md bg-black/75 px-2.5 py-1 text-xs font-extrabold text-white"><span className="inline-flex items-center gap-1"><Eye size={13}/>{stream.viewerCount}</span>{stream.startedAt && <span className="tabular-nums">{formatLiveElapsed(stream.startedAt, now)}</span>}</span>}
+          {isHost && currentFollowAlert && (
+            <div key={currentFollowAlert.id} role="status" aria-live="polite"
+              className="live-follow-alert pointer-events-none absolute inset-x-0 top-12 z-30 flex justify-center px-3 sm:top-14">
+              <div className="flex max-w-[94%] items-center gap-3 rounded-2xl bg-gradient-to-r from-rose-600 via-pink-600 to-indigo-600 px-4 py-3 text-left text-white shadow-2xl ring-2 ring-white/70"
+                style={{ textShadow: "0 1px 3px rgba(0,0,0,.55)" }}>
+                {currentFollowAlert.follower.avatarUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={currentFollowAlert.follower.avatarUrl} alt="" className="h-11 w-11 shrink-0 rounded-full object-cover ring-2 ring-white" />
+                ) : (
+                  <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white text-lg font-black text-rose-600 ring-2 ring-white">
+                    {(currentFollowAlert.follower.displayName || currentFollowAlert.follower.username).slice(0, 1)}
+                  </span>
+                )}
+                <span className="min-w-0">
+                  <span className="flex items-center gap-1.5 text-base font-black leading-tight sm:text-lg">
+                    <UserPlus size={19} className="shrink-0" />
+                    <span className="truncate">{currentFollowAlert.follower.displayName || currentFollowAlert.follower.username}さんがフォローしました</span>
+                    {currentFollowAlert.follower.isVerified && <BadgeCheck size={17} className="shrink-0 text-sky-200" />}
+                  </span>
+                  <span className="block truncate text-xs font-extrabold text-white/90">
+                    @{currentFollowAlert.follower.username}
+                    {typeof currentFollowAlert.followerCount === "number" && <>・フォロワー {currentFollowAlert.followerCount}人</>}
+                    {followAlertQueue.length > 1 && <>・ほか {followAlertQueue.length - 1}件</>}
+                  </span>
+                </span>
+              </div>
+            </div>
+          )}
           {captionsOn && (captionFinal || captionInterim) && (() => {
             const size = CAPTION_SIZES.find(s => s.id === captionSize) || CAPTION_SIZES[1];
             const lines = splitCaptionLines(captionFinal || captionInterim, size.maxChars);
@@ -584,10 +721,76 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
           <span className="rounded-full bg-rose-600 px-2 py-px text-xs font-black">{messages.length}</span>
           {!chatEnabled && <span className="ml-auto rounded-full bg-white/15 px-2.5 py-0.5 text-xs font-extrabold text-white/85">コメントOFF</span>}
         </h2>
+        {isHost && stream.status !== "ended" && (
+          <section aria-label="最近のフォロー" className="border-b border-white/15 bg-rose-600/[0.14] px-4 py-3">
+            <div className="flex items-center gap-2">
+              <h3 className="flex items-center gap-1.5 text-sm font-black text-rose-200">
+                <UserPlus size={15} />最近のフォロー
+                {followEvents.length > 0 && <span className="rounded-full bg-rose-600 px-2 py-px text-xs font-black text-white">{followEvents.length}</span>}
+              </h3>
+              <button onClick={() => setFollowSoundOn(v => !v)} aria-pressed={followSoundOn}
+                className="ml-auto inline-flex items-center gap-1 rounded-full border border-white/30 bg-white/10 px-2.5 py-1 text-xs font-extrabold text-white transition hover:bg-white/20">
+                {followSoundOn ? <Bell size={13} /> : <BellOff size={13} />}
+                通知音{followSoundOn ? "ON" : "OFF"}
+              </button>
+            </div>
+            {followEvents.length === 0 ? (
+              <p className="mt-1.5 text-xs font-semibold text-white/60">配信中にフォローされると、ここに残ります</p>
+            ) : (
+              <ul className="mt-2 space-y-1.5">
+                {[...followEvents].reverse().slice(0, 5).map(event => (
+                  <li key={event.id} className="flex items-center gap-2 text-sm">
+                    {event.follower.avatarUrl ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={event.follower.avatarUrl} alt="" className="h-6 w-6 shrink-0 rounded-full object-cover ring-1 ring-rose-400" />
+                    ) : (
+                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-rose-600 text-[11px] font-black text-white">
+                        {(event.follower.displayName || event.follower.username).slice(0, 1)}
+                      </span>
+                    )}
+                    <span className="min-w-0 flex-1 truncate font-extrabold text-white">
+                      {event.follower.displayName || event.follower.username}
+                      <span className="ml-1 text-xs font-bold text-white/55">@{event.follower.username}</span>
+                    </span>
+                    {event.follower.isVerified && <BadgeCheck size={14} className="shrink-0 text-sky-400" />}
+                    <span className="shrink-0 text-[11px] font-semibold text-white/45">
+                      {new Date(event.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        )}
         <div ref={chatScrollRef}
           onScroll={(e) => { const el = e.currentTarget; chatPinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}
           className="flex-1 space-y-1 overflow-y-auto px-3 py-3" aria-live="polite">
-          {messages.map(m => {
+          {chatItems.map(item => {
+            if (item.kind === "follow") {
+              const event = item.event;
+              return (
+                <article key={event.id} className="flex items-center gap-2.5 rounded-xl bg-gradient-to-r from-rose-600/35 to-indigo-600/25 px-2.5 py-2 ring-1 ring-rose-400/50">
+                  {event.follower.avatarUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={event.follower.avatarUrl} alt="" className="h-7 w-7 shrink-0 rounded-full object-cover ring-2 ring-rose-400" />
+                  ) : (
+                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-rose-600 text-xs font-black text-white ring-2 ring-rose-400">
+                      {(event.follower.displayName || event.follower.username).slice(0, 1)}
+                    </span>
+                  )}
+                  <p className="min-w-0 flex-1 text-sm leading-snug" style={{ textShadow: "0 1px 2px rgba(0,0,0,.7)" }}>
+                    <UserPlus size={14} className="mr-1 inline text-rose-300" />
+                    <strong className="font-black text-rose-100">{event.follower.displayName || event.follower.username}</strong>
+                    {event.follower.isVerified && <BadgeCheck size={13} className="ml-0.5 inline text-sky-400" />}
+                    <span className="font-extrabold text-white"> さんがフォローしました</span>
+                    <span className="ml-1.5 text-[11px] font-semibold text-white/50">
+                      {new Date(event.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                    </span>
+                  </p>
+                </article>
+              );
+            }
+            const m = item.message;
             const isStreamer = m.user.id === stream.creator.id;
             return (
               <article key={m.id} className="flex items-start gap-2.5 rounded-xl px-2 py-1.5 transition hover:bg-white/[0.06]">
@@ -613,7 +816,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
               </article>
             );
           })}
-          {messages.length === 0 && (
+          {chatItems.length === 0 && (
             <div className="px-2 py-10 text-center">
               <Radio size={30} className="mx-auto mb-2 text-rose-400" />
               <p className="text-sm font-extrabold text-white/90">コメントはまだありません</p>

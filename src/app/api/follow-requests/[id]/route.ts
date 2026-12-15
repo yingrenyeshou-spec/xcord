@@ -10,6 +10,7 @@ import { ensureMutualFollowFriendship } from "@/lib/friends";
 import { isRateLimited } from "@/lib/rateLimit";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { lockBlockPair, isBlockedPair } from "@/lib/blockPairLock";
+import { notifyLiveFollow } from "@/lib/liveFollowNotify";
 
 export async function PATCH(req: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
@@ -135,5 +136,7 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   if (shouldSendApproveNotice) {
     await pushNotification({ recipientId: request.requesterId, type: "follow", actorId: session.user.id });
   }
+  // 承認でフォローが成立したので、承認した側が配信中なら知らせる。
+  await notifyLiveFollow({ followerId: request.requesterId, followingId: request.targetId });
   return NextResponse.json({ ok: true, action: "approved" });
 }

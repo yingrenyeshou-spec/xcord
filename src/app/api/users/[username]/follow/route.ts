@@ -9,6 +9,7 @@ import { isRateLimited } from "@/lib/rateLimit";
 import { hasActiveTimeout } from "@/lib/timeout";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { lockBlockPair, isBlockedPair } from "@/lib/blockPairLock";
+import { notifyLiveFollow } from "@/lib/liveFollowNotify";
 
 export async function POST(req: Request, context: { params: Promise<{ username: string }> }) {
   const params = await context.params;
@@ -229,5 +230,8 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
   if (shouldSendFollowNotice) {
     await pushNotification({ recipientId: target.id, type: "follow", actorId: session.user.id });
   }
+  // 配信中フォロー通知: 新規成立（outcome==="followed"）のときだけ。
+  // 既フォロー再送・解除・申請ではここに来ない。
+  await notifyLiveFollow({ followerId: session.user.id, followingId: target.id });
   return NextResponse.json({ following: true, requested: false, autoFriendCreated: !!autoFriend });
 }

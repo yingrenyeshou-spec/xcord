@@ -17,6 +17,7 @@ import { deleteImageKitAttachments } from "@/lib/imagekit-server";
 import { ensureMutualFollowFriendship } from "@/lib/friends";
 import { lockBlockPair } from "@/lib/blockPairLock";
 import { lockAccountCredential } from "@/lib/accountCredentialLock";
+import { notifyLiveFollow } from "@/lib/liveFollowNotify";
 
 // 2026-12-12 連続スイープ 2341 #24: アバター/バナーに DM添付・動画・
 // PDF 等の ImageKit URL を設定できていたため厳格判定を入れた。
@@ -629,6 +630,9 @@ export async function PATCH(req: Request) {
     } catch {
       // 同期はログイン時・フォロー成立時にも行われるため握りつぶす。
     }
+    // 鍵解除の一括承認で成立したフォローも、配信中なら知らせる
+    // （同じフォロワーの連打は notifyLiveFollow 側で60秒間引く）。
+    await notifyLiveFollow({ followerId: requesterId, followingId: session.user.id });
   }
   // 2026-12-11 連続スイープ 0741 #4: hideActivity を ON にしたら、開いて
   // いる他人の画面に残っているアクティビティを消す合図を送る。
