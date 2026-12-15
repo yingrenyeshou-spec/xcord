@@ -1076,7 +1076,22 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
             // eslint-disable-next-line @next/next/no-img-element
             <img src={stream.thumbnailUrl} alt="" className="absolute inset-0 h-full w-full object-cover opacity-60" />
           )}
-          {!connected && <div className="relative z-10 rounded-2xl bg-black/70 px-6 py-5 backdrop-blur-sm"><Radio className="mx-auto mb-3 text-rose-500" size={40}/><p className="font-extrabold">{stream.status === "ended" ? "この配信は終了しました" : stream.status === "starting" && !isHost ? "まもなく開始します。このまま待ってね" : "ライブ映像は接続後に表示されます"}</p></div>}
+          {!connected && stream.status === "ended" && stream.archiveStatus === "ready" && (
+            <video
+              controls
+              playsInline
+              preload="metadata"
+              src={`/api/live/rooms/${encodeURIComponent(streamId)}/archive`}
+              className="absolute inset-0 z-10 h-full w-full bg-black object-contain"
+              aria-label={`${stream.title} の配信アーカイブ`}
+            />
+          )}
+          {!connected && !(stream.status === "ended" && stream.archiveStatus === "ready") && (
+            <div className="relative z-10 rounded-2xl bg-black/70 px-6 py-5 backdrop-blur-sm">
+              <Radio className="mx-auto mb-3 text-rose-500" size={40}/>
+              <p className="font-extrabold">{stream.status === "ended" ? "この配信は終了しました" : stream.status === "starting" && !isHost ? "まもなく開始します。このまま待ってね" : "ライブ映像は接続後に表示されます"}</p>
+            </div>
+          )}
           {stream.status === "live" && <span className="absolute left-3 top-3 z-20 inline-flex items-center gap-1.5 rounded-md bg-rose-600 px-2.5 py-1 text-xs font-black tracking-wider text-white shadow-lg"><span className="h-1.5 w-1.5 animate-pulse rounded-full bg-white"/>LIVE</span>}
           {stream.status === "live" && <span className="absolute right-3 top-3 z-20 inline-flex items-center gap-3 rounded-md bg-black/75 px-2.5 py-1 text-xs font-extrabold text-white"><span className="inline-flex items-center gap-1"><Eye size={13}/>{stream.viewerCount}</span>{stream.startedAt && <LiveElapsed startedAt={stream.startedAt} />}</span>}
           {isHost && currentFollowAlert && (
