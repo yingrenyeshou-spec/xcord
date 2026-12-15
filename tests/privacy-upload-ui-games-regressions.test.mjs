@@ -17,8 +17,13 @@ test("scheduled close-friends delivery uses the shared private-account audience 
 
 test("reply edit reads parent visibility even when the parent is soft-deleted", () => {
   const source = read("../src/app/api/posts/[id]/route.ts");
-  assert.match(source, /SELECT "visibility" FROM "Post" WHERE "id" = \$\{post\.parentId\}/);
-  assert.doesNotMatch(source, /const parent = await prisma\.post\.findUnique\(\{ where: \{ id: post\.parentId/);
+  const visibilityOffset = source.indexOf("let visibility: PostVisibility");
+  const clampStart = source.indexOf("if (post.parentId)", visibilityOffset);
+  const clampEnd = source.indexOf("// 11:41 #4", clampStart);
+  assert.ok(visibilityOffset >= 0 && clampStart > visibilityOffset && clampEnd > clampStart);
+  const clampBlock = source.slice(clampStart, clampEnd);
+  assert.match(clampBlock, /SELECT "visibility" FROM "Post" WHERE "id" = \$\{post\.parentId\}/);
+  assert.doesNotMatch(clampBlock, /prisma\.post\.findUnique/);
 });
 
 test("compose modal refuses to close while sending or uploading", () => {
