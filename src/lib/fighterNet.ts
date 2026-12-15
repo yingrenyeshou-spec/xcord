@@ -8,6 +8,7 @@
 "use client";
 import { getSocket } from "@/lib/socket";
 import { getIceServers } from "@/lib/iceServers";
+import { callAudioConstraints, getUserMediaWithSavedMicFallback } from "@/lib/callDevices";
 import type { CustomSmashOptions, FighterInput, MatchState } from "@/lib/fighterEngine";
 import type { CharacterId } from "@/lib/fighterCharacters";
 // オンライン軽量化 (2026-12-15): 補間バッファ + 回線計測 (fighterPredict/fighterPerf)。
@@ -3297,7 +3298,8 @@ export async function joinArenaVoice(arenaId: string): Promise<FighterArenaVoice
   try {
     // 2026-12-07 blitz I班 #6: エコーキャンセル・ノイズ抑制・自動ゲインを付ける
     // （ボイスチャンネルと同じ constraints。素の audio: true だと自分の声が相手に返る）。
-    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false });
+    // 2026-12-15: 外部マイク対応 (保存済み選択 + 抜去時フォールバック)。
+    stream = await getUserMediaWithSavedMicFallback(() => navigator.mediaDevices.getUserMedia({ audio: callAudioConstraints(), video: false }));
   } catch {
     return { ok: false, error: "mic-denied" };
   }

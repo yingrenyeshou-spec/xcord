@@ -16,17 +16,21 @@ import CallDeviceSettings from "@/components/CallDeviceSettings";
 function PeerTile({ peer, focused, onFocus }: { peer: VoicePeer; focused?: boolean; onFocus?: () => void }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [volume, setVolume] = usePeerVolume(peer.userId);
+  const showVideo = peer.video && !peer.screenSharing && peer.stream;
   useEffect(() => {
-    if (videoRef.current) videoRef.current.srcObject = peer.stream || null;
-  }, [peer.stream]);
-  useEffect(() => {
-    if (videoRef.current) videoRef.current.volume = volume;
-  }, [volume, peer.stream]);
+    const el = videoRef.current;
+    if (!el) return;
+    el.srcObject = peer.stream || null;
+    // 2026-12-15 グループ通話調査: autoPlay 任せだと、非表示 (display:none)
+    // の間に srcObject を付けた場合などに再生が始まらず黒いタイルのまま
+    // になることがある。表示に切り替わったタイミングでも play を試す
+    // (muted のため自動再生ポリシーには触れない)。
+    if (peer.stream && showVideo) void el.play().catch(() => {});
+  }, [peer.stream, showVideo]);
   // 画面共有中の相手の映像トラックは「共有画面」になっているため、
   // カメラタイルに映してはいけない。共有画面は専用エリア (ScreenShareView) に
   // 映すので、タイルはアバター表示にする。video 要素はマウントしたまま
   // （外すと音声トラックも止まるため）。
-  const showVideo = peer.video && !peer.screenSharing && peer.stream;
   // D5: 発言リング。チャンネル画面と同じく声量に比例させる。
   // カメラON時はタイル枠自体を光らせる（Discordはビデオタイル枠が緑になる）。
   const level = Math.min(1, Math.max(0, peer.speakingLevel || 0));
@@ -64,7 +68,7 @@ function PeerTile({ peer, focused, onFocus }: { peer: VoicePeer; focused?: boole
       ) : (
         peer.audio === false && <MicOff size={14} className="absolute top-2 right-2 text-red-400" />
       )}
-      <div className="absolute bottom-2 right-2 flex items-center gap-1 bg-black/60 rounded px-1.5 py-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity" onClick={(e) => e.stopPropagation()}>
+      <div className="absolute bottom-2 right-2 flex items-center gap-1 bg-black/60 rounded px-1.5 py-1 opacity-100 lg:opacity-0 lg:group-hover:opacity-100 focus-within:opacity-100 transition-opacity" onClick={(e) => e.stopPropagation()}>
         <Volume2 size={12} className="text-white shrink-0" />
         <input type="range" min={0} max={100} step={10} value={Math.round(volume * 100)} onChange={(e) => setVolume(Number(e.target.value) / 100)} className="w-20 accent-emerald-500" aria-label={`${peer.displayName || peer.name} の音量`} />
       </div>
@@ -72,14 +76,17 @@ function PeerTile({ peer, focused, onFocus }: { peer: VoicePeer; focused?: boole
   );
 }
 
-function LocalTile({ stream, video, audio, name, deafened, focused, onFocus }: { stream: MediaStream | null; video: boolean; audio: boolean; name: string; deafened?: boolean; focused?: boolean; onFocus?: () => void }) {
+function LocalTile({ stream, video, audio, name, avatarUrl, deafened, focused, onFocus }: { stream: MediaStream | null; video: boolean; audio: boolean; name: string; avatarUrl?: string | null; deafened?: boolean; focused?: boolean; onFocus?: () => void }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   // D5: 自分の発言リング（チャンネル画面の myMicLevel と同じ）。
   const myLevel = useMicLevel(stream, audio && !deafened);
-  useEffect(() => {
-    if (videoRef.current) videoRef.current.srcObject = stream;
-  }, [stream]);
   const showVideo = video && stream;
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    el.srcObject = stream;
+    if (stream && showVideo) void el.play().catch(() => {});
+  }, [stream, showVideo]);
   return (
     <div
       onClick={onFocus}
@@ -95,7 +102,7 @@ function LocalTile({ stream, video, audio, name, deafened, focused, onFocus }: {
         className="w-full h-full object-cover"
         style={{ display: showVideo ? "block" : "none" }}
       />
-      {!showVideo && <Avatar src={null} name={name} size={72} />}
+      {!showVideo && <Avatar src={avatarUrl} name={name} size={72} />}
       <span className="absolute bottom-2 left-2 text-xs bg-black/60 text-white px-2 py-0.5 rounded">{name} (あなた){focused ? "・フォーカス中" : ""}</span>
       {deafened ? (
         <Headphones size={14} className="absolute top-2 right-2 text-red-400" />
@@ -197,6 +204,17 @@ export default function GroupCallPanel({
     onClose();
   };
 
+  // 2026-12-15 グループ通話調査: 参加後に外部要因 (別タブ置き換え・
+  // キック・切断タイムアウト・DM通話応答) で通話が終わっても、パネルが
+  // 「通話中」のまま残り、操作しても何も起きなかった。一度参加できて
+  // から未参加に戻ったらパネルを閉じる (参加処理中は閉じない)。
+  const joinedOnceRef = useRef(false);
+  useEffect(() => {
+    if (joined && activeChannelId === `group:${groupId}`) joinedOnceRef.current = true;
+    else if (joinedOnceRef.current && !joined && !joining) onClose();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [joined, joining, activeChannelId, groupId]);
+
   // 2026-12-07 blitz I班 #3: 最小化。パネルを閉じるだけで通話は継続する
   // （leave() しない）。再表示はグループ画面の「📞 通話中」バナーの
   // 「参加する」ボタンから行う（参加済みなら join し直さない）。
@@ -216,7 +234,7 @@ export default function GroupCallPanel({
         </div>
       </div>
       <div className="px-4 pt-2 bg-primary"><VoiceCallEvents /></div>
-      <div className="flex-1 overflow-y-auto p-4">
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4">
         {activeShare && (
           <div className="max-w-5xl mx-auto mb-3">
             {shares.length > 1 && (
@@ -237,7 +255,7 @@ export default function GroupCallPanel({
           </div>
         )}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 max-w-5xl mx-auto">
-          <LocalTile stream={localStream} video={videoEnabled} audio={audioEnabled} name={meDisplayName || meName} deafened={deafened} focused={focusedId === "local"} onFocus={() => toggleFocus("local")} />
+          <LocalTile stream={localStream} video={videoEnabled} audio={audioEnabled} name={meDisplayName || meName} avatarUrl={meAvatarUrl} deafened={deafened} focused={focusedId === "local"} onFocus={() => toggleFocus("local")} />
           {peers.map((p) => <PeerTile key={p.socketId} peer={p} focused={focusedId === p.socketId} onFocus={() => toggleFocus(p.socketId)} />)}
           {/* 2026-12-07 blitz I班 #8: 参加処理中（マイク／カメラ許可待ち）も
               「参加中です…」を出す。従来は join 完了前は何も表示されなかった。 */}
@@ -249,28 +267,28 @@ export default function GroupCallPanel({
           )}
         </div>
       </div>
-      <div className="p-4 border-t border-app bg-primary flex items-center justify-center gap-3">
-        <button onClick={toggleAudio} disabled={deafened || pttEnabled} className={`w-11 h-11 rounded-full flex items-center justify-center disabled:opacity-60 ${pttEnabled ? (pttActive ? "bg-emerald-500 text-white" : "bg-red-500 text-white") : (audioEnabled ? "bg-secondary" : "bg-red-500 text-white")}`} title={pttEnabled ? "プッシュトゥトーク中（Vキーで話す）" : (audioEnabled ? "マイクをミュート" : "ミュート解除")}>
+      <div className="p-4 border-t border-app bg-primary flex flex-wrap items-center justify-center gap-3 shrink-0">
+        <button onClick={toggleAudio} disabled={deafened || pttEnabled} className={`w-11 h-11 rounded-full flex items-center justify-center disabled:opacity-60 ${pttEnabled ? (pttActive ? "bg-emerald-500 text-white" : "bg-red-500 text-white") : (audioEnabled ? "bg-secondary" : "bg-red-500 text-white")}`} title={pttEnabled ? "プッシュトゥトーク中（Vキーで話す）" : (audioEnabled ? "マイクをミュート" : "ミュート解除")} aria-label={pttEnabled ? "プッシュトゥトーク中（Vキーで話す）" : (audioEnabled ? "マイクをミュート" : "ミュート解除")}>
           {pttEnabled ? (pttActive ? <Mic size={18} /> : <MicOff size={18} />) : (audioEnabled ? <Mic size={18} /> : <MicOff size={18} />)}
         </button>
-        <button onClick={() => void toggleNoiseSuppression()} className={`w-11 h-11 rounded-full flex items-center justify-center ${noiseSuppression ? "bg-secondary" : "bg-tertiary text-muted"}`} title={noiseSuppression ? "ノイズ抑制：オン" : "ノイズ抑制：オフ"}>
+        <button onClick={() => void toggleNoiseSuppression()} className={`w-11 h-11 rounded-full flex items-center justify-center ${noiseSuppression ? "bg-secondary" : "bg-tertiary text-muted"}`} title={noiseSuppression ? "ノイズ抑制：オン" : "ノイズ抑制：オフ"} aria-label={noiseSuppression ? "ノイズ抑制：オン" : "ノイズ抑制：オフ"} aria-pressed={noiseSuppression}>
           <AudioLines size={18} />
         </button>
-        <button onClick={toggleDeafen} className={`w-11 h-11 rounded-full flex items-center justify-center ${deafened ? "bg-red-500 text-white" : "bg-secondary"}`} title={deafened ? "スピーカーミュートを解除" : "スピーカーをミュート"}>
+        <button onClick={toggleDeafen} className={`w-11 h-11 rounded-full flex items-center justify-center ${deafened ? "bg-red-500 text-white" : "bg-secondary"}`} title={deafened ? "スピーカーミュートを解除" : "スピーカーをミュート"} aria-label={deafened ? "スピーカーミュートを解除" : "スピーカーをミュート"} aria-pressed={deafened}>
           <Headphones size={18} className={deafened ? "opacity-70" : ""} />
         </button>
-        <button onClick={() => setPttEnabled(!pttEnabled)} className={`w-11 h-11 rounded-full flex items-center justify-center ${pttEnabled ? "accent-bg text-white" : "bg-secondary"}`} title="プッシュトゥトーク（Vキーを押している間だけ話す）">
+        <button onClick={() => setPttEnabled(!pttEnabled)} className={`w-11 h-11 rounded-full flex items-center justify-center ${pttEnabled ? "accent-bg text-white" : "bg-secondary"}`} title="プッシュトゥトーク（Vキーを押している間だけ話す）" aria-label="プッシュトゥトークの切り替え" aria-pressed={pttEnabled}>
           <Keyboard size={18} />
         </button>
         {/* 2026-12-10 連続スイープ 0541 通話 #15: デバイス選択。 */}
-        <CallDeviceSettings onSwitchAudio={switchAudioInput} onSwitchVideo={switchVideoInput} />
-        <button onClick={toggleVideo} className={`w-11 h-11 rounded-full flex items-center justify-center ${videoEnabled ? "bg-secondary" : "bg-tertiary text-muted"}`} title={videoEnabled ? "カメラをオフ" : "カメラをオン"}>
+        <span className={!joined ? "opacity-60 pointer-events-none" : undefined} aria-hidden={!joined || undefined}><CallDeviceSettings onSwitchAudio={switchAudioInput} onSwitchVideo={switchVideoInput} /></span>
+        <button onClick={toggleVideo} disabled={!joined} className={`w-11 h-11 rounded-full flex items-center justify-center disabled:opacity-60 ${videoEnabled ? "bg-secondary" : "bg-tertiary text-muted"}`} title={videoEnabled ? "カメラをオフ" : "カメラをオン"} aria-label={videoEnabled ? "カメラをオフ" : "カメラをオン"}>
           {videoEnabled ? <Video size={18} /> : <VideoOff size={18} />}
         </button>
-        <button onClick={toggleScreenShare} className={`w-11 h-11 rounded-full flex items-center justify-center ${screenSharing ? "accent-bg text-white" : "bg-secondary"}`} title="画面共有">
+        <button onClick={toggleScreenShare} disabled={!joined} className={`w-11 h-11 rounded-full flex items-center justify-center disabled:opacity-60 ${screenSharing ? "accent-bg text-white" : "bg-secondary"}`} title="画面共有" aria-label="画面共有">
           {screenSharing ? <ScreenShareOff size={18} /> : <ScreenShare size={18} />}
         </button>
-        <button onClick={close} className="w-11 h-11 rounded-full bg-red-500 text-white flex items-center justify-center" title="通話を切る">
+        <button onClick={close} className="w-11 h-11 rounded-full bg-red-500 text-white flex items-center justify-center" title="通話を切る" aria-label="通話を切る">
           <PhoneOff size={18} />
         </button>
       </div>

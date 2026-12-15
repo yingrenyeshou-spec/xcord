@@ -5,7 +5,8 @@ export async function canViewLiveStream(
   viewerId: string
 ): Promise<boolean> {
   if (stream.creatorId === viewerId) return true;
-  if (stream.status !== "live") return false;
+  // 開始前 (starting) もリンクから開けるようにする（視聴開始は token 側で live のみ許可）。
+  if (stream.status === "ended") return false;
   const blocked = await prisma.block.findFirst({
     where: {
       OR: [

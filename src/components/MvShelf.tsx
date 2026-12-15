@@ -94,7 +94,7 @@ export default function MvShelf({
           <Play size={14} /> 最初から連続で観る
         </button>
       </div>
-      <div ref={rowRef} className="flex gap-2 overflow-x-auto pb-1 scroll-smooth">
+      <div ref={rowRef} className="flex gap-2 overflow-x-auto overscroll-x-contain pb-1 scroll-smooth">
         {list.map((song) => {
           const entry = getMvEntry(song.id);
           const durationSec = entry?.durationSec ?? song.durationSec;

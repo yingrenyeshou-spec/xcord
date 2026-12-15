@@ -545,7 +545,7 @@ export default function Minesweeper({ resumeFromSave = false }: { resumeFromSave
         </div>
 
         {(phase === "won" || phase === "lost") && !overlayHidden && (
-          <div className="absolute inset-0 z-10 flex animate-fade-in flex-col items-center justify-center gap-2 rounded-2xl bg-black/60 p-4 text-center backdrop-blur-[2px] overflow-hidden">
+          <div className="absolute inset-0 z-10 flex animate-fade-in flex-col items-center gap-2 overflow-y-auto overscroll-contain rounded-2xl bg-black/60 p-4 text-center backdrop-blur-[2px] [justify-content:safe_center]">
             {phase === "won" ? (
               <>
                 <Confetti />

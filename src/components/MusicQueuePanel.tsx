@@ -72,7 +72,7 @@ export default function MusicQueuePanel({
     : [];
 
   const body = (
-    <div className={variant === "popover" ? "" : "flex h-full flex-col"}>
+    <div className={variant === "popover" ? "flex flex-col min-h-0" : "flex h-full flex-col min-h-0"}>
       <div className="flex items-center gap-2 mb-2">
         <ListMusic size={16} className="shrink-0" />
         <span className="font-bold text-sm flex-1">
@@ -92,7 +92,7 @@ export default function MusicQueuePanel({
 
       {live ? (
         <>
-          <div className={variant === "popover" ? "max-h-[50vh] overflow-y-auto divide-y divide-[var(--border)]" : "flex-1 overflow-y-auto divide-y divide-[var(--border)]"}>
+          <div className={variant === "popover" ? "max-h-[50dvh] min-h-0 overflow-y-auto overscroll-contain divide-y divide-[var(--border)]" : "flex-1 min-h-0 overflow-y-auto overscroll-contain divide-y divide-[var(--border)]"}>
             {displaySongs.map((song, i) => {
               const pos = order.currentPos + i;
               const isCurrent = i === 0;
@@ -174,7 +174,7 @@ export default function MusicQueuePanel({
           <p className="text-xs text-muted mb-2">
             停止する直前のキューです。このまま続きから再生できます。
           </p>
-          <div className={variant === "popover" ? "max-h-[50vh] overflow-y-auto divide-y divide-[var(--border)]" : "flex-1 overflow-y-auto divide-y divide-[var(--border)]"}>
+          <div className={variant === "popover" ? "max-h-[50dvh] min-h-0 overflow-y-auto overscroll-contain divide-y divide-[var(--border)]" : "flex-1 min-h-0 overflow-y-auto overscroll-contain divide-y divide-[var(--border)]"}>
             {snapshotSongs.map((song, i) => {
               const isCurrent = i === (snapshot?.currentPos ?? 0);
               return (
@@ -221,7 +221,7 @@ export default function MusicQueuePanel({
 
   if (variant === "popover") {
     return (
-      <div className="fixed right-3 bottom-24 z-40 w-[min(360px,calc(100vw-24px))] card p-3 shadow-xl">
+      <div className="fixed right-3 bottom-24 z-40 w-[min(360px,calc(100vw-24px))] card p-3 shadow-xl flex flex-col max-h-[calc(100dvh-7.5rem)]">
         {body}
       </div>
     );

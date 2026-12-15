@@ -294,14 +294,14 @@ export default function LyricsView({ songId, positionSec, compact, className, ba
           <div
             ref={containerRef}
             onScroll={onScroll}
-            className="relative flex-1 overflow-y-auto pr-1 space-y-1"
+            className="relative flex-1 min-h-0 overflow-y-auto overscroll-contain pr-1 space-y-1"
           >
             {lyrics.lines.map((line, i) => renderSyncedLine(line, i))}
           </div>
         ) : (
           <div
             ref={containerRef}
-            className="relative flex-1 overflow-y-auto pr-1 space-y-1"
+            className="relative flex-1 min-h-0 overflow-y-auto overscroll-contain pr-1 space-y-1"
           >
             {lyrics.lines.map((text, i) => {
               const kana = kanaFor ? kanaFor.get(text) : undefined;
@@ -326,7 +326,7 @@ export default function LyricsView({ songId, positionSec, compact, className, ba
         <div
           ref={containerRef}
           onScroll={onScroll}
-          className={`relative overflow-y-auto pr-1 space-y-1 ${largeCurrent ? "max-h-[55vh]" : "max-h-80"}`}
+          className={`relative overflow-y-auto pr-1 space-y-1 ${largeCurrent ? "max-h-[55dvh]" : "max-h-80"}`}
         >
           {lyrics.lines.map((line, i) => renderSyncedLine(line, i))}
         </div>

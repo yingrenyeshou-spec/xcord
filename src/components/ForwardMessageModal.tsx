@@ -107,7 +107,7 @@ export default function ForwardMessageModal({ serverId, message, onClose, source
   return (
     <div className="modal-overlay fixed inset-0 z-50 flex items-center justify-center px-3" role="dialog" aria-modal="true">
       <div className="absolute inset-0 bg-black/60" onClick={onClose} />
-      <div ref={panelRef} tabIndex={-1} className={`modal-panel relative w-full max-w-md bg-secondary border border-app rounded-xl shadow-2xl overflow-hidden ${screenshotProtection ? "select-none" : ""}`} style={screenshotProtection && windowHidden ? { filter: "blur(10px)" } : undefined} onContextMenu={screenshotProtection ? (e) => e.preventDefault() : undefined}>
+      <div ref={panelRef} tabIndex={-1} className={`modal-panel relative w-full max-w-md bg-secondary border border-app rounded-xl shadow-2xl max-h-[calc(100dvh-2rem)] overflow-y-auto overflow-x-hidden overscroll-contain ${screenshotProtection ? "select-none" : ""}`} style={screenshotProtection && windowHidden ? { filter: "blur(10px)" } : undefined} onContextMenu={screenshotProtection ? (e) => e.preventDefault() : undefined}>
         <div className="flex items-center justify-between p-3 border-b border-app">
           <div className="font-bold flex items-center gap-2"><Forward size={16} /> メッセージを転送</div>
           <button onClick={onClose} className="text-muted hover:text-primary" aria-label="閉じる"><X size={18} /></button>

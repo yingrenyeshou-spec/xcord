@@ -272,15 +272,15 @@ export default function StoryViewerModal({
             )
           ) : (
             <div
-              className="w-full h-full flex items-center justify-center p-8"
+              className="w-full h-full flex overflow-y-auto overscroll-contain p-8"
               style={{ background: item.bgColor || "linear-gradient(135deg,#5865F2,#3BA55D)" }}
             >
-              <p className="text-white text-2xl font-bold text-center whitespace-pre-wrap break-words">{item.caption}</p>
+              <p className="text-white text-2xl font-bold text-center whitespace-pre-wrap break-words m-auto">{item.caption}</p>
             </div>
           )}
         </div>
         {mediaUrl && item.caption && (
-          <div className="absolute bottom-16 left-3 right-3 z-20">
+          <div className="absolute bottom-16 left-3 right-3 z-20 max-h-[40%] overflow-y-auto overscroll-contain">
             <p className="text-white text-sm bg-black/40 rounded-xl px-3 py-2 inline-block">{item.caption}</p>
           </div>
         )}

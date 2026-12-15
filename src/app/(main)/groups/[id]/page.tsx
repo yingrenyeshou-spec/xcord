@@ -106,7 +106,7 @@ function PinnedMessagesModal({ groupId, meId, isGroupAdmin, onClose, onJump, onU
       : null;
   return (
     <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50" onClick={onClose}>
-      <div className="card w-[420px] max-h-[70vh] flex flex-col" onClick={(e) => e.stopPropagation()}>
+      <div className="card w-[420px] max-w-[calc(100vw-2rem)] max-h-[70dvh] flex flex-col" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between mb-3">
           <h3 className="font-bold flex items-center gap-2"><Pin size={16} /> ピン留めされたメッセージ</h3>
           <button onClick={onClose} className="text-muted hover:text-primary"><X size={18} /></button>
@@ -1696,7 +1696,7 @@ function GroupChatPageInner() {
             {showPrivacyMenu && (
               <>
                 <div className="fixed inset-0 z-40" onClick={() => setShowPrivacyMenu(false)} />
-                <div className="absolute right-0 top-full mt-1 z-50 w-72 bg-secondary border border-app rounded-lg shadow-xl p-3">
+                <div className="absolute right-0 top-full mt-1 z-50 w-72 max-w-[calc(100vw-1rem)] max-h-[calc(100dvh-5rem)] overflow-y-auto bg-secondary border border-app rounded-lg shadow-xl p-3">
                   <div className="text-xs text-muted uppercase mb-2">プライバシー設定</div>
                   <div className="text-sm font-bold mb-1.5">消えるメッセージ</div>
                   <div className="flex flex-wrap gap-1.5 mb-3">
@@ -1741,7 +1741,7 @@ function GroupChatPageInner() {
             {showNotifMenu && (
               <>
                 <div className="fixed inset-0 z-40" onClick={() => setShowNotifMenu(false)} />
-                <div className="absolute right-0 top-full mt-1 z-50 w-48 bg-secondary border border-app rounded-lg shadow-xl py-1 text-sm">
+                <div className="absolute right-0 top-full mt-1 z-50 w-48 bg-secondary border border-app rounded-lg max-h-[calc(100dvh-5rem)] overflow-y-auto shadow-xl py-1 text-sm">
                   <div className="px-3 py-1.5 text-xs text-muted uppercase">このグループの通知</div>
                   {NOTIFY_OPTIONS.map((opt) => (
                     <button
@@ -2251,7 +2251,7 @@ function GroupMemberRow({
           {menuOpen && (
             <>
               <div className="fixed inset-0 z-40" onClick={() => setMenuOpen(false)} />
-              <div className="absolute right-0 top-full mt-1 z-50 w-44 bg-secondary border border-app rounded-lg shadow-xl py-1 text-sm">
+              <div className="absolute right-0 top-full mt-1 z-50 w-44 bg-secondary border border-app rounded-lg max-h-[calc(100dvh-5rem)] overflow-y-auto shadow-xl py-1 text-sm">
                 {canToggleAdmin && (
                   <button onClick={toggleAdmin} className="w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center gap-2">
                     <ShieldCheck size={14} /> {member.isAdmin ? "管理人を解除" : "管理人にする"}

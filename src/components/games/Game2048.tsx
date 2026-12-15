@@ -609,7 +609,7 @@ export default function Game2048({ resumeFromSave = false }: { resumeFromSave?: 
 
           {/* 勝利・ゲームオーバーのオーバーレイ */}
           {(won || over) && (
-            <div className="absolute inset-0 z-30 rounded-2xl bg-black/60 backdrop-blur-[2px] flex flex-col items-center justify-center gap-3 p-4 text-center overflow-hidden">
+            <div className="absolute inset-0 z-30 rounded-2xl bg-black/60 backdrop-blur-[2px] flex flex-col items-center gap-3 overflow-y-auto overscroll-contain p-4 text-center [justify-content:safe_center]">
               {won && !over && (
                 <>
                   <Confetti />

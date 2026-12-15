@@ -56,7 +56,16 @@ export function ensureIceServers(): Promise<RTCIceServer[]> {
       const data = await res.json();
       const servers = Array.isArray(data?.iceServers) ? data.iceServers : null;
       if (!servers || servers.length === 0) throw new Error("ice-servers empty");
-      cached = servers as RTCIceServer[];
+      // 2026-12-15 ボイス班: urls の無い／型の違う要素を除く。そのまま
+      // RTCPeerConnection へ渡すと生成自体が例外になり、全ピア接続が
+      // 落ちる。使える要素が無ければ STUN のみへフォールバックする。
+      const valid = servers.filter((srv: any) => {
+        const urls = srv?.urls;
+        return (typeof urls === "string" && urls.length > 0)
+          || (Array.isArray(urls) && urls.length > 0 && urls.every((u: unknown) => typeof u === "string" && u.length > 0));
+      });
+      if (valid.length === 0) throw new Error("ice-servers invalid");
+      cached = valid as RTCIceServer[];
       cachedAt = Date.now();
       scheduleIceRefresh();
       return cached;

@@ -722,7 +722,7 @@ export default function RhythmVersus() {
             </div>
           ) : (
             <>
-              <div className="mb-2 flex gap-2 overflow-x-auto pb-1">
+              <div className="mb-2 flex gap-2 overflow-x-auto overscroll-x-contain pb-1">
                 {(Object.keys(RHYTHM_GROUPS) as RhythmGroup[]).map((g) => {
                   const meta = RHYTHM_GROUPS[g];
                   const count = rhythmSongsByGroup(g).length;
@@ -754,7 +754,7 @@ export default function RhythmVersus() {
                 aria-label="曲名で検索"
                 className="mb-2 w-full rounded-xl border border-app bg-white/5 px-3 py-2 text-sm font-bold outline-none placeholder:text-muted focus:border-fuchsia-400/60"
               />
-              <div className="mb-3 max-h-56 space-y-1 overflow-y-auto pr-1">
+              <div className="mb-3 max-h-56 space-y-1 overflow-y-auto overscroll-contain pr-1">
                 {visibleSongs.map((s) => {
                   const active = myProposal === s.id;
                   return (

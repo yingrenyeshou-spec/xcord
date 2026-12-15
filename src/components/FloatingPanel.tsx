@@ -73,7 +73,7 @@ export default function FloatingPanel({
       <div className="fixed inset-0 z-[100] cursor-default" onClick={onClose} aria-label="閉じる" />
       <div
         ref={panelRef}
-        className={`fixed z-[101] ${className}`}
+        className={`fixed z-[101] max-h-[calc(100dvh-1rem)] overflow-y-auto overscroll-contain ${className}`}
         style={{
           top: pos ? pos.top : -9999,
           left: pos ? pos.left : -9999,

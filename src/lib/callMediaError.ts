@@ -10,6 +10,10 @@ const MEDIA_ERROR_NAMES = new Set([
   "NotReadableError",
   "OverconstrainedError",
   "SecurityError",
+  // 2026-12-15 DM通話調査: AbortError (OS／他アプリによる中断) と
+  // NotSupportedError (ブラウザ非対応) も理由ごとの案内を出す。
+  "AbortError",
+  "NotSupportedError",
 ]);
 
 /** getUserMedia 由来のエラーかどうか（name で判定する）。 */
@@ -28,6 +32,10 @@ export function callMediaErrorMessage(e: unknown): string {
       return "マイク／カメラが他のアプリで使われています。他のアプリを閉じて、もう一度お試しください。";
     case "OverconstrainedError":
       return "マイク／カメラの条件に合うデバイスがありません。設定を確認して、もう一度お試しください。";
+    case "AbortError":
+      return "マイク／カメラの取得が中断されました。他のアプリが使っていないか確認して、もう一度お試しください。";
+    case "NotSupportedError":
+      return "このブラウザではマイク・カメラが使えません。別のブラウザで開き直してください。";
     case "SecurityError":
       return "安全でない接続のためマイク・カメラが使えません。https で開き直してください。";
     default:

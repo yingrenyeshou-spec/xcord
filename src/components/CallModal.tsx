@@ -890,8 +890,8 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
     // 2026-12-13 連続スイープ 0541 #28: モバイル横画面では映像の高さが
     // 画面を超え、操作ボタンが画面外になっていた。映像幅を
     // 「画面高さ−ボタン分」から逆算して収め、全体もスクロール可能にする。
-    <div className="modal-overlay fixed inset-0 bg-black/90 flex flex-col items-center justify-center z-[100] overflow-y-auto py-3">
-      <div className="relative aspect-video bg-black rounded-lg overflow-hidden shrink-0" style={{ width: "min(56rem, calc(100vw - 2rem), max(12rem, calc((100dvh - 10.5rem) * 16 / 9)))" }}>
+    <div className="modal-overlay fixed inset-0 bg-black/90 flex flex-col items-center z-[100] overflow-y-auto overscroll-contain py-3">
+      <div className="relative aspect-video bg-black rounded-lg overflow-hidden shrink-0 mt-auto" style={{ width: "min(56rem, calc(100vw - 2rem), max(12rem, calc((100dvh - 10.5rem) * 16 / 9)))" }}>
         {/* 接続確立後は通話時間カウンターを表示 (リクエスト: 「どのくらい電話したか」) */}
         {callError && !connected && (
           <div className="absolute top-3 left-3 right-3 z-10 bg-red-500/90 text-white px-3 py-2 rounded-xl text-xs text-center">{callError}</div>
@@ -977,7 +977,7 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
       </div>
       {/* #11/#30: 相手の音量。ボタン列の中の細いスライダーはモバイルで
           掴みにくかったため別行にして幅と高さを確保する。 */}
-      <div className="flex items-center justify-center gap-2 mt-2 px-3" title="相手の音量">
+      <div className="flex items-center justify-center gap-2 mt-2 px-3 mb-auto shrink-0" title="相手の音量">
         <Volume2 size={18} className="text-white/70 shrink-0" />
         <input type="range" min={0} max={100} step={5} value={Math.round(partnerVolume * 100)} onChange={(e) => setPartnerVolume(Number(e.target.value) / 100)} className="w-52 max-w-[70vw] h-8 accent-emerald-500" aria-label="相手の音量" />
         <span className="text-white/70 text-xs w-10">{Math.round(partnerVolume * 100)}%</span>

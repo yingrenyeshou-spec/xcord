@@ -879,7 +879,7 @@ export default function TetrisOnline({
 
           {/* カウントダウン */}
           {state.stage === "countdown" && (
-            <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 rounded-2xl bg-black/50 p-4">
+            <div className="absolute inset-0 z-10 flex flex-col items-center gap-4 overflow-y-auto overscroll-contain rounded-2xl bg-black/50 p-4 [justify-content:safe_center]">
               <div className="flex flex-wrap items-center justify-center gap-3 text-center">
                 <div>
                   <div className="text-sm font-black">あなた</div>
@@ -918,7 +918,7 @@ export default function TetrisOnline({
 
           {/* 結果 */}
           {state.stage === "result" && state.result && (
-            <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 rounded-2xl bg-black/70 p-4">
+            <div className="absolute inset-0 z-10 flex flex-col items-center gap-3 overflow-y-auto overscroll-contain rounded-2xl bg-black/70 p-4 [justify-content:safe_center]">
               <p
                 className={`text-4xl font-black ${
                   state.result.win ? "text-emerald-300" : "text-red-300"

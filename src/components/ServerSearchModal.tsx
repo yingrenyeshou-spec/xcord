@@ -87,7 +87,7 @@ export default function ServerSearchModal({ serverId, initialQuery = "", onClose
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center pt-16 px-3" role="dialog" aria-modal="true">
       <div className="absolute inset-0 bg-black/60" onClick={onClose} />
-      <div className="relative w-full max-w-2xl bg-secondary border border-app rounded-xl shadow-2xl overflow-hidden">
+      <div className="relative w-full max-w-2xl bg-secondary border border-app rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[calc(100dvh-5rem)]">
         <div className="flex items-center gap-2 p-3 border-b border-app">
           <Search size={18} className="text-muted shrink-0" />
           <input
@@ -103,7 +103,7 @@ export default function ServerSearchModal({ serverId, initialQuery = "", onClose
         <div className="px-4 py-2 text-xs text-muted border-b border-app">
           演算子: <code>from:ユーザー名</code> <code>has:image / video / file / link / voice</code> <code>before:YYYY-MM-DD</code> <code>after:YYYY-MM-DD</code> <code>since:YYYY-MM-DD</code> <code>until:YYYY-MM-DD</code>
         </div>
-        <div className="max-h-[55vh] overflow-y-auto p-2">
+        <div className="max-h-[55dvh] min-h-0 overflow-y-auto overscroll-contain p-2">
           {loading && results.length === 0 && <div className="text-sm text-muted text-center py-6">検索中…</div>}
           {/* 2026-12-07 blitz C2 (2341 #14): 「さらに読み込む」の失敗も
               表示する。従来は results.length === 0 のときだけ表示され、

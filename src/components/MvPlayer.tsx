@@ -224,7 +224,7 @@ export default function MvPlayer({
         if (e.target === e.currentTarget) close();
       }}
     >
-      <div className="w-full max-w-3xl max-h-[calc(100vh-2rem)] overflow-y-auto rounded-xl border border-app bg-primary shadow-xl">
+      <div className="w-full max-w-3xl max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain rounded-xl border border-app bg-primary shadow-xl">
         <div className="flex items-center gap-2 px-3 py-2">
           <Clapperboard size={16} className="shrink-0 text-muted" />
           <span className="text-sm font-bold truncate flex-1" title={`${entry.title} — ${entry.artist}`}>

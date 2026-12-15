@@ -782,7 +782,7 @@ export default function Snake({ resumeFromSave = false }: { resumeFromSave?: boo
           </div>
         )}
         {phase === "over" && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 rounded-xl bg-black/70 overflow-hidden">
+          <div className="absolute inset-0 flex flex-col items-center gap-2 overflow-y-auto overscroll-contain rounded-xl bg-black/70 p-3 [justify-content:safe_center]">
             {cleared && <Confetti />}
             <p className="text-lg font-black">{cleared ? "🎉 クリア！" : "ゲームオーバー"}</p>
             {cleared && <p className="text-sm font-bold text-emerald-300">盤面を埋め尽くしたよ！</p>}

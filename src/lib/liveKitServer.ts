@@ -42,11 +42,15 @@ export async function createLiveKitToken({
   return token.toJwt();
 }
 
-export async function broadcastLiveChat(roomName: string, message: unknown): Promise<void> {
+export async function broadcastLiveEvent(roomName: string, event: unknown): Promise<void> {
   const service = liveKitRoomService();
   if (!service) return;
-  const payload = new TextEncoder().encode(JSON.stringify({ type: "chat", message }));
+  const payload = new TextEncoder().encode(JSON.stringify(event));
   await service.sendData(roomName, payload, DataPacket_Kind.RELIABLE, { topic: "xcord-live-chat" });
+}
+
+export async function broadcastLiveChat(roomName: string, message: unknown): Promise<void> {
+  await broadcastLiveEvent(roomName, { type: "chat", message });
 }
 
 export function liveKitMissingEnv(): string[] {

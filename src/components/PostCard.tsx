@@ -1361,11 +1361,11 @@ function PostCard({
               )}
               {vMeta && displayVisibility !== "public" && (
                 <span
-                  className="inline-flex items-center gap-1 text-[10px] font-semibold rounded-full px-1.5 py-[1px] border"
+                  className="inline-flex items-center gap-1 text-xs font-semibold rounded-full px-1.5 py-[1px] border"
                   style={{ color: vMeta.color, borderColor: `${vMeta.color}55`, background: `${vMeta.color}12` }}
                   title={vMeta.label}
                 >
-                  <vMeta.Icon size={10} /> {vMeta.label}
+                  <vMeta.Icon size={12} /> {vMeta.label}
                 </span>
               )}
               {isMine && (
@@ -1379,7 +1379,7 @@ function PostCard({
                     <MoreHorizontal size={16} />
                   </button>
                   {showMoreMenu && (
-                    <div className={`absolute ${moreMenuPlacement.vertical === "up" ? "bottom-full mb-2" : "top-full mt-2"} ${moreMenuPlacement.horizontal === "right" ? "right-0" : "left-0"} w-64 dropdown-menu z-20`} data-no-thread-link onClick={(e) => e.stopPropagation()}>
+                    <div className={`absolute ${moreMenuPlacement.vertical === "up" ? "bottom-full mb-2" : "top-full mt-2"} ${moreMenuPlacement.horizontal === "right" ? "right-0" : "left-0"} w-64 dropdown-menu z-20 max-h-[calc(100dvh-1rem)] !overflow-y-auto overscroll-contain`} data-no-thread-link onClick={(e) => e.stopPropagation()}>
                       {onTogglePin && (
                         <button
                           onClick={() => { onTogglePin(); setShowMoreMenu(false); }}
@@ -1422,7 +1422,7 @@ function PostCard({
                     <MoreHorizontal size={16} />
                   </button>
                   {showMoreMenu && (
-                    <div className={`absolute ${moreMenuPlacement.vertical === "up" ? "bottom-full mb-2" : "top-full mt-2"} ${moreMenuPlacement.horizontal === "right" ? "right-0" : "left-0"} w-64 dropdown-menu z-20`} data-no-thread-link onClick={(e) => e.stopPropagation()}>
+                    <div className={`absolute ${moreMenuPlacement.vertical === "up" ? "bottom-full mb-2" : "top-full mt-2"} ${moreMenuPlacement.horizontal === "right" ? "right-0" : "left-0"} w-64 dropdown-menu z-20 max-h-[calc(100dvh-1rem)] !overflow-y-auto overscroll-contain`} data-no-thread-link onClick={(e) => e.stopPropagation()}>
                       {onNotInterested && (
                         <>
                           <button onClick={(e) => { e.stopPropagation(); setShowMoreMenu(false); onNotInterested("post", post); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
@@ -1462,7 +1462,7 @@ function PostCard({
               <div className={sensitiveBlurred ? "blur-md select-none pointer-events-none" : undefined}>
             <div className="mt-1">
               {post.replyToUsername && <div className="text-xs text-muted mb-0.5">@{post.replyToUsername} への返信</div>}
-              {post.author.isPrivate && <div className="text-[11px] text-muted mb-1 inline-flex items-center gap-1"><Lock size={11} /> 鍵アカウント</div>}
+              {post.author.isPrivate && <div className="text-xs text-muted mb-1 inline-flex items-center gap-1"><Lock size={12} /> 鍵アカウント</div>}
               {editing ? (
                 // 2026-12-14 連続スイープ 1941 #9: 保存中は入力欄を無効化
                 // する (fieldset disabled で配下の textarea 等が止まる)。
@@ -1583,7 +1583,7 @@ function PostCard({
                 ) : (
                   <div className="relative">
                     <div className={quoteSensitiveBlurred ? "blur-md select-none pointer-events-none" : undefined}>
-                      <div className="mb-1.5 flex items-center gap-1.5 text-[10px] text-muted">
+                      <div className="mb-1.5 flex items-center gap-1.5 text-xs text-muted">
                         <ImageIcon size={11} /> 画像を引用
                         <span>·</span>
                         <span className="font-medium text-primary">@{normalizeHandle(post.quotePost.author.username)}</span>
@@ -1813,7 +1813,7 @@ function PostCard({
                   {size !== "large" && (<PostEngagementDetails postId={post.id} initialTab="reposts" count={rpCount} />)}
                 </button>
                 {showRepostMenu && (
-                  <div className={`absolute ${repostMenuPlacement.vertical === "up" ? "bottom-full mb-2" : "top-full mt-2"} ${repostMenuPlacement.horizontal === "right" ? "right-0" : "left-0"} w-48 dropdown-menu z-50`} data-no-thread-link onClick={(e) => e.stopPropagation()}>
+                  <div className={`absolute ${repostMenuPlacement.vertical === "up" ? "bottom-full mb-2" : "top-full mt-2"} ${repostMenuPlacement.horizontal === "right" ? "right-0" : "left-0"} w-48 dropdown-menu z-50 max-h-[calc(100dvh-1rem)] !overflow-y-auto overscroll-contain`} data-no-thread-link onClick={(e) => e.stopPropagation()}>
                     <button type="button" onClick={(e) => { e.stopPropagation(); repost(); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
                       <Repeat2 size={15} /> {reposted ? "リポストを取り消す" : "リポスト"}
                     </button>
@@ -1866,7 +1866,7 @@ function PostCard({
                   {copied ? <Check size={actionIconSizeSm} className="text-green-400" /> : <Share2 size={actionIconSizeSm} />}
                 </button>
                 {showShareMenu && (
-                  <div className={`absolute ${shareMenuPlacement.vertical === "up" ? "bottom-full mb-2" : "top-full mt-2"} ${shareMenuPlacement.horizontal === "right" ? "right-0" : "left-0"} w-56 dropdown-menu z-50`} data-no-thread-link onClick={(e) => e.stopPropagation()}>
+                  <div className={`absolute ${shareMenuPlacement.vertical === "up" ? "bottom-full mb-2" : "top-full mt-2"} ${shareMenuPlacement.horizontal === "right" ? "right-0" : "left-0"} w-56 dropdown-menu z-50 max-h-[calc(100dvh-1rem)] !overflow-y-auto overscroll-contain`} data-no-thread-link onClick={(e) => e.stopPropagation()}>
                     <button type="button" onClick={(e) => { e.stopPropagation(); setShowShareMenu(false); setShowSendModal(true); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
                       <Send size={14} /> DM/サーバーに送信
                     </button>
@@ -1888,8 +1888,8 @@ function PostCard({
       </article>
 
       {quoteOpen && (
-        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50" data-no-thread-link onClick={() => { if (!quoteUploading) setQuoteOpen(false); }}>
-          <div className="card w-full max-w-xl modal-panel" onClick={(e) => e.stopPropagation()}>
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 overflow-y-auto overscroll-contain p-3" data-no-thread-link onClick={() => { if (!quoteUploading) setQuoteOpen(false); }}>
+          <div className="card w-full max-w-xl modal-panel my-auto shrink-0" onClick={(e) => e.stopPropagation()}>
             <div className="font-bold text-lg mb-3">引用</div>
             {/* 2026-12-14 連続スイープ 1941 #9: 送信中は入力欄・ピッカー・
                 公開範囲を無効化する (成功時の無条件クリアで送信中の入力が

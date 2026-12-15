@@ -1466,7 +1466,7 @@ export default function Solitaire() {
       )}
 
       {phase === "won" && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto overscroll-contain bg-black/60 p-4 [align-items:safe_center]">
           <div className="pointer-events-none fixed inset-0 overflow-hidden" aria-hidden>
             {confetti.map((p) => (
               <span
@@ -1493,7 +1493,7 @@ export default function Solitaire() {
               </span>
             ))}
           </div>
-          <div className="relative w-full max-w-xs rounded-2xl bg-white p-6 text-center text-slate-900 shadow-2xl">
+          <div className="relative max-h-[calc(100dvh-2rem)] w-full max-w-xs overflow-y-auto overscroll-contain rounded-2xl bg-white p-6 text-center text-slate-900 shadow-2xl">
             <div className="text-4xl">🎉</div>
             <h3 className="mt-2 text-xl font-black">ソリティア クリア！</h3>
             {isNewRecord && (

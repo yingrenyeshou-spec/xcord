@@ -1468,11 +1468,19 @@ export default function FortniteSettingsPanel({
             justifyContent: "center",
             background: "rgba(0,0,0,0.6)",
             zIndex: 60,
+            overflowY: "auto",
+            overscrollBehavior: "contain",
+            touchAction: "pan-y",
+            padding: 16,
           }}
         >
           <div
             style={{
               width: "min(92vw, 460px)",
+              maxHeight: "calc(100dvh - 32px)",
+              overflowY: "auto",
+              overscrollBehavior: "contain",
+              margin: "auto",
               padding: 20,
               borderRadius: 16,
               background: "#1c2733",

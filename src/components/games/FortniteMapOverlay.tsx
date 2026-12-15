@@ -203,9 +203,13 @@ export default function FortniteMapOverlay({
             display: "flex",
             flexDirection: "column",
             alignItems: "center",
-            justifyContent: "center",
+            justifyContent: "flex-start",
             gap: 12,
             zIndex: 20,
+            overflowY: "auto",
+            overscrollBehavior: "contain",
+            touchAction: "pan-y",
+            padding: "12px 8px",
             // HUD コンテナは pointerEvents: "none" のため、モーダルは auto にする
             // （統合時 2026-11-26：背景クリック／閉じるボタンを有効にする）。
             pointerEvents: "auto",
@@ -220,6 +224,7 @@ export default function FortniteMapOverlay({
               color: "#fff",
               fontSize: 18,
               fontWeight: 800,
+              marginTop: "auto",
             }}
           >
             <span>全体マップ</span>
@@ -265,6 +270,10 @@ export default function FortniteMapOverlay({
           <div
             style={{
               display: "flex",
+              flexWrap: "wrap",
+              justifyContent: "center",
+              maxWidth: "94%",
+              marginBottom: "auto",
               gap: 16,
               color: "#fff",
               fontSize: 12,

@@ -30,7 +30,7 @@ export default function PostAnalyticsModal({ postId, onClose }: { postId: string
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
-      <div className="card w-full max-w-md p-4" onClick={(e) => e.stopPropagation()}>
+      <div className="card w-full max-w-md p-4 max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between mb-1">
           <h2 className="font-bold text-lg">投稿の分析</h2>
           <button className="text-muted hover:text-primary p-1" onClick={onClose} aria-label="閉じる"><X size={18} /></button>

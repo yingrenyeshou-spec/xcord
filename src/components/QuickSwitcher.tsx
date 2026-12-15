@@ -535,8 +535,8 @@ export default function QuickSwitcher() {
   let runningIndex = -1;
 
   return (
-    <div data-quickswitcher className="modal-overlay fixed inset-0 bg-black/60 flex items-start justify-center pt-[12vh] z-[90]" onClick={() => setOpen(false)}>
-      <div className="modal-panel card w-full max-w-lg p-0 overflow-hidden" onClick={(e) => e.stopPropagation()}>
+    <div data-quickswitcher className="modal-overlay fixed inset-0 bg-black/60 flex items-start justify-center pt-[12dvh] px-3 z-[90]" onClick={() => setOpen(false)}>
+      <div className="modal-panel card w-full max-w-lg p-0 overflow-hidden flex flex-col max-h-[calc(100dvh-12dvh-1rem)]" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center gap-2 px-4 py-3 border-b border-app">
           <Search size={16} className="text-muted shrink-0" />
           <input
@@ -555,7 +555,7 @@ export default function QuickSwitcher() {
           />
           <kbd className="text-[10px] text-muted border border-app rounded px-1.5 py-0.5 shrink-0">Esc</kbd>
         </div>
-        <div className="max-h-[50vh] overflow-y-auto py-1">
+        <div className="max-h-[50dvh] min-h-0 overflow-y-auto overscroll-contain py-1">
           {userSearchError && searchTerm && (
             <div className="px-4 py-3 text-center text-sm text-red-400">{userSearchError}</div>
           )}

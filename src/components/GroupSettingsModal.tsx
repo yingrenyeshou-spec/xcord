@@ -129,7 +129,7 @@ export default function GroupSettingsModal({
   return (
     <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4" onClick={onClose}>
       <div
-        className="bg-secondary rounded-2xl w-full max-w-sm p-5 space-y-4"
+        className="bg-secondary rounded-2xl w-full max-w-sm p-5 space-y-4 max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between">

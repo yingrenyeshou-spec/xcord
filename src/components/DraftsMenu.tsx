@@ -142,7 +142,7 @@ export default function DraftsMenu({
         <ChevronDown size={12} className="opacity-60" />
       </button>
       {open && (
-        <div className="absolute left-0 top-full mt-2 w-80 max-w-[85vw] rounded-2xl border border-app bg-secondary shadow-2xl overflow-hidden z-50">
+        <div className="absolute left-0 top-full mt-2 w-80 max-w-[85vw] rounded-2xl border border-app bg-secondary shadow-2xl overflow-hidden z-50 flex flex-col max-h-[70dvh]">
           <div className="px-3 py-2 text-[11px] font-bold text-muted uppercase tracking-wider border-b border-app flex items-center">
             <span>保存済み下書き</span>
             <button type="button" onClick={load} className="ml-auto icon-action icon-action-round text-muted hover:text-primary" title="更新">
@@ -160,7 +160,7 @@ export default function DraftsMenu({
               下書きに保存
             </button>
           )}
-          <div className="max-h-80 overflow-y-auto scroll-thin">
+          <div className="max-h-80 min-h-0 overflow-y-auto overscroll-contain">
             {loading && <div className="px-3 py-4 text-xs text-muted">読み込み中...</div>}
             {!loading && loadError && (
               <div className="px-3 py-4 text-xs text-muted">下書きを読み込めませんでした。通信を確認してもう一度お試しください。</div>

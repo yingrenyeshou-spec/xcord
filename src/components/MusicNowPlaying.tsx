@@ -190,7 +190,7 @@ export default function MusicNowPlaying({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-lg max-h-[calc(100vh-2rem)] overflow-y-auto rounded-2xl border border-app bg-primary shadow-xl flex flex-col">
+      <div className="w-full max-w-lg max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain rounded-2xl border border-app bg-primary shadow-xl flex flex-col">
         <div className="flex items-center gap-2 px-3 py-2">
           {mode !== "player" ? (
             <button onClick={() => setMode("player")} className="btn !px-2 !py-1 shrink-0" title="プレイヤーへ戻る">
@@ -206,7 +206,7 @@ export default function MusicNowPlaying({
         </div>
 
         {mode === "queue" ? (
-          <div className="px-4 pb-4 flex-1 min-h-[50vh]">
+          <div className="px-4 pb-4 h-[min(62dvh,580px)]">
             <MusicQueuePanel variant="embedded" />
           </div>
         ) : mode === "lyrics" ? (

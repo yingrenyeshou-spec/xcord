@@ -7,12 +7,15 @@
 // 常駐音声層（CallModal の RemoteAudio・VoiceResidentAudio）が
 // app:call-devices-changed を受けて setSinkId で付け直す。
 // 通話フロー自体は触らない：切替に失敗しても通話は続く。
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Settings2 } from "lucide-react";
 import {
   listCallDevices,
+  dedupeCallDevices,
   getCallDeviceId,
   setCallDeviceId,
+  callAudioConstraints,
+  getUserMediaWithSavedMicFallback,
   type CallDeviceKind,
 } from "@/lib/callDevices";
 
@@ -26,6 +29,9 @@ export default function CallDeviceSettings({
   onSwitchAudio,
   onSwitchVideo,
   compact,
+  micOnly,
+  micTest,
+  placement = "top",
 }: {
   /** 通話中のマイク即時切替。未指定なら保存のみ（次回取得から使う）。 */
   onSwitchAudio?: (deviceId: string) => Promise<boolean>;
@@ -33,6 +39,12 @@ export default function CallDeviceSettings({
   onSwitchVideo?: (deviceId: string) => Promise<boolean>;
   /** 小さいボタン表示（フローティングバー用）。 */
   compact?: boolean;
+  /** 2026-12-15 外部マイク対応: マイク選択だけ出す（録音・配信・今ログ用）。 */
+  micOnly?: boolean;
+  /** パネルを開いている間、選択中マイクの入力レベルを表示する。 */
+  micTest?: boolean;
+  /** パネルをボタンの上 (top) / 下 (bottom) のどちらに出すか。 */
+  placement?: "top" | "bottom";
 }) {
   const [open, setOpen] = useState(false);
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
@@ -44,9 +56,12 @@ export default function CallDeviceSettings({
   // フック側の switchingDeviceRef ガードだけだと、連打した2回目の選択が
   // 保存だけ進んで表示と実際のトラックが食い違うため、UI 側でも弾く。
   const [switching, setSwitching] = useState(false);
+  const [level, setLevel] = useState(0);
+  const [granting, setGranting] = useState(false);
+  const testStreamRef = useRef<MediaStream | null>(null);
 
   const refresh = useCallback(async () => {
-    const list = await listCallDevices();
+    const list = dedupeCallDevices(await listCallDevices());
     setDevices(list);
     setMicId(getCallDeviceId("audioinput") || "");
     setCamId(getCallDeviceId("videoinput") || "");
@@ -60,6 +75,71 @@ export default function CallDeviceSettings({
     navigator.mediaDevices?.addEventListener?.("devicechange", onChange);
     return () => navigator.mediaDevices?.removeEventListener?.("devicechange", onChange);
   }, [open, refresh]);
+
+  // 2026-12-15 外部マイク対応: 選択したマイクに声が入っているか
+  // その場で分かるよう、パネル表示中だけ入力レベルを測る。
+  // 再生はしない (エコー防止)。閉じたら即止める。
+  useEffect(() => {
+    if (!open || !micTest) return;
+    let cancelled = false;
+    let raf = 0;
+    let ctx: AudioContext | null = null;
+    (async () => {
+      try {
+        const stream = await getUserMediaWithSavedMicFallback(() =>
+          navigator.mediaDevices.getUserMedia({ audio: callAudioConstraints() }),
+        );
+        if (cancelled) { stream.getTracks().forEach((t) => t.stop()); return; }
+        testStreamRef.current = stream;
+        ctx = new AudioContext();
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 512;
+        ctx.createMediaStreamSource(stream).connect(analyser);
+        const data = new Uint8Array(analyser.fftSize);
+        const tick = () => {
+          if (cancelled) return;
+          analyser.getByteTimeDomainData(data);
+          let peak = 0;
+          for (const v of data) peak = Math.max(peak, Math.abs(v - 128) / 128);
+          setLevel(Math.min(1, peak * 1.6));
+          raf = requestAnimationFrame(tick);
+        };
+        tick();
+        void refresh();
+      } catch {
+        if (!cancelled) setSwitchError("マイクを開けませんでした。許可と接続を確認してください。");
+      }
+    })();
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(raf);
+      testStreamRef.current?.getTracks().forEach((t) => t.stop());
+      testStreamRef.current = null;
+      void ctx?.close().catch(() => {});
+      setLevel(0);
+    };
+  }, [open, micTest, micId, refresh]);
+
+  // ラベルはマイク許可がないと空で、外部マイクがどれか分からない。
+  // 一度許可を取ってから一覧を読み直す。
+  const grantAndRefresh = async () => {
+    setGranting(true);
+    setSwitchError("");
+    try {
+      // 2026-12-15 グループ通話調査: OS既定マイクが使えない環境でも
+      // 保存済み外部マイクで許可を取れるよう、通常取得と同じ経路にする
+      // (抜去時は既定へフォールバックする)。
+      const stream = await getUserMediaWithSavedMicFallback(() =>
+        navigator.mediaDevices.getUserMedia({ audio: callAudioConstraints() }),
+      );
+      stream.getTracks().forEach((t) => t.stop());
+      await refresh();
+    } catch {
+      setSwitchError("マイクの許可が下りませんでした。ブラウザのサイト設定で許可してください。");
+    } finally {
+      setGranting(false);
+    }
+  };
 
   const pick = async (
     kind: CallDeviceKind,
@@ -93,6 +173,14 @@ export default function CallDeviceSettings({
   const mics = byKind("audioinput");
   const cams = byKind("videoinput");
   const spks = byKind("audiooutput");
+  // 2026-12-15 グループ通話調査: 保存済みデバイスが抜去されて一覧に
+  // 無いと、select は先頭の「既定のデバイス」を表示するのに実際は
+  // 保存IDが残り、表示と実態が食い違った。接続されていない選択を
+  // 明示する行を足す (再接続すればそのまま使えるよう保存は消さない)。
+  const missingOption = (selectedId: string, list: MediaDeviceInfo[]) =>
+    selectedId && list.length > 0 && !list.some((d) => d.deviceId === selectedId) ? (
+      <option value={selectedId}>選択中のデバイス（接続されていません）</option>
+    ) : null;
 
   return (
     <div className="relative shrink-0">
@@ -109,8 +197,8 @@ export default function CallDeviceSettings({
         <Settings2 size={compact ? 14 : 17} />
       </button>
       {open && (
-        <div className="absolute bottom-full mb-2 right-0 z-50 w-64 rounded-xl bg-primary border border-app shadow-2xl p-3 text-left space-y-2.5">
-          <div className="text-xs font-bold">デバイス</div>
+        <div className={`absolute ${placement === "bottom" ? "top-full mt-2" : "bottom-full mb-2"} right-0 z-50 w-64 rounded-xl bg-primary border border-app shadow-2xl p-3 text-left space-y-2.5`}>
+          <div className="text-xs font-bold">{micOnly ? "マイク" : "デバイス"}</div>
           <label className="block">
             <span className="text-[11px] text-muted">マイク</span>
             <select
@@ -121,12 +209,13 @@ export default function CallDeviceSettings({
               aria-label="マイクを選択"
             >
               <option value="">既定のデバイス</option>
+              {missingOption(micId, mics)}
               {mics.map((d, i) => (
                 <option key={d.deviceId} value={d.deviceId}>{d.label || fallbackLabel(d.kind, i)}</option>
               ))}
             </select>
           </label>
-          <label className="block">
+          {!micOnly && <label className="block">
             <span className="text-[11px] text-muted">カメラ</span>
             <select
               value={camId}
@@ -136,12 +225,13 @@ export default function CallDeviceSettings({
               aria-label="カメラを選択"
             >
               <option value="">既定のデバイス</option>
+              {missingOption(camId, cams)}
               {cams.map((d, i) => (
                 <option key={d.deviceId} value={d.deviceId}>{d.label || fallbackLabel(d.kind, i)}</option>
               ))}
             </select>
-          </label>
-          <label className="block">
+          </label>}
+          {!micOnly && <label className="block">
             <span className="text-[11px] text-muted">スピーカー</span>
             <select
               value={spkId}
@@ -150,13 +240,32 @@ export default function CallDeviceSettings({
               aria-label="スピーカーを選択"
             >
               <option value="">既定のデバイス</option>
+              {missingOption(spkId, spks)}
               {spks.map((d, i) => (
                 <option key={d.deviceId} value={d.deviceId}>{d.label || fallbackLabel(d.kind, i)}</option>
               ))}
             </select>
-          </label>
+          </label>}
+          {micTest && (
+            <div>
+              <div className="text-[11px] text-muted">入力レベル（声を出して動けばOK）</div>
+              <div className="mt-1 h-2 overflow-hidden rounded-full bg-tertiary">
+                <div className="h-full rounded-full bg-emerald-400 transition-[width] duration-75" style={{ width: `${Math.round(level * 100)}%` }} />
+              </div>
+            </div>
+          )}
+          {mics.length > 0 && mics.every((d) => !d.label) && (
+            <button type="button" disabled={granting} onClick={() => void grantAndRefresh()} className="w-full rounded-lg bg-tertiary px-2 py-1.5 text-xs disabled:opacity-50">
+              {granting ? "許可を確認中…" : "マイク名を表示する（許可が必要）"}
+            </button>
+          )}
           {spks.length === 0 && mics.length === 0 && (
-            <div className="text-[11px] text-muted">デバイス一覧を取得できませんでした。通話を開始すると表示されます。</div>
+            <div>
+              <div className="text-[11px] text-muted">デバイス一覧を取得できませんでした。マイクを許可すると表示されます。</div>
+              <button type="button" disabled={granting} onClick={() => void grantAndRefresh()} className="mt-1 w-full rounded-lg bg-tertiary px-2 py-1.5 text-xs disabled:opacity-50">
+                {granting ? "許可を確認中…" : "マイクを許可して一覧を表示"}
+              </button>
+            </div>
           )}
           {switchError && <div className="text-[11px] text-red-400">{switchError}</div>}
         </div>

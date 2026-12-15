@@ -1233,7 +1233,7 @@ export default function FortniteLobby({
       {/* ===== タブ内容（E-01・E-07：背の低い画面で切れないようスクロール可能に。
           ヘッダー＋タブは固定で、ここだけスクロールする。minHeight: 0 がないと
           flex 子が内容高で膨らみスクロールが発生しないため必須）。 ===== */}
-      <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: 18 }}>
+      <div style={{ flex: 1, minHeight: 0, overflowY: "auto", overscrollBehavior: "contain", touchAction: "pan-y", padding: 18 }}>
         {tab === "play" && (
           <div
             style={{
@@ -1745,6 +1745,8 @@ export default function FortniteLobby({
               width: "min(560px, 92%)",
               maxHeight: "86%",
               overflowY: "auto",
+              overscrollBehavior: "contain",
+              touchAction: "pan-y",
               background: "#1b2436",
               border: "2px solid #ffd54f",
               borderRadius: 16,

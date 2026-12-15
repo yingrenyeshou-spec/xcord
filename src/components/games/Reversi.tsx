@@ -531,7 +531,7 @@ export default function Reversi() {
         {/* 終局オーバーレイ */}
         {over && showResult && (
           <div
-            className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 rounded-2xl bg-black/65 p-4 text-center backdrop-blur-[2px]"
+            className="absolute inset-0 z-20 flex flex-col items-center gap-3 overflow-y-auto overscroll-contain rounded-2xl bg-black/65 p-4 text-center backdrop-blur-[2px] [justify-content:safe_center]"
             style={{ animation: "rev-fade-up .35s ease both" }}
           >
             <span className="text-5xl leading-none" aria-hidden>

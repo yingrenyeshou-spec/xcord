@@ -490,7 +490,7 @@ function PostToXcordModal({ answer, token, onClose }: { answer: string; token?: 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-black/50" onClick={onClose} />
-      <div className="relative w-full max-w-md bg-secondary rounded-xl border border-app modal-panel p-4 space-y-3">
+      <div className="relative w-full max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain bg-secondary rounded-xl border border-app modal-panel p-4 space-y-3">
         <div className="flex items-center justify-between">
           <div className="font-bold text-sm flex items-center gap-1.5">
             <Sparkles size={15} className="text-accent" /> AI Studio の回答を投稿

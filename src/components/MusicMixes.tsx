@@ -113,7 +113,7 @@ export default function MusicMixes({
           <RefreshCw size={13} /> 作り直す
         </button>
       </div>
-      <div ref={rowRef} className="mt-2 flex gap-2 overflow-x-auto pb-1 scroll-smooth">
+      <div ref={rowRef} className="mt-2 flex gap-2 overflow-x-auto overscroll-x-contain pb-1 scroll-smooth">
         {ordered.length === 0 && (
           <p className="text-xs text-muted py-2">ミックスを作っています…</p>
         )}

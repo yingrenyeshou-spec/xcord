@@ -2331,7 +2331,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
             <p className="mb-2 text-sm text-muted">
               各曲の ▶ ボタンでサビを15秒試聴できます（試聴中は ■ で停止）。
             </p>
-            <div ref={songListRef} className="mb-4 max-h-[480px] space-y-2 overflow-y-auto rounded-2xl pr-1">
+            <div ref={songListRef} className="mb-4 max-h-[min(480px,60dvh)] space-y-2 overflow-y-auto overscroll-contain rounded-2xl pr-1">
               {visibleSongs.map((s) => {
                 const meta = RHYTHM_GROUPS[s.group];
                 const active = s.id === songId;
@@ -2990,7 +2990,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
   return (
     <div
       ref={rootRef}
-      className={`relative w-full ${isFullscreen ? "flex min-h-full flex-col items-center overflow-y-auto bg-[#05050d] px-2 py-2" : "mx-auto max-w-[520px]"}`}
+      className={`relative w-full ${isFullscreen ? "flex h-full flex-col items-center overflow-y-auto overscroll-contain bg-[#05050d] px-2 py-2" : "mx-auto max-w-[520px]"}`}
     >
       {/* フル画面でも 520px 幅のカラムに収める (Team G 2026-11-27)。
           :fullscreen の UA 既定 (max-width:none!important / width:100%!important)

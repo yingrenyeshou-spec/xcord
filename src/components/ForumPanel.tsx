@@ -44,7 +44,7 @@ export default function ForumPanel({ serverId, channelId, channelName, channel }
   };
 
   return (
-    <section className="flex-1 flex flex-col min-w-0">
+    <section className="flex-1 flex flex-col min-w-0 min-h-0">
       <header className="channel-header-safe flex items-center gap-2 px-3 border-b border-app min-h-[48px]">
         <MessagesSquare size={18} className="text-muted shrink-0" />
         <span className="font-bold truncate">{channelName}</span>
@@ -55,7 +55,7 @@ export default function ForumPanel({ serverId, channelId, channelName, channel }
       </header>
 
       {showForm && (
-        <div className="border-b border-app p-4 space-y-3">
+        <div className="border-b border-app p-4 space-y-3 min-h-0 overflow-y-auto overscroll-contain">
           <div className="flex items-center justify-between">
             <h2 className="font-bold">新規投稿</h2>
             <button className="text-muted hover:text-primary p-1" onClick={() => setShowForm(false)} aria-label="閉じる"><X size={18} /></button>
@@ -84,7 +84,7 @@ export default function ForumPanel({ serverId, channelId, channelName, channel }
         </div>
       )}
 
-      <div className="flex-1 overflow-y-auto p-3 space-y-2">
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3 space-y-2">
         {posts.length === 0 ? (
           <div className="text-center text-sm text-muted py-10">
             まだ投稿がありません。「新規投稿」から最初の投稿を書いてみよう。

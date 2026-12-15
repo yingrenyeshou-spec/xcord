@@ -79,7 +79,7 @@ export default function AlbumGrid({
           </button>
         </span>
       </div>
-      <div ref={ref} className="flex gap-2 overflow-x-auto pb-1 scroll-smooth">
+      <div ref={ref} className="flex gap-2 overflow-x-auto overscroll-x-contain pb-1 scroll-smooth">
         {albums.map((album) => (
           <AlbumCard key={album.id} album={album} />
         ))}

@@ -6,6 +6,9 @@ import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { getLiveKitConfig, liveKitMissingEnv, liveKitRoomService } from "@/lib/liveKitServer";
+import { parseLiveSettings } from "@/lib/liveSettings";
+import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
+import { countLiveViewers, LIVE_STARTING_TTL_MS, shouldEndHostAbsentStream, shouldPromoteObsStream } from "@/lib/liveStreamState";
 
 const creatorSelect = { id: true, username: true, displayName: true, avatarUrl: true, isVerified: true, isPrivate: true } as const;
 
@@ -16,8 +19,14 @@ export async function GET() {
   if (isRateLimited(`live-list:${viewerId}`, 20, 60_000)) {
     return NextResponse.json({ error: "配信一覧の取得回数が多すぎます" }, { status: 429 });
   }
+  // 開始前のまま放置された配信は期限切れにして、新規作成を塞がないようにする
+  await prisma.liveStream.updateMany({
+    where: { status: "starting", createdAt: { lt: new Date(Date.now() - LIVE_STARTING_TTL_MS) } },
+    data: { status: "ended", endedAt: new Date() },
+  }).catch(() => undefined);
   const rows = await prisma.liveStream.findMany({
-    where: { status: "live" },
+    // 自分の開始前配信も出す（作成後に一覧へ戻っても迷子にならない）
+    where: { OR: [{ status: "live" }, { status: "starting", creatorId: viewerId }] },
     orderBy: { startedAt: "desc" },
     take: 40,
     include: { creator: { select: creatorSelect }, _count: { select: { messages: true } } },
@@ -38,21 +47,42 @@ export async function GET() {
     return (!s.creator.isPrivate && s.visibility === "public") || followedIds.has(s.creatorId);
   });
   const service = liveKitRoomService();
-  const streams = await Promise.all(visible.map(async (s) => {
+  const reconciled = await Promise.all(visible.map(async (s) => {
     let viewerCount = 0;
+    let status = s.status;
+    let startedAt = s.startedAt;
     if (service) {
       try {
         const participants = await service.listParticipants(s.roomName);
-        viewerCount = participants.filter((p) => p.identity !== s.creatorId).length;
+        const identities = participants.map((p) => p.identity);
+        viewerCount = countLiveViewers(identities, s.creatorId);
+        // OBS映像が届いているのに webhook 未着で starting のままなら昇格させる
+        if (shouldPromoteObsStream(status, identities, s.creatorId)) {
+          status = "live"; startedAt = startedAt ?? new Date();
+          await prisma.liveStream.updateMany({
+            where: { id: s.id, status: "starting" },
+            data: { status: "live", startedAt },
+          }).catch(() => undefined);
+        } else if (shouldEndHostAbsentStream(s.id, status, identities, s.creatorId)) {
+          // 配信者が居ないまま猶予を超えた配信は終了扱いにして一覧から消す
+          await prisma.liveStream.updateMany({
+            where: { id: s.id, status: "live" },
+            data: { status: "ended", endedAt: new Date() },
+          }).catch(() => undefined);
+          return null;
+        }
       } catch { /* LiveKit一時障害時も一覧は表示する */ }
     }
     return {
-      id: s.id, title: s.title, description: s.description, visibility: s.visibility,
-      startedAt: s.startedAt,
+      id: s.id, title: s.title, description: s.description, visibility: s.visibility, status,
+      category: s.category, thumbnailUrl: s.thumbnailUrl, tags: s.tags,
+      chatEnabled: s.chatEnabled, likeCount: s.likeCount,
+      startedAt,
       creator: { id: s.creator.id, username: s.creator.username, displayName: s.creator.displayName, avatarUrl: s.creator.avatarUrl, isVerified: s.creator.isVerified },
       viewerCount, messageCount: s._count.messages,
     };
   }));
+  const streams = reconciled.filter((s) => s !== null);
   return NextResponse.json({ streams, configured: !!getLiveKitConfig(), missingEnv: liveKitMissingEnv() }, { headers: { "Cache-Control": "no-store" } });
 }
 
@@ -69,16 +99,28 @@ export async function POST(req: Request) {
     if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストが大きすぎます" }, { status: 413 });
     return NextResponse.json({ error: "入力を読み取れませんでした" }, { status: 400 });
   }
-  const title = typeof body?.title === "string" ? body.title.trim() : "";
-  const description = typeof body?.description === "string" ? body.description.trim() : "";
-  const visibility = body?.visibility === "followers" ? "followers" : "public";
-  if (!title || title.length > 100) return NextResponse.json({ error: "タイトルは1〜100文字で入力してください" }, { status: 400 });
-  if (description.length > 500) return NextResponse.json({ error: "説明は500文字以内で入力してください" }, { status: 400 });
+  const parsed = parseLiveSettings(body);
+  if (parsed.ok === false) return NextResponse.json({ error: parsed.error }, { status: 400 });
+  const settings = parsed.value;
+  if (settings.thumbnailUrl && !isAllowedPostImageUrl(settings.thumbnailUrl)) {
+    return NextResponse.json({ error: "サムネイルはアップロードした画像だけ使えます" }, { status: 400 });
+  }
+  // 期限切れの開始前配信が新規作成を塞がないよう先に片付ける
+  await prisma.liveStream.updateMany({
+    where: { creatorId: session.user.id, status: "starting", createdAt: { lt: new Date(Date.now() - LIVE_STARTING_TTL_MS) } },
+    data: { status: "ended", endedAt: new Date() },
+  }).catch(() => undefined);
   const active = await prisma.liveStream.findFirst({ where: { creatorId: session.user.id, status: { in: ["starting", "live"] } }, select: { id: true } });
   if (active) return NextResponse.json({ error: "配信中のルームがあります。先に終了してください" }, { status: 409 });
   try {
     const stream = await prisma.liveStream.create({
-      data: { roomName: `xcord-${randomUUID()}`, title, description: description || null, visibility, status: "starting", creatorId: session.user.id },
+      data: {
+        roomName: `xcord-${randomUUID()}`, title: settings.title,
+        description: settings.description || null, visibility: settings.visibility,
+        category: settings.category, thumbnailUrl: settings.thumbnailUrl, tags: settings.tags,
+        chatEnabled: settings.chatEnabled, captionsDefault: settings.captionsDefault,
+        status: "starting", creatorId: session.user.id,
+      },
       select: { id: true },
     });
     return NextResponse.json(stream, { status: 201, headers: { "Cache-Control": "no-store" } });

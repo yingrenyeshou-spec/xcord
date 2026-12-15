@@ -36,10 +36,11 @@ export function useMicLevel(stream: MediaStream | null | undefined, enabled: boo
     }
     const audioTracks = stream.getAudioTracks();
     if (audioTracks.length === 0) return;
-    if (!audioTracks[0].enabled) {
-      setLevel(0);
-      return;
-    }
+    // 2026-12-15 グループ通話調査: トラックが無効でもここで諦めない。
+    // PTT 中は audioEnabled=true のままトラックだけ無効で、Vキー押下で
+    // enabled=true になっても enabled prop は変わらず effect が再実行
+    // されないため、アナライザが作られず発言リングが一生光らなかった。
+    // 無効中は tick 側で 0 に倒す。
 
     let cancelled = false;
     try {
@@ -72,8 +73,10 @@ export function useMicLevel(stream: MediaStream | null | undefined, enabled: boo
             sumSq += v * v;
           }
           const rms = Math.sqrt(sumSq / b.length);
+          // ミュート／PTT解放中 (トラック無効・終了) は無音として扱う。
+          const micOpen = stream.getAudioTracks().some((t) => t.enabled && t.readyState === "live");
           // 軽い gate: ノイズフロア以下は 0 にする
-          const gated = rms < 0.01 ? 0 : Math.min(1, rms * 2.6);
+          const gated = !micOpen || rms < 0.01 ? 0 : Math.min(1, rms * 2.6);
           if (gated > 0) {
             lastNonZeroAtRef.current = performance.now();
             lastLevelRef.current = gated;
@@ -82,7 +85,11 @@ export function useMicLevel(stream: MediaStream | null | undefined, enabled: boo
           // 減衰は直前のレベルから始める (1.0 から始めると最大へ跳ねる)。
           const sinceLast = performance.now() - lastNonZeroAtRef.current;
           const decayed = gated > 0 ? gated : lastLevelRef.current * Math.max(0, (350 - sinceLast) / 350);
-          setLevel(decayed);
+          // 2026-12-15 グループ通話調査: 毎フレーム setLevel すると無音時も
+          // タイルが 60fps で再描画され続ける。0.02 刻みに丸め、変化が
+          // 無いときは state を触らない。
+          const quantized = Math.round(decayed * 50) / 50;
+          setLevel((prev) => (prev === quantized ? prev : quantized));
         }
         rafRef.current = requestAnimationFrame(tick);
       };

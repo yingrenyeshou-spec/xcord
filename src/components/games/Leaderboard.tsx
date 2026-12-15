@@ -264,7 +264,7 @@ export default function Leaderboard() {
   return (
     <div className="space-y-4">
       {/* ゲーム切り替え */}
-      <div className="flex gap-2 overflow-x-auto pb-1 -mx-1 px-1">
+      <div className="flex gap-2 overflow-x-auto overscroll-x-contain pb-1 -mx-1 px-1">
         {GAME_KEYS.map((k) => (
           <button
             key={k}

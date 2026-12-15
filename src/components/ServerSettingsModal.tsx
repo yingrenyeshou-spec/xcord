@@ -117,7 +117,7 @@ export default function ServerSettingsModal({ server, allMembers, onClose, onSav
             <X size={20} />
           </button>
         </div>
-        <div className="flex md:flex-col gap-1 md:gap-1 px-3 pb-3 md:pb-0 md:flex-1 overflow-x-auto md:overflow-x-visible md:overflow-y-auto no-scrollbar">
+        <div className="flex md:flex-col gap-1 md:gap-1 px-3 pb-3 md:pb-0 md:flex-1 min-w-0 md:min-h-0 overflow-x-auto md:overflow-x-visible md:overflow-y-auto overscroll-contain">
           {NAV_GROUPS.map((group, gi) => (
             <div key={gi} className="flex md:block gap-1 md:gap-0 md:mb-3 shrink-0">
               {group.header && (
@@ -140,7 +140,7 @@ export default function ServerSettingsModal({ server, allMembers, onClose, onSav
 
       {/* コンテンツ (C-U10: 横にはみ出す要素があっても画面全体が横スクロールしないよう
           min-w-0 + overflow-x-hidden を付ける。縦スクロールは維持。ナビの横スクロールは別物で維持) */}
-      <div className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden">
+      <div className="flex-1 min-w-0 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain">
         <div className="server-settings-content min-w-0 max-w-[720px] mx-auto px-4 sm:px-6 md:px-8 py-6 md:py-8">
           <h2 className="text-2xl md:text-xl font-bold mb-5">{SECTION_LABEL[section]}</h2>
           {section === "overview" && <GeneralTab server={server} allMembers={allMembers} onSaved={onSaved} isOwner={isOwner} canEdit={canManageServer} onDirtyChange={(d) => { overviewDirtyRef.current = d; }} />}
@@ -592,7 +592,7 @@ function DeleteServerConfirm({ server, onCancel }: { server: any; onCancel: () =
 
   return (
     <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-[70]" onClick={onCancel}>
-      <div className="card w-96 max-w-[90vw]" onClick={(e) => e.stopPropagation()}>
+      <div className="card w-96 max-w-[90vw] max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain" onClick={(e) => e.stopPropagation()}>
         <h4 className="font-bold mb-2 flex items-center gap-2 text-red-400"><AlertTriangle size={18} /> {server.name} を削除しますか?</h4>
         <p className="text-xs text-muted mb-3">この操作は取り消せません。すべてのチャンネル・メッセージ・ロール・メンバー情報が完全に削除されます。</p>
         <label className="text-xs text-muted">確認のためサーバー名「{server.name}」を入力してください</label>
@@ -1172,7 +1172,7 @@ function MembersTab({ server, allMembers, onSaved }: { server: any; allMembers?:
             onClick={closeMenu}
             onContextMenu={(e) => { e.preventDefault(); closeMenu(); }}
           />
-          <div role="menu" className="fixed z-[66] w-52 rounded-lg border border-app bg-secondary shadow-xl py-1" style={{ left: menuPos.x, top: menuPos.y }}>
+          <div role="menu" className="fixed z-[66] w-52 rounded-lg border border-app bg-secondary shadow-xl py-1 max-h-[calc(100dvh-1rem)] overflow-y-auto overscroll-contain" style={{ left: menuPos.x, top: menuPos.y }}>
             {canTimeout && !isTimedOut(menuTarget) && (
               <div>
                 <button
@@ -1305,7 +1305,7 @@ function BansTab({ server, allMembers }: { server: any; allMembers?: any[] }) {
 function SimpleConfirmModal({ title, message, confirmLabel = "実行", onConfirm, onCancel }: { title: string; message?: string; confirmLabel?: string; onConfirm: () => void; onCancel: () => void }) {
   return (
     <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-[60]" onClick={onCancel}>
-      <div className="card w-80 max-w-[calc(100vw-2rem)]" onClick={(e) => e.stopPropagation()}>
+      <div className="card w-80 max-w-[calc(100vw-2rem)] max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain" onClick={(e) => e.stopPropagation()}>
         <h4 className="font-bold mb-2">{title}</h4>
         {message && <p className="text-xs text-muted mb-2">{message}</p>}
         <div className="flex gap-2 justify-end">
@@ -1321,7 +1321,7 @@ function BanConfirmModal({ member, onCancel, onConfirm }: { member: any; onCance
   const [reason, setReason] = useState("");
   return (
     <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-[60]" onClick={onCancel}>
-      <div className="card w-80 max-w-[calc(100vw-2rem)]" onClick={(e) => e.stopPropagation()}>
+      <div className="card w-80 max-w-[calc(100vw-2rem)] max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain" onClick={(e) => e.stopPropagation()}>
         <h4 className="font-bold mb-2">{member.user.displayName} さんをBANしますか?</h4>
         <p className="text-xs text-muted mb-2">再参加・招待リンクの利用ができなくなります。</p>
         <input className="input mb-3" placeholder="理由(任意)" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={200} />

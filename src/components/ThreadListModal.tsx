@@ -101,7 +101,7 @@ export default function ThreadListModal({ serverId, channelId, channelName, meId
 
   return (
     <div className="modal-overlay fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
-      <div ref={panelRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="スレッド一覧" className="modal-panel card w-full max-w-lg max-h-[80vh] overflow-y-auto p-4" onClick={(e) => e.stopPropagation()}>
+      <div ref={panelRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="スレッド一覧" className="modal-panel card w-full max-w-lg max-h-[80dvh] overflow-y-auto p-4" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between mb-3">
           <h2 className="font-bold text-lg flex items-center gap-2">
             <MessagesSquare size={18} /> #{channelName} のスレッド

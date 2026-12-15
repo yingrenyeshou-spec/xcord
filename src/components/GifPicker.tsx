@@ -64,7 +64,7 @@ export default function GifPicker({
       const below = vh - rect.bottom - 16;
       const openBelow = below > above;
       const space = openBelow ? below : above;
-      setPos({ left, width, maxHeight: Math.min(420, Math.max(160, space)), below: openBelow });
+      setPos({ left, width, maxHeight: Math.min(420, Math.max(96, space)), below: openBelow });
     };
     update();
     window.addEventListener("resize", update);
@@ -217,7 +217,7 @@ export default function GifPicker({
       </div>
 
       {/* 結果 */}
-      <div className="flex-1 overflow-y-auto p-2">
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-2">
         {unavailable ? (
           <p className="text-sm text-muted text-center py-8">GIF検索は現在利用できません</p>
         ) : error ? (

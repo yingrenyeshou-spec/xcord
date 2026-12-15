@@ -3,7 +3,11 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { canViewLiveStream } from "@/lib/liveStreamAccess";
-import { deleteObsIngress, liveKitRoomService } from "@/lib/liveKitServer";
+import { broadcastLiveEvent, deleteObsIngress, liveKitRoomService } from "@/lib/liveKitServer";
+import { parseLiveSettings } from "@/lib/liveSettings";
+import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
+import { isRateLimited } from "@/lib/rateLimit";
+import { countLiveViewers, liveSharePath, shouldEndHostAbsentStream, shouldPromoteObsStream } from "@/lib/liveStreamState";
 
 type Ctx = { params: Promise<{ id: string }> };
 const creatorSelect = { id: true, username: true, displayName: true, avatarUrl: true, isVerified: true, isPrivate: true } as const;
@@ -16,17 +20,73 @@ export async function GET(_req: Request, context: Ctx) {
   if (!stream || !(await canViewLiveStream(stream, session.user.id))) return NextResponse.json({ error: "配信が見つかりません" }, { status: 404 });
   let viewerCount = 0;
   const service = liveKitRoomService();
-  if (service && stream.status === "live") {
+  if (service && stream.status !== "ended") {
     try {
       const participants = await service.listParticipants(stream.roomName);
-      viewerCount = participants.filter((p) => p.identity !== stream.creatorId && p.identity !== `${stream.creatorId}:obs`).length;
+      const identities = participants.map((p) => p.identity);
+      viewerCount = countLiveViewers(identities, stream.creatorId);
+      // OBS映像が届いているのに webhook 未着で starting のままなら昇格させる
+      if (shouldPromoteObsStream(stream.status, identities, stream.creatorId)) {
+        stream.status = "live";
+        stream.startedAt = stream.startedAt ?? new Date();
+        await prisma.liveStream.updateMany({
+          where: { id, status: "starting" },
+          data: { status: "live", startedAt: stream.startedAt },
+        }).catch(() => undefined);
+      } else if (shouldEndHostAbsentStream(id, stream.status, identities, stream.creatorId)) {
+        // 配信者が居ないまま猶予を超えたら終了扱い（終了後も残るバグ対策）
+        stream.status = "ended";
+        await prisma.liveStream.updateMany({
+          where: { id, status: "live" },
+          data: { status: "ended", endedAt: new Date() },
+        }).catch(() => undefined);
+      }
     } catch { /* LiveKit一時障害でもページを表示する */ }
   }
+  const viewerId = session.user.id;
+  const [liked, following, followerCount, messageCount, relatedRows] = await Promise.all([
+    prisma.liveStreamLike.findUnique({ where: { streamId_userId: { streamId: id, userId: viewerId } }, select: { id: true } }),
+    stream.creatorId === viewerId
+      ? Promise.resolve(null)
+      : prisma.follow.findUnique({ where: { followerId_followingId: { followerId: viewerId, followingId: stream.creatorId } }, select: { id: true } }),
+    prisma.follow.count({ where: { followingId: stream.creatorId } }),
+    prisma.liveStreamMessage.count({ where: { streamId: id } }),
+    prisma.liveStream.findMany({
+      where: { status: "live", id: { not: id } },
+      orderBy: [{ likeCount: "desc" }, { startedAt: "desc" }],
+      take: 12,
+      include: { creator: { select: creatorSelect } },
+    }),
+  ]);
+  // 関連配信は一覧と同じ可視条件（全体公開 or フォロー中、ブロック除外は一覧側で担保済みの簡易版）
+  const relatedIds = relatedRows.map((r) => r.creatorId).filter((cid) => cid !== viewerId);
+  const [relatedFollows, relatedBlocks] = await Promise.all([
+    relatedIds.length ? prisma.follow.findMany({ where: { followerId: viewerId, followingId: { in: relatedIds } }, select: { followingId: true } }) : Promise.resolve([]),
+    relatedIds.length ? prisma.block.findMany({
+      where: { OR: [{ blockerId: viewerId, blockedId: { in: relatedIds } }, { blockerId: { in: relatedIds }, blockedId: viewerId }] },
+      select: { blockerId: true, blockedId: true },
+    }) : Promise.resolve([]),
+  ]);
+  const relatedFollowed = new Set(relatedFollows.map((f) => f.followingId));
+  const relatedBlocked = new Set(relatedBlocks.flatMap((b) => [b.blockerId, b.blockedId]));
+  const related = relatedRows
+    .filter((r) => r.creatorId === viewerId || (!relatedBlocked.has(r.creatorId) && ((!r.creator.isPrivate && r.visibility === "public") || relatedFollowed.has(r.creatorId))))
+    .slice(0, 6)
+    .map((r) => ({
+      id: r.id, title: r.title, category: r.category, thumbnailUrl: r.thumbnailUrl,
+      tags: r.tags, likeCount: r.likeCount, startedAt: r.startedAt,
+      creator: { id: r.creator.id, username: r.creator.username, displayName: r.creator.displayName, avatarUrl: r.creator.avatarUrl, isVerified: r.creator.isVerified },
+    }));
   return NextResponse.json({
     id: stream.id, title: stream.title, description: stream.description, visibility: stream.visibility,
+    category: stream.category, thumbnailUrl: stream.thumbnailUrl, tags: stream.tags,
+    chatEnabled: stream.chatEnabled, captionsDefault: stream.captionsDefault,
+    likeCount: stream.likeCount, likedByMe: Boolean(liked),
+    isFollowingCreator: Boolean(following), followerCount, messageCount, related,
     status: stream.status, creatorId: stream.creatorId,
     creator: { id: stream.creator.id, username: stream.creator.username, displayName: stream.creator.displayName, avatarUrl: stream.creator.avatarUrl, isVerified: stream.creator.isVerified },
     createdAt: stream.createdAt, startedAt: stream.startedAt, viewerCount, isHost: stream.creatorId === session.user.id,
+    sharePath: liveSharePath(stream.id),
   }, { headers: { "Cache-Control": "no-store" } });
 }
 
@@ -39,6 +99,36 @@ export async function PATCH(req: Request, context: Ctx) {
   if (stream.creatorId !== session.user.id) return NextResponse.json({ error: "配信者のみ操作できます" }, { status: 403 });
   let body: any;
   try { body = await req.json(); } catch { return NextResponse.json({ error: "入力が不正です" }, { status: 400 }); }
+  // ライブ詳細設定の更新（配信前・配信中どちらでも可。終了後は不可）
+  if (body?.settings !== undefined) {
+    if (stream.status === "ended") return NextResponse.json({ error: "終了済みの配信は編集できません" }, { status: 409 });
+    if (isRateLimited(`live-settings:${session.user.id}`, 30, 60_000)) {
+      return NextResponse.json({ error: "設定の更新が速すぎます。少し待ってください" }, { status: 429 });
+    }
+    const parsed = parseLiveSettings(body.settings);
+    if (parsed.ok === false) return NextResponse.json({ error: parsed.error }, { status: 400 });
+    const settings = parsed.value;
+    if (settings.thumbnailUrl && !isAllowedPostImageUrl(settings.thumbnailUrl)) {
+      return NextResponse.json({ error: "サムネイルはアップロードした画像だけ使えます" }, { status: 400 });
+    }
+    const updated = await prisma.liveStream.update({
+      where: { id },
+      data: {
+        title: settings.title, description: settings.description || null,
+        visibility: settings.visibility, category: settings.category,
+        thumbnailUrl: settings.thumbnailUrl, tags: settings.tags,
+        chatEnabled: settings.chatEnabled, captionsDefault: settings.captionsDefault,
+      },
+      select: {
+        id: true, title: true, description: true, visibility: true, category: true,
+        thumbnailUrl: true, tags: true, chatEnabled: true, captionsDefault: true,
+      },
+    });
+    // 視聴中の画面にも即反映する
+    void broadcastLiveEvent(stream.roomName, { type: "settings", settings: updated })
+      .catch((err) => console.error("[live.settings.broadcast] failed", err));
+    return NextResponse.json(updated, { headers: { "Cache-Control": "no-store" } });
+  }
   if (body?.status === "live") {
     if (stream.status === "ended") return NextResponse.json({ error: "終了済みの配信は再開できません" }, { status: 409 });
     const updated = await prisma.liveStream.update({

@@ -182,7 +182,7 @@ export default function AccountSwitcher({
       </button>
 
       {open && (
-        <div className="absolute bottom-[calc(100%+8px)] left-0 z-50 w-[300px] max-w-[86vw] card !p-2 shadow-2xl animate-fade-up">
+        <div className="absolute bottom-[calc(100%+8px)] left-0 z-50 w-[300px] max-w-[86vw] card !p-2 shadow-2xl animate-fade-up max-h-[calc(100dvh-6rem)] overflow-y-auto overscroll-contain">
           <div className="px-3 pt-2 pb-1 text-xs font-bold text-muted">アカウントを切り替える</div>
 
           {/* 現在のアカウント */}

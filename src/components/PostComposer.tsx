@@ -1745,15 +1745,7 @@ export default function PostComposer({
         });
         data = await res.json().catch(() => ({}));
         if (!res.ok) {
-          const detailText = Array.isArray(data.details)
-            ? data.details
-                .map((detail: { field?: unknown; message?: unknown }) =>
-                  [detail.field, detail.message].filter((part) => typeof part === "string" && part).join(": ")
-                )
-                .filter(Boolean)
-                .join("\n")
-            : "";
-          alert([data.error || "投稿に失敗しました。時間をおいて再度お試しください", detailText].filter(Boolean).join("\n"));
+          alert(data.error || "投稿に失敗しました。時間をおいて再度お試しください");
           return;
         }
         clearClientRequestId(mainRequestIdRef, mainSignature);
@@ -2096,7 +2088,7 @@ export default function PostComposer({
         {/* 2026-12-15 連続スイープ 0341 #17: メンション無しの
             「メンションされたアカウント」制限は誰も返信できないため警告。 */}
         {mentionedReplyNoMention && (
-          <div className="mt-1 text-[11px] text-amber-400">
+          <div className="mt-1 text-xs text-amber-400">
             返信できるのはメンションされたアカウントだけですが、本文にメンションがありません。このままだと誰も返信できません。
           </div>
         )}
@@ -2214,7 +2206,7 @@ export default function PostComposer({
               <div className="mt-1.5 flex gap-1">
                 {["normal","image-only"].map(m => (
                   <button key={m} type="button" disabled={loading} onClick={() => setQuoteMode(m as any)}
-                    className={`text-[11px] px-2.5 py-1 rounded-full border transition-colors ${quoteMode === m ? "border-[var(--accent)] text-[var(--accent)]" : "border-app text-muted hover:text-primary"}`}>
+                    className={`text-xs min-h-[44px] px-2.5 py-1 rounded-full border transition-colors ${quoteMode === m ? "border-[var(--accent)] text-[var(--accent)]" : "border-app text-muted hover:text-primary"}`}>
                     {m === "normal" ? "通常引用" : "画像のみ"}
                   </button>
                 ))}
@@ -2360,7 +2352,7 @@ export default function PostComposer({
                 title={ex.images.length >= 4 ? "画像は4枚までです" : "GIFを追加"}
                 aria-label="GIFを追加"
               >
-                <span className="text-[11px] font-extrabold leading-none">GIF</span>
+                <span className="text-xs font-extrabold leading-none">GIF</span>
               </button>
               {extraGifIndex === i && <GifPicker onSelect={(gif) => addGif(gif, { index: i })} onClose={() => setExtraGifIndex(null)} />}
             </div>
@@ -2415,7 +2407,7 @@ export default function PostComposer({
               onMeta={(meta) => setAttachmentMeta((prev) => [...prev, ...meta])}
               onVideoWarning={(w) => setVideoWarning(w)}
             />
-            {videoWarning && <span className="text-[11px] text-amber-300 self-center px-1">{videoWarning}</span>}
+            {videoWarning && <span className="text-xs text-amber-300 self-center px-1">{videoWarning}</span>}
 
             {/* GIF ピッカー */}
             <div className="relative">
@@ -2427,7 +2419,7 @@ export default function PostComposer({
                 title={poll ? "投票付きの投稿にGIFは付けられません" : images.length >= 4 ? "画像は4枚までです" : "GIFを追加"}
                 aria-label="GIFを追加"
               >
-                <span className="text-[11px] font-extrabold leading-none">GIF</span>
+                <span className="text-xs font-extrabold leading-none">GIF</span>
               </button>
               {showGif && <GifPicker onSelect={addGif} onClose={() => setShowGif(false)} />}
             </div>
@@ -2482,7 +2474,7 @@ export default function PostComposer({
                   <CalendarClock size={17} />
                 </button>
                 {showSchedule && (
-                  <div className="absolute left-0 top-full mt-2 w-72 max-w-[85vw] rounded-2xl border border-app bg-secondary shadow-2xl p-3 z-50 space-y-2" onClick={(e) => e.stopPropagation()}>
+                  <div className="absolute left-0 top-full mt-2 w-72 max-w-[85vw] rounded-2xl border border-app bg-secondary shadow-2xl p-3 z-50 space-y-2 max-h-[70dvh] overflow-y-auto overscroll-contain" onClick={(e) => e.stopPropagation()}>
                     <div className="text-sm font-bold">予約投稿</div>
                     {/* 2026-11-27 AI-UI 第3波 B-C08: 日付と時刻を分けて入力する
                         （ネイティブ入力のまま。カスタムピッカーは別ラウンド）。 */}
@@ -2534,7 +2526,7 @@ export default function PostComposer({
             {/* 2026-11-29 連続スイープ 1941 #2/#11: 投稿ボタンが無効な理由を出す
                 (制御文字・1件目の本文が空のとき)。 */}
             {submitBlockReason && (
-              <span className="text-[11px] text-red-400 self-center text-right max-w-[240px]">{submitBlockReason}</span>
+              <span className="text-xs text-red-400 self-center text-right max-w-[240px]">{submitBlockReason}</span>
             )}
             <button
               onClick={submit}

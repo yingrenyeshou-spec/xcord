@@ -6,6 +6,8 @@ import useSWR from "swr";
 import { Camera, Plus, Users, Copy, Trash2, LogOut, ChevronLeft, ChevronRight, Video, RefreshCw } from "lucide-react";
 import { jstDayKey, jstHour } from "@/lib/dayLog";
 import { isAllowedPostImageUrl, optimizedImageUrl } from "@/lib/imagekitUrl";
+import { callAudioConstraints, getUserMediaWithSavedMicFallback } from "@/lib/callDevices";
+import CallDeviceSettings from "@/components/CallDeviceSettings";
 
 const fetcher = async (url: string) => {
   const r = await fetch(url);
@@ -341,25 +343,31 @@ function ClipCapture({ onClose, onSend }: { onClose: () => void; onSend: (b: Blo
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
   }, []);
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
+  // 2026-12-15 外部マイク対応: 保存済みマイク選択で開く。マイクが
+  // 使えなくても映像だけは撮れるよう、失敗時は映像のみへ落とす。
+  const openStream = useCallback(async (): Promise<boolean> => {
+    stopStream();
+    try {
+      const stream = await getUserMediaWithSavedMicFallback(() =>
+        navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: callAudioConstraints() }),
+      );
+      streamRef.current = stream;
+      if (videoRef.current) { videoRef.current.srcObject = stream; await videoRef.current.play().catch(() => {}); }
+      return true;
+    } catch {
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: true });
-        if (cancelled) { stream.getTracks().forEach((t) => t.stop()); return; }
+        const stream = await navigator.mediaDevices.getUserMedia({ video: true });
         streamRef.current = stream;
         if (videoRef.current) { videoRef.current.srcObject = stream; await videoRef.current.play().catch(() => {}); }
-      } catch {
-        try {
-          const stream = await navigator.mediaDevices.getUserMedia({ video: true });
-          if (cancelled) { stream.getTracks().forEach((t) => t.stop()); return; }
-          streamRef.current = stream;
-          if (videoRef.current) { videoRef.current.srcObject = stream; await videoRef.current.play().catch(() => {}); }
-        } catch { if (!cancelled) setPhase("nocam"); }
-      }
-    })();
-    return () => { cancelled = true; stopStream(); };
+        return true;
+      } catch { return false; }
+    }
   }, [stopStream]);
+  useEffect(() => {
+    let cancelled = false;
+    void openStream().then((ok) => { if (!ok && !cancelled) setPhase("nocam"); });
+    return () => { cancelled = true; stopStream(); };
+  }, [openStream, stopStream]);
 
   const record = () => {
     const stream = streamRef.current;
@@ -397,6 +405,11 @@ function ClipCapture({ onClose, onSend }: { onClose: () => void; onSend: (b: Blo
       <div className="flex items-center p-3">
         <button type="button" onClick={() => { stopStream(); onClose(); }} className="rounded-full bg-white/15 px-3 py-1.5 text-sm font-bold">閉じる</button>
         {phase === "recording" && <span className="ml-3 inline-flex items-center gap-1.5 text-sm font-bold"><span className="h-2.5 w-2.5 animate-pulse rounded-full bg-red-500" /> 録画中</span>}
+        {phase === "ready" && (
+          <span className="ml-auto">
+            <CallDeviceSettings micOnly compact micTest placement="bottom" onSwitchAudio={async () => openStream()} />
+          </span>
+        )}
       </div>
       <div className="relative flex-1">
         {phase === "preview" && previewUrl

@@ -28,6 +28,7 @@ const FloatingCallWindow = dynamic(() => import("@/components/FloatingCallWindow
 const ScreenShareView = dynamic(() => import("@/components/ScreenShareView"), { ssr: false });
 const VoiceCallEvents = dynamic(() => import("@/components/VoiceCallEvents"), { ssr: false });
 import { useMicLevel, speakingRingStyle } from "@/hooks/useVoiceActivity";
+import { callMediaErrorMessage, isMediaError } from "@/lib/callMediaError";
 import { formatCallDuration } from "@/lib/voiceFormat";
 
 const fetcher = async (url: string) => {
@@ -80,12 +81,18 @@ const PeerVideoTile = memo(function PeerVideoTile({
   // ストリームが本当に変わったときだけ走る。発言リングの再レンダーでは
   // srcObject に触れない（video 要素も作り直されない）。
   const videoRef = useRef<HTMLVideoElement>(null);
+  const showVideo = video && !screenSharing && stream;
   useEffect(() => {
-    if (videoRef.current) videoRef.current.srcObject = stream ?? null;
-  }, [stream]);
+    const el = videoRef.current;
+    if (!el) return;
+    el.srcObject = stream ?? null;
+    // 2026-12-15 グループ通話調査: 非表示中に付けた srcObject が
+    // autoPlay で始まらず黒いタイルになる場合に備え、表示切替時にも
+    // play を試す (muted のため自動再生ポリシーには触れない)。
+    if (stream && showVideo) void el.play().catch(() => {});
+  }, [stream, showVideo]);
   // 画面共有中の相手の映像は共有画面そのものなので、タイルには映さない
   // （共有画面は ScreenShareView に出す）。video 要素は残して音声を保つ。
-  const showVideo = video && !screenSharing && stream;
   // D5: 発言リング（チャンネル画面と同じく声量に比例）。カメラON時はタイル枠を光らせる。
   const level = Math.min(1, Math.max(0, speakingLevel || 0));
   return (
@@ -128,12 +135,15 @@ const PeerVideoTile = memo(function PeerVideoTile({
 // 再レンダーで毎回付け直されていた。自分のマイクレベルはこのタイル内部の
 // useMicLevel が測るため、親の再レンダーでは memo が再描画を抑える。
 // muted は既存のまま（自分の音声のハウリング防止）。
-const LocalVideoTile = memo(function LocalVideoTile({ stream, video, audio, name, deafened, focused, onFocus }: { stream: MediaStream | null; video: boolean; audio: boolean; name: string; deafened?: boolean; focused?: boolean; onFocus: (id: string) => void }) {
+const LocalVideoTile = memo(function LocalVideoTile({ stream, video, audio, name, avatarUrl, deafened, focused, onFocus }: { stream: MediaStream | null; video: boolean; audio: boolean; name: string; avatarUrl?: string | null; deafened?: boolean; focused?: boolean; onFocus: (id: string) => void }) {
   const videoRef = useRef<HTMLVideoElement>(null);
-  useEffect(() => {
-    if (videoRef.current) videoRef.current.srcObject = stream;
-  }, [stream]);
   const showVideo = video && stream;
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    el.srcObject = stream;
+    if (stream && showVideo) void el.play().catch(() => {});
+  }, [stream, showVideo]);
   const myLevel = useMicLevel(stream, audio && !deafened);
   return (
     <div
@@ -150,7 +160,7 @@ const LocalVideoTile = memo(function LocalVideoTile({ stream, video, audio, name
         className="w-full h-full object-cover"
         style={{ display: showVideo ? "block" : "none" }}
       />
-      {!showVideo && <Avatar src={null} name={name} size={44} />}
+      {!showVideo && <Avatar src={avatarUrl} name={name} size={44} />}
       <span className="absolute bottom-1 left-1 text-[10px] bg-black/60 text-white px-1.5 py-0.5 rounded">{name}（あなた）{focused ? "（フォーカス中）" : ""}</span>
       {deafened ? (
         <Headphones size={12} className="absolute top-1 right-1 text-red-400" />
@@ -217,8 +227,10 @@ export default function GameVideoCall() {
         { displayName: meDisplayName, avatarUrl: meAvatarUrl },
       );
       setSwitching(false);
-    } catch {
-      setError(withVideo ? "参加できませんでした。マイク・カメラの許可を確認してください" : "参加できませんでした。マイクの許可を確認してください");
+    } catch (e) {
+      // 2026-12-15 グループ通話調査: 権限拒否・デバイス無し等は理由ごとの
+      // 案内を出す (汎用文言だけでは直し方が分からなかった)。
+      setError(isMediaError(e) ? callMediaErrorMessage(e) : (withVideo ? "参加できませんでした。マイク・カメラの許可を確認してください" : "参加できませんでした。マイクの許可を確認してください"));
     } finally {
       setJoiningChannel(null);
     }
@@ -294,6 +306,7 @@ export default function GameVideoCall() {
     const partnerId = partner?.id;
     const partnerName = partner?.displayName || partner?.username || "フレンド";
     if (!partnerId) return;
+    setError("");
     setCallingUserId(partnerId);
     try {
       await startOutgoingCall(partnerId, partnerName, true, meId, meName);
@@ -317,6 +330,18 @@ export default function GameVideoCall() {
   ];
   const [activeShareId, setActiveShareId] = useState<string | null>(null);
   const activeShare = shares.find((s) => s.id === activeShareId) ?? shares[0] ?? null;
+  // 2026-12-15 グループ通話調査: 表示中の共有が終わったら選択を先頭へ
+  // 移す。従来は終わった共有の id が残り、同じ人が後で共有を再開すると
+  // 表示中の画面から強制的に切り替わった (GroupCallPanel 0541 #30 の双子)。
+  const shareIdsKey = shares.map((s) => s.id).join(",");
+  useEffect(() => {
+    if (shares.length === 0) {
+      if (activeShareId !== null) setActiveShareId(null);
+    } else if (!shares.some((s) => s.id === activeShareId)) {
+      setActiveShareId(shares[0].id);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shareIdsKey]);
   // D5: タイルのフォーカス切替（クリックで大きく表示。もう一度クリックで解除）。
   const [focusedId, setFocusedId] = useState<string | null>(null);
   // 2026-11-25 サポート対応A: useCallback で安定化し、memo 化したタイルの
@@ -388,7 +413,7 @@ export default function GameVideoCall() {
               )}
               {/* D5: 参加者3人の上限を撤廃し全員表示する（多い場合はスクロール）。 */}
               <div className="grid grid-cols-2 gap-2 max-h-[300px] overflow-y-auto pr-0.5">
-                <LocalVideoTile stream={voice.localStream} video={voice.videoEnabled} audio={voice.audioEnabled} name={meDisplayName} deafened={voice.deafened} focused={focusedId === "local"} onFocus={toggleFocus} />
+                <LocalVideoTile stream={voice.localStream} video={voice.videoEnabled} audio={voice.audioEnabled} name={meDisplayName} avatarUrl={meAvatarUrl} deafened={voice.deafened} focused={focusedId === "local"} onFocus={toggleFocus} />
                 {voice.peers.map((p) => (
                   <PeerVideoTile
                     key={p.socketId}
@@ -411,7 +436,7 @@ export default function GameVideoCall() {
               {voice.peers.length === 0 && (
                 <div className="text-[11px] text-muted text-center">他のメンバーの参加を待っています…</div>
               )}
-              <div className="flex items-center justify-center gap-2 pt-1">
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                 {/* 2026-11-27 1341 #13 (D班): GroupCallPanel と同じく PTT 中は
                     マイクボタンを無効化する。toggleAudio は PTT 中 return するだけ
                     なので、押せる見た目のままだと「押しても何も起きない」になる。

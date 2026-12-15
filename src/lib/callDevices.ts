@@ -74,7 +74,13 @@ export async function getUserMediaWithSavedMicFallback<T>(fn: () => Promise<T>):
   try {
     return await fn();
   } catch (e) {
-    if (!isOverconstrainedError(e)) throw e;
+    // 2026-12-15 ユーザー報告「外部マイクで録音できない」: 抜去済み
+    // デバイスはブラウザにより OverconstrainedError でなく
+    // NotFoundError になる。保存IDがあるときだけ既定で取り直す
+    // (失敗したら下で保存IDを戻すので、カメラ側の NotFound でも
+    // マイク選択は消えない)。
+    const name = (e as { name?: unknown } | null)?.name;
+    if (!isOverconstrainedError(e) && name !== "NotFoundError") throw e;
     const savedId = getCallDeviceId("audioinput");
     if (!savedId) throw e;
     setCallDeviceId("audioinput", null);
@@ -99,7 +105,12 @@ export async function getUserMediaWithSavedVideoFallback<T>(fn: () => Promise<T>
   try {
     return await fn();
   } catch (e) {
-    if (!isOverconstrainedError(e)) throw e;
+    // 2026-12-15 グループ通話調査: マイク側 (2026-12-15 外部マイク対応) と
+    // 同じく、抜去済みカメラはブラウザにより NotFoundError になる。
+    // OverconstrainedError だけ見ていたため、保存カメラを抜くとカメラONが
+    // 毎回失敗し続けた (取り直し失敗時は下で保存IDを戻す)。
+    const name = (e as { name?: unknown } | null)?.name;
+    if (!isOverconstrainedError(e) && name !== "NotFoundError") throw e;
     const savedId = getCallDeviceId("videoinput");
     if (!savedId) throw e;
     setCallDeviceId("videoinput", null);
@@ -110,6 +121,39 @@ export async function getUserMediaWithSavedVideoFallback<T>(fn: () => Promise<T>
       throw e2;
     }
   }
+}
+
+/** 録音用 (ボイスメッセージ・今ログ・字幕確認等) のマイク取得。
+ * 2026-12-15 ユーザー報告「外部マイクで録音できない」: 録音系は
+ * getUserMedia({ audio: true }) で OS 既定マイク固定だったため、
+ * 通話で選んだ外部マイクが録音に使われなかった。保存済み選択を
+ * 共通で使い、抜去時は既定へフォールバックする。 */
+export async function getMicStream(): Promise<MediaStream> {
+  return getUserMediaWithSavedMicFallback(() =>
+    navigator.mediaDevices.getUserMedia({ audio: callAudioConstraints() }),
+  );
+}
+
+/** 一覧表示用に Chrome の "default" / "communications" 別名行を除く。
+ * 実デバイス行があるときだけ除く (別名しか無い環境では残す)。
+ * 2026-12-15 グループ通話調査: (1) 許可前は deviceId が空のプレース
+ * ホルダ行が返り、選択肢の value が全部 "" (=既定) になって選んだ
+ * つもりでも反映されなかったため空ID行は除く (一覧が空になれば
+ * 呼び出し元が許可案内を出す)。(2) 別名除去は種別ごとに行う。
+ * 従来は全体で実デバイスが1件でもあると、別名しか無い種別
+ * (スピーカー等) の行まで消えた。 */
+export function dedupeCallDevices(devices: MediaDeviceInfo[]): MediaDeviceInfo[] {
+  const usable = devices.filter((d) => d.deviceId);
+  const kindsWithReal = new Set(
+    usable
+      .filter((d) => d.deviceId !== "default" && d.deviceId !== "communications")
+      .map((d) => d.kind),
+  );
+  return usable.filter(
+    (d) =>
+      !kindsWithReal.has(d.kind) ||
+      (d.deviceId !== "default" && d.deviceId !== "communications"),
+  );
 }
 
 /** 保存済みカメラを付けた映像制約。video=false のときは false を返す

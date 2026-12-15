@@ -2130,8 +2130,11 @@ export default function DMChatPage() {
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden discord-chat-shell relative">
-      <header className={`discord-chat-header ${screenshotProtection && windowHidden ? "select-none" : ""}`} style={screenshotProtection && windowHidden ? { filter: "blur(10px)" } : undefined}>
-        <Link href="/dm" className="discord-chat-back">←</Link>
+      <header className={`discord-chat-header max-sm:!gap-2 max-sm:!px-2 ${screenshotProtection && windowHidden ? "select-none" : ""}`} style={screenshotProtection && windowHidden ? { filter: "blur(10px)" } : undefined}>
+        <Link href="/dm" className="discord-chat-back inline-flex min-w-[44px] min-h-[44px] shrink-0 items-center justify-center gap-1 max-sm:rounded-full max-sm:bg-tertiary" aria-label="DM一覧に戻る" title="DM一覧に戻る">
+          <span aria-hidden>←</span>
+          <span className="hidden text-sm font-semibold sm:inline">戻る</span>
+        </Link>
         <div className="relative shrink-0">
           <Avatar src={partnerUser?.avatarUrl} name={partnerUser?.displayName} size={40} />
           <span className={`presence-dot ${otherState?.online ? otherState.status || "online" : ""}`} />
@@ -2168,11 +2171,11 @@ export default function DMChatPage() {
           </div>
         )}
         <div className="flex items-center gap-1">
-          <button onClick={() => (showSearch ? closeSearch() : setShowSearch(true))} disabled={userNotFound || messagesBlocked} className="discord-chat-header-btn disabled:opacity-40 disabled:cursor-not-allowed" title={userNotFound ? "ユーザーが見つかりません" : messagesBlocked ? blockedDisplayText : "会話内を検索"}><Search size={18} /></button>
-          <button onClick={() => call(false)} disabled={callDisabled || userNotFound || messagesBlocked} className="discord-chat-header-btn disabled:opacity-40 disabled:cursor-not-allowed" title={userNotFound ? "ユーザーが見つかりません" : messagesBlocked ? blockedDisplayText : (callDisabled ? "フレンド同士のみ通話できます" : "音声通話")}><Phone size={18} /></button>
-          <button onClick={() => call(true)} disabled={callDisabled || userNotFound || messagesBlocked} className="discord-chat-header-btn disabled:opacity-40 disabled:cursor-not-allowed" title={userNotFound ? "ユーザーが見つかりません" : messagesBlocked ? blockedDisplayText : (callDisabled ? "フレンド同士のみ通話できます" : "ビデオ通話")}><Video size={18} /></button>
+          <button onClick={() => (showSearch ? closeSearch() : setShowSearch(true))} disabled={userNotFound || messagesBlocked} className="discord-chat-header-btn min-w-[36px] min-h-[44px] sm:min-w-[44px] disabled:opacity-40 disabled:cursor-not-allowed" title={userNotFound ? "ユーザーが見つかりません" : messagesBlocked ? blockedDisplayText : "会話内を検索"}><Search size={18} /></button>
+          <button onClick={() => call(false)} disabled={callDisabled || userNotFound || messagesBlocked} className="discord-chat-header-btn min-w-[36px] min-h-[44px] sm:min-w-[44px] disabled:opacity-40 disabled:cursor-not-allowed" title={userNotFound ? "ユーザーが見つかりません" : messagesBlocked ? blockedDisplayText : (callDisabled ? "フレンド同士のみ通話できます" : "音声通話")}><Phone size={18} /></button>
+          <button onClick={() => call(true)} disabled={callDisabled || userNotFound || messagesBlocked} className="discord-chat-header-btn min-w-[36px] min-h-[44px] sm:min-w-[44px] disabled:opacity-40 disabled:cursor-not-allowed" title={userNotFound ? "ユーザーが見つかりません" : messagesBlocked ? blockedDisplayText : (callDisabled ? "フレンド同士のみ通話できます" : "ビデオ通話")}><Video size={18} /></button>
           <div className="relative">
-            <button onClick={() => setShowNotifMenu((v) => !v)} disabled={!notifyLoaded || userNotFound || messagesBlocked} className={`discord-chat-header-btn ${showNotifMenu ? "is-active" : ""} disabled:opacity-40 disabled:cursor-not-allowed`} title={userNotFound ? "ユーザーが見つかりません" : messagesBlocked ? blockedDisplayText : "通知設定"}>
+            <button onClick={() => setShowNotifMenu((v) => !v)} disabled={!notifyLoaded || userNotFound || messagesBlocked} className={`discord-chat-header-btn min-w-[36px] min-h-[44px] sm:min-w-[44px] ${showNotifMenu ? "is-active" : ""} disabled:opacity-40 disabled:cursor-not-allowed`} title={userNotFound ? "ユーザーが見つかりません" : messagesBlocked ? blockedDisplayText : "通知設定"}>
               {notifyLevel === "none" ? <BellOff size={18} /> : <Bell size={18} />}
             </button>
             {showNotifMenu && (
@@ -2192,13 +2195,13 @@ export default function DMChatPage() {
             )}
           </div>
           <div className="relative">
-            <button onClick={() => setShowPrivacyMenu((v) => !v)} disabled={!privacyLoaded || userNotFound} className={`discord-chat-header-btn ${showPrivacyMenu ? "is-active" : ""} disabled:opacity-40`} title={userNotFound ? "ユーザーが見つかりません" : (privacyLoaded ? "プライバシー設定" : "プライバシー設定を読み込み中…")}>
+            <button onClick={() => setShowPrivacyMenu((v) => !v)} disabled={!privacyLoaded || userNotFound} className={`discord-chat-header-btn min-w-[36px] min-h-[44px] sm:min-w-[44px] ${showPrivacyMenu ? "is-active" : ""} disabled:opacity-40`} title={userNotFound ? "ユーザーが見つかりません" : (privacyLoaded ? "プライバシー設定" : "プライバシー設定を読み込み中…")}>
               <Shield size={18} />
             </button>
             {showPrivacyMenu && (
               <>
                 <div className="fixed inset-0 z-40" onClick={() => setShowPrivacyMenu(false)} />
-                <div className="absolute right-0 top-full mt-2 w-72 rounded-xl border border-app bg-secondary shadow-2xl z-50 p-3">
+                <div className="absolute right-0 top-full mt-2 w-72 max-w-[calc(100vw-1rem)] max-h-[calc(100dvh-5rem)] overflow-y-auto rounded-xl border border-app bg-secondary shadow-2xl z-50 p-3">
                   <div className="text-xs text-muted uppercase mb-2">プライバシー設定</div>
                   <div className="text-sm font-bold mb-1.5">消えるメッセージ</div>
                   <div className="flex flex-wrap gap-1.5 mb-3">
@@ -2223,15 +2226,15 @@ export default function DMChatPage() {
                       aria-label="スクショ防止"
                       disabled={!privacyLoaded}
                       onClick={() => void savePrivacy({ screenshotProtection: !ownScreenshotProtection })}
-                      className={`relative w-11 h-6 rounded-full shrink-0 transition-colors disabled:opacity-40 ${ownScreenshotProtection ? "accent-bg" : "bg-tertiary"}`}
+                      className={`relative w-11 h-6 rounded-full shrink-0 transition-colors disabled:opacity-40 before:absolute before:inset-x-0 before:-inset-y-2.5 before:content-[''] ${ownScreenshotProtection ? "accent-bg" : "bg-tertiary"}`}
                     >
                       <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all ${ownScreenshotProtection ? "left-[22px]" : "left-0.5"}`} />
                     </button>
                   </div>
                   {partnerScreenshotProtection && (
-                    <p className="text-[11px] text-muted leading-relaxed mb-1">相手がスクショ防止をオンにしているため、この会話では有効です。</p>
+                    <p className="text-xs text-muted leading-relaxed mb-1">相手がスクショ防止をオンにしているため、この会話では有効です。</p>
                   )}
-                  <p className="text-[11px] text-muted leading-relaxed">
+                  <p className="text-xs text-muted leading-relaxed">
                     スクショ防止は抑止のための機能です。画面から離れると内容が隠れ、透かしが入りますが、スクショを完全に防ぐことはできません。
                   </p>
                 </div>
@@ -2252,7 +2255,7 @@ export default function DMChatPage() {
               onChange={(e) => setSearchQ(e.target.value)}
               autoFocus
             />
-            <button onClick={closeSearch} className="text-muted hover:text-primary p-1" title="検索を閉じる"><X size={16} /></button>
+            <button onClick={closeSearch} className="text-muted hover:text-primary inline-flex min-w-[44px] min-h-[44px] items-center justify-center" title="検索を閉じる" aria-label="検索を閉じる"><X size={16} /></button>
           </div>
           {searching && <div className="text-xs text-muted mt-2">検索中…</div>}
           {searchError && <div className="text-xs text-red-400 mt-2">{searchError}</div>}

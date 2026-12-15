@@ -259,7 +259,11 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
       } else {
         v.setStageAudience(false);
         if (!v.pttEnabled) {
-          getSocket().emit("voice:toggle-audio", { channelId, audio: v.audioEnabled });
+          // 2026-12-15 ボイス班: デフン中・マイク未取得 (聞くだけ) の
+          // 昇格で audio:true を送らない (トラックは閉じているのに
+          // 相手画面だけマイクON表示になった)。
+          const hasLiveMic = !!v.localStream?.getAudioTracks().some((t) => t.readyState === "live");
+          getSocket().emit("voice:toggle-audio", { channelId, audio: v.audioEnabled && !deafenedRef.current && hasLiveMic });
         }
       }
     };

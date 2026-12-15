@@ -5,6 +5,7 @@ import { ensureIceServers, getIceServers } from "@/lib/iceServers";
 import { captureScreen, captureGameCanvas } from "@/lib/screenCapture";
 import { acquireCallWakeLock, releaseCallWakeLock } from "@/lib/callWakeLock";
 import { applyVideoSenderBitrate, callAudioConstraints, callVideoConstraints, getUserMediaWithSavedMicFallback, getUserMediaWithSavedVideoFallback, setCallDeviceId } from "@/lib/callDevices";
+import { callMediaErrorMessage, isMediaError } from "@/lib/callMediaError";
 
 // DM用 1対1 WebRTC通話フック
 // callId をルームキーとしてP2P接続を確立する(2人専用のシンプルなmesh)
@@ -177,6 +178,10 @@ export function useWebRTCCall() {
     makingOfferRef.current.delete(socketId);
     ignoreOfferRef.current.delete(socketId);
     pendingReofferRef.current.delete(socketId);
+    // 2026-12-15 DM通話調査: 落とした PC 向けに溜まった ICE candidate を
+    // 残すと、同じ socketId で再参加した新 PC へ古い資格情報の候補を
+    // 適用してしまう (addIceCandidate が弾くが無駄な失敗を重ねる)。
+    pendingCandidatesRef.current.delete(socketId);
     peerUserIdRef.current.delete(socketId);
     setRemotePeers((prev) => prev.filter((p) => p.socketId !== socketId));
     // 他に接続中のピアが無ければ通話中表示も落とす (failed 時に connected が
@@ -321,6 +326,8 @@ export function useWebRTCCall() {
     screenAudioTrackRef.current = null;
     setLocalScreenStream(null);
     setScreenSharing(false);
+    // 2026-12-15 DM通話調査: 停止済みカメラへの参照を残さない。
+    cameraTrackRef.current = null;
     // 2026-11-22 05:41 #16: 次の通話では明示シグナルを改めて待つ。
     remoteScreenSharingSignaledRef.current = false;
     remoteCameraTrackIdRef.current = null;
@@ -521,7 +528,21 @@ export function useWebRTCCall() {
       }
     };
     pc.ontrack = (e) => {
-      const stream = e.streams[0];
+      // 2026-12-15 DM通話調査: e.streams が空の環境・経路でも相手映像／
+      // 音声を捨てないよう、トラック単体からストリームを作る。
+      const stream = e.streams[0] ?? new MediaStream([e.track]);
+      // 相手カメラの ON/OFF・画面共有の開始／終了は受信トラックの
+      // mute/unmute/ended でしか分からないことがある (replaceTrack は
+      // ontrack を再発火しない)。表示判定 (shouldShowRemoteVideo) は
+      // track.muted を見るため、状態変化で再レンダーさせる。従来は
+      // 通話時間の1秒 tick 任せで、相手映像の表示／アバター復帰が
+      // 最大1秒遅れた。
+      const refreshRemotePeer = () => {
+        setRemotePeers((prev) => (prev.some((peer) => peer.socketId === targetSocketId) ? [...prev] : prev));
+      };
+      e.track.onmute = refreshRemotePeer;
+      e.track.onunmute = refreshRemotePeer;
+      e.track.onended = refreshRemotePeer;
       // D5: 相手の画面共有の検出（ヒューリスティック）。replaceTrack で
       // 映像トラックが差し替わると ontrack が再発火する。最初の映像
       // トラックをカメラとみなし、それと違うトラックが来たら共有中とみなす。
@@ -1033,8 +1054,12 @@ export function useWebRTCCall() {
           return;
         }
         track = camStream.getVideoTracks()[0];
+        if (!track) {
+          camStream.getTracks().forEach((t) => t.stop());
+          throw new Error("camera-track-missing");
+        }
         // 2026-12-07 blitz I班 #17: 新しく取得したカメラにも onended を付ける。
-        if (track) { track.onended = () => handleVideoTrackEnded(track as MediaStreamTrack, toggleGen); attachTrackMuteHandlers(track, toggleGen); }
+        track.onended = () => handleVideoTrackEnded(track as MediaStreamTrack, toggleGen); attachTrackMuteHandlers(track, toggleGen);
         stream.addTrack(track);
         setLocalStream(new MediaStream(stream.getTracks()));
 
@@ -1092,13 +1117,14 @@ export function useWebRTCCall() {
           setLocalStream(new MediaStream(stream.getTracks()));
           return;
         }
-      } catch {
+      } catch (e) {
         // 2026-12-11 連続スイープ 2141 通話 #3: カメラ取得そのものの失敗
         // （保存カメラの抜去・拒否等）はここまで無言だった。track が無ければ
         // getUserMedia が失敗したということなのでトーストで知らせる。
         // 再ネゴシエーションの失敗時（track あり）は従来どおり無言で戻す。
         if (!track) {
-          window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "カメラを取得できませんでした", kind: "discord" } }));
+          // 2026-12-15 DM通話調査: 拒否・使用中など理由ごとの案内を出す。
+          window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: isMediaError(e) ? callMediaErrorMessage(e) : "カメラを取得できませんでした", kind: "discord" } }));
         }
         // #16: 再ネゴシエーション (createOffer 等) の失敗時は、追加済みの
         // トラックを戻さないとカメラが付いたまま UI だけ OFF 表示になる。
@@ -1256,11 +1282,12 @@ export function useWebRTCCall() {
           setAudioEnabled(desiredAudio);
           audioEnabledRef.current = desiredAudio;
           if (callIdRef.current) getSocket().emit("call:audio", { callId: callIdRef.current, audio: desiredAudio });
-        } catch {
+        } catch (e) {
           // 楽観的に ON にした表示を戻す (旧マイクは ended のまま)。
           setAudioEnabled(false);
           audioEnabledRef.current = false;
-          window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "マイクを取得できませんでした", kind: "discord" } }));
+          // 2026-12-15 DM通話調査: 拒否・使用中など理由ごとの案内を出す。
+          window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: isMediaError(e) ? callMediaErrorMessage(e) : "マイクを取得できませんでした", kind: "discord" } }));
         }
         return;
       }
@@ -1767,8 +1794,14 @@ export function useWebRTCCall() {
         return;
       }
       await startScreenShareWithTrack(screenTrack, screenAudioTrack);
-    } catch {
-      // 共有がキャンセルされた場合は何もしない
+    } catch (e) {
+      // 2026-12-15 DM通話調査: ピッカーのキャンセル (NotAllowedError /
+      // AbortError) だけ無言にし、それ以外 (共有元が使用中・非対応等) は
+      // 知らせる。従来は全失敗が無言で、ボタンが壊れて見えた。
+      const name = (e as { name?: string } | null)?.name;
+      if (name !== "NotAllowedError" && name !== "AbortError") {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "画面共有を開始できませんでした。ブラウザや共有対象を確認して、もう一度お試しください", kind: "discord" } }));
+      }
     }
     } finally {
       togglingScreenShareRef.current = false;

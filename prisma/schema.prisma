@@ -200,6 +200,7 @@ model User {
   wikiRevisions   WikiRevision[] @relation("WikiRevisionEditor")
   liveStreams     LiveStream[] @relation("LiveStreamCreator")
   liveMessages    LiveStreamMessage[] @relation("LiveStreamMessageAuthor")
+  liveLikes       LiveStreamLike[] @relation("LiveStreamLikeUser")
 }
 
 // 1対1通話 (DM) の履歴。両側から見えるように相互に記録する。
@@ -2221,7 +2222,15 @@ model LiveStream {
   ingressId   String?
   ingressUrl  String?
   streamKeyHash String?
+  // 2026-12-15 ライブ詳細設定: カテゴリ/サムネイル/タグ/コメント可否/字幕既定/いいね数
+  category    String   @default("雑談") @db.VarChar(30)
+  thumbnailUrl String?
+  tags        String[] @default([])
+  chatEnabled Boolean  @default(true)
+  captionsDefault Boolean @default(true)
+  likeCount   Int      @default(0)
   messages    LiveStreamMessage[]
+  likes       LiveStreamLike[]
   createdAt   DateTime @default(now())
   startedAt   DateTime?
   endedAt     DateTime?
@@ -2240,5 +2249,17 @@ model LiveStreamMessage {
   createdAt DateTime   @default(now())
 
   @@index([streamId, createdAt])
+  @@index([userId, createdAt])
+}
+
+model LiveStreamLike {
+  id        String     @id @default(cuid())
+  streamId  String
+  stream    LiveStream @relation(fields: [streamId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User       @relation("LiveStreamLikeUser", fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime   @default(now())
+
+  @@unique([streamId, userId])
   @@index([userId, createdAt])
 }

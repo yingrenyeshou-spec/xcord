@@ -1514,7 +1514,7 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
               </div>
             )}
             {screen === "paused" && (
-              <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 rounded-2xl bg-black/60 p-4 text-center">
+              <div className="absolute inset-0 z-10 flex flex-col items-center gap-3 overflow-y-auto overscroll-contain rounded-2xl bg-black/60 p-4 text-center [justify-content:safe_center]">
                 <p className="text-xl font-black">ポーズ中</p>
                 <button type="button" onClick={togglePause} className="game-btn-primary rounded-2xl px-5 py-2.5 text-sm font-black">
                   つづける
@@ -1536,7 +1536,7 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
               </div>
             )}
             {screen === "over" && winner && (
-              <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 rounded-2xl bg-black/60 p-4 text-center">
+              <div className="absolute inset-0 z-10 flex flex-col items-center gap-2 overflow-y-auto overscroll-contain rounded-2xl bg-black/60 p-4 text-center [justify-content:safe_center]">
                 <div className="text-4xl">{winner === "player" ? "🏆" : "😖"}</div>
                 <p className={`text-2xl font-black ${winner === "player" ? "text-amber-300" : "text-white/90"}`}>
                   {winner === "player" ? "あなたの勝ち！" : "CPU の勝ち…"}

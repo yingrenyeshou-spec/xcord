@@ -395,7 +395,7 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
   const menuMuted = menuServer ? mutedServerIds.has(menuServer.id) : false;
   return (
     <>
-    <aside className={`server-rail relative z-[20] ${inServer ? "flex" : "hidden md:flex"} ${inChannelDetail ? "hidden md:flex" : ""} w-[56px] md:w-[72px] flex-col items-center overflow-y-auto shrink-0 no-scrollbar`}>
+    <aside className={`server-rail relative z-[20] ${inServer ? "flex" : "hidden md:flex"} ${inChannelDetail ? "hidden md:flex" : ""} w-[56px] md:w-[72px] flex-col items-center overflow-y-auto shrink-0 scroll-thin`}>
       {spec.hideTimelineNav ? (
         // Discordモード: レール最上部はロゴ風のDMホームボタン1つ＋区切り線（本家と同じ構成）。
         <RailButton active={pathname?.startsWith("/dm") || pathname?.startsWith("/groups")} href="/dm" icon={<MessagesSquare size={22} />} title="ダイレクトメッセージ" badge={msgUnread.messageTotal} />

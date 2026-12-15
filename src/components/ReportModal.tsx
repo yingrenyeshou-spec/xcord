@@ -52,7 +52,7 @@ export default function ReportModal({
 
   return (
     <div className="modal-overlay fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4" onClick={onClose}>
-      <div ref={panelRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="通報する" className="modal-panel bg-secondary rounded-lg w-full max-w-sm p-4 space-y-3" onClick={(e) => e.stopPropagation()}>
+      <div ref={panelRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="通報する" className="modal-panel bg-secondary rounded-lg w-full max-w-sm p-4 space-y-3 max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain" onClick={(e) => e.stopPropagation()}>
         <div className="font-bold flex items-center gap-2"><Flag size={16} /> 通報する</div>
         <div className="text-sm text-muted truncate">{targetLabel}</div>
         <div>

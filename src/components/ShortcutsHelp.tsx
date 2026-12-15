@@ -65,19 +65,19 @@ export default function ShortcutsHelp() {
 
   return (
     <div data-shortcuts-help className="modal-overlay fixed inset-0 bg-black/60 flex items-center justify-center z-[95]" onClick={() => setOpen(false)}>
-      <div className="modal-panel card w-full max-w-md max-h-[80vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+      <div className="modal-panel card w-full max-w-md max-h-[80dvh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
         <h3 className="font-bold mb-3 flex items-center gap-2">
           <Keyboard size={18} /> ショートカット
         </h3>
 
-        <div className="text-[11px] font-bold text-muted uppercase tracking-wide mb-2">キーボード</div>
+        <div className="text-xs font-bold text-muted uppercase tracking-wide mb-2">キーボード</div>
         <div className="space-y-2 mb-4">
           {KEY_SHORTCUTS.map((s, i) => (
             <div key={i} className="flex items-center justify-between gap-3 text-sm">
               <span className="text-muted flex-1">{s.desc}</span>
               <span className="flex items-center gap-1 shrink-0">
                 {s.keys.map((k, ki) => (
-                  <kbd key={ki} className="text-[11px] border border-app rounded px-1.5 py-0.5 bg-tertiary">
+                  <kbd key={ki} className="text-xs border border-app rounded px-1.5 py-0.5 bg-tertiary">
                     {k}
                   </kbd>
                 ))}
@@ -86,13 +86,13 @@ export default function ShortcutsHelp() {
           ))}
         </div>
 
-        <div className="text-[11px] font-bold text-muted uppercase tracking-wide mb-2">チャットコマンド</div>
+        <div className="text-xs font-bold text-muted uppercase tracking-wide mb-2">チャットコマンド</div>
         <div className="text-xs text-muted mb-2">投稿欄・メッセージ欄の先頭で「/」を入力すると候補が出ます</div>
         <div className="space-y-2">
           {CHAT_COMMANDS.map((c) => (
             <div key={c.command} className="flex items-center justify-between gap-3 text-sm">
               <span className="text-muted flex-1">{c.description}</span>
-              <kbd className="text-[11px] font-mono border border-app rounded px-1.5 py-0.5 bg-tertiary shrink-0">{c.usage}</kbd>
+              <kbd className="text-xs font-mono border border-app rounded px-1.5 py-0.5 bg-tertiary shrink-0">{c.usage}</kbd>
             </div>
           ))}
         </div>

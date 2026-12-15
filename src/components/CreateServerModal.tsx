@@ -78,7 +78,7 @@ export default function CreateServerModal({
 
   return createPortal(
     <div className="modal-overlay fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4" onMouseDown={() => onClose()}>
-      <div ref={panelRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="新しいサーバーを作成" className="modal-panel card w-full max-w-md shadow-2xl" onMouseDown={(e) => e.stopPropagation()}>
+      <div ref={panelRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="新しいサーバーを作成" className="modal-panel card w-full max-w-md shadow-2xl max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain" onMouseDown={(e) => e.stopPropagation()}>
         <div className="flex items-start justify-between gap-4 mb-5">
           <div>
             <h3 className="text-xl font-bold">新しいサーバーを作成</h3>

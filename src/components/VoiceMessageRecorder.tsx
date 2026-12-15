@@ -2,6 +2,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Mic, Send, Trash2, Loader2 } from "lucide-react";
 import { uploadAttachments } from "@/lib/upload";
+import { getMicStream } from "@/lib/callDevices";
+import CallDeviceSettings from "@/components/CallDeviceSettings";
 
 // ボイスメッセージ (WhatsApp / Telegram 風の録音メッセージ)。
 // MediaRecorder で録音し、/api/upload へ送って返ってきた音声 URL を
@@ -124,6 +126,7 @@ export default function VoiceMessageRecorder({
   resetKey?: string;
 }) {
   const [recording, setRecording] = useState(false);
+  const [micLabel, setMicLabel] = useState("");
   // 2026-12-13 連続スイープ 0541 #29: マイク許可待ち (getUserMedia)
   // の最中かどうか。待ちの間に会話切替／アンマウントしたら、
   // 許可が下りても録音を開始しない (切替先で録音開始・マイク
@@ -270,7 +273,8 @@ export default function VoiceMessageRecorder({
     setStarting(true);
     const attempt = ++startAttemptRef.current;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      // 2026-12-15: 外部マイク対応。通話と共通の保存済みマイク選択を使う。
+      const stream = await getMicStream();
       // 許可待ちの間に会話切替／アンマウントしていたら開始しない。
       // 取得した stream はここで止め、マイクを開いたままにしない。
       if (attempt !== startAttemptRef.current || !mountedRef.current) {
@@ -278,6 +282,7 @@ export default function VoiceMessageRecorder({
         return;
       }
       streamRef.current = stream;
+      setMicLabel(stream.getAudioTracks()[0]?.label || "");
       chunksRef.current = [];
       cancelRef.current = false;
       // 2026-11-24 1341 #5: 録音開始時の送信世代を覚える。
@@ -305,10 +310,17 @@ export default function VoiceMessageRecorder({
           }
         }
       }, 1000);
-    } catch {
+    } catch (e) {
       // 切替／アンマウント後に下りた拒否は切替先に表示しない。
       if (attempt === startAttemptRef.current && mountedRef.current) {
-        showError("マイクが使えませんでした（許可を確認してください）");
+        const name = (e as { name?: string } | null)?.name;
+        showError(
+          name === "NotAllowedError" || name === "SecurityError"
+            ? "マイクの許可が下りてないよ。ブラウザのサイト設定でマイクを許可してね"
+            : name === "NotFoundError" || name === "OverconstrainedError"
+              ? "マイクが見つからなかったよ。外部マイクの接続を確認して、⚙から選び直してね"
+              : "マイクが使えませんでした（許可を確認してください）",
+        );
         stopStream();
       }
     } finally {
@@ -353,7 +365,7 @@ export default function VoiceMessageRecorder({
             <span className="text-sm font-bold tabular-nums">
               {formatTime(seconds)} / {formatTime(VOICE_MESSAGE_MAX_SECONDS)}
             </span>
-            <span className="flex-1 text-xs text-white/80">録音中…</span>
+            <span className="flex-1 truncate text-xs text-white/80">録音中…{micLabel ? `（${micLabel}）` : ""}</span>
             <button type="button" onClick={cancelRecording} className="p-1.5 rounded-full hover:bg-white/20" title="破棄する" aria-label="録音を破棄">
               <Trash2 size={16} />
             </button>
@@ -369,6 +381,7 @@ export default function VoiceMessageRecorder({
       {error && !recording && (
         <div className="absolute inset-x-2 bottom-full z-30 mb-2 rounded-2xl bg-red-500/95 text-white shadow-lg px-3 py-2 text-xs">{error}</div>
       )}
+      {!recording && <CallDeviceSettings micOnly compact micTest />}
       <button
         type="button"
         onClick={startRecording}

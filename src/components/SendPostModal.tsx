@@ -339,8 +339,8 @@ export default function SendPostModal({
   };
 
   return (
-    <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50" onClick={onClose}>
-      <div className="card w-full max-w-md modal-panel flex flex-col" style={{ maxHeight: "80vh" }} onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-3" onClick={onClose}>
+      <div className="card w-full max-w-md modal-panel flex flex-col" style={{ maxHeight: "calc(100dvh - 1.5rem)" }} onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between mb-3 shrink-0">
           <h3 className="font-bold text-lg">
             {postAuthorName ? `${postAuthorName}さんの投稿を送信` : "投稿を送信"}
@@ -360,7 +360,7 @@ export default function SendPostModal({
           />
         </div>
 
-        <div className="flex-1 overflow-y-auto min-h-[160px] space-y-3 pr-0.5">
+        <div className="flex-1 overflow-y-auto min-h-0 space-y-3 pr-0.5 overscroll-contain">
           {filteredDm.length > 0 && (
             <div>
               <div className="text-xs font-bold text-muted px-1 mb-1 uppercase tracking-wide">ダイレクトメッセージ</div>
@@ -393,7 +393,7 @@ export default function SendPostModal({
           )}
         </div>
 
-        <div className="mt-3 pt-3 border-t border-app shrink-0">
+        <div className="mt-3 pt-3 border-t border-app shrink-0 min-h-0 max-h-[45dvh] overflow-y-auto overscroll-contain">
           {selected.size > 0 && (
             <div className="flex flex-wrap gap-1.5 mb-2">
               {Array.from(selected.values()).map((t) => (

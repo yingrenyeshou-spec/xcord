@@ -7,7 +7,7 @@ import { canViewLiveStream } from "@/lib/liveStreamAccess";
 import { broadcastLiveChat } from "@/lib/liveKitServer";
 
 type Ctx = { params: Promise<{ id: string }> };
-const authorSelect = { id: true, username: true, displayName: true, avatarUrl: true } as const;
+const authorSelect = { id: true, username: true, displayName: true, avatarUrl: true, isVerified: true } as const;
 
 async function accessibleStream(id: string, userId: string) {
   const stream = await prisma.liveStream.findUnique({ where: { id }, include: { creator: { select: { isPrivate: true } } } });
@@ -41,6 +41,9 @@ export async function POST(req: Request, context: Ctx) {
   if (!stream) return NextResponse.json({ error: "配信が見つかりません" }, { status: 404 });
   let body: any;
   try { body = await req.json(); } catch { return NextResponse.json({ error: "入力が不正です" }, { status: 400 }); }
+  if (!stream.chatEnabled && stream.creatorId !== session.user.id) {
+    return NextResponse.json({ error: "この配信はコメントがオフになっています" }, { status: 403 });
+  }
   const content = typeof body?.content === "string" ? body.content.trim() : "";
   if (!content || content.length > 500) return NextResponse.json({ error: "コメントは1〜500文字で入力してください" }, { status: 400 });
   const message = await prisma.liveStreamMessage.create({ data: { streamId: id, userId: session.user.id, content }, include: { user: { select: authorSelect } } });

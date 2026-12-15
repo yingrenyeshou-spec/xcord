@@ -662,7 +662,8 @@ export default function GlobalMusicMiniPlayer() {
     </button>
     ) : null
   ) : (
-    <div className="w-[320px] max-w-[calc(100vw-32px)] rounded-xl border border-app bg-primary shadow-xl overflow-hidden">
+    // overflow-hidden は付けない: 上に開くスリープメニューがパネル上端で切れて押せなくなるため。
+    <div className="w-[320px] max-w-[calc(100vw-32px)] rounded-xl border border-app bg-primary shadow-xl">
       {/* 1行目: 曲情報 + 再生/停止 + 折りたたみ */}
       <div className="flex items-center gap-2 px-2.5 pt-2">
         <div
@@ -815,7 +816,7 @@ export default function GlobalMusicMiniPlayer() {
                 className="fixed inset-0 z-10 cursor-default bg-transparent border-0 p-0"
                 onClick={() => setSleepMenuOpen(false)}
               />
-              <div className="absolute bottom-full right-0 mb-1 z-20 w-40 rounded-lg border border-app bg-primary shadow-xl p-1.5">
+              <div className="absolute bottom-full right-0 mb-1 z-20 w-40 max-h-[min(60dvh,320px)] overflow-y-auto overscroll-contain rounded-lg border border-app bg-primary shadow-xl p-1.5">
                 <div className="px-1.5 pb-1 text-[11px] font-bold">スリープタイマー</div>
                 {sleepEndMs !== null && (
                   <div className="px-1.5 pb-1 text-[11px] text-muted">

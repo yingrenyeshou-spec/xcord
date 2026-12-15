@@ -258,7 +258,7 @@ export default function GameRevealModal({
           まだ発表できるチェーンがありません。
         </div>
       ) : (
-        <div key={chain.chainId} className="flex-1 overflow-y-auto px-4 pb-6">
+        <div key={chain.chainId} className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 pb-6">
           <div className="max-w-xl mx-auto">
             {/* アルバムの表紙 */}
             <div className="game-pop text-center mb-4">

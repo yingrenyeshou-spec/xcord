@@ -602,7 +602,7 @@ export default function GamesHub() {
       <div
         ref={hubGameRef}
         data-xcord-fullscreen-host=""
-        className={`space-y-4${hubFullscreen ? " h-full w-full overflow-y-auto bg-[#0b1020] p-2 sm:p-3" : ""}`}
+        className={`space-y-4${hubFullscreen ? " h-full w-full overflow-y-auto overscroll-contain bg-[#0b1020] p-2 sm:p-3" : ""}`}
       >
         {/* ファイター全画面中はハブの見出しを隠して試合画面を広く使う
             (解除は各画面の全画面ボタン / F / Alt+Enter / Esc)。 */}
@@ -985,7 +985,7 @@ export default function GamesHub() {
 
           <div className="card space-y-2">
             <h3 className="font-bold text-sm">ゲーム別の戦績</h3>
-            <div className="overflow-x-auto">
+            <div className="overflow-x-auto overscroll-x-contain">
               <table className="w-full text-sm tabular-nums">
                 <thead>
                   <tr className="text-xs text-muted text-left">

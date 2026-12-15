@@ -1060,7 +1060,7 @@ className="block rounded-xl border border-white/10"
 aria-label="テトリスの画面"
 />
 {phase === "idle" && !versus && (
-<div className="absolute inset-0 flex flex-col items-center justify-center gap-3 rounded-xl bg-black/60">
+<div className="absolute inset-0 flex flex-col items-center gap-3 overflow-y-auto overscroll-contain rounded-xl bg-black/60 p-3 [justify-content:safe_center]">
 <div className="text-4xl">🧱</div>
 <p className="text-sm font-bold">ブロックをそろえて消そう！</p>
 <p className="text-xs text-white/75">4ライン同時消しは「テトリス」で高得点</p>
@@ -1077,7 +1077,7 @@ className="rounded-full bg-cyan-500 px-6 py-2 text-sm font-black text-white hove
 </div>
 )}
 {phase === "paused" && !versus && (
-<div className="absolute inset-0 flex flex-col items-center justify-center gap-3 rounded-xl bg-black/60">
+<div className="absolute inset-0 flex flex-col items-center gap-3 overflow-y-auto overscroll-contain rounded-xl bg-black/60 p-3 [justify-content:safe_center]">
 <p className="text-lg font-black">一時停止中</p>
 <ControlsTable bindings={bindings} />
 <button
@@ -1097,7 +1097,7 @@ className="rounded-full bg-white/10 px-6 py-2 text-sm font-bold text-white hover
 </div>
 )}
 {phase === "over" && !versus && (
-<div className="absolute inset-0 flex flex-col items-center justify-center gap-2 rounded-xl bg-black/70">
+<div className="absolute inset-0 flex flex-col items-center gap-2 overflow-y-auto overscroll-contain rounded-xl bg-black/70 p-3 [justify-content:safe_center]">
 <p className="text-lg font-black">ゲームオーバー</p>
 <p className="text-sm text-white/80">
 スコア <span className="text-xl font-black text-white tabular-nums">{hud.score}</span>
@@ -1267,7 +1267,7 @@ className="rounded-full bg-cyan-500 px-5 py-2 text-sm font-black text-white hove
 
 {/* 設定パネル */}
 {settingsOpen && (
-<div className="absolute inset-0 z-20 flex flex-col items-center justify-start gap-4 overflow-y-auto rounded-2xl bg-black/85 p-4">
+<div className="absolute inset-0 z-20 flex flex-col items-center justify-start gap-4 overflow-y-auto overscroll-contain rounded-2xl bg-black/85 p-4">
 <div className="flex w-full items-center justify-between">
 <h3 className="text-base font-black">⚙ 設定</h3>
 <button
@@ -1391,7 +1391,7 @@ className="shrink-0 rounded-full bg-white/10 px-3 py-1 text-xs font-bold"
 
 {/* ヘルプ (操作方法) */}
 {helpOpen && (
-<div className="absolute inset-0 z-20 flex flex-col items-center justify-start gap-4 overflow-y-auto rounded-2xl bg-black/85 p-4">
+<div className="absolute inset-0 z-20 flex flex-col items-center justify-start gap-4 overflow-y-auto overscroll-contain rounded-2xl bg-black/85 p-4">
 <div className="flex w-full items-center justify-between">
 <h3 className="text-base font-black">？ 操作方法</h3>
 <button

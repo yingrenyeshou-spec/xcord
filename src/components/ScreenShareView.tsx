@@ -13,7 +13,12 @@ export default function ScreenShareView({ stream, name, isLocal }: { stream: Med
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   useEffect(() => {
-    if (videoRef.current) videoRef.current.srcObject = stream;
+    const el = videoRef.current;
+    if (!el) return;
+    el.srcObject = stream;
+    // 2026-12-15 グループ通話調査: autoPlay 任せで再生が始まらず
+    // 黒画面のままになる場合に備え、明示的に play を試す (muted)。
+    if (stream) void el.play().catch(() => {});
   }, [stream]);
 
   useEffect(() => {

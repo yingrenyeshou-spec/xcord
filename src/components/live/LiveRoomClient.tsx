@@ -3,11 +3,27 @@
 import Link from "next/link";
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Room, RoomEvent, Track } from "livekit-client";
-import { ArrowLeft, Camera, CameraOff, Captions, CaptionsOff, Copy, Mic, MicOff, Radio, Send, Users, Monitor } from "lucide-react";
+import { ArrowLeft, BadgeCheck, Camera, CameraOff, Captions, CaptionsOff, Check, Copy, Eye, Heart, Mic, MicOff, Radio, Send, Settings2, Share2, UserCheck, UserPlus, Users, Monitor, X } from "lucide-react";
+import LiveSettingsForm, { type LiveSettingsValues } from "@/components/live/LiveSettingsForm";
+import { formatLiveElapsed, liveNameColor } from "@/lib/liveSettings";
 import { CAPTION_SIZES, captionDisplayMs, cleanCaptionText, splitCaptionLines, type CaptionSizeId } from "@/lib/liveCaptions";
+import { getCallDeviceId, setCallDeviceId } from "@/lib/callDevices";
+import { liveSharePath } from "@/lib/liveStreamState";
+import CallDeviceSettings from "@/components/CallDeviceSettings";
 
-type Message = { id: string; content: string; createdAt: string; user: { id: string; username: string; displayName: string | null } };
-type Stream = { id: string; title: string; description: string | null; status: string; viewerCount: number; creator: { id: string; username: string; displayName: string | null } };
+type Message = { id: string; content: string; createdAt: string; user: { id: string; username: string; displayName: string | null; avatarUrl?: string | null; isVerified?: boolean } };
+type RelatedStream = { id: string; title: string; category: string; thumbnailUrl: string | null; tags: string[]; likeCount: number; startedAt: string | null; creator: { id: string; username: string; displayName: string | null; avatarUrl: string | null; isVerified: boolean } };
+type Stream = {
+  id: string; title: string; description: string | null; status: string; viewerCount: number;
+  visibility?: string; category?: string; thumbnailUrl?: string | null; tags?: string[];
+  chatEnabled?: boolean; captionsDefault?: boolean; likeCount?: number; likedByMe?: boolean;
+  isFollowingCreator?: boolean; followerCount?: number; messageCount?: number;
+  startedAt?: string | null; related?: RelatedStream[]; sharePath?: string;
+  creator: { id: string; username: string; displayName: string | null; avatarUrl?: string | null; isVerified?: boolean };
+};
+// 色は明示指定（shadcn系ユーティリティは無く、bg-primaryは背景色を指すため同化する）
+const btnClass = "inline-flex items-center gap-2 rounded-xl border-2 border-[color-mix(in_srgb,var(--text-primary)_28%,transparent)] bg-[var(--bg-secondary)] px-3.5 py-2 text-sm font-bold text-[var(--text-primary)] transition hover:border-rose-500";
+const primaryBtnClass = "inline-flex items-center gap-2 rounded-xl bg-rose-600 px-5 py-2.5 font-extrabold text-white shadow-lg shadow-rose-600/30 transition hover:bg-rose-500 disabled:opacity-50";
 
 export default function LiveRoomClient({ streamId }: { streamId: string }) {
   const videoRef = useRef<HTMLDivElement>(null);
@@ -29,6 +45,17 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   const [captioning, setCaptioning] = useState(false);
   const [obs, setObs] = useState<{ url: string | null; streamKey: string | null } | null>(null);
   const [obsBusy, setObsBusy] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsBusy, setSettingsBusy] = useState(false);
+  const [likeBusy, setLikeBusy] = useState(false);
+  const [followBusy, setFollowBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [shareUrl, setShareUrl] = useState("");
+  const [shareCopied, setShareCopied] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+  const chatScrollRef = useRef<HTMLDivElement>(null);
+  const chatPinnedRef = useRef(true);
+  const captionsDefaultAppliedRef = useRef(false);
   const recognitionRef = useRef<any>(null);
   const captionTimerRef = useRef<number | null>(null);
   const captionSeqRef = useRef(0);
@@ -40,6 +67,17 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     const saved = window.localStorage.getItem("xcord-live-caption-size");
     if (saved && CAPTION_SIZES.some(s => s.id === saved)) setCaptionSize(saved as CaptionSizeId);
   }, []);
+
+  useEffect(() => {
+    const tick = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(tick);
+  }, []);
+
+  // コメントは下に張り付いているときだけ自動スクロール（読み返し中は邪魔しない）
+  useEffect(() => {
+    const el = chatScrollRef.current;
+    if (el && chatPinnedRef.current) el.scrollTop = el.scrollHeight;
+  }, [messages]);
 
   const showCaption = useCallback((finalText: string, interimText: string) => {
     if (finalText) {
@@ -56,6 +94,10 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     if (!res.ok) throw new Error(data.error || "配信を取得できませんでした");
     setStream(data);
     setIsHost(Boolean(data.isHost));
+    if (!captionsDefaultAppliedRef.current) {
+      captionsDefaultAppliedRef.current = true;
+      if (data.captionsDefault === false) setCaptionsOn(false);
+    }
     return data as Stream;
   }, [streamId]);
 
@@ -68,7 +110,20 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   useEffect(() => {
     let alive = true;
     void (async () => { try { const s = await load(); if (alive && s.status === "live") await loadChat(); } catch (e) { if (alive) setError(e instanceof Error ? e.message : "読み込みに失敗しました"); } })();
-    return () => { alive = false; if (recognitionRestartRef.current.timer) window.clearTimeout(recognitionRestartRef.current.timer); recognitionRef.current?.stop(); recognitionRef.current = null; roomRef.current?.disconnect(); roomRef.current = null; };
+    // 状態（開始前→配信中→終了）・視聴者数・関連配信を定期的に合わせる。
+    // 開いたまま放置しても「表示されない/終了後も残る」にならないようにする。
+    const poll = window.setInterval(() => {
+      void (async () => {
+        try {
+          const s = await load();
+          if (alive && s.status === "live") await loadChat();
+        } catch {
+          // 終了済み配信は視聴者には404になる。画面も終了表示に合わせる。
+          if (alive) setStream(prev => prev && prev.status !== "ended" ? { ...prev, status: "ended" } : prev);
+        }
+      })();
+    }, 15000);
+    return () => { alive = false; window.clearInterval(poll); if (recognitionRestartRef.current.timer) window.clearTimeout(recognitionRestartRef.current.timer); recognitionRef.current?.stop(); recognitionRef.current = null; roomRef.current?.disconnect(); roomRef.current = null; };
   }, [load, loadChat]);
 
   async function join(mode: "browser" | "obs" = "browser") {
@@ -78,6 +133,9 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
       const tokenResponse = await fetch(`/api/live/rooms/${streamId}/token`, { method: "POST" });
       const tokenData = await tokenResponse.json();
       if (!tokenResponse.ok) throw new Error(tokenData.error || "配信に接続できませんでした");
+      // 再接続時に古い映像要素が残って二重表示・固まった画面にならないようにする
+      roomRef.current?.disconnect(); roomRef.current = null;
+      videoRef.current?.querySelectorAll("video, audio").forEach(el => el.remove());
       const room = new Room({ adaptiveStream: true, dynacast: true });
       roomRef.current = room;
       room.on(RoomEvent.TrackSubscribed, (track) => {
@@ -94,13 +152,15 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
         videoRef.current.appendChild(element);
       });
       room.on(RoomEvent.TrackUnsubscribed, (track) => { track.detach().forEach(element => element.remove()); });
-      room.on(RoomEvent.LocalTrackUnpublished, (publication) => { if (publication.source === Track.Source.ScreenShare) setScreenShareOn(false); });
+      room.on(RoomEvent.LocalTrackUnpublished, (publication) => { publication.track?.detach().forEach(element => element.remove()); if (publication.source === Track.Source.ScreenShare) setScreenShareOn(false); });
       room.on(RoomEvent.DataReceived, (payload) => {
         try {
           const event = JSON.parse(new TextDecoder().decode(payload));
           if (event.type === "chat" && event.message?.deleted) setMessages(prev => prev.filter(m => m.id !== event.message.id));
           else if (event.type === "chat" && event.message) setMessages(prev => prev.some(m => m.id === event.message.id) ? prev : [...prev, event.message].slice(-100));
           if (event.type === "delete" && event.messageId) setMessages(prev => prev.filter(m => m.id !== event.messageId));
+          if (event.type === "settings" && event.settings) setStream(prev => prev ? { ...prev, ...event.settings } : prev);
+          if (event.type === "like" && typeof event.likeCount === "number") setStream(prev => prev ? { ...prev, likeCount: event.likeCount } : prev);
           if (event.type === "caption") {
             // 順序が入れ替わった古い字幕は捨てる
             const seq = typeof event.seq === "number" ? event.seq : 0;
@@ -112,15 +172,35 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
           }
         } catch { /* ignore malformed realtime packet */ }
       });
-      room.on(RoomEvent.ParticipantConnected, () => setStream(s => s ? { ...s, viewerCount: s.viewerCount + 1 } : s));
-      room.on(RoomEvent.ParticipantDisconnected, () => setStream(s => s ? { ...s, viewerCount: Math.max(0, s.viewerCount - 1) } : s));
+      const recountViewers = () => setStream(s => {
+        if (!s) return s;
+        const hostId = s.creator.id;
+        const remotes = [...room.remoteParticipants.values()].filter(p => p.identity !== hostId && p.identity !== `${hostId}:obs`).length;
+        // 自分が視聴者なら自分の分を足す（remoteParticipants には自分が入らない）
+        return { ...s, viewerCount: remotes + (isHost ? 0 : 1) };
+      });
+      room.on(RoomEvent.ParticipantConnected, recountViewers);
+      room.on(RoomEvent.ParticipantDisconnected, recountViewers);
       await room.connect(tokenData.url, tokenData.token);
       setConnected(true);
       if (isHost && mode === "browser") {
         // Camera/mic denial must not kill the stream: fall back step by step.
         let cam = false, mic = false; const notes: string[] = [];
         try { await room.localParticipant.setCameraEnabled(true); cam = true; } catch { notes.push("カメラを使えませんでした"); }
-        try { await room.localParticipant.setMicrophoneEnabled(true); mic = true; } catch { notes.push("マイクを使えませんでした"); }
+        // 2026-12-15 外部マイク対応: 保存済みマイク選択で開始し、
+        // 抜去等で失敗したら既定マイクへ落とす。
+        try {
+          const savedMic = getCallDeviceId("audioinput");
+          try {
+            await room.localParticipant.setMicrophoneEnabled(true, savedMic ? { deviceId: { exact: savedMic } } : undefined);
+          } catch (e) {
+            if (!savedMic) throw e;
+            setCallDeviceId("audioinput", null);
+            await room.localParticipant.setMicrophoneEnabled(true);
+            notes.push("選んでいたマイクが使えなかったので既定マイクにしました");
+          }
+          mic = true;
+        } catch { notes.push("マイクを使えませんでした"); }
         setCameraOn(cam); setMicOn(mic);
         if (notes.length) setError(`${notes.join("・")}。画面共有やOBS配信はそのまま使えます。カメラ/マイクの許可を確認してください。`);
         const statusResponse = await fetch(`/api/live/rooms/${streamId}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status: "live" }) });
@@ -224,6 +304,76 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     finally { setBusy(false); }
   }
 
+  async function toggleLike() {
+    if (likeBusy || !stream) return;
+    setLikeBusy(true);
+    const nextLiked = !stream.likedByMe;
+    setStream(s => s ? { ...s, likedByMe: nextLiked, likeCount: Math.max(0, (s.likeCount || 0) + (nextLiked ? 1 : -1)) } : s);
+    try {
+      const res = await fetch(`/api/live/rooms/${streamId}/like`, { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "いいねできませんでした");
+      setStream(s => s ? { ...s, likedByMe: Boolean(data.liked), likeCount: data.likeCount } : s);
+    } catch (e) {
+      setStream(s => s ? { ...s, likedByMe: !nextLiked, likeCount: Math.max(0, (s.likeCount || 0) + (nextLiked ? -1 : 1)) } : s);
+      setError(e instanceof Error ? e.message : "いいねできませんでした");
+    } finally { setLikeBusy(false); }
+  }
+
+  async function toggleFollow() {
+    if (followBusy || !stream || isHost) return;
+    setFollowBusy(true);
+    const next = !stream.isFollowingCreator;
+    try {
+      const res = await fetch(`/api/users/${encodeURIComponent(stream.creator.username)}/follow`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: next ? "follow" : "unfollow" }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "フォローできませんでした");
+      setStream(s => s ? {
+        ...s, isFollowingCreator: next,
+        followerCount: Math.max(0, (s.followerCount || 0) + (next ? 1 : -1)),
+      } : s);
+    } catch (e) { setError(e instanceof Error ? e.message : "フォローできませんでした"); }
+    finally { setFollowBusy(false); }
+  }
+
+  function issueShareLink() {
+    const url = `${window.location.origin}${stream?.sharePath || liveSharePath(streamId)}`;
+    setShareUrl(url);
+    return url;
+  }
+
+  async function shareStream() {
+    const url = issueShareLink();
+    try {
+      if (navigator.share) { await navigator.share({ title: stream?.title || "ライブ配信", url }); return; }
+      throw new Error("no-share");
+    } catch {
+      try {
+        await navigator.clipboard.writeText(url);
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 2000);
+      } catch { setError("リンクをコピーできませんでした"); }
+    }
+  }
+
+  async function saveSettings(values: LiveSettingsValues) {
+    setSettingsBusy(true); setError("");
+    try {
+      const res = await fetch(`/api/live/rooms/${streamId}`, {
+        method: "PATCH", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ settings: values }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "設定を保存できませんでした");
+      setStream(s => s ? { ...s, ...data } : s);
+      setSettingsOpen(false);
+    } catch (e) { setError(e instanceof Error ? e.message : "設定を保存できませんでした"); }
+    finally { setSettingsBusy(false); }
+  }
+
   async function sendChat(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const body = chat.trim();
@@ -236,14 +386,21 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   }
 
   if (error && !stream) return <main className="mx-auto max-w-4xl p-6"><p role="alert">{error}</p><Link href="/live" className="mt-4 inline-flex items-center gap-2"><ArrowLeft size={16}/>配信一覧へ</Link></main>;
-  if (!stream) return <main className="p-10 text-center">読み込み中…</main>;
+  if (!stream) return <main className="p-10 text-center font-extrabold text-[var(--text-primary)]">読み込み中…</main>;
 
+  const chatEnabled = stream.chatEnabled !== false;
   return <main className="mx-auto max-w-7xl px-4 py-6">
-    <Link href="/live" className="mb-5 inline-flex items-center gap-2 text-sm text-muted-foreground"><ArrowLeft size={16}/>配信一覧</Link>
+    <Link href="/live" className="mb-5 inline-flex items-center gap-2 rounded-full border-2 border-[color-mix(in_srgb,var(--text-primary)_25%,transparent)] bg-[var(--bg-secondary)] px-3.5 py-1.5 text-sm font-extrabold text-[var(--text-primary)] transition hover:border-rose-500"><ArrowLeft size={16}/>配信一覧</Link>
     <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_360px]">
       <section className="min-w-0">
-        <div ref={videoRef} className="relative flex aspect-video items-center justify-center overflow-hidden rounded-xl bg-black text-center text-white">
-          {!connected && <div><Radio className="mx-auto mb-3 text-rose-500" size={40}/><p>{stream.status === "ended" ? "この配信は終了しました" : "ライブ映像は接続後に表示されます"}</p></div>}
+        <div ref={videoRef} className="relative flex aspect-video items-center justify-center overflow-hidden rounded-2xl bg-black text-center text-white shadow-2xl ring-1 ring-white/10">
+          {!connected && stream.thumbnailUrl && stream.status !== "ended" && (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={stream.thumbnailUrl} alt="" className="absolute inset-0 h-full w-full object-cover opacity-60" />
+          )}
+          {!connected && <div className="relative z-10 rounded-2xl bg-black/70 px-6 py-5 backdrop-blur-sm"><Radio className="mx-auto mb-3 text-rose-500" size={40}/><p className="font-extrabold">{stream.status === "ended" ? "この配信は終了しました" : stream.status === "starting" && !isHost ? "まもなく開始します。このまま待ってね" : "ライブ映像は接続後に表示されます"}</p></div>}
+          {stream.status === "live" && <span className="absolute left-3 top-3 z-20 inline-flex items-center gap-1.5 rounded-md bg-rose-600 px-2.5 py-1 text-xs font-black tracking-wider text-white shadow-lg"><span className="h-1.5 w-1.5 animate-pulse rounded-full bg-white"/>LIVE</span>}
+          {stream.status === "live" && <span className="absolute right-3 top-3 z-20 inline-flex items-center gap-3 rounded-md bg-black/75 px-2.5 py-1 text-xs font-extrabold text-white"><span className="inline-flex items-center gap-1"><Eye size={13}/>{stream.viewerCount}</span>{stream.startedAt && <span className="tabular-nums">{formatLiveElapsed(stream.startedAt, now)}</span>}</span>}
           {captionsOn && (captionFinal || captionInterim) && (() => {
             const size = CAPTION_SIZES.find(s => s.id === captionSize) || CAPTION_SIZES[1];
             const lines = splitCaptionLines(captionFinal || captionInterim, size.maxChars);
@@ -257,21 +414,94 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
             </div>;
           })()}
         </div>
-        <h1 className="mt-4 text-2xl font-bold">{stream.title}</h1>
-        <div className="mt-2 flex flex-wrap items-center justify-between gap-3 text-sm text-muted-foreground"><span>{stream.creator.displayName || stream.creator.username}</span><span className="flex items-center gap-1"><Users size={16}/>{stream.viewerCount} 人</span></div>
-        {stream.description && <p className="mt-3 whitespace-pre-wrap text-sm">{stream.description}</p>}
-        {error && <p role="alert" className="mt-3 text-sm text-destructive">{error}</p>}
+        <div className="mt-4 flex flex-wrap items-center gap-1.5">
+          {stream.category && <span className="rounded-full bg-rose-600 px-3 py-1 text-xs font-black text-white shadow-md shadow-rose-600/30">{stream.category}</span>}
+          {(stream.tags || []).map(t => <span key={t} className="rounded-full bg-[color-mix(in_srgb,var(--text-primary)_12%,transparent)] px-3 py-1 text-xs font-extrabold text-[var(--text-primary)]">#{t}</span>)}
+          {stream.visibility === "followers" && <span className="rounded-full bg-indigo-600 px-3 py-1 text-xs font-black text-white">フォロワー限定</span>}
+          {!chatEnabled && <span className="rounded-full bg-neutral-700 px-3 py-1 text-xs font-black text-white">コメントOFF</span>}
+        </div>
+        <h1 className="mt-2.5 text-2xl font-black leading-tight text-[var(--text-primary)] sm:text-3xl">{stream.title}</h1>
+        <div className="mt-4 flex flex-wrap items-center gap-3 rounded-2xl border-2 border-[color-mix(in_srgb,var(--text-primary)_16%,transparent)] bg-[var(--bg-secondary)] p-4 shadow-xl">
+          <Link href={`/profile/${stream.creator.username}`} className="flex min-w-0 items-center gap-3">
+            {stream.creator.avatarUrl ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={stream.creator.avatarUrl} alt="" className="h-12 w-12 rounded-full object-cover ring-2 ring-rose-500" />
+            ) : (
+              <span className="flex h-12 w-12 items-center justify-center rounded-full bg-rose-600 text-lg font-black text-white ring-2 ring-rose-500">{(stream.creator.displayName || stream.creator.username).slice(0, 1)}</span>
+            )}
+            <span className="min-w-0">
+              <span className="flex items-center gap-1 truncate text-base font-black text-[var(--text-primary)]">
+                {stream.creator.displayName || stream.creator.username}
+                {stream.creator.isVerified && <BadgeCheck size={17} className="shrink-0 text-sky-500" />}
+              </span>
+              <span className="block text-xs font-bold text-[color-mix(in_srgb,var(--text-primary)_65%,transparent)]">
+                @{stream.creator.username}・フォロワー {stream.followerCount ?? 0}人
+              </span>
+            </span>
+          </Link>
+          <span className="ml-auto flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-[color-mix(in_srgb,var(--text-primary)_10%,transparent)] px-3 py-1.5 text-sm font-extrabold text-[var(--text-primary)]"><Users size={15} className="text-rose-500"/>{stream.viewerCount} 人視聴中</span>
+            <button onClick={() => void toggleLike()} disabled={likeBusy || stream.status === "ended"} aria-pressed={Boolean(stream.likedByMe)}
+              className={`inline-flex items-center gap-1.5 rounded-full border-2 px-3.5 py-1.5 text-sm font-extrabold transition disabled:opacity-50 ${stream.likedByMe ? "border-rose-600 bg-rose-600 text-white shadow-md shadow-rose-600/30" : "border-[color-mix(in_srgb,var(--text-primary)_28%,transparent)] bg-[var(--bg-primary)] text-[var(--text-primary)] hover:border-rose-500"}`}>
+              <Heart size={15} fill={stream.likedByMe ? "currentColor" : "none"}/>{stream.likeCount ?? 0}
+            </button>
+            <button onClick={() => void shareStream()} className="inline-flex items-center gap-1.5 rounded-full border-2 border-[color-mix(in_srgb,var(--text-primary)_28%,transparent)] bg-[var(--bg-primary)] px-3.5 py-1.5 text-sm font-extrabold text-[var(--text-primary)] transition hover:border-rose-500">
+              {copied ? <Check size={15} className="text-emerald-500"/> : <Share2 size={15}/>}{copied ? "コピーした" : "共有"}
+            </button>
+            {!isHost && (
+              <button onClick={() => void toggleFollow()} disabled={followBusy} aria-pressed={Boolean(stream.isFollowingCreator)}
+                className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-sm font-extrabold transition disabled:opacity-50 ${stream.isFollowingCreator ? "bg-[color-mix(in_srgb,var(--text-primary)_14%,transparent)] text-[var(--text-primary)]" : "bg-rose-600 text-white shadow-md shadow-rose-600/30 hover:bg-rose-500"}`}>
+                {stream.isFollowingCreator ? <UserCheck size={15}/> : <UserPlus size={15}/>}{stream.isFollowingCreator ? "フォロー中" : "フォロー"}
+              </button>
+            )}
+            {isHost && stream.status !== "ended" && (
+              <button onClick={() => setSettingsOpen(v => !v)} aria-expanded={settingsOpen}
+                className="inline-flex items-center gap-1.5 rounded-full bg-rose-600 px-4 py-1.5 text-sm font-extrabold text-white shadow-md shadow-rose-600/30 transition hover:bg-rose-500">
+                <Settings2 size={15}/>配信設定
+              </button>
+            )}
+          </span>
+        </div>
+        {stream.description && <p className="mt-3 whitespace-pre-wrap rounded-2xl border-2 border-[color-mix(in_srgb,var(--text-primary)_12%,transparent)] bg-[var(--bg-secondary)] p-4 text-sm font-medium leading-relaxed text-[var(--text-primary)]">{stream.description}</p>}
+        {isHost && settingsOpen && stream.status !== "ended" && (
+          <section className="mt-4 rounded-2xl border-2 border-rose-500/50 bg-[var(--bg-secondary)] p-5 shadow-xl" aria-label="ライブ詳細設定">
+            <div className="mb-4 flex items-center justify-between">
+              <h2 className="flex items-center gap-2 text-base font-black text-[var(--text-primary)]"><Settings2 size={18} className="text-rose-500"/>ライブ詳細設定</h2>
+              <button onClick={() => setSettingsOpen(false)} aria-label="設定を閉じる" className="rounded-full bg-[color-mix(in_srgb,var(--text-primary)_12%,transparent)] p-1.5 text-[var(--text-primary)]"><X size={16}/></button>
+            </div>
+            <LiveSettingsForm
+              key={`${stream.title}-${stream.category}-${stream.chatEnabled}`}
+              initial={{
+                title: stream.title, description: stream.description || "",
+                category: stream.category || "雑談", thumbnailUrl: stream.thumbnailUrl || null,
+                tags: stream.tags || [], visibility: stream.visibility === "followers" ? "followers" : "public",
+                chatEnabled, captionsDefault: stream.captionsDefault !== false,
+              }}
+              submitLabel="設定を保存"
+              busy={settingsBusy}
+              onSubmit={(v) => void saveSettings(v)}
+            />
+          </section>
+        )}
+        {error && <p role="alert" className="mt-3 text-sm font-bold text-rose-500">{error}</p>}
         <div className="mt-5 flex flex-wrap gap-2">
-          {!connected && stream.status !== "ended" && <button disabled={busy} onClick={() => void join()} className="rounded-lg bg-primary px-4 py-2 font-medium text-primary-foreground">{busy ? "接続中…" : isHost ? "カメラとマイクを開始" : "視聴する"}</button>}
-          {!connected && stream.status !== "ended" && isHost && <button disabled={busy} onClick={() => void join("obs")} className="rounded-lg border px-4 py-2 font-medium">OBSで配信する</button>}
-          <button onClick={() => setCaptionsOn(v => !v)} aria-pressed={captionsOn} className="inline-flex items-center gap-2 rounded-lg border px-3 py-2">{captionsOn ? <Captions size={16}/> : <CaptionsOff size={16}/>}字幕{captionsOn ? "ON" : "OFF"}</button>
+          {!connected && stream.status !== "ended" && (isHost || stream.status === "live") && <button disabled={busy} onClick={() => void join()} className={primaryBtnClass}>{busy ? "接続中…" : isHost ? "カメラとマイクを開始" : "視聴する"}</button>}
+          <button onClick={() => { issueShareLink(); }} className={btnClass}><Share2 size={16}/>配信リンクを発行</button>
+          {!connected && stream.status !== "ended" && isHost && <button disabled={busy} onClick={() => void join("obs")} className={btnClass}>OBSで配信する</button>}
+          {!connected && stream.status !== "ended" && isHost && <CallDeviceSettings micOnly micTest />}
+          <button onClick={() => setCaptionsOn(v => !v)} aria-pressed={captionsOn} className={btnClass}>{captionsOn ? <Captions size={16}/> : <CaptionsOff size={16}/>}字幕{captionsOn ? "ON" : "OFF"}</button>
           {captionsOn && <span className="inline-flex items-center gap-1" role="group" aria-label="字幕の文字サイズ">
-            {CAPTION_SIZES.map(s => <button key={s.id} aria-pressed={captionSize === s.id} onClick={() => { setCaptionSize(s.id); window.localStorage.setItem("xcord-live-caption-size", s.id); }} className={`rounded-lg border px-2.5 py-2 text-sm ${captionSize === s.id ? "bg-primary font-bold text-primary-foreground" : ""}`}>{s.label}</button>)}
+            {CAPTION_SIZES.map(s => <button key={s.id} aria-pressed={captionSize === s.id} onClick={() => { setCaptionSize(s.id); window.localStorage.setItem("xcord-live-caption-size", s.id); }} className={`rounded-lg border-2 px-2.5 py-2 text-sm font-bold ${captionSize === s.id ? "border-rose-600 bg-rose-600 text-white" : "border-[color-mix(in_srgb,var(--text-primary)_28%,transparent)] bg-[var(--bg-secondary)] text-[var(--text-primary)]"}`}>{s.label}</button>)}
           </span>}
-          {isHost && stream.status !== "ended" && !connected && <button onClick={() => void toggleCaptions()} aria-pressed={captioning} className="inline-flex items-center gap-2 rounded-lg border px-3 py-2"><Captions size={16}/>{captioning ? "字幕を止める" : "リアルタイム字幕（OBSでも可）"}</button>}
+          {isHost && stream.status !== "ended" && !connected && <button onClick={() => void toggleCaptions()} aria-pressed={captioning} className={btnClass}><Captions size={16}/>{captioning ? "字幕を止める" : "リアルタイム字幕（OBSでも可）"}</button>}
           {connected && isHost && <>
-            <button onClick={async () => { const next = !cameraOn; await roomRef.current?.localParticipant.setCameraEnabled(next); setCameraOn(next); }} className="inline-flex items-center gap-2 rounded-lg border px-3 py-2">{cameraOn ? <Camera size={16}/> : <CameraOff size={16}/>}カメラ</button>
-            <button onClick={async () => { const next = !micOn; await roomRef.current?.localParticipant.setMicrophoneEnabled(next); setMicOn(next); }} className="inline-flex items-center gap-2 rounded-lg border px-3 py-2">{micOn ? <Mic size={16}/> : <MicOff size={16}/>}マイク</button>
+            <button onClick={async () => { const next = !cameraOn; await roomRef.current?.localParticipant.setCameraEnabled(next); setCameraOn(next); }} className={btnClass}>{cameraOn ? <Camera size={16}/> : <CameraOff size={16}/>}カメラ</button>
+            <button onClick={async () => { const next = !micOn; const savedMic = getCallDeviceId("audioinput"); await roomRef.current?.localParticipant.setMicrophoneEnabled(next, next && savedMic ? { deviceId: { exact: savedMic } } : undefined); setMicOn(next); }} className={btnClass}>{micOn ? <Mic size={16}/> : <MicOff size={16}/>}マイク</button>
+            <CallDeviceSettings micOnly micTest onSwitchAudio={async (deviceId) => {
+              const room = roomRef.current;
+              if (!room || !micOn) return true;
+              try { await room.switchActiveDevice("audioinput", deviceId); return true; } catch { return false; }
+            }} />
             <button onClick={async () => {
               try {
                 const next = !screenShareOn;
@@ -281,32 +511,134 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
               } catch (e) {
                 setError(e instanceof Error ? e.message : "画面共有を開始できませんでした");
               }
-            }} className="inline-flex items-center gap-2 rounded-lg border px-3 py-2"><Monitor size={16}/>{screenShareOn ? "画面共有を停止" : "画面を共有"}</button>
-            <button onClick={toggleCaptions} aria-pressed={captioning} className="inline-flex items-center gap-2 rounded-lg border px-3 py-2"><Captions size={16}/>{captioning ? "字幕を止める" : "リアルタイム字幕"}</button>
-            <button disabled={busy} onClick={() => void endStream()} className="rounded-lg bg-rose-600 px-4 py-2 text-white">配信を終了</button>
+            }} className={btnClass}><Monitor size={16}/>{screenShareOn ? "画面共有を停止" : "画面を共有"}</button>
+            <button onClick={toggleCaptions} aria-pressed={captioning} className={btnClass}><Captions size={16}/>{captioning ? "字幕を止める" : "リアルタイム字幕"}</button>
+            <button disabled={busy} onClick={() => void endStream()} className="rounded-xl bg-rose-600 px-5 py-2.5 font-extrabold text-white shadow-lg shadow-rose-600/30 transition hover:bg-rose-500 disabled:opacity-50">配信を終了</button>
           </>}
-          {connected && !isHost && <button onClick={() => { roomRef.current?.startAudio(); }} className="rounded-lg border px-3 py-2">音声を有効にする</button>}
+          {connected && !isHost && <button onClick={() => { roomRef.current?.startAudio(); }} className={btnClass}>音声を有効にする</button>}
         </div>
-        {isHost && stream.status !== "ended" && <div className="mt-5 rounded-xl border p-4">
-          <h2 className="font-semibold">OBSから配信</h2>
-          <ol className="mt-2 list-decimal space-y-1 pl-5 text-sm text-muted-foreground">
+        {shareUrl && (
+          <div className="mt-5 rounded-2xl border-2 border-rose-500/50 bg-[var(--bg-secondary)] p-5 shadow-xl">
+            <h2 className="flex items-center gap-2 text-base font-black text-[var(--text-primary)]"><Share2 size={18} className="text-rose-500"/>配信リンク</h2>
+            <p className="mt-1 text-sm font-semibold text-[color-mix(in_srgb,var(--text-primary)_75%,transparent)]">このリンクを開くと、この配信に直接来られます。SNSに貼るとタイトルとサムネイルのカードも出ます。</p>
+            <div className="mt-3 flex gap-2">
+              <input readOnly value={shareUrl} onFocus={e => e.currentTarget.select()} aria-label="配信リンク"
+                className="min-w-0 flex-1 rounded-lg border-2 border-[color-mix(in_srgb,var(--text-primary)_30%,transparent)] bg-[var(--bg-primary)] px-3 py-2 font-mono text-xs font-semibold text-[var(--text-primary)]" />
+              <button onClick={async () => { try { await navigator.clipboard.writeText(shareUrl); setShareCopied(true); window.setTimeout(() => setShareCopied(false), 2000); } catch { setError("リンクをコピーできませんでした"); } }}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-rose-600 px-4 py-2 text-sm font-extrabold text-white shadow-md shadow-rose-600/30 transition hover:bg-rose-500">
+                {shareCopied ? <Check size={15}/> : <Copy size={15}/>}{shareCopied ? "コピーした" : "コピー"}
+              </button>
+            </div>
+          </div>
+        )}
+        {isHost && stream.status !== "ended" && <div className="mt-5 rounded-2xl border-2 border-[color-mix(in_srgb,var(--text-primary)_16%,transparent)] bg-[var(--bg-secondary)] p-5 shadow-xl">
+          <h2 className="text-base font-black text-[var(--text-primary)]">OBSから配信</h2>
+          <ol className="mt-2 list-decimal space-y-1 pl-5 text-sm font-semibold text-[color-mix(in_srgb,var(--text-primary)_80%,transparent)]">
             <li>下のボタンで配信キーを発行する</li>
             <li>OBSの「設定 → 配信」でサービスを「カスタム」にし、サーバーとストリームキーに貼る</li>
             <li>OBSで「配信開始」を押す（映像が届くと自動でLIVEになります）</li>
             <li>字幕はこの画面で「リアルタイム字幕」を押すと、OBS配信中でもあなたのマイクの声が字幕になります（Chrome推奨）</li>
           </ol>
-          {!obs ? <button disabled={obsBusy} onClick={() => void fetchObsKey()} className="mt-3 rounded-lg bg-primary px-4 py-2 font-medium text-primary-foreground disabled:opacity-50">{obsBusy ? "発行中…" : "OBS用配信キーを発行"}</button> :
+          {!obs ? <button disabled={obsBusy} onClick={() => void fetchObsKey()} className={`mt-3 ${primaryBtnClass}`}>{obsBusy ? "発行中…" : "OBS用配信キーを発行"}</button> :
           <div className="mt-3 space-y-2 text-sm">
-            <label className="block">サーバー<span className="mt-1 flex gap-2"><input readOnly value={obs.url || ""} className="min-w-0 flex-1 rounded-lg border bg-background px-3 py-2 font-mono text-xs"/><button aria-label="サーバーをコピー" onClick={() => void navigator.clipboard?.writeText(obs.url || "")} className="rounded-lg border p-2"><Copy size={15}/></button></span></label>
-            <label className="block">ストリームキー（この画面でしか表示されません）<span className="mt-1 flex gap-2"><input readOnly value={obs.streamKey || "発行済み（再表示できません）"} className="min-w-0 flex-1 rounded-lg border bg-background px-3 py-2 font-mono text-xs"/><button aria-label="ストリームキーをコピー" disabled={!obs.streamKey} onClick={() => void navigator.clipboard?.writeText(obs.streamKey || "")} className="rounded-lg border p-2 disabled:opacity-50"><Copy size={15}/></button></span></label>
-            <button disabled={obsBusy} onClick={() => void fetchObsKey(true)} className="rounded-lg border px-3 py-2 disabled:opacity-50">キーを再発行（古いキーは無効）</button>
+            <label className="block font-bold text-[var(--text-primary)]">サーバー<span className="mt-1 flex gap-2"><input readOnly value={obs.url || ""} className="min-w-0 flex-1 rounded-lg border-2 border-[color-mix(in_srgb,var(--text-primary)_30%,transparent)] bg-[var(--bg-primary)] px-3 py-2 font-mono text-xs font-semibold text-[var(--text-primary)]"/><button aria-label="サーバーをコピー" onClick={() => void navigator.clipboard?.writeText(obs.url || "")} className="rounded-lg border-2 border-[color-mix(in_srgb,var(--text-primary)_28%,transparent)] bg-[var(--bg-secondary)] p-2 text-[var(--text-primary)]"><Copy size={15}/></button></span></label>
+            <label className="block font-bold text-[var(--text-primary)]">ストリームキー（この画面でしか表示されません）<span className="mt-1 flex gap-2"><input readOnly value={obs.streamKey || "発行済み（再表示できません）"} className="min-w-0 flex-1 rounded-lg border-2 border-[color-mix(in_srgb,var(--text-primary)_30%,transparent)] bg-[var(--bg-primary)] px-3 py-2 font-mono text-xs font-semibold text-[var(--text-primary)]"/><button aria-label="ストリームキーをコピー" disabled={!obs.streamKey} onClick={() => void navigator.clipboard?.writeText(obs.streamKey || "")} className="rounded-lg border-2 border-[color-mix(in_srgb,var(--text-primary)_28%,transparent)] bg-[var(--bg-secondary)] p-2 text-[var(--text-primary)] disabled:opacity-50"><Copy size={15}/></button></span></label>
+            <button disabled={obsBusy} onClick={() => void fetchObsKey(true)} className={`${btnClass} disabled:opacity-50`}>キーを再発行（古いキーは無効）</button>
           </div>}
         </div>}
+        {(stream.related || []).length > 0 && (
+          <section className="mt-8" aria-label="関連配信">
+            <h2 className="mb-3 flex items-center gap-2 text-lg font-black text-[var(--text-primary)]"><Radio size={19} className="text-rose-500"/>ほかの配信中</h2>
+            <div className="grid gap-3 sm:grid-cols-2">
+              {(stream.related || []).map(r => (
+                <Link key={r.id} href={`/live/${r.id}`} className="group flex gap-3 rounded-2xl border-2 border-[color-mix(in_srgb,var(--text-primary)_16%,transparent)] bg-[var(--bg-secondary)] p-3 shadow transition hover:border-rose-500/70">
+                  <span className="relative aspect-video w-32 shrink-0 overflow-hidden rounded-lg bg-black">
+                    {r.thumbnailUrl ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={r.thumbnailUrl} alt="" className="h-full w-full object-cover" />
+                    ) : (
+                      <span className="flex h-full items-center justify-center bg-gradient-to-br from-rose-900 to-indigo-950"><Radio size={22} className="text-rose-400"/></span>
+                    )}
+                    <span className="absolute left-1.5 top-1.5 rounded bg-rose-600 px-1.5 py-px text-[10px] font-black text-white">LIVE</span>
+                  </span>
+                  <span className="min-w-0">
+                    <span className="line-clamp-2 text-sm font-extrabold leading-snug text-[var(--text-primary)]">{r.title}</span>
+                    <span className="mt-1 flex items-center gap-1 truncate text-xs font-bold text-[color-mix(in_srgb,var(--text-primary)_65%,transparent)]">
+                      {r.creator.displayName || r.creator.username}
+                      {r.creator.isVerified && <BadgeCheck size={13} className="shrink-0 text-sky-500"/>}
+                    </span>
+                    <span className="mt-1.5 inline-flex items-center gap-2 text-xs font-extrabold text-[color-mix(in_srgb,var(--text-primary)_65%,transparent)]">
+                      <span className="rounded-full bg-rose-600/15 px-2 py-px text-rose-500">{r.category}</span>
+                      <span className="inline-flex items-center gap-1"><Heart size={12} className="text-rose-500"/>{r.likeCount}</span>
+                    </span>
+                  </span>
+                </Link>
+              ))}
+            </div>
+          </section>
+        )}
       </section>
-      <aside className="flex min-h-[420px] flex-col rounded-xl border">
-        <h2 className="border-b p-4 font-semibold">ライブチャット <span className="font-normal text-muted-foreground">({messages.length})</span></h2>
-        <div className="flex-1 space-y-3 overflow-y-auto p-4" aria-live="polite">{messages.map(m => <article key={m.id} className="text-sm"><p><strong>{m.user.displayName || m.user.username}</strong><span className="ml-2 text-xs text-muted-foreground">{new Date(m.createdAt).toLocaleTimeString()}</span></p><p className="break-words">{m.content}</p></article>)}{messages.length === 0 && <p className="text-sm text-muted-foreground">コメントはまだありません。</p>}</div>
-        <form onSubmit={sendChat} className="flex gap-2 border-t p-3"><input value={chat} onChange={e => setChat(e.target.value)} maxLength={500} className="min-w-0 flex-1 rounded-lg border bg-background px-3 py-2 text-sm" placeholder="コメントを書く" aria-label="コメント"/><button disabled={!chat.trim()} aria-label="送信" className="rounded-lg bg-primary p-2 text-primary-foreground disabled:opacity-50"><Send size={17}/></button></form>
+      <aside className="flex min-h-[480px] flex-col overflow-hidden rounded-2xl bg-[#0b0f17] text-white shadow-2xl ring-1 ring-white/15 lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)]">
+        <h2 className="flex items-center gap-2 border-b border-white/15 bg-white/[0.04] px-4 py-3.5 text-[15px] font-black">
+          ライブチャット
+          <span className="rounded-full bg-rose-600 px-2 py-px text-xs font-black">{messages.length}</span>
+          {!chatEnabled && <span className="ml-auto rounded-full bg-white/15 px-2.5 py-0.5 text-xs font-extrabold text-white/85">コメントOFF</span>}
+        </h2>
+        <div ref={chatScrollRef}
+          onScroll={(e) => { const el = e.currentTarget; chatPinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}
+          className="flex-1 space-y-1 overflow-y-auto px-3 py-3" aria-live="polite">
+          {messages.map(m => {
+            const isStreamer = m.user.id === stream.creator.id;
+            return (
+              <article key={m.id} className="flex items-start gap-2.5 rounded-xl px-2 py-1.5 transition hover:bg-white/[0.06]">
+                {m.user.avatarUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={m.user.avatarUrl} alt="" className={`mt-0.5 h-7 w-7 shrink-0 rounded-full object-cover ${isStreamer ? "ring-2 ring-rose-500" : "ring-1 ring-white/25"}`} />
+                ) : (
+                  <span className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-black text-white ${isStreamer ? "bg-rose-600 ring-2 ring-rose-400" : "bg-neutral-600 ring-1 ring-white/25"}`}>
+                    {(m.user.displayName || m.user.username).slice(0, 1)}
+                  </span>
+                )}
+                <p className="min-w-0 flex-1 text-[15px] leading-relaxed">
+                  <span className="mr-1.5 inline-flex items-center gap-1 align-middle">
+                    {isStreamer && <span className="rounded bg-rose-600 px-1.5 py-px text-[10px] font-black tracking-wide text-white">配信者</span>}
+                    <strong className="font-extrabold" style={{ color: isStreamer ? "#fda4af" : liveNameColor(m.user.username), textShadow: "0 1px 2px rgba(0,0,0,.8)" }}>
+                      {m.user.displayName || m.user.username}
+                    </strong>
+                    {m.user.isVerified && <BadgeCheck size={14} className="text-sky-400" />}
+                    <span className="text-[11px] font-semibold text-white/45">{new Date(m.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
+                  </span>
+                  <span className="break-words font-semibold text-white" style={{ textShadow: "0 1px 2px rgba(0,0,0,.7)" }}>{m.content}</span>
+                </p>
+              </article>
+            );
+          })}
+          {messages.length === 0 && (
+            <div className="px-2 py-10 text-center">
+              <Radio size={30} className="mx-auto mb-2 text-rose-400" />
+              <p className="text-sm font-extrabold text-white/90">コメントはまだありません</p>
+              <p className="mt-1 text-xs font-semibold text-white/55">最初のコメントを送って盛り上げよう</p>
+            </div>
+          )}
+        </div>
+        {chatEnabled || isHost ? (
+          <form onSubmit={sendChat} className="border-t border-white/15 bg-white/[0.04] p-3">
+            <div className="flex items-center gap-2">
+              <input value={chat} onChange={e => setChat(e.target.value)} maxLength={500}
+                className="min-w-0 flex-1 rounded-full border-2 border-white/30 bg-white/10 px-4 py-2.5 text-[15px] font-semibold text-white outline-none transition placeholder:font-semibold placeholder:text-white/55 focus:border-rose-400 focus:bg-white/[0.14] focus:ring-4 focus:ring-rose-500/25"
+                placeholder={stream.status === "live" ? "コメントを書く…" : "配信が始まるとコメントできます"} aria-label="コメント" />
+              <button disabled={!chat.trim()} aria-label="送信"
+                className="shrink-0 rounded-full bg-rose-600 p-3 text-white shadow-lg shadow-rose-600/40 transition hover:bg-rose-500 disabled:opacity-40">
+                <Send size={17} />
+              </button>
+            </div>
+            <p className="mt-1.5 px-1 text-right text-[11px] font-semibold text-white/40">{chat.length}/500</p>
+          </form>
+        ) : (
+          <p className="border-t border-white/15 bg-white/[0.04] px-4 py-4 text-center text-sm font-extrabold text-white/75">
+            この配信はコメントがオフになっています
+          </p>
+        )}
       </aside>
     </div>
   </main>;

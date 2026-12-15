@@ -42,10 +42,15 @@ function PeerAudio({ userId, stream, deafened }: { userId: string; stream: Media
     if (!el) return;
     el.srcObject = stream ?? null;
     el.volume = readPeerVolume(userId);
-    el.muted = deafened;
     if (stream) tryPlay();
     else setPlayBlocked(false);
-  }, [stream, userId, deafened, tryPlay]);
+  }, [stream, userId, tryPlay]);
+  // 2026-12-15 ボイス班: デフン切替で srcObject を貼り直さない
+  // (同じストリームの再代入でも再生が一瞬途切れ、自動再生拒否の
+  // 誤表示も出た)。muted だけ切り替える。
+  useEffect(() => {
+    if (audioRef.current) audioRef.current.muted = deafened;
+  }, [deafened]);
   useEffect(() => {
     if (!playBlocked) return;
     const retry = () => tryPlay();
@@ -61,14 +66,23 @@ function PeerAudio({ userId, stream, deafened }: { userId: string; stream: Media
     const apply = () => { if (audioRef.current) void applyCallSpeaker(audioRef.current); };
     void apply();
     window.addEventListener(CALL_DEVICE_CHANGED_EVENT, apply);
-    return () => window.removeEventListener(CALL_DEVICE_CHANGED_EVENT, apply);
+    // 2026-12-15 グループ通話調査: 通話中に出力デバイスを抜き差ししても
+    // 付け直しが走らず、抜けたデバイス向けのまま無音になることがあった。
+    // devicechange でも付け直す (保存IDが消えていれば applyCallSpeaker が
+    // 既定へ戻して保存を消す)。
+    try { navigator.mediaDevices?.addEventListener?.("devicechange", apply); } catch {}
+    return () => {
+      window.removeEventListener(CALL_DEVICE_CHANGED_EVENT, apply);
+      try { navigator.mediaDevices?.removeEventListener?.("devicechange", apply); } catch {}
+    };
   }, [stream]);
   // PeerTile のスライダー操作を即時反映する（usePeerVolume が送るイベント）。
   useEffect(() => {
     const onVolume = (e: Event) => {
       const d = (e as CustomEvent<{ userId?: string; volume?: number }>).detail;
       if (d?.userId !== userId || !audioRef.current) return;
-      audioRef.current.volume = Math.min(1, Math.max(0, Number(d.volume) || 0));
+      if (typeof d.volume !== "number" || !Number.isFinite(d.volume)) return;
+      audioRef.current.volume = Math.min(1, Math.max(0, d.volume));
     };
     window.addEventListener("xcord:peer-volume-changed", onVolume);
     return () => window.removeEventListener("xcord:peer-volume-changed", onVolume);
@@ -76,7 +90,8 @@ function PeerAudio({ userId, stream, deafened }: { userId: string; stream: Media
   return (
     <>
       <audio ref={audioRef} autoPlay playsInline aria-hidden="true" className="hidden" />
-      {playBlocked && (
+      {/* デフン中は意図的に無音のため再生ボタンを出さない */}
+      {playBlocked && !deafened && (
         <button
           type="button"
           onClick={tryPlay}

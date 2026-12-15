@@ -197,7 +197,7 @@ export default function NotesBar() {
           style={{ background: "rgba(0,0,0,0.72)" }}
           onClick={(e) => e.target === e.currentTarget && setModalOpen(false)}
         >
-          <div className="notes-modal" role="dialog" aria-modal aria-label="ノートを作成">
+          <div className="notes-modal max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain" role="dialog" aria-modal aria-label="ノートを作成">
             {/* ヘッダー */}
             <div className="notes-modal-header">
               <button
