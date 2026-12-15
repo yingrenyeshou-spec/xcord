@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { canViewLiveArchive } from "@/lib/liveStreamAccess";
 import { createLiveArchiveDownloadUrl } from "@/lib/liveKitServer";
 
 export const runtime = "nodejs";
@@ -13,11 +14,13 @@ export async function GET(req: Request, context: Ctx) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const { id } = await context.params;
-  const stream = await prisma.liveStream.findFirst({
-    where: { id, creatorId: session.user.id },
-    select: { archiveStatus: true, archiveObjectKey: true },
+  const stream = await prisma.liveStream.findUnique({
+    where: { id },
+    include: { creator: { select: { isPrivate: true } } },
   });
-  if (!stream) return NextResponse.json({ error: "アーカイブが見つかりません" }, { status: 404 });
+  if (!stream || !(await canViewLiveArchive(stream, session.user.id))) {
+    return NextResponse.json({ error: "アーカイブが見つかりません" }, { status: 404 });
+  }
   if (stream.archiveStatus !== "ready" || !stream.archiveObjectKey) {
     return NextResponse.json({ error: "アーカイブはまだ再生できません" }, { status: 409 });
   }
