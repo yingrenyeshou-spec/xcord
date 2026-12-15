@@ -2513,6 +2513,8 @@ export type ArrowItem = {
   life: number;
   grounded: boolean;
   armT: number;
+  /** V-2911-NEW299: 撃った向き・刺さった角度 (ラジアン)。描画が保持する。 */
+  angle?: number;
   /** S-2911-NEW228: 接地中の足場インデックス (王冠と同型)。 */
   groundPlatform?: number;
 };
@@ -11616,8 +11618,9 @@ function updateBombItems(state: MatchState): void {
 /** 矢を落とし物として置く (C-2906-NEW424。本家: 壁・床に刺さった矢は
     アイテム化して拾って投げられる)。寿命は本家値未確認のため王冠・
     ジャイロと同じ 12 秒を仮採用する。 */
-function spawnArrowItem(state: MatchState, ownerId: number, x: number, y: number, vx: number, vy: number, armT = 0): void {
-  (state.arrowItems ??= []).push({ x, y, vx, vy, ownerId, life: 12, grounded: false, armT });
+function spawnArrowItem(state: MatchState, ownerId: number, x: number, y: number, vx: number, vy: number, armT = 0, angle?: number): void {
+  const a = typeof angle === "number" ? angle : (vx !== 0 || vy !== 0) ? Math.atan2(vy, vx) : 0;
+  (state.arrowItems ??= []).push({ x, y, vx, vy, ownerId, life: 12, grounded: false, armT, angle: a });
 }
 
 /** 持っていた矢を落とす (被弾・撃墜・Z ドロップ時)。少し弾き飛ばし、
@@ -11655,6 +11658,7 @@ function updateArrowItems(state: MatchState): void {
     verifyGroundedItem(state, item);
     if (!item.grounded) {
       item.vy = Math.min(item.vy + GRAVITY * STEP, 1400);
+      if (item.vx !== 0 || item.vy !== 0) item.angle = Math.atan2(item.vy, item.vx); // V-2911-NEW299
       item.x += item.vx * STEP;
       item.y += item.vy * STEP;
       for (let pli = 0; pli < state.platforms.length; pli++) {
@@ -12317,7 +12321,7 @@ function updateProjectiles(state: MatchState) {
           else if (p.kind === "crown") spawnCrownItem(state, p.crownOwner ?? p.owner, p.x, Math.max(p.y, pl.y - 4), 0, 0);
           // C-2906-NEW424: 矢が壁・床 (固い足場) に刺さるとアイテム化する
           // (本家。拾って投げられる。すり抜け足場は対象外)。
-          else if (p.kind === "arrow") spawnArrowItem(state, p.owner, p.x, Math.max(p.y, pl.y - 4), 0, 0);
+          else if (p.kind === "arrow") spawnArrowItem(state, p.owner, p.x, Math.max(p.y, pl.y - 4), 0, 0, 0, Math.atan2(p.vy, p.vx)); // V-2911-NEW299
           // ヨッシーのタマゴは固い足場に当たると爆発する (NEW_CHARS N6)。
           else if (p.kind === "egg") explodeEgg(state, p);
           // 砲弾は壁・足場に当たると落下モードへ (196Z3 2-3。本家: 当たると落ちる)。
