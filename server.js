@@ -352,15 +352,117 @@ async function deleteExpiredImageKitFileByUrl(url) {
 // ボイス URL は "#voice" 付きで保存されるため 3 バリアントで照合する。
 async function isExpiredAttachmentUrlReferenced(url) {
   if (!url) return false;
+  // 2026-12-15 連続スイープ 0541 DM #2: DM/Group/Channel の3表だけでなく
+  // src/lib/imagekit-server.ts と同じ全モデルを横断確認する。従来は
+  // アバター・投稿画像・グループアイコンと同じ URL を消えるメッセージに
+  // 添付すると、期限切れ掃除が実ファイルを消していた。クエリ違い
+  // (?tr=...)・フラグメント違いも正規化パスで同一視する (スカラー列は
+  // 前方一致、images[] 配列列は unnest の生 SQL)。
   const clean = url.split("#")[0].split("?")[0];
   const variants = [...new Set([url, clean, `${clean}#voice`])];
-  const where = { OR: [{ imageUrl: { in: variants } }, { images: { hasSome: variants } }] };
-  const [dm, gm, cm] = await Promise.all([
-    prisma.directMessage.findFirst({ where, select: { id: true } }),
-    prisma.groupMessage.findFirst({ where, select: { id: true } }),
-    prisma.channelMessage.findFirst({ where, select: { id: true } }),
+  const inV = { in: variants };
+  const scalarMatch = (field) => ({
+    OR: [
+      { [field]: inV },
+      { [field]: { startsWith: `${clean}?` } },
+      { [field]: { startsWith: `${clean}#` } },
+    ],
+  });
+  const sel = { id: true };
+  const imageArrayTables = ["Post", "PostEdit", "DirectMessage", "GroupMessage", "ChannelMessage", "ScheduledPost", "PostDraft"];
+  const refs = await Promise.all([
+    prisma.user.findFirst({ where: { OR: [scalarMatch("avatarUrl"), scalarMatch("bannerUrl")] }, select: sel }),
+    prisma.post.findFirst({ where: scalarMatch("imageUrl"), select: sel }),
+    prisma.story.findFirst({ where: scalarMatch("mediaUrl"), select: sel }),
+    prisma.directMessage.findFirst({ where: scalarMatch("imageUrl"), select: sel }),
+    prisma.groupMessage.findFirst({ where: scalarMatch("imageUrl"), select: sel }),
+    prisma.channelMessage.findFirst({ where: { OR: [scalarMatch("imageUrl"), scalarMatch("webhookAvatarUrl")] }, select: sel }),
+    prisma.userList.findFirst({ where: scalarMatch("bannerUrl"), select: sel }),
+    prisma.server.findFirst({ where: { OR: [scalarMatch("iconUrl"), scalarMatch("bannerUrl")] }, select: sel }),
+    prisma.groupConversation.findFirst({ where: scalarMatch("iconUrl"), select: sel }),
+    prisma.webhook.findFirst({ where: scalarMatch("avatarUrl"), select: sel }),
+    prisma.serverEmoji.findFirst({ where: scalarMatch("imageUrl"), select: sel }),
+    prisma.serverSound.findFirst({ where: scalarMatch("audioUrl"), select: sel }),
+    prisma.gameStep.findFirst({ where: scalarMatch("imageUrl"), select: sel }),
+    prisma.tournamentCandidate.findFirst({ where: scalarMatch("imageUrl"), select: sel }),
+    prisma.note.findFirst({ where: scalarMatch("gifUrl"), select: sel }),
+    prisma.logClip.findFirst({ where: scalarMatch("mediaUrl"), select: sel }),
+    prisma.bdrPost.findFirst({ where: { OR: [scalarMatch("frontUrl"), scalarMatch("backUrl")] }, select: sel }),
+    ...imageArrayTables.map((table) =>
+      prisma
+        .$queryRawUnsafe(
+          `SELECT 1 AS hit FROM "${table}" WHERE EXISTS (
+             SELECT 1 FROM unnest("images") AS u
+             WHERE split_part(split_part(u, '#', 1), '?', 1) = $1
+           ) LIMIT 1`,
+          clean
+        )
+        .then((rows) => (Array.isArray(rows) && rows.length > 0 ? { id: "array-ref" } : null))
+    ),
   ]);
-  return !!(dm || gm || cm);
+  return refs.some(Boolean);
+}
+
+// 2026-12-15 連続スイープ 0541 DM #6: アップロード台帳の定期掃除。
+// /api/upload が記録した台帳のうち、7日以上どこからも参照されて
+// いない分 (送らなかった DM 添付など) を ImageKit から消す。
+// 参照が確認できた行は採用済みとして台帳から外す。1時間に1回・
+// 1回100件まで。台帳テーブル未着地 (マイグレーション前) では
+// クエリが失敗するが、掃除全体を止めないよう握りつぶす。
+const ORPHAN_UPLOAD_MIN_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const ORPHAN_UPLOAD_INTERVAL_MS = 60 * 60 * 1000;
+let lastOrphanUploadCleanupAt = 0;
+
+async function cleanupOrphanUploads(now) {
+  if (now.getTime() - lastOrphanUploadCleanupAt < ORPHAN_UPLOAD_INTERVAL_MS) return;
+  lastOrphanUploadCleanupAt = now.getTime();
+  let rows;
+  try {
+    rows = await prisma.uploadLedger.findMany({
+      where: { createdAt: { lte: new Date(now.getTime() - ORPHAN_UPLOAD_MIN_AGE_MS) }, attempts: { lt: 5 } },
+      orderBy: { createdAt: "asc" },
+      take: 100,
+      select: { id: true, url: true },
+    });
+  } catch {
+    return; // テーブル未着地など。次回に再試行する。
+  }
+  let deleted = 0;
+  let adopted = 0;
+  for (const row of rows) {
+    let referenced = true;
+    try {
+      referenced = await isExpiredAttachmentUrlReferenced(row.url);
+    } catch {
+      referenced = true; // 確認失敗時は安全側 (消さない・台帳も残す)
+      continue;
+    }
+    if (referenced) {
+      await prisma.uploadLedger.delete({ where: { id: row.id } }).catch(() => {});
+      adopted += 1;
+      continue;
+    }
+    // 削除直前に再確認 (確認〜削除の間に参照が付く競合対策)。
+    let referencedAgain = true;
+    try {
+      referencedAgain = await isExpiredAttachmentUrlReferenced(row.url);
+    } catch {
+      continue;
+    }
+    if (referencedAgain) continue;
+    if (await deleteExpiredImageKitFileByUrl(row.url)) {
+      await prisma.uploadLedger.delete({ where: { id: row.id } }).catch(() => {});
+      deleted += 1;
+    } else {
+      // 失敗が続く行で掃除が詰まらないよう試行回数を数える (5回で対象外)。
+      await prisma.uploadLedger
+        .update({ where: { id: row.id }, data: { attempts: { increment: 1 } } })
+        .catch(() => {});
+    }
+  }
+  if (deleted > 0 || adopted > 0) {
+    process.stdout.write(`[info] orphan upload cleanup: deleted=${deleted} adopted=${adopted}\n`);
+  }
 }
 
 async function deleteExpiredImageKitAttachments(urls) {
@@ -402,35 +504,69 @@ async function deleteExpiredImageKitAttachments(urls) {
 // で残った。1分ごとにし、遅れを最大約1分に縮める。期限切れDMの削除も
 // 同じ間隔になるが、削除は冪等で軽いクエリのため問題ない。
 const EXPIRED_DM_CLEANUP_INTERVAL_MS = 60 * 1000;
+// 2026-12-15 連続スイープ 0541 #14: 期限切れ掃除はバッチ化し、
+// 実行中フラグで重複実行を防ぐ (添付削除が長引くと 1 分間隔の
+// 次回実行と重なり、同じ行・添付を二重処理していた)。
+const EXPIRED_CLEANUP_BATCH_SIZE = 200;
+const EXPIRED_CLEANUP_MAX_BATCHES = 25; // 1 回の実行で最大 5000 件/種
+let expiredDmCleanupRunning = false;
 
 async function cleanupExpiredDmMessages() {
+  if (expiredDmCleanupRunning) return;
+  expiredDmCleanupRunning = true;
+  try {
+    await cleanupExpiredDmMessagesInner();
+  } finally {
+    expiredDmCleanupRunning = false;
+  }
+}
+
+async function cleanupExpiredDmMessagesInner() {
   try {
     const now = new Date();
     // 2026-11-27 1341 #1 (Team A): 削除前に対象行の添付 URL を取る。
     // deleteMany は削除行の imageUrl/images[] を返さないため、先に
     // findMany で期限切れ行だけ取得する (DM・グループ両方)。
-    const [expiredDm, expiredGm] = await Promise.all([
-      prisma.directMessage.findMany({ where: { expiresAt: { lte: now } }, select: { imageUrl: true, images: true } }),
-      prisma.groupMessage.findMany({ where: { expiresAt: { lte: now } }, select: { imageUrl: true, images: true } }),
-    ]);
-    const [dm, gm] = await Promise.all([
-      prisma.directMessage.deleteMany({ where: { expiresAt: { lte: now } } }),
-      prisma.groupMessage.deleteMany({ where: { expiresAt: { lte: now } } }),
-    ]);
-    if (dm.count + gm.count > 0) {
-      process.stdout.write(`[info] expired DM cleanup: ${dm.count} dm + ${gm.count} group messages deleted\n`);
-    }
-    // 手動削除 (src/app/api/dm/messages/[msgId]/route.ts・グループ版)
-    // と同じく、DB 削除の後に ImageKit 側の添付も消す。helper は
-    // throw しないため、ここで失敗しても掃除の残り (通話ログの
-    // missed 化) は止めない。
-    const attachmentUrls = [...expiredDm, ...expiredGm].flatMap((m) => [m.imageUrl, ...(m.images || [])]);
-    if (attachmentUrls.some((u) => typeof u === "string" && u.length > 0)) {
-      const ikResult = await deleteExpiredImageKitAttachments(attachmentUrls).catch(() => ({ deleted: 0, failed: 0, skipped: 0 }));
-      if (ikResult.deleted > 0 || ikResult.failed > 0 || ikResult.skipped > 0) {
-        process.stdout.write(`[info] expired DM cleanup: ImageKit attachments deleted=${ikResult.deleted} failed=${ikResult.failed} skipped=${ikResult.skipped}\n`);
+    // 0541 #14: 無制限 findMany + 全件 deleteMany をやめ、200 件ずつの
+    // バッチで取得→削除→添付掃除を繰り返す (1 回最大 25 バッチ。
+    // 残りは次回実行で処理する)。削除は取得した ID に限定する。
+    let dmDeleted = 0;
+    let gmDeleted = 0;
+    const ikTotals = { deleted: 0, failed: 0, skipped: 0 };
+    for (const model of [prisma.directMessage, prisma.groupMessage]) {
+      for (let batch = 0; batch < EXPIRED_CLEANUP_MAX_BATCHES; batch++) {
+        const expired = await model.findMany({
+          where: { expiresAt: { lte: now } },
+          select: { id: true, imageUrl: true, images: true },
+          orderBy: { expiresAt: "asc" },
+          take: EXPIRED_CLEANUP_BATCH_SIZE,
+        });
+        if (expired.length === 0) break;
+        const deleted = await model.deleteMany({
+          where: { id: { in: expired.map((m) => m.id) }, expiresAt: { lte: now } },
+        });
+        if (model === prisma.directMessage) dmDeleted += deleted.count;
+        else gmDeleted += deleted.count;
+        // 手動削除と同じく DB 削除の後に ImageKit 添付も消す
+        // (helper は throw しない)。
+        const attachmentUrls = expired.flatMap((m) => [m.imageUrl, ...(m.images || [])]);
+        if (attachmentUrls.some((u) => typeof u === "string" && u.length > 0)) {
+          const ikResult = await deleteExpiredImageKitAttachments(attachmentUrls).catch(() => ({ deleted: 0, failed: 0, skipped: 0 }));
+          ikTotals.deleted += ikResult.deleted;
+          ikTotals.failed += ikResult.failed;
+          ikTotals.skipped += ikResult.skipped;
+        }
+        if (expired.length < EXPIRED_CLEANUP_BATCH_SIZE) break;
       }
     }
+    if (dmDeleted + gmDeleted > 0) {
+      process.stdout.write(`[info] expired DM cleanup: ${dmDeleted} dm + ${gmDeleted} group messages deleted\n`);
+    }
+    if (ikTotals.deleted > 0 || ikTotals.failed > 0 || ikTotals.skipped > 0) {
+      process.stdout.write(`[info] expired DM cleanup: ImageKit attachments deleted=${ikTotals.deleted} failed=${ikTotals.failed} skipped=${ikTotals.skipped}\n`);
+    }
+    // 0541 DM #6: 未参照アップロードの台帳掃除 (内部で1時間ゲート)。
+    await cleanupOrphanUploads(now).catch(() => {});
     // E5 (196S P1 C-P1-1 残り): 陳腐化した ringing 通話ログの掃除。
     // 発信側の呼び出しタイムアウトは60秒のため、90秒以上 ringing のままの
     // ログは両クライアントの終了処理が届かなかったもの。不在着信として
@@ -442,6 +578,8 @@ async function cleanupExpiredDmMessages() {
     const staleCallRows = await prisma.dMCallLog.findMany({
       where: { status: "ringing", startedAt: { lte: staleCallCutoff } },
       select: { id: true, fromId: true, toId: true, video: true },
+      orderBy: { startedAt: "asc" },
+      take: 500, // 0541 #14: 無制限取得を避ける (残りは次回)
     });
     // 2026-12-07 blitz 2141 #2: callRooms に部屋が残っている通話 (接続中の
     // 通話で accept の PATCH が失われたもの) は対象から外す。直後の幽霊
@@ -509,6 +647,8 @@ async function cleanupExpiredDmMessages() {
     const staleActiveRows = await prisma.dMCallLog.findMany({
       where: { status: "completed", endedAt: null, answeredAt: { lte: staleActiveCutoff } },
       select: { id: true, fromId: true, toId: true, video: true, answeredAt: true },
+      orderBy: { answeredAt: "asc" },
+      take: 500, // 0541 #14: 無制限取得を避ける (残りは次回)
     });
     // callRooms はトップレベル (server.js:46) のためこの関数から直接見える。
     const ghostRows = staleActiveRows.filter((c) => !callRooms.has(c.id));
@@ -1304,6 +1444,15 @@ app.prepare().then(() => {
       const participants = room
         ? Array.from(room.values()).map((p) => ({ userId: p.userId, displayName: p.displayName, avatarUrl: p.avatarUrl }))
         : [];
+      // 2026-12-15 連続スイープ 0541 #9: participants は受信者ごとに
+      // ブロック関係の参加者を除外する (broadcastGroupCallState と同型)。
+      // 従来は開始者との関係だけ見て全受信者に同じ一覧を送っていたため、
+      // DB 照会中に参加したブロック相手が開始イベントに含まれていた。
+      // DB エラー時は fail-closed で本人以外を出さない。
+      const participantBlockRows = await blockRowsAmong([
+        ...(conversation.members || []).map((m) => m.userId),
+        ...participants.map((p) => p.userId),
+      ]);
       // 2026-12-13 連続スイープ 0541 #21: 開始通知は非同期のため、DB 照会の
       // 間に通話が終了していると「終了しました」の後に「開始しました」
       // 通知・Web Push が届き未読に残った。配信直前に進行中記録が同一
@@ -1320,7 +1469,12 @@ app.prepare().then(() => {
       const callPushUserIds = [];
       for (const member of conversation.members || []) {
         // 通知行作成の await の間に終了したら残りを送らない (0541 #21)。
-        if (!stillOngoing()) return;
+        // 2026-12-14 連続スイープ 2341 #11: return ではなく break にし、
+        // 既に作成済みの開始行の Web Push (ループ後の postCallPush) を
+        // 送ってから抜ける (終了側 2341 #21 と同形)。従来は途中終了で
+        // 作成済み分まで Push が欠落していた。残りへの開始イベントは
+        // 終了済みのため送らない (group:call-ended が届く)。
+        if (!stillOngoing()) break;
         if (!member.userId || member.userId === starter.userId) continue;
         // 2026-12-09 連続スイープ 2141 #4: 開始者とブロック関係のメンバーは除外。
         if (blockedByStarter.has(member.userId)) continue;
@@ -1334,7 +1488,10 @@ app.prepare().then(() => {
           startedBy: starter.userId,
           startedByName: starterName,
           startedByAvatarUrl: starter.avatarUrl || null,
-          participants,
+          participants: participants.filter(
+            (p) => p.userId === member.userId ||
+              (participantBlockRows !== null && !isBlockedPairInRows(participantBlockRows, member.userId, p.userId)),
+          ),
         });
         // 2026-12-12 連続スイープ 0541 通話 #10: スロットル中は通知行を
         // 作らない（開始イベント自体は上で送り済み）。
@@ -1370,11 +1527,19 @@ app.prepare().then(() => {
           }
           if (global._invalidateNotificationCountCache) global._invalidateNotificationCountCache(member.userId);
           io.to(`user:${member.userId}`).emit("unread:changed", { kind: "notifications" });
-          return;
+          // 2026-12-14 連続スイープ 2341 #11: この行は消したが、
+          // 作成済み分の Push はループ後に出すため break で抜ける。
+          break;
         }
+        // 2026-12-15 連続スイープ 0741 #14: 通知行の作成に失敗した
+        // 相手にはバナー・Web Push も送らない (従来は行が無いのに
+        // バナーと Push だけ届き、一覧・バッジと食い違っていた)。
+        if (!startedRow?.id) continue;
         // 2026-12-13 連続スイープ 0741 #23: 直書き作成でもバッジ
         // 件数キャッシュを捨てる (フックは notificationCountCache.ts)。
         if (global._invalidateNotificationCountCache) global._invalidateNotificationCountCache(member.userId);
+        // 0541 #21: 開始行が作れた相手だけ終了通知の対象にする。
+        callEntry.startNotifiedUserIds.add(member.userId);
         callPushUserIds.push(member.userId);
         io.to(`user:${member.userId}`).emit("notification:new", {
           type: "group_call_started",
@@ -1387,7 +1552,9 @@ app.prepare().then(() => {
           read: false,
         });
       }
-      if (!stillOngoing()) return;
+      // 2026-12-14 連続スイープ 2341 #11: 途中終了 (break) でも
+      // 作成済み開始行の Push は出す。従来は stillOngoing の再確認で
+      // return し、行とバナーは届いたのに Push だけ欠落していた。
       postCallPush(callPushUserIds, {
         title: starterName,
         body: preview,
@@ -1412,6 +1579,10 @@ app.prepare().then(() => {
         starterId: starter?.userId || null,
         starterName: starter?.displayName || starter?.name || "だれか",
         participants: new Set(),
+        // 2026-12-15 連続スイープ 0541 #21: 開始通知行を実際に
+        // 受け取ったメンバー。スロットルで開始通知が出なかった回は
+        // 終了通知だけ届くことがないよう、終了側はこの集合で絞る。
+        startNotifiedUserIds: new Set(),
       };
       groupCallInProgress.set(groupId, entry);
       if (groupCallInProgress.size > 1000) {
@@ -1558,6 +1729,10 @@ app.prepare().then(() => {
         // 人には不要なため除く。
         if (member.notifyLevel !== "all") continue;
         if (entry.participants.has(member.userId)) continue;
+        // 0541 #21: スロットル等で開始通知を受けていない相手には
+        // 終了通知行・バナー・Push を出さない (終了イベント自体は
+        // 上で送信済みのため通話中バッジは消える)。
+        if (!entry.startNotifiedUserIds?.has(member.userId)) continue;
         // 2026-12-10 連続スイープ 0741 #3: グループ通知OFFのメンバーには
         // 終了の通知行を作らない（開始側と同形）。group:call-ended
         // イベントは上の方で既に送っているため、通話中バッジの消去は
@@ -1587,6 +1762,9 @@ app.prepare().then(() => {
           if (global._invalidateNotificationCountCache) global._invalidateNotificationCountCache(member.userId);
           break;
         }
+        // 2026-12-15 連続スイープ 0741 #14: 終了行の作成に失敗した
+        // 相手にはバナー・Web Push も送らない (開始側と同形)。
+        if (!endedRow?.id) continue;
         if (global._invalidateNotificationCountCache) global._invalidateNotificationCountCache(member.userId);
         endedPushUserIds.push(member.userId);
         io.to(`user:${member.userId}`).emit("notification:new", {
@@ -2186,8 +2364,9 @@ app.prepare().then(() => {
       select: {
         serverId: true,
         isPrivate: true,
-        allowedRoles: { select: { roleId: true } },
-        allowedMembers: { select: { serverMemberId: true } },
+        // 2026-12-15 日次 #1: 上書きだけの行 (canView=false) は閲覧許可ではない。
+        allowedRoles: { select: { roleId: true, canView: true } },
+        allowedMembers: { select: { serverMemberId: true, canView: true } },
         server: { select: { ownerId: true } },
       },
     });
@@ -2201,9 +2380,9 @@ app.prepare().then(() => {
     if (channel.server.ownerId === userId) return true;
     const roles = member.roles.map((r) => r.role);
     if (roles.some((r) => r.permissions.includes("MANAGE_CHANNELS"))) return true;
-    const allowedRoleIds = new Set(channel.allowedRoles.map((a) => a.roleId));
+    const allowedRoleIds = new Set(channel.allowedRoles.filter((a) => a.canView !== false).map((a) => a.roleId));
     if (roles.some((r) => allowedRoleIds.has(r.id))) return true;
-    const allowedMemberIds = new Set(channel.allowedMembers.map((a) => a.serverMemberId));
+    const allowedMemberIds = new Set(channel.allowedMembers.filter((a) => a.canView !== false).map((a) => a.serverMemberId));
     return allowedMemberIds.has(member.id);
   }
 
@@ -37137,7 +37316,19 @@ setInterval(() => {
       // 知らせる (従来は制限超過でライブ更新が無言停止した)。
       // 再送時も現在状態を返す (クライアント側の表示だけ初期化された場合に
       // 空/参加中のどちらでも揃えられるように。送信先は本人のみ)。
-      if (socket.rooms.has(`group:${conversationId}`)) { await emitCurrentGroupCallState(); reply({ ok: true }); return; }
+      // 2026-12-15 連続スイープ 0141 #17: 既参加の再送は通常の join 枠
+      // (10回/分) は消費させないが、無制限にはしない。通話参加者がいる
+      // 場合 emitCurrentGroupCallState が blockedUserIdsFor で毎回 DB を
+      // 引くため、再送だけの緩い別枠 (30回/分・ユーザー単位) を付ける。
+      // 超過時は部屋参加自体は維持したまま状態再送だけ省き ok を返す
+      // (room:denied を返すとクライアントが再参加リトライを始めるため)。
+      if (socket.rooms.has(`group:${conversationId}`)) {
+        if (!gameRateLimited(`join:group:resend:${socket.data.userId}`, 30, 60 * 1000)) {
+          await emitCurrentGroupCallState();
+        }
+        reply({ ok: true });
+        return;
+      }
       // 2026-12-10 連続スイープ 0541 通話 #13: join:dm と同じ 10回/分
       // (canJoinGroup は毎回 DB へのメンバー確認を行うため)。
       if (gameRateLimited(`join:group:${socket.data.userId}`, 10, 60 * 1000)) {
@@ -37185,8 +37376,12 @@ setInterval(() => {
       try {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
         const userId = socket.data.userId;
-        if (gameRateLimited(`game:create:${userId}`, 5, 60 * 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
         const channelId = typeof payload?.channelId === "string" ? payload.channelId : "";
+        // 2026-12-15 連続スイープ 0141 #18: ID は RL・DB の前に 128字
+        // ガード (game:unwatch と同じ上限。cuid/UUID は短い)。長大 ID を
+        // Prisma 引数・部屋名へ渡さない。エラーは従来の不存在時と同じ。
+        if (channelId.length > 128) return reply({ ok: false, error: "denied" });
+        if (gameRateLimited(`game:create:${userId}`, 5, 60 * 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
         const roundLength = [30, 60, 90].includes(payload?.roundLength) ? payload.roundLength : 60;
         const maxPlayers = Number.isInteger(payload?.maxPlayers) ? Math.min(30, Math.max(2, payload.maxPlayers)) : 10;
         // G-01/G-02/G-09: モード・カスタムお題・フェーズ別秒数。未知値は normal・空・null に寄せる。
@@ -37239,6 +37434,8 @@ setInterval(() => {
       try {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
         const gameId = typeof payload?.gameId === "string" ? payload.gameId : (typeof payload === "string" ? payload : "");
+        // 0141 #18: 128字超え ID は RL・DB 前に弾く (game:create 参照)。
+        if (gameId.length > 128) return reply({ ok: false, error: "not-found" });
         const userId = socket.data.userId;
         if (gameRateLimited(`game:join:${userId}`, 10, 10 * 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
         // 切断猶予タイマーが残っていれば解除する (再接続で戻ってきた)。
@@ -37274,6 +37471,8 @@ setInterval(() => {
       try {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
         const gameId = typeof payload?.gameId === "string" ? payload.gameId : (typeof payload === "string" ? payload : "");
+        // 0141 #18: 128字超え ID は RL・DB 前に弾く (game:create 参照)。
+        if (gameId.length > 128) return reply({ ok: false, error: "not-found" });
         const userId = socket.data.userId;
         if (gameRateLimited(`game:leave:${userId}`, 10, 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
         const game = await loadGameFull(gameId);
@@ -37299,6 +37498,9 @@ setInterval(() => {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
         const gameId = typeof payload?.gameId === "string" ? payload.gameId : "";
         const targetId = typeof payload?.userId === "string" ? payload.userId : "";
+        // 0141 #18: 128字超え ID は RL・DB 前に弾く (game:create 参照)。
+        if (gameId.length > 128) return reply({ ok: false, error: "not-found" });
+        if (targetId.length > 128) return reply({ ok: false, error: "invalid-target" });
         const userId = socket.data.userId;
         // 2026-11-20 日次 #3: ソケット側のキックにも REST と同じ枠 (10回/分) を付ける。
         if (gameRateLimited(`game:kick:${userId}`, 10, 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
@@ -37339,9 +37541,12 @@ setInterval(() => {
 
     socket.on("game:start", async (payload, acknowledge) => {
       const reply = typeof acknowledge === "function" ? acknowledge : () => {};
+      // catch でも参照するため gameId 抽出は try の外 (0141 C班申し送り修正)。
+      const gameId = typeof payload?.gameId === "string" ? payload.gameId : (typeof payload === "string" ? payload : "");
       try {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
-        const gameId = typeof payload?.gameId === "string" ? payload.gameId : (typeof payload === "string" ? payload : "");
+        // 0141 #18: 128字超え ID は RL・DB 前に弾く (game:create 参照)。
+        if (gameId.length > 128) return reply({ ok: false, error: "not-found" });
         const userId = socket.data.userId;
         if (gameRateLimited(`game:start:${userId}`, 10, 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
         const game = await loadGameFull(gameId);
@@ -37422,6 +37627,8 @@ setInterval(() => {
       try {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
         const gameId = typeof payload?.gameId === "string" ? payload.gameId : "";
+        // 0141 #18: 128字超え ID は RL・DB 前に弾く (game:create 参照)。
+        if (gameId.length > 128) return reply({ ok: false, error: "not-found" });
         const text = typeof payload?.text === "string" ? payload.text.trim() : "";
         const userId = socket.data.userId;
         if (gameRateLimited(`game:submit:${userId}`, 20, 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
@@ -37469,6 +37676,8 @@ setInterval(() => {
       try {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
         const gameId = typeof payload?.gameId === "string" ? payload.gameId : "";
+        // 0141 #18: 128字超え ID は RL・DB 前に弾く (game:create 参照)。
+        if (gameId.length > 128) return reply({ ok: false, error: "not-found" });
         const imageUrl = typeof payload?.imageUrl === "string" ? payload.imageUrl : "";
         const userId = socket.data.userId;
         if (gameRateLimited(`game:submit:${userId}`, 20, 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
@@ -37531,10 +37740,12 @@ setInterval(() => {
       const reply = typeof acknowledge === "function" ? acknowledge : () => {};
       try {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        const gameId = typeof payload?.gameId === "string" ? payload.gameId : (typeof payload === "string" ? payload : "");
+        // 0141 #18: 128字超え ID は RL・DB 前に弾く (game:create 参照)。
+        if (gameId.length > 128) return reply({ ok: false, error: "not-found" });
         // 2026-11-27 日次 #6: Crowd は最大 30 チェーンで発表に 30 回の next を
         // 要するため、10回/分では発表が途中で止まる。60回/分に緩める (REST 版も同じ)。
         if (gameRateLimited(`game:next:${socket.data.userId}`, 60, 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
-        const gameId = typeof payload?.gameId === "string" ? payload.gameId : (typeof payload === "string" ? payload : "");
         reply(await advanceGameReveal(gameId, socket.data.userId));
       } catch (e) {
         process.stderr.write(`[error] game:next failed: ${e instanceof Error ? e.message : String(e)}\n`);
@@ -37549,6 +37760,8 @@ setInterval(() => {
       try {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
         const gameId = typeof payload?.gameId === "string" ? payload.gameId : (typeof payload === "string" ? payload : "");
+        // 0141 #18: 128字超え ID は RL・DB 前に弾く (game:create 参照)。
+        if (gameId.length > 128) return reply({ ok: false, error: "not-found" });
         // 2026-11-20 日次 #3: ソケット側の発表再送にも 10回/分 を付ける
         // (毎回 loadGameFull + 全チェーン再送のため連打されると重い)。
         if (gameRateLimited(`game:reveal:${socket.data.userId}`, 10, 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
@@ -37573,6 +37786,8 @@ setInterval(() => {
       try {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
         const gameId = typeof payload?.gameId === "string" ? payload.gameId : (typeof payload === "string" ? payload : "");
+        // 0141 #18: 128字超え ID は RL・DB 前に弾く (game:create 参照)。
+        if (gameId.length > 128) return reply({ ok: false, error: "not-found" });
         // 2026-11-20 日次 #3: ソケット側の再同期にも 10回/分 を付ける。
         if (gameRateLimited(`game:sync:${socket.data.userId}`, 10, 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
         // 切断猶予タイマーが残っていれば解除する (再接続で戻ってきた)。
@@ -37605,6 +37820,8 @@ setInterval(() => {
       try {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
         const gameId = typeof payload?.gameId === "string" ? payload.gameId : (typeof payload === "string" ? payload : "");
+        // 0141 #18: 128字超え ID は RL・DB 前に弾く (game:create 参照)。
+        if (gameId.length > 128) return reply({ ok: false, error: "not-found" });
         const userId = socket.data.userId;
         if (gameRateLimited(`game:watch:${userId}`, 10, 10 * 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
         const game = await loadGameFull(gameId);
@@ -41241,14 +41458,20 @@ setInterval(() => {
       // 2026-12-08 連続スイープ 0941 #2: channel:typing / group:typing と
       // 同じ型・長さガード。従来は truthy チェックだけで、最大約 5MB の
       // to が canDmTypeBetween の 4件の Prisma クエリにそのまま渡った。
-      // 停止 (active: false) の即通しは兄弟と同じ設計のため変えない。
+      // 停止 (active: false) の扱いは下のスロットル参照 (0141 #3)。
       if (typeof to !== "string" || to.length > 128) return;
       // 2秒以内の再送は捨てる (voice:audio-level と同じ転送スロットル)。
-      // 停止 (active: false) は即通す (入力中表示の消え遅れを防ぐ)。
+      // 停止 (active: false) はこの2秒枠では止めない (入力中表示の
+      // 消え遅れを防ぐ) が、無制限にはしない: 2026-12-15 連続スイープ
+      // 0141 #3 で停止側だけの緩い別枠 (2回/秒・ユーザー単位) を付けた。
+      // 従来は false 連投で canDmTypeBetween の DB 照会＋配信を
+      // スロットルなしに叩けた。宛先を変えても枠は共有される。
       if (active !== false) {
         const now = Date.now();
         if (now - (socket.data._lastDmTypingAt || 0) < 2000) return;
         socket.data._lastDmTypingAt = now;
+      } else if (gameRateLimited(`dm:typing-stop:${socket.data.userId}`, 2, 1000)) {
+        return;
       }
       // 2026-11-21-2141-server #9: ゲートを canCallBetween (Friendship
       // または相互フォロー) から「ブロック無し＋DM申請が不要／承認済み」に
@@ -41263,14 +41486,20 @@ setInterval(() => {
       if (!isSocketTokenValid(socket) || !channelId) return;
       // 2026-12-07 blitz 1741 #5: group:typing と同じ型・長さガード。従来は
       // truthy チェックだけで、文字列でない channelId が canJoinChannel の
-      // Prisma クエリで型検証エラーになり未処理 rejection になった。active:false
-      // の停止は即通す (3 ハンドラ共通の設計のため変えない)。
+      // Prisma クエリで型検証エラーになり未処理 rejection になった。
+      // active:false の扱いは下のスロットル参照 (0141 #3)。
       if (typeof channelId !== "string" || channelId.length > 128) return;
-      // dm:typing と同じく 2秒以内の再送は捨てる。停止は即通す。
+      // dm:typing と同じく 2秒以内の再送は捨てる。停止 (active: false)
+      // は2秒枠では止めないが、2026-12-15 連続スイープ 0141 #3 で
+      // 停止側だけの緩い別枠 (2回/秒・ユーザー単位) を付けた。従来は
+      // false 連投で canJoinChannel＋ブロック照会＋配信を無制限に
+      // 叩けた。チャンネルを変えても枠は共有される。
       if (active !== false) {
         const now = Date.now();
         if (now - (socket.data._lastChannelTypingAt || 0) < 2000) return;
         socket.data._lastChannelTypingAt = now;
+      } else if (gameRateLimited(`channel:typing-stop:${socket.data.userId}`, 2, 1000)) {
+        return;
       }
       if (!(await canJoinChannel(socket.data.userId, channelId))) return;
       // P1-7: 表示名は接続時にキャッシュしたものを使う (イベントごとの DB クエリをやめる)。
@@ -41288,11 +41517,17 @@ setInterval(() => {
       // チェックだけで、文字列でない groupId が canJoinGroup の Prisma
       // クエリで型検証エラーになり未処理 rejection になった。
       if (typeof groupId !== "string" || groupId.length > 128) return;
-      // dm:typing / channel:typing と同じく 2秒以内の再送は捨てる。停止は即通す。
+      // dm:typing / channel:typing と同じく 2秒以内の再送は捨てる。
+      // 停止 (active: false) は2秒枠では止めないが、2026-12-15
+      // 連続スイープ 0141 #3 で停止側だけの緩い別枠 (2回/秒・
+      // ユーザー単位) を付けた。従来は false 連投で canJoinGroup＋
+      // ブロック照会＋配信を無制限に叩けた。グループを変えても共有。
       if (active !== false) {
         const now = Date.now();
         if (now - (socket.data._lastGroupTypingAt || 0) < 2000) return;
         socket.data._lastGroupTypingAt = now;
+      } else if (gameRateLimited(`group:typing-stop:${socket.data.userId}`, 2, 1000)) {
+        return;
       }
       if (!(await canJoinGroup(socket.data.userId, groupId))) return;
       // 表示名は接続時にキャッシュしたものを使う (channel:typing と同じ)。
@@ -41584,6 +41819,17 @@ setInterval(() => {
         if (record.status !== "ringing" || record.answeredAt || record.endedAt) {
           // 応答済みなら呼び出し記録は不要。当事者検証済みのため消してよい。
           if (pendingMatches) pendingDmCallInvites.delete(callId);
+          // 2026-12-15 連続スイープ 0541 #16: 応答直後 (90秒以内) に
+          // マイク取得失敗等で接続できず、通話部屋に2人揃っていない
+          // 場合は終了を中継する。従来は中継されず発信側が60秒待ち
+          // 続けた。2人揃った通話中は従来どおり中継しない
+          // (call:leave が担う)。
+          if (!record.endedAt && record.answeredAt &&
+              Date.now() - new Date(record.answeredAt).getTime() < 90 * 1000) {
+            const room = callRooms.get(callId);
+            const distinctInRoom = room ? new Set(room.values()).size : 0;
+            if (distinctInRoom < 2) return "relay";
+          }
           return "answered";
         }
         if (pendingMatches) pendingDmCallInvites.delete(callId);
@@ -42316,12 +42562,18 @@ setInterval(() => {
           socket.emit("voice:join-denied", { channelId, reason: "timeout", timeoutUntil: voiceMember.timeoutUntil });
           return;
         }
-        // B-39: 人数制限（0 = 無制限）。同じユーザーの再参加は数えない。
-        if (voiceChannel.userLimit > 0) {
+        // B-39: 人数制限。同じユーザーの再参加は数えない。
+        // 2026-12-15 連続スイープ 0541 #18: 0 (制限なし)・50・99 の
+        // 既存設定も実効上限25人にクランプする (P2P メッシュ破綻防止。
+        // グループ通話の GROUP_VOICE_USER_LIMIT と同値)。
+        {
+          const effectiveUserLimit = voiceChannel.userLimit > 0
+            ? Math.min(voiceChannel.userLimit, GROUP_VOICE_USER_LIMIT)
+            : GROUP_VOICE_USER_LIMIT;
           const room = voiceRooms.get(channelId);
           const distinctUsers = room ? new Set(Array.from(room.values()).map((p) => p.userId)) : new Set();
-          if (!distinctUsers.has(userId) && distinctUsers.size >= voiceChannel.userLimit) {
-            socket.emit("voice:join-denied", { channelId, reason: "full", userLimit: voiceChannel.userLimit });
+          if (!distinctUsers.has(userId) && distinctUsers.size >= effectiveUserLimit) {
+            socket.emit("voice:join-denied", { channelId, reason: "full", userLimit: effectiveUserLimit });
             return;
           }
         }
@@ -42438,7 +42690,10 @@ setInterval(() => {
           socket.emit("voice:join-denied", { channelId, reason: "denied" });
           return;
         }
-        finalUserLimit = freshFinalChannel.userLimit ?? 0;
+        // 0541 #18: 最終判定でも実効上限25人にクランプする。
+        finalUserLimit = freshFinalChannel.userLimit > 0
+          ? Math.min(freshFinalChannel.userLimit, GROUP_VOICE_USER_LIMIT)
+          : GROUP_VOICE_USER_LIMIT;
       }
       // 2026-12-13 1341 #2: ロック待ち・DB 待ちの間に切断していたら
       // 挿入しない (切断ハンドラは voiceChannelId 代入前だと掃除できず、
