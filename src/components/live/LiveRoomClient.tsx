@@ -29,6 +29,7 @@ type Stream = {
   chatEnabled?: boolean; captionsDefault?: boolean; likeCount?: number; likedByMe?: boolean;
   isFollowingCreator?: boolean; followerCount?: number; messageCount?: number;
   startedAt?: string | null; related?: RelatedStream[]; sharePath?: string;
+  archiveEnabled?: boolean; archiveStatus?: string; archiveError?: string | null; archiveReadyAt?: string | null;
   creator: { id: string; username: string; displayName: string | null; avatarUrl?: string | null; isVerified?: boolean };
 };
 // 色は明示指定（shadcn系ユーティリティは無く、bg-primaryは背景色を指すため同化する）
@@ -177,6 +178,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   const [error, setError] = useState("");
   const [loadSlow, setLoadSlow] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [archiveRetryBusy, setArchiveRetryBusy] = useState(false);
   const [captionsOn, setCaptionsOn] = useState(true);
   const [captionSize, setCaptionSize] = useState<CaptionSizeId>("m");
   const [captioning, setCaptioning] = useState(false);
@@ -903,6 +905,22 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     finally { setBusy(false); }
   }
 
+  async function retryArchive() {
+    if (archiveRetryBusy) return;
+    setArchiveRetryBusy(true);
+    try {
+      const response = await fetch(`/api/live/rooms/${streamId}/archive/retry`, { method: "POST" });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || "アーカイブを再試行できませんでした");
+      setStream(current => current ? { ...current, archiveStatus: data.archiveStatus, archiveError: data.archiveError } : current);
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "アーカイブを再試行できませんでした");
+    } finally {
+      setArchiveRetryBusy(false);
+    }
+  }
+
   async function toggleLike() {
     if (likeBusy || !stream) return;
     setLikeBusy(true);
@@ -1198,6 +1216,60 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
           </section>
         )}
         {error && <p role="alert" className="mt-3 text-sm font-bold text-rose-500">{error}</p>}
+        {isHost && (
+          <section className="mt-4 rounded-2xl border border-app bg-[var(--bg-secondary)] p-4 shadow-sm" aria-label="配信アーカイブ">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h2 className="font-black text-[var(--text-primary)]">配信アーカイブ</h2>
+                <p className="mt-1 text-sm font-semibold text-[color-mix(in_srgb,var(--text-primary)_70%,transparent)]">
+                  {stream.status === "ended"
+                    ? stream.archiveStatus === "ready"
+                      ? "保存完了。自分のアーカイブ一覧から再生できます。"
+                      : stream.archiveStatus === "processing"
+                        ? "動画を作成中です。完了するとアーカイブ一覧に表示されます。"
+                        : stream.archiveStatus === "failed"
+                          ? "録画に失敗しました。設定を確認して再試行してください。"
+                          : stream.archiveStatus === "unavailable"
+                            ? "録画保存先が未設定だったため、この配信は保存されていません。"
+                            : "アーカイブの状態を確認中です。"
+                    : stream.archiveStatus === "recording"
+                      ? "自動録画中です。配信終了後にMP4として保存します。"
+                      : stream.archiveStatus === "starting"
+                        ? "アーカイブ録画を準備しています。"
+                        : stream.archiveStatus === "unavailable"
+                          ? "保存先が未設定です。管理者によるアーカイブストレージ設定が必要です。"
+                          : stream.archiveStatus === "failed"
+                            ? "自動録画に失敗しました。配信中なら再試行できます。"
+                            : "配信がLIVEになると自動で録画を開始します。"}
+                </p>
+                {stream.archiveError && stream.archiveStatus !== "unavailable" && (
+                  <p className="mt-1 break-words text-xs font-semibold text-rose-500">{stream.archiveError}</p>
+                )}
+              </div>
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
+                {stream.archiveStatus === "recording" && stream.status !== "ended" && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-3 py-1.5 text-xs font-extrabold text-emerald-600">
+                    <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" />録画中
+                  </span>
+                )}
+                {stream.archiveStatus === "ready" && (
+                  <Link href="/live/archives" className="inline-flex min-h-10 items-center rounded-xl bg-rose-600 px-3.5 py-2 text-sm font-extrabold text-white hover:bg-rose-500">
+                    アーカイブを再生
+                  </Link>
+                )}
+                {stream.archiveStatus === "failed" && stream.status !== "ended" && (
+                  <button type="button" disabled={archiveRetryBusy} onClick={() => void retryArchive()}
+                    className="inline-flex min-h-10 items-center rounded-xl border border-app bg-[var(--bg-primary)] px-3.5 py-2 text-sm font-extrabold text-[var(--text-primary)] disabled:opacity-50">
+                    {archiveRetryBusy ? "再試行中…" : "録画を再試行"}
+                  </button>
+                )}
+                <Link href="/live/archives" className="inline-flex min-h-10 items-center rounded-xl border border-app bg-[var(--bg-primary)] px-3.5 py-2 text-sm font-extrabold text-[var(--text-primary)] hover:border-rose-500">
+                  アーカイブ一覧
+                </Link>
+              </div>
+            </div>
+          </section>
+        )}
         <div className="mt-5 flex flex-wrap gap-2">
           {!connected && stream.status !== "ended" && (isHost || stream.status === "live") && <button disabled={busy} onClick={() => void join()} className={primaryBtnClass}>{busy ? "接続中…" : isHost ? "カメラとマイクを開始" : "視聴する"}</button>}
           <button onClick={() => { issueShareLink(); }} className={btnClass}><Share2 size={16}/>配信リンクを発行</button>
