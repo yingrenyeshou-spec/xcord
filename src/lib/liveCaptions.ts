@@ -177,7 +177,7 @@ function escapeCaptionRegExp(value: string): string {
 
 const AUTO_FIGHTER_REPLACEMENTS: Array<[RegExp, string]> = SMASH_FIGHTERS
   .filter((name) => /[\u30a1-\u30f6]/.test(name))
-  .map((name) => [new RegExp(escapeCaptionRegExp(captionToHiragana(name)), "gi"), name]);
+  .map((name): [RegExp, string] => [new RegExp(escapeCaptionRegExp(captionToHiragana(name)), "gi"), name]);
 
 const SMASH_PRONUNCIATION_REPLACEMENTS: Array<[RegExp, string]> = [
   [/どんきーこんぐ|ドンキーコング/gi, "ドンキーコング"],
