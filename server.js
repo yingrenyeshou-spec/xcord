@@ -2226,6 +2226,42 @@ app.prepare().then(() => {
     return false;
   }
 
+
+  // ---- テトリス独立サイト / ゲスト対戦 (2026-12-15) ----
+  // 独立サイト (別ドメイン) は handshake auth.token に短命トークンを、
+  // 未ログイン時は auth.guest=true + auth.guestId / auth.guestName を
+  // 送る。ゲストは tetris:* イベントのみ許可し、戦闘力には一切関与
+  // しない (ゲストが含まれる試合は ranked=false)。
+  // 内部IDは guest:<guestId>。guestId 自体は秘密 (知っていればその
+  // ゲストとして再接続できる) なので、公開IDは sha256 先頭12桁に
+  // マスクして出す (決定的なので同一ゲストは同じ公開IDになる)。
+  const GUEST_SOCKET_LIMIT_PER_IP = 5;
+  const GUEST_TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
+  const guestSocketCountByIp = new Map(); // ip -> 同時ゲストソケット数
+  function isGuestUserId(userId) {
+    return typeof userId === "string" && userId.startsWith("guest:");
+  }
+  function tetrisGuestPublicId(userId) {
+    if (!isGuestUserId(userId)) return userId;
+    const guestId = userId.slice("guest:".length);
+    return "guest:" + crypto.createHash("sha256").update(guestId).digest("hex").slice(0, 12);
+  }
+  function sanitizeGuestName(rawName, guestId) {
+    let name = typeof rawName === "string" ? rawName : "";
+    // 制御文字・ゼロ幅・双方向制御文字を除去する (表示崩し・なりすまし防止)。
+    name = name.replace(/[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]/g, "");
+    // サロゲートペアを割らないよう文字単位で最大12文字。
+    name = Array.from(name.trim()).slice(0, 12).join("").trim();
+    if (!name) name = "ゲスト" + String(guestId || "").slice(-4);
+    return name;
+  }
+  // 両者ともログイン済みのときだけ ranked。players は試合プレイヤーでも
+  // キューエントリでもよい (isGuest / userId を見る)。
+  function tetrisMatchRanked(players) {
+    return Array.isArray(players) && players.length >= 2
+      && players.every((pl) => pl && pl.isGuest !== true && !isGuestUserId(pl.userId));
+  }
+
   io.use(async (socket, next) => {
     try {
       // #6: 認証 (getToken + DB) の前に IP 単位で間引く。
@@ -2254,21 +2290,97 @@ app.prepare().then(() => {
         }
         socket.request.cookies = parsedCookies;
       }
+      // テトリス独立サイト (2026-12-15): handshake auth.token があれば
+      // それを最優先で検証する。getToken は Bearer ヘッダーを読むため、
+      // トークンを Authorization: Bearer に載せた疑似 req を渡す
+      // (cookies は空にして Cookie より優先させる)。トークンが無効なら
+      // 従来の Cookie / Bearer ヘッダー経路へフォールバックするので、
+      // 既存クライアントの挙動は不変。
+      // ゲスト (auth.guest === true) は、トークンも Cookie も有効で
+      // なかった場合にだけ許可する。ゲストは tetris:* のみ
+      // (io.on("connection") 冒頭のパケットフィルタ) で、在席登録は
+      // しない。同一IPの同時ゲストソケットは5本まで (ユーザー単位の
+      // 上限とは別カウンタ。ハンドシェイクIPレート制限は共通)。
+      const handshakeAuth = (socket.handshake && socket.handshake.auth) || {};
+      const handshakeToken = typeof handshakeAuth.token === "string" ? handshakeAuth.token.trim() : "";
+      const acceptGuest = () => {
+        if (handshakeAuth.guest !== true) return false;
+        const guestId = typeof handshakeAuth.guestId === "string" ? handshakeAuth.guestId : "";
+        if (!/^[A-Za-z0-9_-]{16,64}$/.test(guestId)) {
+          next(new Error("unauthorized"));
+          return true;
+        }
+        // 認証済み経路と同じく、切断済みソケットは数えずに弾く
+        // (disconnect が発火せずカウンタが漏れるため)。
+        if (socket.client?.conn?.readyState !== "open") {
+          next(new Error("unauthorized"));
+          return true;
+        }
+        const guestIp = socketHandshakeIp(socket);
+        const currentGuestCount = guestSocketCountByIp.get(guestIp) || 0;
+        if (currentGuestCount >= GUEST_SOCKET_LIMIT_PER_IP) {
+          next(new Error("too-many-connections"));
+          return true;
+        }
+        // 確認と加算の間に await は無いため並行ハンドシェイクでも
+        // 上限を超えない。
+        guestSocketCountByIp.set(guestIp, currentGuestCount + 1);
+        let guestCountReleased = false;
+        const releaseGuestCount = () => {
+          if (guestCountReleased) return;
+          guestCountReleased = true;
+          const n = (guestSocketCountByIp.get(guestIp) || 1) - 1;
+          if (n <= 0) guestSocketCountByIp.delete(guestIp);
+          else guestSocketCountByIp.set(guestIp, n);
+        };
+        socket.once("disconnect", releaseGuestCount);
+        socket.client.conn.once("close", releaseGuestCount);
+        socket.data.userId = `guest:${guestId}`;
+        socket.data.displayName = sanitizeGuestName(handshakeAuth.guestName, guestId);
+        socket.data.username = null;
+        socket.data.hidden = true;
+        socket.data.status = "online";
+        socket.data.isGuest = true;
+        socket.data.isAdmin = false;
+        delete socket.data.sessionId;
+        socket.data.tokenExpiresAt = Date.now() + GUEST_TOKEN_TTL_MS;
+        next();
+        return true;
+      };
       // middleware.ts と同じ理由: Cookie名判定を auth.ts (NODE_ENV基準) に揃える
-      const token = await getToken({
-        req: socket.request,
-        secret: process.env.NEXTAUTH_SECRET,
-        secureCookie: process.env.NODE_ENV === "production",
-      });
+      let token = null;
+      if (handshakeToken && handshakeToken.length <= 8192) {
+        token = await getToken({
+          req: {
+            headers: { ...(socket.request.headers || {}), authorization: `Bearer ${handshakeToken}` },
+            cookies: {},
+          },
+          secret: process.env.NEXTAUTH_SECRET,
+          secureCookie: process.env.NODE_ENV === "production",
+        }).catch(() => null);
+      }
+      if (!token?.id) {
+        token = await getToken({
+          req: socket.request,
+          secret: process.env.NEXTAUTH_SECRET,
+          secureCookie: process.env.NODE_ENV === "production",
+        });
+      }
       const expMs = typeof token?.exp === "number" ? token.exp * 1000 : 0;
-      if (!token?.id || (expMs && expMs <= Date.now())) return next(new Error("unauthorized"));
+      if (!token?.id || (expMs && expMs <= Date.now())) {
+        if (acceptGuest()) return;
+        return next(new Error("unauthorized"));
+      }
       // 在席情報の初期値はDBから取得する(非表示ユーザーが接続直後に一瞬オンラインに見えるのを防ぐ)。
       // ユーザーが削除済みの場合は接続を拒否する。
       const presenceUser = await prisma.user.findUnique({
         where: { id: token.id },
         select: { hideOnlineStatus: true, status: true, displayName: true, username: true },
       });
-      if (!presenceUser) return next(new Error("unauthorized"));
+      if (!presenceUser) {
+        if (acceptGuest()) return;
+        return next(new Error("unauthorized"));
+      }
       socket.data.hidden = !!presenceUser.hideOnlineStatus;
       socket.data.status = presenceUser.status;
       // P1-7: 表示名を接続時に1回だけ取得してキャッシュする。
@@ -2277,6 +2389,7 @@ app.prepare().then(() => {
       socket.data.username = presenceUser.username;
       socket.data.userId = token.id;
       socket.data.isAdmin = !!token.isAdmin;
+      socket.data.isGuest = false;
       socket.data.tokenExpiresAt = expMs;
       // V-H4: ログアウトで LoginSession 行が消えるため、sid 付きトークンは行の
       // 存在も確認する (REST の session コールバックと同じ判定)。sid が無い
@@ -2286,7 +2399,10 @@ app.prepare().then(() => {
         const sessionRow = await prisma.loginSession
           .findUnique({ where: { id: sid }, select: { id: true } })
           .catch(() => null);
-        if (!sessionRow) return next(new Error("unauthorized"));
+        if (!sessionRow) {
+          if (acceptGuest()) return;
+          return next(new Error("unauthorized"));
+        }
         socket.data.sessionId = sid;
       }
       // #6: ユーザー単位の同時ソケット上限 (10 本)。確認と加算の間に
@@ -2323,6 +2439,9 @@ app.prepare().then(() => {
       socket.disconnect(true);
       return false;
     }
+    // ゲスト (2026-12-15): LoginSession は無いため、接続から12時間の
+    // tokenExpiresAt 内であれば有効とする (exp チェックは上)。
+    if (socket.data.isGuest) return !!socket.data.userId;
     // V-H4: 定期チェックで失効が判明したセッション (ログアウト済み)。
     if (socket.data.sessionRevoked) return false;
     return !!socket.data.userId;
@@ -37085,7 +37204,10 @@ function tetrisOtherPlayer(match, userId) {
 function tetrisPublicPlayer(p) {
   if (!p) return null;
   return {
-    userId: p.userId,
+    // ゲストの内部ID (guest:<秘密のguestId>) は出さず、決定的な
+    // マスクID (guest:<sha256先頭12桁>) にする (2026-12-15)。
+    userId: tetrisGuestPublicId(p.userId),
+    isGuest: p.isGuest === true || isGuestUserId(p.userId),
     name: p.name,
     rating: typeof p.rating === "number" ? p.rating : null,
     wins: typeof p.wins === "number" ? p.wins : null,
@@ -37097,6 +37219,7 @@ function tetrisPublicPlayer(p) {
 function tetrisNewPlayer(socket, ip) {
   return {
     userId: socket.data.userId,
+    isGuest: socket.data.isGuest === true,
     name: socket.data.displayName || "プレイヤー",
     socketId: socket.id,
     ready: false,
@@ -37123,6 +37246,14 @@ function tetrisNewPlayer(socket, ip) {
 // プレイヤー表示用に戦闘力を読み込む (失敗しても対戦は続行)。
 async function tetrisAttachRating(player) {
   if (!player) return;
+  // ゲストは戦闘力を持たない (DB を引かず rating=null のまま)。
+  if (player.isGuest === true || isGuestUserId(player.userId)) {
+    player.rating = null;
+    player.wins = null;
+    player.losses = null;
+    player.streak = null;
+    return;
+  }
   const r = await tetrisGetRating(player.userId);
   player.rating = r.rating;
   player.wins = r.wins;
@@ -37162,7 +37293,7 @@ function tetrisMaybeStart(match) {
       seed: match.seed,
       startsAt,
       youAre: i + 1,
-      ranked: match.ranked === true,
+      ranked: match.ranked === true && tetrisMatchRanked(match.players),
       opponent: tetrisPublicPlayer(match.players[1 - i]),
     });
   }
@@ -37184,17 +37315,18 @@ function tetrisFinishMatch(match, winnerUserId, loserUserId, reason) {
   const loser = match.players.find((p) => p && p.userId === loserUserId);
   const payload = {
     matchId: match.id,
-    winnerUserId,
-    loserUserId,
+    // ゲストの秘密IDを漏らさないよう公開IDにマスクする (2026-12-15)。
+    winnerUserId: tetrisGuestPublicId(winnerUserId),
+    loserUserId: tetrisGuestPublicId(loserUserId),
     reason,
-    ranked: match.ranked === true,
+    ranked: match.ranked === true && tetrisMatchRanked(match.players),
     winnerScore: winner && winner.lastState ? winner.lastState.score : undefined,
     loserScore: loser && loser.lastState ? loser.lastState.score : undefined,
   };
   for (const p of match.players) {
     if (p) io.to(p.socketId).emit("tetris:result", payload);
   }
-  if (match.ranked && !match.ratingApplied) {
+  if (match.ranked && tetrisMatchRanked(match.players) && !match.ratingApplied) {
     match.ratingApplied = true;
     tetrisApplyRating(match, winnerUserId, loserUserId, reason).catch((e) => {
       process.stderr.write("[error] tetris rating failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
@@ -37205,6 +37337,10 @@ function tetrisFinishMatch(match, winnerUserId, loserUserId, reason) {
 
 // クイックマッチの結果を戦闘力へ反映し、両者へ tetris:rating を送る。
 async function tetrisApplyRating(match, winnerUserId, loserUserId, reason) {
+  // ゲストが含まれる試合では絶対に呼ばれないことの保証 (2026-12-15)。
+  // tetrisFinishMatch 側でも ranked を落としているが、ここでも弾く。
+  if (!match || match.ranked !== true || !tetrisMatchRanked(match.players)
+    || isGuestUserId(winnerUserId) || isGuestUserId(loserUserId)) return;
   const [w, l] = await Promise.all([tetrisGetRating(winnerUserId), tetrisGetRating(loserUserId)]);
   const durationMs = Math.max(0, (match.finishedAt || Date.now()) - (match.startedAt || match.finishedAt || Date.now()));
   const winnerPlayer = match.players.find((p) => p && p.userId === winnerUserId);
@@ -37307,6 +37443,7 @@ function tetrisTryMatchQueue() {
     const code = tetrisMakeCode();
     const mkPlayer = (q) => ({
       userId: q.userId,
+      isGuest: q.isGuest === true || isGuestUserId(q.userId),
       name: q.name,
       socketId: q.socketId,
       ready: false,
@@ -37320,16 +37457,19 @@ function tetrisTryMatchQueue() {
       pendingGarbage: [],
       ip: q.ip || "unknown",
       activity: tetrisNewActivity(),
-      rating: q.rating ?? TETRIS_RATING_INITIAL,
-      wins: q.wins ?? 0,
-      losses: q.losses ?? 0,
-      streak: q.streak ?? 0,
+      // ゲストは戦闘力なし (表示は null)。マッチング幅の計算では
+      // キューエントリの rating=null が ?? で初期値1500扱いになる。
+      rating: (q.isGuest === true || isGuestUserId(q.userId)) ? null : (q.rating ?? TETRIS_RATING_INITIAL),
+      wins: (q.isGuest === true || isGuestUserId(q.userId)) ? null : (q.wins ?? 0),
+      losses: (q.isGuest === true || isGuestUserId(q.userId)) ? null : (q.losses ?? 0),
+      streak: (q.isGuest === true || isGuestUserId(q.userId)) ? null : (q.streak ?? 0),
     });
     const match = {
       id: code,
       code,
       status: "ready",
-      ranked: true,
+      // ゲストが含まれるキュー試合はフリー対戦 (ranked=false)。
+      ranked: tetrisMatchRanked([a, b]),
       rematchCount: 0,
       ratingApplied: false,
       players: [mkPlayer(a), mkPlayer(b)],
@@ -37347,8 +37487,8 @@ function tetrisTryMatchQueue() {
     const sockB = io.sockets.sockets.get(b.socketId);
     if (sockA) sockA.data.tetrisMatchId = code;
     if (sockB) sockB.data.tetrisMatchId = code;
-    io.to(a.socketId).emit("tetris:matched", { matchId: code, code, ranked: true, opponent: tetrisPublicPlayer(match.players[1]), seed: match.seed, youAre: 1 });
-    io.to(b.socketId).emit("tetris:matched", { matchId: code, code, ranked: true, opponent: tetrisPublicPlayer(match.players[0]), seed: match.seed, youAre: 2 });
+    io.to(a.socketId).emit("tetris:matched", { matchId: code, code, ranked: match.ranked === true, opponent: tetrisPublicPlayer(match.players[1]), seed: match.seed, youAre: 1 });
+    io.to(b.socketId).emit("tetris:matched", { matchId: code, code, ranked: match.ranked === true, opponent: tetrisPublicPlayer(match.players[0]), seed: match.seed, youAre: 2 });
   }
 }
 
@@ -37415,12 +37555,35 @@ setInterval(() => {
 
   io.on("connection", (socket) => {
     process.stdout.write(`[info] socket connected ${socket.id}\n`);
+    // ゲスト (2026-12-15) は tetris:* イベントのみ許可する。それ以外は
+    // ここで落とす (ack があればエラー応答する)。disconnect 系は
+    // 切断時クリーンアップのため通す。トーナメント側の別 connection
+    // ハンドラが登録する tournament:* もこのフィルタで落ちる
+    // (socket.use は登録順によらず受信パケット全体に効く)。
+    if (socket.data.isGuest) {
+      socket.use((packet, nextPacket) => {
+        const eventName = Array.isArray(packet) ? packet[0] : null;
+        if (typeof eventName === "string"
+          && (eventName.startsWith("tetris:")
+            || eventName === "disconnect"
+            || eventName === "disconnecting")) {
+          return nextPacket();
+        }
+        const ack = Array.isArray(packet) ? packet[packet.length - 1] : null;
+        if (typeof ack === "function") {
+          try { ack({ ok: false, error: "guest-tetris-only" }); } catch { /* noop */ }
+        }
+        // nextPacket を呼ばずにパケットを捨てる。
+        return undefined;
+      });
+    }
     // 認証済みソケットは接続直後から本人のuser roomへ参加し、
     // サーバー一覧変更通知をjoin:user前でも受信できるようにする。
     // presenceもここで先に登録する。Reactの子コンポーネントが
     // presence:subscribeを親のRealtimeConnectorより先に送る場合があり、
     // join:user待ちだと自分を含むオンライン一覧が一時的に0になる。
-    if (isSocketTokenValid(socket) && socket.data.userId) {
+    // ゲストは在席登録も user room 参加もしない (2026-12-15)。
+    if (!socket.data.isGuest && isSocketTokenValid(socket) && socket.data.userId) {
       socket.join(`user:${socket.data.userId}`);
       registerPresenceSocket(socket, socket.data.userId);
     }
@@ -43685,14 +43848,18 @@ setInterval(() => {
         if (cur && cur.status === "finished") socket.data.tetrisMatchId = null;
         const existing = tetrisQueue.find((q) => q.userId === userId);
         if (existing) return reply({ ok: true, queued: true, position: tetrisQueue.indexOf(existing) + 1, rating: existing.rating });
-        const r = await tetrisGetRating(userId);
+        // ゲストは戦闘力を取得しない (rating=null。マッチングでは
+        // tetrisPickPair の ?? で初期値1500扱いになる)。
+        const isGuest = socket.data.isGuest === true;
+        const r = isGuest ? null : await tetrisGetRating(userId);
+        const rating = r ? r.rating : null;
         // 読み込み中に別タブ等でキュー入りしていたら二重に入れない。
-        if (tetrisQueue.some((q) => q.userId === userId)) return reply({ ok: true, queued: true, rating: r.rating });
-        tetrisQueue.push({ socketId: socket.id, userId, name: socket.data.displayName || "プレイヤー", enqueuedAt: Date.now(), rating: r.rating, wins: r.wins, losses: r.losses, streak: r.streak, ip: socketHandshakeIp(socket) });
+        if (tetrisQueue.some((q) => q.userId === userId)) return reply({ ok: true, queued: true, rating });
+        tetrisQueue.push({ socketId: socket.id, userId, isGuest, name: socket.data.displayName || "プレイヤー", enqueuedAt: Date.now(), rating, wins: r ? r.wins : null, losses: r ? r.losses : null, streak: r ? r.streak : null, ip: socketHandshakeIp(socket) });
         tetrisTryMatchQueue();
         const pos = tetrisQueue.findIndex((q) => q.userId === userId);
-        if (pos === -1) return reply({ ok: true, queued: false, matched: true, rating: r.rating });
-        return reply({ ok: true, queued: true, position: pos + 1, rating: r.rating });
+        if (pos === -1) return reply({ ok: true, queued: false, matched: true, rating });
+        return reply({ ok: true, queued: true, position: pos + 1, rating });
       } catch (e) {
         process.stderr.write("[error] tetris:queue failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
         reply({ ok: false, error: "failed" });
@@ -43789,7 +43956,7 @@ setInterval(() => {
         const other = tetrisOtherPlayer(match, userId);
         await Promise.all([tetrisAttachRating(match.players[emptySlot]), tetrisAttachRating(other)]);
         if (other) io.to(other.socketId).emit("tetris:opponent-joined", { matchId: match.id, opponent: tetrisPublicPlayer(match.players[emptySlot]) });
-        return reply({ ok: true, matchId: match.id, youAre: emptySlot + 1, ranked: match.ranked === true, opponent: tetrisPublicPlayer(other) });
+        return reply({ ok: true, matchId: match.id, youAre: emptySlot + 1, ranked: match.ranked === true && tetrisMatchRanked(match.players), opponent: tetrisPublicPlayer(other) });
       } catch (e) {
         process.stderr.write("[error] tetris:join-room failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
         reply({ ok: false, error: "failed" });
@@ -44078,7 +44245,7 @@ setInterval(() => {
           const startsAt = Date.now() + 3000;
           for (let i = 0; i < 2; i++) {
             const p = match.players[i];
-            io.to(p.socketId).emit("tetris:start", { matchId: match.id, seed: match.seed, startsAt, youAre: i + 1, ranked: match.ranked === true, opponent: tetrisPublicPlayer(match.players[1 - i]) });
+            io.to(p.socketId).emit("tetris:start", { matchId: match.id, seed: match.seed, startsAt, youAre: i + 1, ranked: match.ranked === true && tetrisMatchRanked(match.players), opponent: tetrisPublicPlayer(match.players[1 - i]) });
           }
           return reply({ ok: true, accepted: true, started: true });
         }

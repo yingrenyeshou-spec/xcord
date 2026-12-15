@@ -5,6 +5,11 @@ import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 import { GAME_KEYS, difficultyReason, isMinesweeperDifficulty, parseDifficultyReason, type MinesweeperDifficulty } from "@/lib/gameStats";
+import {
+  corsPreflightResponse,
+  resolveUserId,
+  withCors,
+} from "@/lib/tetrisStandaloneAuth";
 
 // ミニゲームの結果をサーバーに保存する (全体ランキングの元データ)。
 // result は win | loss | draw (クライアント側の "lose" は "loss" に読み替えて送ること)。
@@ -47,10 +52,26 @@ const MAX_SCORE_ABS: Record<string, number> = {
   tetris: 100_000_000,
 };
 
+// 2026-12-15: テトリス独立サイト (別ドメイン) からの結果送信を受けるため、
+// POST に限りセッション Cookie に加えて Bearer トークン認証と CORS
+// (CORS_ALLOWED_ORIGINS のリスト内 Origin のみ) を追加した。
+// Bearer トークンは本人のもの (login で発行・LoginSession 紐づけ) のため、
+// テトリス以外の game でも Bearer で通ってしまうが、本人の記録しか
+// 書けないので可とする。Cookie 経路の挙動は不変 (resolveUserId は
+// Cookie を優先する)。DELETE は従来どおり Cookie 認証のみ。
+const RESULTS_CORS_METHODS = "POST, OPTIONS";
+
+export async function OPTIONS(req: Request) {
+  return corsPreflightResponse(req, RESULTS_CORS_METHODS);
+}
+
 export async function POST(req: Request) {
-  const session = await getServerSession(authOptions);
-  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
-  const userId = (session.user as any).id as string;
+  return withCors(await postGameResult(req), req, RESULTS_CORS_METHODS);
+}
+
+async function postGameResult(req: Request) {
+  const userId = await resolveUserId(req);
+  if (!userId) return NextResponse.json({ error: "未認証" }, { status: 401 });
   if (isRateLimited(`game:result:${userId}`, 30, 60 * 1000)) {
     return NextResponse.json({ error: "結果の送信回数が多すぎます。しばらく待ってからお試しください" }, { status: 429 });
   }

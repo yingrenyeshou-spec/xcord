@@ -1,7 +1,10 @@
 import { NextResponse } from "next/server";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import {
+  corsPreflightResponse,
+  resolveUserId,
+  withCors,
+} from "@/lib/tetrisStandaloneAuth";
 import { isRateLimited } from "@/lib/rateLimit";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import { TETRIS_RATING_DEFAULT } from "@/lib/tetrisRank";
@@ -9,13 +12,25 @@ import { TETRIS_RATING_DEFAULT } from "@/lib/tetrisRank";
 // テトリス・クイックマッチの戦闘力ランキング (2026-12-14)。
 // GET /api/games/tetris-rank → { me, myRank, top[] }。シーズンなし・通算。
 // 更新は server.js (tetrisFinishMatch) のみ。ここは読み取り専用。
+// 2026-12-15: テトリス独立サイト (別ドメイン) からも読めるよう、
+// セッション Cookie に加えて Bearer トークン認証と CORS
+// (CORS_ALLOWED_ORIGINS のリスト内 Origin のみ) を追加した。
+// Cookie 経路の挙動は不変 (resolveUserId は Cookie を優先する)。
 
 const TOP_N = 20;
+const CORS_METHODS = "GET, OPTIONS";
 
-export async function GET() {
-  const session = await getServerSession(authOptions);
-  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
-  const userId = (session.user as { id: string }).id;
+export async function OPTIONS(req: Request) {
+  return corsPreflightResponse(req, CORS_METHODS);
+}
+
+export async function GET(req: Request) {
+  return withCors(await getTetrisRank(req), req, CORS_METHODS);
+}
+
+async function getTetrisRank(req: Request) {
+  const userId = await resolveUserId(req);
+  if (!userId) return NextResponse.json({ error: "未認証" }, { status: 401 });
   if (isRateLimited(`game:tetris-rank:${userId}`, 60, 60 * 1000)) {
     return NextResponse.json({ error: "rate-limited" }, { status: 429 });
   }
