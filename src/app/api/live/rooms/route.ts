@@ -76,9 +76,17 @@ export async function POST(req: Request) {
   if (description.length > 500) return NextResponse.json({ error: "説明は500文字以内で入力してください" }, { status: 400 });
   const active = await prisma.liveStream.findFirst({ where: { creatorId: session.user.id, status: { in: ["starting", "live"] } }, select: { id: true } });
   if (active) return NextResponse.json({ error: "配信中のルームがあります。先に終了してください" }, { status: 409 });
-  const stream = await prisma.liveStream.create({
-    data: { roomName: `xcord-${randomUUID()}`, title, description: description || null, visibility, status: "starting", creatorId: session.user.id },
-    select: { id: true },
-  });
-  return NextResponse.json(stream, { status: 201, headers: { "Cache-Control": "no-store" } });
+  try {
+    const stream = await prisma.liveStream.create({
+      data: { roomName: `xcord-${randomUUID()}`, title, description: description || null, visibility, status: "starting", creatorId: session.user.id },
+      select: { id: true },
+    });
+    return NextResponse.json(stream, { status: 201, headers: { "Cache-Control": "no-store" } });
+  } catch (error) {
+    // The partial unique index closes the race between the active-stream read and insert.
+    if (typeof error === "object" && error !== null && "code" in error && error.code === "P2002") {
+      return NextResponse.json({ error: "配信中のルームがあります。先に終了してください" }, { status: 409 });
+    }
+    throw error;
+  }
 }
