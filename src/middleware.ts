@@ -29,6 +29,14 @@ const BODY_LIMIT_EXEMPT_API_PREFIXES = ["/api/upload", "/api/ai/"];
 // トークン認証の公開エンドポイント (/api/webhooks/*・/api/bot/*) は Cookie を
 // 使わないため対象外 (PUBLIC_API_PREFIXES の素通りより後ろの判定でも二重に除外)。
 const CSRF_EXEMPT_API_PREFIXES = ["/api/webhooks/", "/api/bot/"];
+// テトリス独立サイト (別ドメイン) 向け API は Cookie 認証を使わない
+// (ログインは ID/パスワード検証、ゲスト名チェックは未認証、結果送信は
+// Bearer トークン) ため CSRF 対象外。Cookie で守る書き込みではないので
+// 他サイトから叩かれても本人のセッションでは実行されない。
+const CSRF_EXEMPT_TETRIS_PATHS = [
+  "/api/tetris-standalone/login",
+  "/api/tetris-standalone/guest-name",
+];
 
 // 2026-12-13 連続スイープ: プレフィックス判定はパス境界付きにする。
 // 境界なし前方一致だと /api/healthXYZ や /api/support-evil のような
@@ -113,11 +121,17 @@ export async function middleware(req: NextRequest) {
   if (isPublicTournamentGet) return NextResponse.next();
 
   // CSRF チェック: 非 GET の /api/* で Origin/Referer が自サイトと違うものは 403。
+  const isBearerResultsPost =
+    req.method === "POST" &&
+    pathname === "/api/games/results" &&
+    /^Bearer[ \t]+/.test(req.headers.get("authorization") || "");
   if (
     pathname.startsWith("/api/") &&
     req.method !== "GET" &&
     req.method !== "HEAD" &&
     !CSRF_EXEMPT_API_PREFIXES.some((p) => matchesPathPrefix(pathname, p)) &&
+    !CSRF_EXEMPT_TETRIS_PATHS.includes(pathname) &&
+    !isBearerResultsPost &&
     !isSameOriginRequest(req)
   ) {
     return NextResponse.json({ error: "オリジンが一致しません" }, { status: 403 });
@@ -145,7 +159,17 @@ export async function middleware(req: NextRequest) {
   if (pathname.startsWith("/api/")) {
     const isGuestCandidatePost =
       req.method === "POST" && /^\/api\/tournaments\/[^/]+\/candidates$/.test(pathname);
-    if (!token && !isGuestCandidatePost) return NextResponse.json({ error: "未認証" }, { status: 401 });
+    // テトリス独立サイト (2026-12-15): ランキングは未ログインでも
+    // 見られる公開情報。ログイン (トークン発行) とゲスト名チェックも
+    // 未認証で叩く前提のエンドポイントのため素通りさせる
+    // (各ルート側でレート制限・検証を行う)。
+    const isPublicTetrisApi =
+      ((req.method === "GET" || req.method === "HEAD") &&
+        pathname === "/api/games/tetris-rank") ||
+      (req.method === "POST" && CSRF_EXEMPT_TETRIS_PATHS.includes(pathname));
+    if (!token && !isGuestCandidatePost && !isPublicTetrisApi) {
+      return NextResponse.json({ error: "未認証" }, { status: 401 });
+    }
     return NextResponse.next();
   }
 
