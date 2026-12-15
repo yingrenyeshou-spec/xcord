@@ -131,8 +131,13 @@ export async function PATCH(req: Request, context: Ctx) {
         visibility: settings.visibility, category: settings.category,
         thumbnailUrl: settings.thumbnailUrl, tags: settings.tags,
         chatEnabled: settings.chatEnabled, captionsDefault: settings.captionsDefault,
-        archiveEnabled: settings.archiveEnabled,
-        archiveStatus: settings.archiveEnabled ? "waiting" : "disabled",
+        // Metadata edits during LIVE must not reset an active Egress recording to "waiting".
+        ...(stream.status === "starting"
+          ? {
+              archiveEnabled: settings.archiveEnabled,
+              archiveStatus: settings.archiveEnabled ? "waiting" : "disabled",
+            }
+          : {}),
       },
       select: {
         id: true, title: true, description: true, visibility: true, category: true,
