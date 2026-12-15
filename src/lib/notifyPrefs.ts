@@ -42,6 +42,10 @@ const PREF_FIELD: Record<string, "notifyLikes" | "notifyReposts" | "notifyReplie
   verification_reviewed: "notifyAnnouncement",
   report_removed: "notifyAnnouncement",
   password_reset: "notifyAnnouncement",
+  // 2026-12-14 連続スイープ 2341 #10: BeReal (bdr_post) 投稿通知も
+  // 投稿通知 (notifyPosts) の括り。従来は項目が無く、投稿通知を OFF に
+  // しても bdr_post だけ出続けた (新カラムは作らない)。
+  bdr_post: "notifyPosts",
 };
 
 // 通知タイプごとのON/OFF設定を見て、送るべきかどうかを判定する。

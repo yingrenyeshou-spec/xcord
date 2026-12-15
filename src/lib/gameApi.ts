@@ -6,6 +6,7 @@ import { isRateLimited } from "@/lib/rateLimit";
 import { filterNotifiable, getNotifyExcludedRecipientIds } from "@/lib/notifyPrefs";
 import { canPushMention, getChannelNotifyLevels } from "@/lib/channelNotify";
 import { pushNotification } from "@/lib/realtimeNotify";
+import { isAllowedGameDrawingUrl } from "@/lib/imagekitUrl";
 import {
   ANIMATION_FRAMES,
   GAME_ACTIVE_STATUSES,
@@ -234,18 +235,15 @@ const GAME_TEXT_RE = /^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u0080-\u00
 
 /**
  * 描画 PNG の URL 検証 (imageUrl と Animation の各フレームで共通)。
- * https・ImageKit ホスト限定・2048文字以下。IMAGEKIT_URL_ENDPOINT
- * 未設定時はホストを検証できないため fail-closed にする。
+ * 2026-12-15 連続スイープ 0941 B班 #2: 従来はホスト一致のみで、
+ * 他アカウント ImageKit・dm/ 画像・任意拡張子・?tr=・userinfo・
+ * 別ポートが通った。自アカウント配下 games/ フォルダの PNG
+ * (クエリ・フラグメント無し) のみに限定する。エンドポイント未設定時は
+ * 自アカウントを特定できないため fail-closed (isAllowedPostImageUrl 側)。
+ * server.js の game:submit-drawing も同規則。
  */
 function isValidGameImageUrl(url: string): boolean {
-  let ok = /^https:\/\//i.test(url) && url.length <= 2048;
-  if (!process.env.IMAGEKIT_URL_ENDPOINT) return false;
-  if (!ok) return false;
-  try {
-    const expected = new URL(String(process.env.IMAGEKIT_URL_ENDPOINT).replace(/\/$/, ""));
-    ok = new URL(url).hostname === expected.hostname;
-  } catch { ok = false; }
-  return ok;
+  return isAllowedGameDrawingUrl(url);
 }
 
 /** そのプレイヤーが今このステップで担当するチェーン。server.js の

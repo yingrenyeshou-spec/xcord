@@ -81,7 +81,9 @@ function ReactionDetails({ emoji, postId, channelMessageId, dmMessageId, groupMe
 export default function ReactionBar({
   reactions,
   onToggle,
-  showAddButton = true,
+  // 2026-12-14 ユーザー報告: 全メッセージに絵文字追加マークが常時出ていた。
+  // 追加はホバー/タップ時のアクションバー側 (Discord式) に集約し、既定OFF。
+  showAddButton = false,
   addButtonHoverOnly = false,
   postId,
   channelMessageId,
@@ -120,6 +122,8 @@ export default function ReactionBar({
   };
 
   const hasReactions = reactions.some((r) => r.count > 0);
+  // リアクションが無く追加ボタンも出さないときは空行自体を描画しない。
+  if (!hasReactions && !showAddButton) return null;
   const hasSuperEligible = reactions.some((r) => r.count > 0 && (isSuperEligible(r.emoji) || isSuperEmoji(r.emoji)));
   return (
     <div className={`flex items-center gap-1.5 flex-wrap ${hasReactions ? "mt-1.5" : ""}`}>
@@ -164,7 +168,7 @@ export default function ReactionBar({
         <span className="text-[10px] text-muted select-none">長押しでスーパー</span>
       )}
       {showAddButton && (
-        <span className={addButtonHoverOnly ? "hidden group-hover:inline-flex" : ""}>
+        <span className={`reaction-bar-add ${addButtonHoverOnly ? "hidden group-hover:inline-flex" : ""}`}>
           <EmojiPicker onSelect={onToggle} />
         </span>
       )}
