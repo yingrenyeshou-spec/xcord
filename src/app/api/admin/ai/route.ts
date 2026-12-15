@@ -20,7 +20,18 @@ export async function GET() {
   const session = await requireAdmin();
   if (!session) return NextResponse.json({ error: "権限がありません" }, { status: 403 });
   const overview = await getAiUsageOverview();
-  return NextResponse.json(overview);
+  const configured = (many: string, single: string) => Boolean(
+    (process.env[many] || "").trim() || (process.env[single] || "").trim()
+  );
+  return NextResponse.json({
+    ...overview,
+    apiStatus: {
+      xai: { configured: configured("XAI_API_KEYS", "XAI_API_KEY"), model: process.env.XAI_MODEL || "grok-4.7" },
+      groq: { configured: configured("GROQ_API_KEYS", "GROQ_API_KEY") },
+      openrouter: { configured: configured("OPENROUTER_API_KEYS", "OPENROUTER_API_KEY") },
+      gemini: { configured: configured("GEMINI_API_KEYS", "GEMINI_API_KEY") },
+    },
+  });
 }
 
 // PATCH: 既定プロバイダ・自動フェイルオーバーの有効/閾値・手動切替(override)・
