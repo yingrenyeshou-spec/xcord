@@ -51,15 +51,17 @@ import { renderAiMarkdown, stripAiMarkdown } from "@/lib/aiMarkdown";
 // サーバー側(src/lib/ai.ts の CHAT_MODEL_OPTIONS)と id を揃えること。
 // 無料枠で実際に動作するモデルのみ(gpt-oss-20b / gemma-4-31b)+ Gemini。
 const MODEL_OPTIONS = [
-  { id: "auto", label: "おまかせ(自動フォールバック)", hint: "OpenRouter → Groqへ自動切替。失敗時も会話を継続", agent: true, external: false },
-  { id: "gpt-oss-20b", label: "GPT-OSS 20B", hint: "軽量・高速・コード生成もOK", agent: true, external: false },
-  { id: "gemma-4-31b", label: "Gemma 4 31B", hint: "やや高性能・コード生成もOK", agent: true, external: false },
-  { id: "gemini", label: "Gemini", hint: "要約/翻訳と同じモデル", agent: false, external: false },
-  // 外部・上位モデルだけ (24B〜35B級)。弱い/未検証モデルは並べない。
-  { id: "ext-horde-qwen4-35b", label: "Qwen4 35B-A3B (AI Horde)", hint: "キー不要・35B級。ボランティアGPUのため遅い/混雑することがあります", agent: false, external: true },
-  { id: "ext-horde-qwen35-35b", label: "Qwen3.5 35B-A3B (AI Horde)", hint: "キー不要・35B級。ボランティアGPUのため遅い/混雑することがあります", agent: false, external: true },
-  { id: "ext-inferway-qwen4-35b", label: "Qwen4 35B-A3B (Inferway・キー必要)", hint: "35B級。サーバーにInferwayキー未設定の場合は使えません", agent: false, external: true },
-  { id: "ext-kitani-qwen4-35b", label: "Qwen4 35B-A3B (Kitani・キー必要)", hint: "35B級。サーバーにKitaniキー未設定の場合は使えません", agent: false, external: true },
+  { id: "auto", label: "おまかせ(自動フォールバック)", hint: "OpenRouter → Groqへ自動切替。失敗時も会話を継続", agent: true, external: false, requiresKey: false },
+  { id: "gpt-oss-20b", label: "GPT-OSS 20B", hint: "軽量・高速・コード生成もOK", agent: true, external: false, requiresKey: false },
+  { id: "gemma-4-31b", label: "Gemma 4 31B", hint: "やや高性能・コード生成もOK", agent: true, external: false, requiresKey: false },
+  { id: "gemini", label: "Gemini", hint: "要約/翻訳と同じモデル", agent: false, external: false, requiresKey: false },
+  // 検閲なし・上位モデルだけ (35B級)。弱い/未検証モデルは並べない。
+  // requiresKey のモデルは、サーバーにキーが設定されている場合だけ表示する
+  // (/api/ai/models が表示可能なidだけを返す。未設定なら選択肢に出さない)。
+  { id: "ext-horde-qwen4-35b", label: "Qwen4 35B-A3B（検閲なし）", hint: "35B級・検閲なし。混雑時は遅くなることがあります", agent: false, external: true, requiresKey: false },
+  { id: "ext-horde-qwen35-35b", label: "Qwen3.5 35B-A3B（検閲なし）", hint: "35B級・検閲なし。混雑時は遅くなることがあります", agent: false, external: true, requiresKey: false },
+  { id: "ext-inferway-qwen4-35b", label: "Qwen4 35B-A3B（検閲なし・Inferway）", hint: "35B級・検閲なし", agent: false, external: true, requiresKey: true },
+  { id: "ext-kitani-qwen4-35b", label: "Qwen4 35B-A3B（検閲なし・Kitani）", hint: "35B級・検閲なし", agent: false, external: true, requiresKey: true },
 ];
 const MODEL_PREF_KEY = "xcord-ai-studio-model";
 
@@ -664,6 +666,8 @@ export default function AiStudioChat() {
   const [attaching, setAttaching] = useState(false);
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
   const [historyQuery, setHistoryQuery] = useState("");
+  // サーバーが表示可能と返したモデルid。null=未取得(キー必須モデルは出さない)。
+  const [availableModelIds, setAvailableModelIds] = useState<string[] | null>(null);
   // 会話タイトルのインライン変更中セッション(編集中はサイドバー行が入力欄になる)。
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState("");
@@ -695,6 +699,34 @@ export default function AiStudioChat() {
       }
     })();
   }, []);
+
+  // キー必須モデルはサーバーにキーが設定されている場合だけ表示する。
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch("/api/ai/models", { cache: "no-store" });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!cancelled && Array.isArray(data?.modelIds)) {
+          setAvailableModelIds(data.modelIds.filter((id: unknown) => typeof id === "string"));
+        }
+      } catch {
+        // 取得できない場合はキー必須モデルを表示しないままにする
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  // 選択済みモデルが表示不可(キー未設定など)なら既定モデルへ戻す。
+  useEffect(() => {
+    if (!availableModelIds) return;
+    const opt = MODEL_OPTIONS.find((m) => m.id === current.model);
+    if (opt?.requiresKey && !availableModelIds.includes(opt.id)) {
+      try { window.localStorage.setItem(MODEL_PREF_KEY, "auto"); } catch {}
+      setCurrent((c) => (c.model === opt.id ? { ...c, model: "auto" } : c));
+    }
+  }, [availableModelIds, current.model]);
 
   useEffect(() => {
     setLastImageForEdit(readLastImage(current.id));
@@ -1134,14 +1166,19 @@ export default function AiStudioChat() {
     }
   };
 
+  const visibleModelOptions = MODEL_OPTIONS.filter(
+    (m) => !m.requiresKey || (availableModelIds?.includes(m.id) ?? false)
+  );
+
   const setModel = (model: string) => {
+    if (!visibleModelOptions.some((m) => m.id === model)) model = "auto";
     try { window.localStorage.setItem(MODEL_PREF_KEY, model); } catch {}
     const updated = { ...current, model };
     setCurrent(updated);
     if (updated.messages.length > 0) persist(updated);
   };
 
-  const selectedModel = MODEL_OPTIONS.find((m) => m.id === current.model);
+  const selectedModel = visibleModelOptions.find((m) => m.id === current.model) || visibleModelOptions[0];
   const isExternalModel = !!selectedModel?.external;
   const isAgentModel = !!selectedModel?.agent;
   const messages = current.messages;
@@ -1350,29 +1387,31 @@ export default function AiStudioChat() {
           </div>
           <div className="flex items-center gap-2 flex-wrap">
             <select
-              value={current.model}
+              value={visibleModelOptions.some((m) => m.id === current.model) ? current.model : "auto"}
               onChange={(e) => setModel(e.target.value)}
               className="input w-auto max-w-full text-sm py-1.5 pr-7"
               aria-label="モデル選択"
             >
               <optgroup label="標準モデル">
-                {MODEL_OPTIONS.filter((m) => !m.external).map((m) => (
+                {visibleModelOptions.filter((m) => !m.external).map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.label}
                   </option>
                 ))}
               </optgroup>
-              <optgroup label="外部・上位モデル">
-                {MODEL_OPTIONS.filter((m) => m.external).map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.label}
-                  </option>
-                ))}
-              </optgroup>
+              {visibleModelOptions.some((m) => m.external) && (
+                <optgroup label="検閲なし・上位モデル">
+                  {visibleModelOptions.filter((m) => m.external).map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
             </select>
             {isExternalModel && (
               <span className="text-xs text-amber-600 dark:text-amber-400">
-                外部モデル: 入力は外部事業者/ボランティアへ送られます。個人情報や秘密は送らないでください。{selectedModel?.hint}
+                検閲なしモデル: 入力は外部へ送られます。個人情報や秘密は送らないでください。{selectedModel?.hint}
               </span>
             )}
             {messages.length === 0 && (
@@ -1381,7 +1420,7 @@ export default function AiStudioChat() {
                   ? "画像生成モード"
                   : isAgentModel
                   ? "必要なときだけWeb・計算・Xcord内検索を使用"
-                  : MODEL_OPTIONS.find((m) => m.id === current.model)?.hint}
+                  : selectedModel?.hint}
               </span>
             )}
             {isAgentModel && !imageMode && (

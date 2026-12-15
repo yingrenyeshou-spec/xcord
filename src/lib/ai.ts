@@ -180,8 +180,8 @@ export const CHAT_MODEL_OPTIONS: ChatModelOption[] = [
   // AI HordeはボランティアGPUのため遅く、モデルが入れ替わることがある。
   {
     id: "ext-horde-qwen4-35b",
-    label: "外部・上位 Qwen4 35B-A3B (AI Horde)",
-    hint: "キー不要・35B級。ボランティアGPUのため遅い/混雑することがあります",
+    label: "Qwen4 35B-A3B（検閲なし）",
+    hint: "35B級・検閲なし。混雑時は遅くなることがあります",
     provider: "aihorde",
     external: true,
     apiModel: "Qwen/Qwen4-35B-A3B",
@@ -191,8 +191,8 @@ export const CHAT_MODEL_OPTIONS: ChatModelOption[] = [
   },
   {
     id: "ext-horde-qwen35-35b",
-    label: "外部・上位 Qwen3.5 35B-A3B (AI Horde)",
-    hint: "キー不要・35B級。ボランティアGPUのため遅い/混雑することがあります",
+    label: "Qwen3.5 35B-A3B（検閲なし）",
+    hint: "35B級・検閲なし。混雑時は遅くなることがあります",
     provider: "aihorde",
     external: true,
     apiModel: "koboldcpp/Qwen3.5-35B-A3B-heretic-v2",
@@ -202,8 +202,8 @@ export const CHAT_MODEL_OPTIONS: ChatModelOption[] = [
   },
   {
     id: "ext-inferway-qwen4-35b",
-    label: "外部・上位 Qwen4 35B-A3B (Inferway)",
-    hint: "35B級。サーバーにInferwayキー設定時のみ利用可",
+    label: "Qwen4 35B-A3B（検閲なし・Inferway）",
+    hint: "35B級・検閲なし",
     provider: "inferway",
     external: true,
     apiModel: "qwen/qwen4-35b-a3b-uncensored",
@@ -214,8 +214,8 @@ export const CHAT_MODEL_OPTIONS: ChatModelOption[] = [
   },
   {
     id: "ext-kitani-qwen4-35b",
-    label: "外部・上位 Qwen4 35B-A3B (Kitani)",
-    hint: "35B級。サーバーにKitaniキー設定時のみ利用可",
+    label: "Qwen4 35B-A3B（検閲なし・Kitani）",
+    hint: "35B級・検閲なし",
     provider: "kitani",
     external: true,
     apiModel: "qwen/qwen4-35b-a3b-uncensored",
@@ -236,6 +236,17 @@ export const DEFAULT_CHAT_MODEL_ID = "auto";
 
 export function findChatModelOption(id: string | undefined): ChatModelOption {
   return CHAT_MODEL_OPTIONS.find((m) => m.id === id) || CHAT_MODEL_OPTIONS.find((m) => m.id === DEFAULT_CHAT_MODEL_ID)!;
+}
+
+// キーが必要なモデルは、対応する環境変数に空でないキーが設定されている
+// 場合だけ表示・選択可能にする。キー未設定モデルはUIに出さない。
+// キー値そのものはクライアントへ返さず、表示可能なモデルidだけを返す。
+export function isChatModelAvailable(option: ChatModelOption): boolean {
+  return !option.requiresKey || externalModelKeyConfigured(option);
+}
+
+export function listAvailableChatModelIds(): string[] {
+  return CHAT_MODEL_OPTIONS.filter(isChatModelAvailable).map((m) => m.id);
 }
 
 // ---- APIキーの複数登録 & フェイルオーバー共通処理 ----
