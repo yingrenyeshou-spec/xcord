@@ -142,24 +142,45 @@ export async function finalizeLiveArchiveEgress(egressInfo: any): Promise<void> 
   });
   if (!stream) return;
 
-  const status = String(egressInfo?.status ?? "").toUpperCase();
+  const rawStatus = egressInfo?.status;
+  const status = String(rawStatus ?? "").toUpperCase();
+  // LiveKit's EgressStatus protobuf enum is numeric:
+  // STARTING=0, ACTIVE=1, ENDING=2, COMPLETE=3, FAILED=4, ABORTED=5, LIMIT_REACHED=6.
+  // SDK webhook payloads can expose the numeric enum, so string-only matching is unsafe.
+  const numericStatus = Number(rawStatus);
+  const isComplete = numericStatus === 3 || status.includes("COMPLETE");
+  const isTerminalFailure =
+    [4, 5, 6].includes(numericStatus) ||
+    status.includes("FAIL") ||
+    status.includes("ABORT") ||
+    status.includes("LIMIT");
   const result = Array.isArray(egressInfo?.fileResults)
     ? egressInfo.fileResults.find((file: any) => typeof file?.filename === "string" && file.filename.length > 0)
-    : null;
-  const failed = status.includes("FAIL") || status.includes("ABORT") || !!egressInfo?.error || !!result?.error;
+    : egressInfo?.file && typeof egressInfo.file.filename === "string"
+      ? egressInfo.file
+      : null;
+  const failed = isTerminalFailure || !!egressInfo?.error || !!result?.error;
   const sizeRaw = result?.size ?? result?.fileSize ?? egressInfo?.fileSize;
+  const durationRaw = result?.duration ?? result?.durationSec ?? egressInfo?.duration;
   let size: bigint | undefined;
   try {
     if (sizeRaw !== undefined && sizeRaw !== null && /^\d+$/.test(String(sizeRaw))) size = BigInt(String(sizeRaw));
   } catch { /* invalid size metadata is ignored */ }
+  const durationNumber = Number(durationRaw);
+  const durationSec = Number.isFinite(durationNumber) && durationNumber > 0
+    ? Math.min(2_147_483_647, Math.floor(durationNumber))
+    : undefined;
 
-  if (!failed && (result || status.includes("COMPLETE"))) {
+  // A file result alone is not proof of success: failed Egress jobs can report
+  // partial output. Only mark the archive ready for an explicit COMPLETE status.
+  if (isComplete && !failed && result?.filename) {
     await prisma.liveStream.update({
       where: { id: stream.id },
       data: {
         archiveStatus: "ready",
         archiveReadyAt: new Date(),
         archiveFileSizeBytes: size,
+        archiveDurationSec: durationSec,
         archiveError: null,
       },
     });
