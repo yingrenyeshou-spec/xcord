@@ -1217,15 +1217,17 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
               <button onClick={() => setSettingsOpen(false)} aria-label="設定を閉じる" className="rounded-full bg-[color-mix(in_srgb,var(--text-primary)_12%,transparent)] p-1.5 text-[var(--text-primary)]"><X size={16}/></button>
             </div>
             <LiveSettingsForm
-              key={`${stream.title}-${stream.category}-${stream.chatEnabled}`}
+              key={`${stream.title}-${stream.category}-${stream.chatEnabled}-${stream.archiveEnabled}`}
               initial={{
                 title: stream.title, description: stream.description || "",
                 category: stream.category || "雑談", thumbnailUrl: stream.thumbnailUrl || null,
                 tags: stream.tags || [], visibility: stream.visibility === "followers" ? "followers" : "public",
                 chatEnabled, captionsDefault: stream.captionsDefault !== false,
+                archiveEnabled: stream.archiveEnabled !== false,
               }}
               submitLabel="設定を保存"
               busy={settingsBusy}
+              archiveEditable={stream.status === "starting"}
               onSubmit={(v) => void saveSettings(v)}
             />
           </section>
@@ -1243,11 +1245,13 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
                       : stream.archiveStatus === "processing"
                         ? "動画を作成中です。完了するとアーカイブ一覧に表示されます。"
                         : stream.archiveStatus === "failed"
-                          ? "録画に失敗しました。設定を確認して再試行してください。"
+                          ? "録画に失敗し、この配信のアーカイブは作成されませんでした。"
                           : stream.archiveStatus === "unavailable"
                             ? "録画保存先が未設定だったため、この配信は保存されていません。"
                             : "アーカイブの状態を確認中です。"
-                    : stream.archiveStatus === "recording"
+                    : !stream.archiveEnabled || stream.archiveStatus === "disabled"
+                      ? "この配信ではアーカイブを保存しない設定です。"
+                      : stream.archiveStatus === "recording"
                       ? "自動録画中です。配信終了後にMP4として保存します。"
                       : stream.archiveStatus === "starting"
                         ? "アーカイブ録画を準備しています。"
