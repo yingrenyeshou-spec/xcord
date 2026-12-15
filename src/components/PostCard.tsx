@@ -277,6 +277,13 @@ function PostCard({
   // 投票との相互排他は該当なし)。
   const [quoteImages, setQuoteImages] = useState<string[]>([]);
   const [quoteMeta, setQuoteMeta] = useState<AttachmentMeta[]>([]);
+  // 引用画像も編集画像と同様に URL 一覧を唯一の正としてメタを同期する。
+  useEffect(() => {
+    setQuoteMeta((prev) => {
+      const next = prev.filter((item) => quoteImages.includes(item.url));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [quoteImages]);
   // 2026-12-13 連続スイープ 0341 #3: 引用の画像アップロード進行中フラグ
   // (コンポーザーの uploadingCount と同じ流儀。state はボタン無効化用、
   // ref は Enter 送信など再描画前の経路のガード用)。
@@ -427,6 +434,14 @@ function PostCard({
   );
   const [editImages, setEditImages] = useState<string[]>([]);
   const [editMeta, setEditMeta] = useState<AttachmentMeta[]>([]);
+  // 遅れて完了したアップロードが保持する古い添付配列で画像を復活させない。
+  // URL 一覧を正として、削除済み URL のメタデータも同時に落とす。
+  useEffect(() => {
+    setEditMeta((prev) => {
+      const next = prev.filter((item) => editImages.includes(item.url));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [editImages]);
   const [editVisibility, setEditVisibility] = useState("public");
   const [editReplyPolicy, setEditReplyPolicy] = useState("everyone");
   const [editIsSensitive, setEditIsSensitive] = useState(false);
@@ -1635,12 +1650,7 @@ function PostCard({
                   <div className="text-xs text-muted mb-1">画像 (最大4枚)</div>
                   <ImageUploadButton
                     images={editImages}
-                    setImages={(updater) => {
-                      const next = typeof updater === "function" ? (updater as (prev: string[]) => string[])(editImages) : updater;
-                      setEditImages(next);
-                      // 外した画像のメタデータも一緒に落とす
-                      setEditMeta((m) => m.filter((x) => next.includes(x.url)));
-                    }}
+                    setImages={setEditImages}
                     onMeta={(meta) => setEditMeta((prev) => [...prev, ...meta])}
                     onUploadingChange={handleEditUploadingChange}
                   />
@@ -1909,12 +1919,7 @@ function PostCard({
             <div className="mt-2">
               <ImageUploadButton
                 images={quoteImages}
-                setImages={(updater) => {
-                  const next = typeof updater === "function" ? (updater as (prev: string[]) => string[])(quoteImages) : updater;
-                  setQuoteImages(next);
-                  // 外した画像のメタデータも一緒に落とす (編集モードと同じ流儀)。
-                  setQuoteMeta((m) => m.filter((x) => next.includes(x.url)));
-                }}
+                setImages={setQuoteImages}
                 onMeta={(meta) => setQuoteMeta((prev) => [...prev, ...meta])}
                 disabled={quoteLoading}
                 onUploadingChange={handleQuoteUploadingChange}

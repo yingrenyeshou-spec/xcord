@@ -2508,7 +2508,7 @@ export default function HomePage() {
             </button>
             <Link
               href="/studio"
-              className="md:hidden absolute right-12 top-1/2 -translate-y-1/2 inline-flex min-w-[44px] min-h-[44px] items-center justify-center text-muted hover:text-[var(--accent)] transition-colors press-scale"
+              className="md:hidden shrink-0 min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-muted hover:text-[var(--accent)] transition-colors press-scale"
               aria-label="Xcord AI Studio"
               title="Xcord AI Studio"
             >

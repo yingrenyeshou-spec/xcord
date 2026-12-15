@@ -175,6 +175,7 @@ export default function PostComposer({
   compact = false,
   autoFocus = false,
   registerFlushDraft,
+  onBusyChange,
 }: {
   // 2026-12-06 日次 #11: 第2引数でスレッド追加の部分失敗を伝える。
   // 失敗時はモーダル版コンポーザーが閉じずに残りを再試行できるようにする。
@@ -189,6 +190,8 @@ export default function PostComposer({
   // 2026-12-13 日次 #11: モーダルを閉じる前に自動下書きを即時保存する
   // ための関数を親へ登録する (true=保存済み/入力なし、false=保存不可)。
   registerFlushDraft?: (fn: (() => Promise<boolean>) | null) => void;
+  // 送信・アップロード中に親モーダルの終了操作を禁止する。
+  onBusyChange?: (busy: boolean) => void;
 }) {
   const { data: session } = useSession();
   const { data: me } = useSWR(session?.user ? "/api/me" : null, fetcher);
@@ -497,6 +500,7 @@ export default function PostComposer({
     uploadingCountRef.current = Math.max(0, uploadingCountRef.current + delta);
     setUploadingCount((c) => Math.max(0, c + delta));
     if (isMain) setMainUploadingCount((c) => Math.max(0, c + delta));
+    onBusyChange?.(sendLockRef.current || uploadingCountRef.current > 0);
   };
   const handleMainUploadingChange = (uploading: boolean) => changeUploading(true, uploading ? 1 : -1);
   const handleExtraUploadingChange = (uploading: boolean) => changeUploading(false, uploading ? 1 : -1);
@@ -1686,6 +1690,7 @@ export default function PostComposer({
     // 2026-12-13 連続スイープ 1941 #33: 予約と共通のロックで相互排他する。
     if (!canSubmit || sendLockRef.current || uploadingCountRef.current > 0) return;
     sendLockRef.current = true;
+    onBusyChange?.(true);
     setLoading(true);
     const snap = captureSubmitSnapshot();
     try {
@@ -1905,6 +1910,7 @@ export default function PostComposer({
     } finally {
       sendLockRef.current = false;
       setLoading(false);
+      onBusyChange?.(uploadingCountRef.current > 0);
     }
   };
 
@@ -1948,6 +1954,7 @@ export default function PostComposer({
       return;
     }
     sendLockRef.current = true;
+    onBusyChange?.(true);
     setLoading(true);
     // 2026-12-13 連続スイープ 1941 #4: 成功時はスナップショット一致分
     // だけクリアし、通信中の追記・添付・変更は残す。
@@ -2014,6 +2021,7 @@ export default function PostComposer({
     } finally {
       sendLockRef.current = false;
       setLoading(false);
+      onBusyChange?.(uploadingCountRef.current > 0);
     }
   };
 

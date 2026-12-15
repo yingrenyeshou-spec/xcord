@@ -187,8 +187,9 @@ export function parseClickerSave(data: unknown): Save | null {
       if ((p.research as Record<string, unknown>)[r.id] === 1) base.research[r.id] = 1;
     }
   }
-  // P0-1: 終盤施設の価格は 1.2e31〜5e37 のため、クランプは formatNumber の表示上限 1e42 にする。
-  base.coins = Math.min(num(p.coins), 1e42);
+  // v7 以降の終盤施設・マイルストーン (最大 1e60) をリロード後も購入できるよう、
+  // 表示単位の上限とは独立した十分大きな安全上限を使う。
+  base.coins = Math.min(num(p.coins), 1e100);
   base.totalClicks = Math.floor(num(p.totalClicks));
   base.totalEarned = num(p.totalEarned);
   // v1 セーブには無い項目: 今までの累計獲得をそのまま引き継ぎ、
