@@ -1087,7 +1087,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   }
 
   if (!stream) return (
-    <main className="mx-auto max-w-7xl px-4 py-6">
+    <main className="xcord-live-room mx-auto max-w-7xl px-4 py-6">
       <Link href="/live" className="mb-5 inline-flex items-center gap-2 rounded-full border-2 border-[color-mix(in_srgb,var(--text-primary)_25%,transparent)] bg-[var(--bg-secondary)] px-3.5 py-1.5 text-sm font-extrabold text-[var(--text-primary)] transition hover:border-rose-500"><ArrowLeft size={16}/>配信一覧</Link>
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_360px]">
         <section className="min-w-0">
@@ -1139,7 +1139,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     <Link href="/live" className="mb-5 inline-flex items-center gap-2 rounded-full border-2 border-[color-mix(in_srgb,var(--text-primary)_25%,transparent)] bg-[var(--bg-secondary)] px-3.5 py-1.5 text-sm font-extrabold text-[var(--text-primary)] transition hover:border-rose-500"><ArrowLeft size={16}/>配信一覧</Link>
     <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_360px]">
       <section className="min-w-0">
-        <div ref={videoRef} className={`relative flex items-center justify-center overflow-hidden bg-black text-center text-white shadow-2xl ring-1 ring-white/10 ${videoFullscreen ? "!fixed !inset-0 !z-[9999] !h-[100dvh] !w-screen !max-w-none !aspect-auto !rounded-none" : "aspect-video rounded-2xl"}`}>
+        <div ref={videoRef} className={`xcord-live-stage relative flex items-center justify-center overflow-hidden bg-black text-center text-white shadow-2xl ring-1 ring-white/10 ${videoFullscreen ? "!fixed !inset-0 !z-[9999] !h-[100dvh] !w-screen !max-w-none !aspect-auto !rounded-none" : "aspect-video rounded-2xl"}`}>
           {!connected && stream.thumbnailUrl && stream.status !== "ended" && (
             // eslint-disable-next-line @next/next/no-img-element
             <img src={stream.thumbnailUrl} alt="" className="absolute inset-0 h-full w-full object-cover opacity-60" />
@@ -1479,7 +1479,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
           </section>
         )}
       </section>
-      <aside className="flex min-h-[480px] flex-col overflow-hidden rounded-2xl bg-[#0b0f17] text-white shadow-2xl ring-1 ring-white/15 lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)]">
+      <aside className="xcord-live-chat flex min-h-[480px] flex-col overflow-hidden rounded-2xl bg-[#0b0f17] text-white shadow-2xl ring-1 ring-white/15 lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)]">
         <h2 className="flex items-center gap-2 border-b border-white/15 bg-white/[0.04] px-4 py-3.5 text-[15px] font-black">
           ライブチャット
           <span className="rounded-full bg-rose-600 px-2 py-px text-xs font-black">{messages.length}</span>
