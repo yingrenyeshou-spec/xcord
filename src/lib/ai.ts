@@ -794,7 +794,7 @@ export async function callGemini(prompt: string, maxTokens = 500, feature = "cha
 
 // ---- xAI Responses API (Grok) ----
 // APIキーは必ずサーバー環境変数で管理する。ブラウザへ返す値は応答本文と利用量のみ。
-export type XaiToolSettings = { webSearch?: boolean; xSearch?: boolean; codeExecution?: boolean };
+export type XaiToolSettings = { webSearch?: boolean };
 export type XaiUsageMetrics = AiUsageMetrics & ParsedXaiUsageMetrics;
 export type XaiSource = { url: string; title?: string };
 export type XaiToolStep = { tool: string; args: Record<string, unknown>; result: string };
@@ -816,10 +816,11 @@ export async function callXaiResponses(
   if (!apiKeys.length) throw new ExternalAiError("Grokを使うにはサーバーにXAI_API_KEYまたはXAI_API_KEYSの設定が必要です。", 503);
 
   const model = (process.env.XAI_MODEL || "grok-4.7").trim();
+  // xAI Responses API currently documents web_search and custom functions.
+  // This integration enables only the native web_search tool; X search and code execution
+  // are not advertised as supported Responses built-ins and must not be sent.
   const tools: Array<{ type: string }> = [];
   if (options.tools?.webSearch) tools.push({ type: "web_search" });
-  if (options.tools?.xSearch) tools.push({ type: "x_search" });
-  if (options.tools?.codeExecution) tools.push({ type: "code_interpreter" });
 
   return withUsageLogging(
     "xai",
@@ -843,13 +844,8 @@ export async function callXaiResponses(
             max_output_tokens: Math.max(256, Math.min(12000, Math.floor(options.maxOutputTokens || 3000))),
             tools,
             tool_choice: "auto",
-            // Ask xAI to return web-search citation metadata and code interpreter outputs
-            // when those tools are enabled. X Search call outputs are not exposed by
-            // the Responses API; usage details still report how many X searches ran.
-            include: [
-              ...(options.tools?.webSearch ? ["web_search_call.action.sources"] : []),
-              ...(options.tools?.codeExecution ? ["code_interpreter_call.outputs"] : []),
-            ],
+            // Ask xAI to return the source list for supported native web search.
+            include: options.tools?.webSearch ? ["web_search_call.action.sources"] : [],
             // Xcord supplies the full history itself; do not retain prompts server-side.
             store: false,
           }),
@@ -918,10 +914,13 @@ export async function callXaiResponses(
       const usage: XaiUsageMetrics = parseXaiUsageMetrics(data.usage, sources.length);
 
       const steps: XaiToolStep[] = [];
-      if (usage.webSearchCalls > 0) steps.push({ tool: "web_search", args: {}, result: `Web検索を${usage.webSearchCalls}回実行` });
-      if (usage.xSearchCalls > 0) steps.push({ tool: "x_search", args: {}, result: `X検索を${usage.xSearchCalls}回実行` });
-      if (usage.codeExecutionCalls > 0) steps.push({ tool: "code_interpreter", args: {}, result: `コード実行を${usage.codeExecutionCalls}回実行` });
-      if (steps.length === 0 && usage.serverToolCount > 0) {
+      if (options.tools?.webSearch && (usage.serverToolCount > 0 || usage.sourceCount > 0)) {
+        steps.push({
+          tool: "web_search",
+          args: {},
+          result: `Web検索ツールを実行しました。参照元 ${usage.sourceCount} 件・サーバーツール実行 ${usage.serverToolCount} 回`,
+        });
+      } else if (usage.serverToolCount > 0) {
         steps.push({ tool: "server_tools", args: {}, result: `サーバーツールを${usage.serverToolCount}回実行` });
       }
 
