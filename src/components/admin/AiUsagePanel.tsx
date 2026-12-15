@@ -9,6 +9,7 @@ const PROVIDER_META: Record<string, { color: string }> = {
   gemini: { color: "#8B5CF6" },
   groq: { color: "#F97316" },
   openrouter: { color: "#3BA55D" },
+  xai: { color: "#111827" },
 };
 
 const REASON_LABEL: Record<string, string> = {
@@ -19,7 +20,7 @@ const REASON_LABEL: Record<string, string> = {
 };
 
 function providerLabel(p: string) {
-  return p === "gemini" ? "Gemini" : p === "groq" ? "Groq" : p === "openrouter" ? "OpenRouter" : p;
+  return p === "gemini" ? "Gemini" : p === "groq" ? "Groq" : p === "openrouter" ? "OpenRouter" : p === "xai" ? "xAI / Grok" : p;
 }
 
 // 管理者用: 各AIプロバイダ(Gemini / Groq / OpenRouter)の本日・今月の使用量、
@@ -139,6 +140,26 @@ export default function AiUsagePanel() {
         </div>
       </div>
 
+      {data.apiStatus && (
+        <div className="rounded-2xl border border-app bg-tertiary/25 p-3">
+          <div className="mb-2 text-sm font-extrabold">API接続設定（キーの値は表示しません）</div>
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+            {[
+              ["xAI / Grok", data.apiStatus.xai],
+              ["Groq", data.apiStatus.groq],
+              ["OpenRouter", data.apiStatus.openrouter],
+              ["Gemini", data.apiStatus.gemini],
+            ].map(([label, status]: any) => (
+              <div key={label} className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-app bg-secondary/55 px-3 py-2 text-xs">
+                <span className="font-bold text-primary">{label}{label === "xAI / Grok" && status?.model ? ` · ${status.model}` : ""}</span>
+                <span className={status?.configured ? "shrink-0 font-bold text-emerald-500" : "shrink-0 font-bold text-muted"}>
+                  {status?.configured ? "設定済み" : "未設定"}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
       <div className="grid gap-3 sm:grid-cols-3">
         {data.providers.map((p: any) => (
           <div key={p.provider} className="rounded-2xl border border-app p-3 space-y-2">
@@ -172,6 +193,11 @@ export default function AiUsagePanel() {
               <span>今月 {p.monthCount.toLocaleString()}</span>
               {p.rateLimitedToday > 0 && <span className="text-red-400">429エラー: {p.rateLimitedToday}件</span>}
             </div>
+            {p.monthTotalTokens > 0 && (
+              <div className="rounded-lg bg-tertiary/45 px-2.5 py-2 text-[11px] text-muted">
+                今月のトークン: 入力 {p.monthInputTokens.toLocaleString()} / 出力 {p.monthOutputTokens.toLocaleString()} / 合計 {p.monthTotalTokens.toLocaleString()}
+              </div>
+            )}
           </div>
         ))}
       </div>
