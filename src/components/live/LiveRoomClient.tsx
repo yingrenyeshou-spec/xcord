@@ -1257,7 +1257,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
                     アーカイブを再生
                   </Link>
                 )}
-                {stream.archiveStatus === "failed" && stream.status !== "ended" && (
+                {(stream.archiveStatus === "failed" || stream.archiveStatus === "unavailable") && stream.status !== "ended" && (
                   <button type="button" disabled={archiveRetryBusy} onClick={() => void retryArchive()}
                     className="inline-flex min-h-10 items-center rounded-xl border border-app bg-[var(--bg-primary)] px-3.5 py-2 text-sm font-extrabold text-[var(--text-primary)] disabled:opacity-50">
                     {archiveRetryBusy ? "再試行中…" : "録画を再試行"}
