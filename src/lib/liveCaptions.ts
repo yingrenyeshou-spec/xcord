@@ -180,6 +180,7 @@ const AUTO_FIGHTER_REPLACEMENTS: Array<[RegExp, string]> = SMASH_FIGHTERS
   .map((name): [RegExp, string] => [new RegExp(escapeCaptionRegExp(captionToHiragana(name)), "gi"), name]);
 
 const SMASH_PRONUNCIATION_REPLACEMENTS: Array<[RegExp, string]> = [
+  [/だーくサムス|だーくさむす/gi, "ダークサムス"],
   [/どんきーこんぐ|ドンキーコング/gi, "ドンキーコング"],
   [/きゃぷてんふぁるこん|キャプテンファルコン/gi, "キャプテン・ファルコン"],
   [/でぃーでぃーこんぐ|でぃでぃこんぐ|ディーディーコング/gi, "ディディーコング"],
