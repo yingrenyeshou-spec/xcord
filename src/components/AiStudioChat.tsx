@@ -991,6 +991,8 @@ export default function AiStudioChat() {
             answerToken: typeof data.answerToken === "string" ? data.answerToken : undefined,
             steps: data.steps,
             model: typeof data.model === "string" ? data.model : undefined,
+            responseId: typeof data.responseId === "string" ? data.responseId : undefined,
+            serviceTier: typeof data.serviceTier === "string" ? data.serviceTier : undefined,
             usage: data.usage && typeof data.usage === "object" ? data.usage : undefined,
             sources: Array.isArray(data.sources) ? data.sources : undefined,
             tasks: Array.isArray(data.tasks) ? data.tasks : undefined,
@@ -1585,9 +1587,20 @@ export default function AiStudioChat() {
                           <span>入力 {Number(m.usage.inputTokens || 0).toLocaleString()} tokens</span>
                           <span>出力 {Number(m.usage.outputTokens || 0).toLocaleString()} tokens</span>
                           <span>合計 {Number(m.usage.totalTokens || 0).toLocaleString()} tokens</span>
+                          {Number(m.usage.reasoningTokens || 0) > 0 && <span>推論 {Number(m.usage.reasoningTokens).toLocaleString()} tokens</span>}
+                          {Number(m.usage.cachedInputTokens || 0) > 0 && <span>キャッシュ入力 {Number(m.usage.cachedInputTokens).toLocaleString()} tokens</span>}
                           {Number(m.usage.sourceCount || 0) > 0 && <span>出典 {Number(m.usage.sourceCount).toLocaleString()}件</span>}
-                          {Number(m.usage.serverToolCount || 0) > 0 && <span>ツール {Number(m.usage.serverToolCount).toLocaleString()}回</span>}
+                          {Number(m.usage.serverToolCount || 0) > 0 && <span>内蔵ツール {Number(m.usage.serverToolCount).toLocaleString()}回</span>}
+                          {Number(m.usage.webSearchCalls || 0) > 0 && <span>Web検索 {Number(m.usage.webSearchCalls).toLocaleString()}回</span>}
+                          {Number(m.usage.xSearchCalls || 0) > 0 && <span>X検索 {Number(m.usage.xSearchCalls).toLocaleString()}回</span>}
+                          {Number(m.usage.codeExecutionCalls || 0) > 0 && <span>コード実行 {Number(m.usage.codeExecutionCalls).toLocaleString()}回</span>}
                         </div>
+                        {(m.responseId || m.serviceTier) && (
+                          <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 px-1 text-[10px] text-muted/80" aria-label="APIレスポンス情報">
+                            {m.serviceTier && <span>API tier: {m.serviceTier}</span>}
+                            {m.responseId && <span className="font-mono">Response ID: {m.responseId}</span>}
+                          </div>
+                        )}
                       )}
                       {m.questions && m.questions.length > 0 && (
                         <QuestionPrompt
