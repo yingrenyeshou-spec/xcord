@@ -1,4 +1,5 @@
 "use client";
+import { swrRequestUrl } from "@/lib/swrUrl";
 import { useRef, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
@@ -8,8 +9,8 @@ import { useSession } from "next-auth/react";
 // 2026-11-29 連続スイープ 0741 #7（1541 巡で対応）: 失敗時に throw する strictFetcher にする。
 // 従来は {error} が data 扱いになり、読込失敗時に無言の空白になった。
 // 他のカード（MutedWordsManager 等）と同じ形に統一する。
-const fetcher = async (url: string) => {
-  const r = await fetch(url);
+const fetcher = async (key: string | readonly unknown[]) => {
+  const r = await fetch(swrRequestUrl(key));
   if (!r.ok) throw new Error(`読み込みに失敗しました (${r.status})`);
   return r.json();
 };

@@ -1,4 +1,5 @@
 "use client";
+import { swrRequestUrl } from "@/lib/swrUrl";
 import { normalizeHandle } from "@/lib/displayName";
 import { SAFE_LINK_ATTRS, safeHref } from "@/lib/safeHref";
 import { useParams, useRouter } from "next/navigation";
@@ -26,8 +27,8 @@ import { getAttachmentKind } from "@/lib/attachments";
 import { findAttachmentMeta } from "@/lib/videoLimits";
 import { getSocket } from "@/lib/socket";
 
-const fetcher = async (url: string) => {
-  const r = await fetch(url);
+const fetcher = async (key: string | readonly unknown[]) => {
+  const r = await fetch(swrRequestUrl(key));
   // 2026-11-20 07:41 #5: !r.ok 時に throw し、SWR の error で失敗を表示する。
   // 従来は { error } を返し、投稿タブが「まだ投稿がありません」と誤表示された。
   if (!r.ok) {
