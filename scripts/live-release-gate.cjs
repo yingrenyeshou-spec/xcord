@@ -62,7 +62,7 @@ function collectTsx(dir, out) {
     if (e.name === "node_modules" || e.name === ".next") continue;
     const p = path.join(dir, e.name);
     if (e.isDirectory()) collectTsx(p, out);
-    else if (/\.tsx$/.test(e.name)) out.push(path.relative(ROOT, p));
+    else if (/\.tsx?$/.test(e.name)) out.push(path.relative(ROOT, p));
   }
   return out;
 }
@@ -128,62 +128,132 @@ function auditHooks(rel) {
 
 if (ts) {
   const targets = ALL
-    ? collectTsx(path.join(ROOT, "src"), [])
+    ? collectTsx(path.join(ROOT, "src"), []).filter((f) => f.endsWith(".tsx"))
     : [...new Set([...LIVE_FILES.filter((f) => f.endsWith(".tsx")), ...extraFiles.filter((f) => f.endsWith(".tsx"))])];
   const problems = targets.flatMap((f) => (exists(f) ? auditHooks(f) : [`${f} が無い`]));
   ok(`hooks順序違反なし (${targets.length}ファイル)`, problems.length === 0, problems.slice(0, 10).join("\n       "));
 }
 
 /* ---------- 2. import送り漏れ / 存在しないシンボル ---------- */
-section("import解決");
+section("import解決 (全体警備)");
 function resolveImport(fromRel, spec) {
   let base;
   if (spec.startsWith("@/")) base = path.join(ROOT, "src", spec.slice(2));
   else if (spec.startsWith(".")) base = path.resolve(path.dirname(path.join(ROOT, fromRel)), spec);
   else return null; // 外部パッケージ
-  const candidates = [base, `${base}.ts`, `${base}.tsx`, `${base}.js`, `${base}.jsx`,
-    path.join(base, "index.ts"), path.join(base, "index.tsx")];
+  const candidates = [base, `${base}.ts`, `${base}.tsx`, `${base}.js`, `${base}.jsx`, `${base}.json`,
+    `${base}.css`, path.join(base, "index.ts"), path.join(base, "index.tsx"), path.join(base, "index.js")];
   for (const c of candidates) if (fs.existsSync(c) && fs.statSync(c).isFile()) return path.relative(ROOT, c);
   return "";
 }
-function exportedNames(rel) {
-  const src = read(rel);
+// ASTでexport名を集める。再export (export {x} from / export * from) も辿る。
+const exportCache = new Map();
+function exportedNames(rel, depth = 0) {
+  if (exportCache.has(rel)) return exportCache.get(rel);
   const names = new Set();
-  for (const m of src.matchAll(/export\s+(?:async\s+)?(?:function|const|let|var|class|type|interface|enum)\s+([A-Za-z_$][\w$]*)/g)) names.add(m[1]);
-  for (const m of src.matchAll(/export\s*\{([^}]+)\}/g)) {
-    for (const part of m[1].split(",")) {
-      const name = part.trim().split(/\s+as\s+/).pop().trim();
-      if (name) names.add(name);
+  exportCache.set(rel, names);
+  if (depth > 5 || !/\.(ts|tsx|js|jsx)$/.test(rel)) return names;
+  const sf = ts.createSourceFile(rel, read(rel), ts.ScriptTarget.Latest, true,
+    rel.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+  for (const stmt of sf.statements) {
+    const mods = stmt.modifiers || [];
+    const isExport = mods.some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
+    const isDefault = mods.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword);
+    if (isExport && isDefault) names.add("default");
+    if (isExport && stmt.name && ts.isIdentifier(stmt.name)) names.add(stmt.name.text);
+    if (ts.isVariableStatement(stmt) && isExport) {
+      for (const d of stmt.declarationList.declarations) {
+        if (ts.isIdentifier(d.name)) names.add(d.name.text);
+        else d.name.elements.forEach((e) => { if (ts.isBindingElement(e) && ts.isIdentifier(e.name)) names.add(e.name.text); });
+      }
     }
+    if (ts.isExportDeclaration(stmt)) {
+      if (stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
+        for (const e of stmt.exportClause.elements) names.add(e.name.text);
+      } else if (!stmt.exportClause && stmt.moduleSpecifier) {
+        // export * from "..." は相手のexportを全部引き継ぐ
+        const target = resolveImport(rel, stmt.moduleSpecifier.text);
+        if (target) exportedNames(target, depth + 1).forEach((n) => { if (n !== "default") names.add(n); });
+      }
+    }
+    if (ts.isExportAssignment(stmt)) names.add("default");
   }
-  if (/export\s+default/.test(src)) names.add("default");
+  // CommonJS形式
+  const src = read(rel);
+  for (const m of src.matchAll(/exports\.([A-Za-z_$][\w$]*)\s*=/g)) names.add(m[1]);
+  if (/module\.exports\s*=/.test(src)) names.add("default");
   return names;
 }
 {
-  const targets = [...new Set([...LIVE_FILES, ...extraFiles])].filter(exists);
+  const targets = ALL
+    ? collectTsx(path.join(ROOT, "src"), [])
+    : [...new Set([...LIVE_FILES, ...extraFiles])].filter(exists);
   const problems = [];
   for (const rel of targets) {
-    const src = read(rel);
-    for (const m of src.matchAll(/import\s+(?:type\s+)?(?:\{([^}]+)\}|([A-Za-z_$][\w$]*))\s+from\s+["']([^"']+)["']/g)) {
-      const [, named, defaultName, spec] = m;
+    if (!/\.(ts|tsx)$/.test(rel)) continue;
+    const sf = ts.createSourceFile(rel, read(rel), ts.ScriptTarget.Latest, true,
+      rel.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+    const lineOf = (node) => sf.getLineAndCharacterOfPosition(node.getStart()).line + 1;
+    for (const stmt of sf.statements) {
+      let spec = null; const wanted = [];
+      if (ts.isImportDeclaration(stmt) && ts.isStringLiteral(stmt.moduleSpecifier)) {
+        spec = stmt.moduleSpecifier.text;
+        const clause = stmt.importClause;
+        if (clause) {
+          if (clause.name) wanted.push("default");
+          const nb = clause.namedBindings;
+          if (nb && ts.isNamedImports(nb)) for (const e of nb.elements) wanted.push((e.propertyName || e.name).text);
+          // namespace import (import * as x) はシンボル検査不要
+        }
+      } else if (ts.isExportDeclaration(stmt) && stmt.moduleSpecifier && ts.isStringLiteral(stmt.moduleSpecifier)) {
+        spec = stmt.moduleSpecifier.text;
+        if (stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
+          for (const e of stmt.exportClause.elements) wanted.push((e.propertyName || e.name).text);
+        }
+      } else continue;
       const resolved = resolveImport(rel, spec);
-      if (resolved === null) continue;
-      if (resolved === "") { problems.push(`${rel}: import先が無い "${spec}" (送り漏れ疑い)`); continue; }
-      if (!/\.(ts|tsx)$/.test(resolved)) continue;
+      if (resolved === null) continue; // 外部パッケージ
+      if (resolved === "") { problems.push(`${rel}:${lineOf(stmt)} import先が無い "${spec}" (送り漏れ疑い)`); continue; }
+      if (!/\.(ts|tsx|js|jsx)$/.test(resolved)) continue;
       const exports = exportedNames(resolved);
-      const wanted = [];
-      if (defaultName) wanted.push("default");
-      if (named) for (const part of named.split(",")) {
-        const name = part.trim().replace(/^type\s+/, "").split(/\s+as\s+/)[0].trim();
-        if (name) wanted.push(name);
-      }
       for (const w of wanted) {
-        if (!exports.has(w)) problems.push(`${rel}: "${spec}" に ${w} が export されていない`);
+        if (!exports.has(w)) problems.push(`${rel}:${lineOf(stmt)} "${spec}" に ${w} が export されていない`);
       }
     }
   }
   ok(`import先・シンボルが実在する (${targets.length}ファイル)`, problems.length === 0,
-    problems.slice(0, 10).join("\n       "));
+    problems.slice(0, 15).join("\n       "));
+}
+
+/* ---------- 2b. Prisma / server.js 警備 ---------- */
+section("Prisma・server.js");
+{
+  const schema = exists("prisma/schema.prisma") ? read("prisma/schema.prisma") : "";
+  const models = new Set([...schema.matchAll(/^model\s+([A-Za-z][\w]*)\s*\{/gm)].map((m) => m[1]));
+  const clientNames = new Set([...models].map((m) => m.charAt(0).toLowerCase() + m.slice(1)));
+  ok(`Prisma schema にモデル定義あり (${models.size}モデル)`, models.size > 0);
+  const migDir = path.join(ROOT, "prisma/migrations");
+  const migs = fs.existsSync(migDir)
+    ? fs.readdirSync(migDir).filter((d) => /^\d{14}_/.test(d)) : [];
+  const migBad = migs.filter((d) => !fs.existsSync(path.join(migDir, d, "migration.sql")));
+  ok(`migration全${migs.length}件にmigration.sqlあり`, migBad.length === 0, migBad.join(", "));
+  if (ALL) {
+    const files = [...collectTsx(path.join(ROOT, "src"), []), "server.js"].filter(exists);
+    const bad = [];
+    for (const rel of files) {
+      const src = read(rel);
+      for (const m of src.matchAll(/\bprisma\.([a-z][A-Za-z0-9]*)\./g)) {
+        if (!clientNames.has(m[1]) && !["$transaction","$queryRaw","$executeRaw","$connect","$disconnect"].includes(m[1])) {
+          bad.push(`${rel}: prisma.${m[1]} はschemaに無いモデル`);
+        }
+      }
+    }
+    ok("コードのprisma.<model>参照がschemaに実在", bad.length === 0, [...new Set(bad)].slice(0, 15).join("\n       "));
+  }
+  try {
+    execFileSync(process.execPath, ["--check", path.join(ROOT, "server.js")], { stdio: "pipe" });
+    ok("server.js 構文OK", true);
+  } catch (e) { ok("server.js 構文OK", false, String(e.stderr || e.message).slice(0, 500)); }
 }
 
 /* ---------- 3. OBS / カメラ / 画面共有 画質プリセット ---------- */
