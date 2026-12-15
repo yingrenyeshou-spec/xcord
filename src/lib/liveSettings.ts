@@ -25,6 +25,7 @@ export type LiveSettingsInput = {
   visibility: "public" | "followers";
   chatEnabled: boolean;
   captionsDefault: boolean;
+  archiveEnabled: boolean;
 };
 
 export const LIVE_TAG_MAX = 5;
@@ -79,6 +80,8 @@ export function parseLiveSettings(
       visibility: body?.visibility === "followers" ? "followers" : "public",
       chatEnabled: body?.chatEnabled !== false,
       captionsDefault: body?.captionsDefault !== false,
+      // Record by default, but let the streamer opt out before going live.
+      archiveEnabled: body?.archiveEnabled !== false,
     },
   };
 }
