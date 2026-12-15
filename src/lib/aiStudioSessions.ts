@@ -54,7 +54,11 @@ export interface StudioMessage {
     webSearchCalls?: number;
     xSearchCalls?: number;
     codeExecutionCalls?: number;
+    reasoningTokens?: number;
+    cachedInputTokens?: number;
   };
+  responseId?: string;
+  serviceTier?: string;
   sources?: { url: string; title?: string }[]; // Web検索で使った出典
 }
 
