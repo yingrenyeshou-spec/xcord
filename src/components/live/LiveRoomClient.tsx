@@ -1105,18 +1105,19 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
         {isHost && stream.status !== "ended" && <div className="mt-5 rounded-2xl border-2 border-[color-mix(in_srgb,var(--text-primary)_16%,transparent)] bg-[var(--bg-secondary)] p-5 shadow-xl">
           <h2 className="text-base font-black text-[var(--text-primary)]">OBSから配信</h2>
           <ol className="mt-2 list-decimal space-y-1 pl-5 text-sm font-semibold text-[color-mix(in_srgb,var(--text-primary)_80%,transparent)]">
-            <li>下のボタンで配信キーを発行する</li>
-            <li>OBSの「設定 → 配信」でサービスを「カスタム」にし、サーバーとストリームキーに貼る</li>
+            <li>下のボタンでOBS接続情報を取得する（初回だけキーを発行。次回以降も同じキーを使います）</li>
+            <li>OBSの「設定 → 配信」でサービスを「カスタム」にし、サーバーとストリームキーを一度だけ保存する</li>
             <li>OBSで「配信開始」を押す（映像が届くと自動でLIVEになります）</li>
-            <li>画質のおすすめ：出力1920×1080・30fps・映像ビットレート6000kbps・キーフレーム間隔2秒。OBS側の出力が画質の上限になります。既に発行済みのキーは、再発行すると新しい高画質設定（1080p30・3層）になります</li>
+            <li>次の配信に切り替えるときは、先にOBSの「配信終了」を押して接続を切ってください。アプリ側の配信終了後もIngressは削除せず、同じキーを次の配信ルームへ付け替えます</li>
+            <li>画質のおすすめ：OBS出力1920×1080・60fps・映像ビットレート9000kbps前後・キーフレーム間隔2秒。LiveKit側は1080p60（8Mbps）を上限に3層で配信します。OBS側の出力が画質の上限です</li>
             <li>字幕はこの画面で「リアルタイム字幕」を押すと、OBS配信中でもあなたのマイクの声が字幕になります（Chrome推奨）</li>
           </ol>
           <LiveObsDockPanel streamId={streamId} />
-          {!obs ? <button disabled={obsBusy} onClick={() => void fetchObsKey()} className={`mt-3 ${primaryBtnClass}`}>{obsBusy ? "発行中…" : "OBS用配信キーを発行"}</button> :
+          {!obs ? <button disabled={obsBusy} onClick={() => void fetchObsKey()} className={`mt-3 ${primaryBtnClass}`}>{obsBusy ? "取得中…" : "OBS接続情報を取得"}</button> :
           <div className="mt-3 space-y-2 text-sm">
             <label className="block font-bold text-[var(--text-primary)]">サーバー<span className="mt-1 flex gap-2"><input readOnly value={obs.url || ""} className="min-w-0 flex-1 rounded-lg border-2 border-[color-mix(in_srgb,var(--text-primary)_30%,transparent)] bg-[var(--bg-primary)] px-3 py-2 font-mono text-xs font-semibold text-[var(--text-primary)]"/><button aria-label="サーバーをコピー" onClick={() => void navigator.clipboard?.writeText(obs.url || "")} className="rounded-lg border-2 border-[color-mix(in_srgb,var(--text-primary)_28%,transparent)] bg-[var(--bg-secondary)] p-2 text-[var(--text-primary)]"><Copy size={15}/></button></span></label>
-            <label className="block font-bold text-[var(--text-primary)]">ストリームキー（この画面でしか表示されません）<span className="mt-1 flex gap-2"><input readOnly value={obs.streamKey || "発行済み（再表示できません）"} className="min-w-0 flex-1 rounded-lg border-2 border-[color-mix(in_srgb,var(--text-primary)_30%,transparent)] bg-[var(--bg-primary)] px-3 py-2 font-mono text-xs font-semibold text-[var(--text-primary)]"/><button aria-label="ストリームキーをコピー" disabled={!obs.streamKey} onClick={() => void navigator.clipboard?.writeText(obs.streamKey || "")} className="rounded-lg border-2 border-[color-mix(in_srgb,var(--text-primary)_28%,transparent)] bg-[var(--bg-secondary)] p-2 text-[var(--text-primary)] disabled:opacity-50"><Copy size={15}/></button></span></label>
-            <button disabled={obsBusy} onClick={() => void fetchObsKey(true)} className={`${btnClass} disabled:opacity-50`}>キーを再発行（古いキーは無効）</button>
+            <label className="block font-bold text-[var(--text-primary)]">ストリームキー（配信をまたいで同じキーを使います）<span className="mt-1 flex gap-2"><input readOnly value={obs.streamKey || "発行済み（再表示できません）"} className="min-w-0 flex-1 rounded-lg border-2 border-[color-mix(in_srgb,var(--text-primary)_30%,transparent)] bg-[var(--bg-primary)] px-3 py-2 font-mono text-xs font-semibold text-[var(--text-primary)]"/><button aria-label="ストリームキーをコピー" disabled={!obs.streamKey} onClick={() => void navigator.clipboard?.writeText(obs.streamKey || "")} className="rounded-lg border-2 border-[color-mix(in_srgb,var(--text-primary)_28%,transparent)] bg-[var(--bg-secondary)] p-2 text-[var(--text-primary)] disabled:opacity-50"><Copy size={15}/></button></span></label>
+            <button disabled={obsBusy} onClick={() => { if (window.confirm("再発行するとOBSに保存済みの古いキーは使えなくなります。本当に再発行しますか？")) void fetchObsKey(true); }} className={`${btnClass} disabled:opacity-50`}>キーを再発行（通常は不要）</button>
           </div>}
         </div>}
         {(stream.related || []).length > 0 && (
