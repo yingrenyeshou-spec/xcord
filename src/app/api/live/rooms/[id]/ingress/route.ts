@@ -41,7 +41,7 @@ export async function POST(req: Request, context: Ctx) {
     // Serialize provisioning across app instances. Without this lock, two rapid clicks
     // could both observe "no ingress" and allocate two persistent LiveKit ingress slots.
     return await prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${"live-ingress:" + session.user.id}))`;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"live-ingress:" + session.user.id}))`;
 
       const stream = await tx.liveStream.findUnique({
         where: { id },

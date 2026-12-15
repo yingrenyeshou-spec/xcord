@@ -256,6 +256,35 @@ section("Prisma・server.js");
   } catch (e) { ok("server.js 構文OK", false, String(e.stderr || e.message).slice(0, 500)); }
 }
 
+/* ---------- 2c. $queryRaw で void 返却関数を呼んでいないか ---------- */
+// pg_advisory_xact_lock 等は void を返す。$queryRaw で呼ぶと Prisma が
+// "Failed to deserialize column of type 'void'" で落ちる (2026-12-16 本番
+// [live.ingress] create/reuse failed)。ロック取得は $executeRaw が正解。
+// boolean/text を返す pg_try_advisory_lock / pg_advisory_unlock / set_config は対象外。
+section("$queryRaw void関数チェック");
+{
+  const VOID_FUNCS = ["pg_advisory_xact_lock", "pg_advisory_unlock_all", "pg_advisory_lock",
+    "pg_notify", "pg_sleep", "setseed"];
+  const files = [...collectTsx(path.join(ROOT, "src"), []), "server.js",
+    ...fs.readdirSync(path.join(ROOT, "scripts"))
+      .filter((f) => /\.(js|cjs|mjs)$/.test(f) && f !== "live-release-gate.cjs")
+      .map((f) => `scripts/${f}`)].filter(exists);
+  const bad = [];
+  for (const rel of files) {
+    const src = read(rel);
+    for (const m of src.matchAll(/\$queryRaw(?:Unsafe)?\b/g)) {
+      const snippet = src.slice(m.index, m.index + 500);
+      const fn = VOID_FUNCS.find((f) => new RegExp(`\\b${f}\\s*\\(`).test(snippet));
+      if (!fn) continue;
+      if (/\)\s*::\s*(text|varchar|char|int|bigint|boolean)\b/.test(snippet)) continue; // キャスト済み
+      const line = src.slice(0, m.index).split("\n").length;
+      bad.push(`${rel}:${line} $queryRaw で void関数 ${fn}() を呼んでいる ($executeRaw にすること)`);
+    }
+  }
+  ok(`$queryRawでvoid関数を呼んでいない (${files.length}ファイル)`, bad.length === 0,
+    bad.slice(0, 15).join("\n       "));
+}
+
 /* ---------- 3. OBS / カメラ / 画面共有 画質プリセット ---------- */
 section("画質プリセット (OBS高画質入力を落とさない)");
 {
