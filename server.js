@@ -2234,21 +2234,32 @@ app.prepare().then(() => {
   // ---- テトリス独立サイト / ゲスト対戦 (2026-12-15) ----
   // 独立サイト (別ドメイン) は handshake auth.token に短命トークンを、
   // 未ログイン時は auth.guest=true + auth.guestId / auth.guestName を
-  // 送る。ゲストは tetris:* イベントのみ許可し、戦闘力には一切関与
-  // しない (ゲストが含まれる試合は ranked=false)。
+  // 送る。ゲストは tetris:* イベントのみ許可するが、戦闘力・勝敗・
+  // ランキングにはログイン済みと同じく反映される (2026-12-15 方針変更。
+  // ゲスト戦をフリー対戦にしない)。
   // 内部IDは guest:<guestId>。guestId 自体は秘密 (知っていればその
-  // ゲストとして再接続できる) なので、公開IDは sha256 先頭12桁に
-  // マスクして出す (決定的なので同一ゲストは同じ公開IDになる)。
+  // ゲストとして再接続できる) なので、DB には sha256 ハッシュだけを
+  // 保存し、公開IDもその先頭12桁にマスクして出す。
   const GUEST_SOCKET_LIMIT_PER_IP = 5;
   const GUEST_TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
-  const guestSocketCountByIp = new Map(); // ip -> 同時ゲストソケット数
+  const guestSocketCountByIpHash = new Map(); // ipHash -> 同時ゲストソケット数
   function isGuestUserId(userId) {
     return typeof userId === "string" && userId.startsWith("guest:");
   }
+  function tetrisGuestKeyHash(userIdOrGuestId) {
+    const guestId = isGuestUserId(userIdOrGuestId)
+      ? userIdOrGuestId.slice("guest:".length)
+      : String(userIdOrGuestId || "");
+    return crypto.createHash("sha256").update(guestId).digest("hex");
+  }
   function tetrisGuestPublicId(userId) {
     if (!isGuestUserId(userId)) return userId;
-    const guestId = userId.slice("guest:".length);
-    return "guest:" + crypto.createHash("sha256").update(guestId).digest("hex").slice(0, 12);
+    return "guest:" + tetrisGuestKeyHash(userId).slice(0, 12);
+  }
+  // IP は生値を保持・保存せず、同一IP判定用のハッシュだけを使う。
+  function tetrisIpHash(ip) {
+    if (!ip || ip === "unknown") return "unknown";
+    return crypto.createHash("sha256").update("tetris-ip:" + ip).digest("hex").slice(0, 32);
   }
   function sanitizeGuestName(rawName, guestId) {
     let name = typeof rawName === "string" ? rawName : "";
@@ -2261,9 +2272,10 @@ app.prepare().then(() => {
   }
   // ---- ゲスト名の重複禁止 (2026-12-15 ユーザー要望) ----
   // 既存ユーザーの username / displayName、予約語、接続中 (＋切断後
-  // 30分の猶予) の他のゲスト名と重なる名前は使えない。予約は接続時に
-  // ここで原子的に行う (確認と登録の間に await を挟まない)。事前
-  // チェック API (src/lib/guestName.ts) と正規化・予約語を揃えること。
+  // 30分の猶予) の他のゲスト名、戦闘力ランキングに載っている他の
+  // ゲスト名 (TetrisGuestRating.nameKey) と重なる名前は使えない。
+  // 接続中の予約はここで原子的に行う (確認と登録の間に await を挟まない)。
+  // 事前チェック API (src/lib/guestName.ts) と正規化・予約語を揃えること。
   const GUEST_NAME_RESERVED = new Set([
     "ゲスト", "guest", "運営", "管理者", "公式",
     "admin", "administrator", "system", "xcord",
@@ -2321,11 +2333,11 @@ app.prepare().then(() => {
     isTakenByOther: (key, guestId) =>
       guestNameTakenByOther(key, guestId, Date.now()),
   };
-  // 両者ともログイン済みのときだけ ranked。players は試合プレイヤーでも
-  // キューエントリでもよい (isGuest / userId を見る)。
+  // オンライン対戦はゲスト含みでも全て ranked (2026-12-15)。
+  // players は試合プレイヤーでもキューエントリでもよい。
   function tetrisMatchRanked(players) {
     return Array.isArray(players) && players.length >= 2
-      && players.every((pl) => pl && pl.isGuest !== true && !isGuestUserId(pl.userId));
+      && players.every((pl) => pl && typeof pl.userId === "string" && pl.userId.length > 0);
   }
 
   io.use(async (socket, next) => {
@@ -2382,46 +2394,85 @@ app.prepare().then(() => {
           next(new Error("unauthorized"));
           return true;
         }
-        const guestIp = socketHandshakeIp(socket);
-        const currentGuestCount = guestSocketCountByIp.get(guestIp) || 0;
+        const guestIpHash = tetrisIpHash(socketHandshakeIp(socket));
+        const currentGuestCount = guestSocketCountByIpHash.get(guestIpHash) || 0;
         if (currentGuestCount >= GUEST_SOCKET_LIMIT_PER_IP) {
           next(new Error("too-many-connections"));
           return true;
         }
         // ゲスト名の重複禁止 (2026-12-15): 予約語・既存ユーザー名・
-        // 他のゲスト名と重なったら接続を拒否する (クライアントは
-        // guest-name-taken を受けて名前変更を促す)。名前未指定の
-        // 自動名 (ゲスト+末尾4文字) が重なった場合は末尾を変えて
-        // 空きを探す。
+        // 他のゲスト名 (接続中＋ランキング永続分) と重なったら接続を
+        // 拒否する (クライアントは guest-name-taken を受けて名前変更を
+        // 促す)。名前未指定なら保存済みゲスト名を優先し、自動名が
+        // 重なった場合は末尾を変えて空きを探す。
+        const guestKeyHash = tetrisGuestKeyHash(guestId);
         const rawGuestName = typeof handshakeAuth.guestName === "string"
           ? handshakeAuth.guestName.trim() : "";
         let guestDisplayName = sanitizeGuestName(handshakeAuth.guestName, guestId);
-        let guestNameKey = normalizeGuestNameKey(guestDisplayName);
-        const userNameKeys = await guestUserNameKeys();
-        if (!userNameKeys) {
-          // 既存ユーザー名を確認できない間はなりすましを防ぐため弾く。
+        const [userNameKeys, existingGuestRating] = await Promise.all([
+          guestUserNameKeys(),
+          prisma.tetrisGuestRating.findUnique({
+            where: { guestKeyHash },
+            select: { displayName: true, nameKey: true },
+          }).catch(() => undefined),
+        ]);
+        if (!userNameKeys || existingGuestRating === undefined) {
+          // 既存ユーザー名・永続ゲスト名を確認できない間は
+          // なりすましを防ぐため弾く。
           next(new Error("guest-name-check-failed"));
           return true;
+        }
+        if (!rawGuestName && existingGuestRating?.displayName) {
+          guestDisplayName = sanitizeGuestName(existingGuestRating.displayName, guestId);
+        }
+        let guestNameKey = normalizeGuestNameKey(guestDisplayName);
+        const persistedNameOwner = await prisma.tetrisGuestRating.findUnique({
+          where: { nameKey: guestNameKey },
+          select: { guestKeyHash: true },
+        }).catch(() => undefined);
+        if (persistedNameOwner === undefined) {
+          next(new Error("guest-name-check-failed"));
+          return true;
+        }
+        const persistedConflictKeys = new Set();
+        if (persistedNameOwner && persistedNameOwner.guestKeyHash !== guestKeyHash) {
+          persistedConflictKeys.add(guestNameKey);
         }
         const nameConflict = (key) =>
           GUEST_NAME_RESERVED.has(key)
           || userNameKeys.has(key)
+          || persistedConflictKeys.has(key)
           || guestNameTakenByOther(key, guestId, Date.now());
         if (nameConflict(guestNameKey)) {
           if (rawGuestName) {
             next(new Error("guest-name-taken"));
             return true;
           }
-          let resolved = false;
-          for (let i = 0; i < 20 && !resolved; i++) {
+          const candidates = [];
+          for (let i = 0; i < 20; i++) {
             const suffix = crypto.createHash("sha256")
               .update(guestId + ":" + i).digest("hex").slice(0, 4);
             const candidate = "ゲスト" + suffix;
-            const candidateKey = normalizeGuestNameKey(candidate);
+            candidates.push({ candidate, candidateKey: normalizeGuestNameKey(candidate) });
+          }
+          const candidateOwners = await prisma.tetrisGuestRating.findMany({
+            where: { nameKey: { in: candidates.map((c) => c.candidateKey) } },
+            select: { nameKey: true, guestKeyHash: true },
+          }).catch(() => undefined);
+          if (candidateOwners === undefined) {
+            next(new Error("guest-name-check-failed"));
+            return true;
+          }
+          for (const owner of candidateOwners) {
+            if (owner.guestKeyHash !== guestKeyHash) persistedConflictKeys.add(owner.nameKey);
+          }
+          let resolved = false;
+          for (const { candidate, candidateKey } of candidates) {
             if (!nameConflict(candidateKey)) {
               guestDisplayName = candidate;
               guestNameKey = candidateKey;
               resolved = true;
+              break;
             }
           }
           if (!resolved) {
@@ -2440,7 +2491,7 @@ app.prepare().then(() => {
           next(new Error("guest-name-taken"));
           return true;
         }
-        const currentGuestCountAfter = guestSocketCountByIp.get(guestIp) || 0;
+        const currentGuestCountAfter = guestSocketCountByIpHash.get(guestIpHash) || 0;
         if (currentGuestCountAfter >= GUEST_SOCKET_LIMIT_PER_IP) {
           next(new Error("too-many-connections"));
           return true;
@@ -2467,19 +2518,22 @@ app.prepare().then(() => {
         };
         socket.once("disconnect", releaseGuestName);
         socket.client.conn.once("close", releaseGuestName);
-        guestSocketCountByIp.set(guestIp, currentGuestCountAfter + 1);
+        guestSocketCountByIpHash.set(guestIpHash, currentGuestCountAfter + 1);
         let guestCountReleased = false;
         const releaseGuestCount = () => {
           if (guestCountReleased) return;
           guestCountReleased = true;
-          const n = (guestSocketCountByIp.get(guestIp) || 1) - 1;
-          if (n <= 0) guestSocketCountByIp.delete(guestIp);
-          else guestSocketCountByIp.set(guestIp, n);
+          const n = (guestSocketCountByIpHash.get(guestIpHash) || 1) - 1;
+          if (n <= 0) guestSocketCountByIpHash.delete(guestIpHash);
+          else guestSocketCountByIpHash.set(guestIpHash, n);
         };
         socket.once("disconnect", releaseGuestCount);
         socket.client.conn.once("close", releaseGuestCount);
         socket.data.userId = `guest:${guestId}`;
         socket.data.displayName = guestDisplayName;
+        socket.data.guestKeyHash = guestKeyHash;
+        socket.data.guestNameKey = guestNameKey;
+        socket.data.tetrisIpHash = guestIpHash;
         socket.data.username = null;
         socket.data.hidden = true;
         socket.data.status = "online";
@@ -37093,13 +37147,16 @@ const TETRIS_MAX_SCORE = 100_000_000; // /api/games/results の tetris 上限と
 const TETRIS_FINISHED_TTL_MS = 10 * 60 * 1000; // 終了済み試合の保持 (再戦用)
 const TETRIS_WAITING_TTL_MS = 60 * 60 * 1000; // 誰も来ない部屋の保持
 
-// ---- テトリス戦闘力 (2026-12-14) ----
-// クイックマッチだけが対象 (部屋対戦・招待はフリー)。Elo 方式・シーズンなし。
+// ---- テトリス戦闘力 (2026-12-14、ゲスト対応 2026-12-15) ----
+// オンライン対戦 (クイックマッチ・部屋・招待・リマッチ) が対象で、
+// ゲストが絡んでもフリー対戦にしない。Elo 方式・シーズンなし。
 // 表示定義は src/lib/tetrisRank.ts と揃えること。
 const TETRIS_RATING_INITIAL = 1500;
 const TETRIS_RATING_MIN = 100;
 const TETRIS_RATING_MAX = 4000;
 const TETRIS_PROVISIONAL_GAMES = 10; // 認定戦 (K が大きい)
+const TETRIS_GUEST_DAILY_GAIN_CAP = 96; // ゲスト本人の1日ゲイン上限
+const TETRIS_LOGGED_GUEST_DAILY_GAIN_CAP = 48; // ログイン済みがゲスト戦で得る1日上限
 const TETRIS_RANK_BANDS = [
   [2500, "レジェンド"], [2300, "グランドマスター"], [2100, "マスター"],
   [1900, "ダイヤ"], [1700, "プラチナ"], [1500, "ゴールド"],
@@ -37132,8 +37189,10 @@ function tetrisRatingK(games, rating) {
 //   ただし KO 負けは最低でも K=32換算-5 下がる。
 //   例 (K=32・初戦): 同格 +16/-16、100差格上撃破 +21、200差 +26、400差 +31。
 //   逆に100差格上に負けたら -11、200差 -6、400差 -5。
-// extraMult は同一IP疑い等の追加減衰 (既定1)。
-function tetrisComputeDeltas(winner, loser, reason, durationMs, rematchCount, extraMult) {
+// extraMult は同一IP疑い等の追加減衰 (既定1)。winnerGainMult は
+// ゲスト量産対策で勝者の増加だけを抑える倍率 (敗者の減少には掛けない。
+// 新規ゲスト本人は通常どおり上下し、相手が新規ゲストから得る分だけ減る)。
+function tetrisComputeDeltas(winner, loser, reason, durationMs, rematchCount, extraMult, winnerGainMult) {
   if (durationMs < 8000) {
     return { voidMatch: true, voidReason: "short", winnerDelta: 0, loserDelta: 0, streakBonus: 0, upsetBonus: 0, protection: 0, comebackBonus: 0, returnBonus: 0, lossCushion: 0 };
   }
@@ -37184,24 +37243,34 @@ function tetrisComputeDeltas(winner, loser, reason, durationMs, rematchCount, ex
   } else {
     winnerDelta = Math.floor(winnerDelta / 2);
   }
+  const gainMult = typeof winnerGainMult === "number" && winnerGainMult > 0 && winnerGainMult <= 1
+    ? winnerGainMult : 1;
+  const rawWinnerDelta = winnerDelta + streakBonus + upsetBonus + comebackBonus + returnBonus;
   return {
     voidMatch: false,
-    winnerDelta: winnerDelta + streakBonus + upsetBonus + comebackBonus + returnBonus,
+    winnerDelta: rawWinnerDelta > 0
+      ? Math.max(1, Math.round(rawWinnerDelta * gainMult))
+      : 0,
     loserDelta: -loserMagnitude,
-    streakBonus,
-    upsetBonus,
+    streakBonus: Math.round(streakBonus * gainMult),
+    upsetBonus: Math.round(upsetBonus * gainMult),
     protection,
-    comebackBonus,
-    returnBonus,
+    comebackBonus: Math.round(comebackBonus * gainMult),
+    returnBonus: Math.round(returnBonus * gainMult),
     lossCushion,
+    winnerGainMult: gainMult,
   };
 }
 // 同一相手との連戦履歴 (サブ垢稼ぎ対策)。リマッチだけでなく、キューに
 // 戻って同じ相手と再マッチした場合も減衰させる。30分窓・インメモリ
 // (再起動でリセットされるが稼ぎ防止としては十分。fighter と同方式)。
 const TETRIS_PAIR_WINDOW_MS = 30 * 60 * 1000;
-const tetrisPairHistory = new Map(); // "userA|userB" (昇順) -> { count, lastAt }
-function tetrisPairKey(a, b) { return a < b ? a + "|" + b : b + "|" + a; }
+const tetrisPairHistory = new Map(); // "公開ID|公開ID" (昇順) -> { count, lastAt }
+function tetrisPairKey(a, b) {
+  const pa = tetrisGuestPublicId(a);
+  const pb = tetrisGuestPublicId(b);
+  return pa < pb ? pa + "|" + pb : pb + "|" + pa;
+}
 function tetrisPairRecentCount(userA, userB, now) {
   const h = tetrisPairHistory.get(tetrisPairKey(userA, userB));
   if (!h || now - h.lastAt > TETRIS_PAIR_WINDOW_MS) return 0;
@@ -37258,13 +37327,66 @@ function tetrisPickPair(queue, now) {
   }
   return null;
 }
-async function tetrisGetRating(userId) {
-  const fallback = { rating: TETRIS_RATING_INITIAL, wins: 0, losses: 0, peak: TETRIS_RATING_INITIAL, streak: 0, bestStreak: 0 };
+function tetrisJstDateKey(now = Date.now()) {
+  return new Date(now + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+function tetrisRatingShape(row, isGuest) {
+  return {
+    rating: row.rating,
+    wins: row.wins,
+    losses: row.losses,
+    peak: row.peak,
+    streak: row.streak,
+    bestStreak: row.bestStreak,
+    isGuest: isGuest === true,
+    dailyGainDate: isGuest ? row.dailyGainDate : row.guestGainDate,
+    dailyGainToday: isGuest ? row.dailyGainToday : row.guestGainToday,
+  };
+}
+async function tetrisGetRating(userId, options = {}) {
+  const isGuest = isGuestUserId(userId);
+  const fallback = {
+    rating: TETRIS_RATING_INITIAL, wins: 0, losses: 0,
+    peak: TETRIS_RATING_INITIAL, streak: 0, bestStreak: 0,
+    isGuest, dailyGainDate: null, dailyGainToday: 0,
+  };
   try {
+    if (isGuest) {
+      const guestKeyHash = tetrisGuestKeyHash(userId);
+      const displayName = sanitizeGuestName(options.name, userId.slice("guest:".length));
+      const nameKey = normalizeGuestNameKey(displayName);
+      const row = options.create === true
+        ? await prisma.tetrisGuestRating.upsert({
+            where: { guestKeyHash },
+            create: {
+              guestKeyHash,
+              displayName,
+              nameKey,
+              lastIpHash: options.ipHash && options.ipHash !== "unknown" ? options.ipHash : null,
+            },
+            update: {
+              displayName,
+              nameKey,
+              ...(options.ipHash && options.ipHash !== "unknown"
+                ? { lastIpHash: options.ipHash } : {}),
+            },
+          })
+        : await prisma.tetrisGuestRating.findUnique({ where: { guestKeyHash } });
+      return row ? tetrisRatingShape(row, true) : fallback;
+    }
     const row = await prisma.tetrisRating.findUnique({ where: { userId } });
-    if (!row) return fallback;
-    return { rating: row.rating, wins: row.wins, losses: row.losses, peak: row.peak, streak: row.streak, bestStreak: row.bestStreak };
+    return row ? tetrisRatingShape(row, false) : fallback;
   } catch {
+    // ゲスト名の競合 (接続確認後に他ゲストが先に永続予約) 等で
+    // upsert が落ちたら、名前を更新せず既存行だけ読み直す。
+    if (isGuest) {
+      try {
+        const row = await prisma.tetrisGuestRating.findUnique({
+          where: { guestKeyHash: tetrisGuestKeyHash(userId) },
+        });
+        if (row) return tetrisRatingShape(row, true);
+      } catch { /* 下の fallback へ */ }
+    }
     return fallback; // migration 未着地・DB 不調でも対戦は止めない
   }
 }
@@ -37373,8 +37495,8 @@ function tetrisNewPlayer(socket, ip) {
     lastGarbageAt: 0,
     totalGarbageSent: 0,
     prevB2b: false,
-    // 同一IP疑いの判定用 (メモリ内のみ。tetrisPublicPlayer には出さない)。
-    ip: ip || "unknown",
+    // 同一IP判定用ハッシュ (生IPは保持しない。公開情報にも出さない)。
+    ipHash: tetrisIpHash(ip),
     activity: tetrisNewActivity(),
     // 受け予定ガベージ [{amount, readyAt}]。相殺・せり上がりの
     // サーバー側計算用 (クライアント申告の量は信用しない)。
@@ -37387,17 +37509,14 @@ function tetrisNewPlayer(socket, ip) {
 }
 
 // プレイヤー表示用に戦闘力を読み込む (失敗しても対戦は続行)。
+// ゲストはこの時点で永続行を作り、名前の永続予約と初期戦闘力1500を確定する。
 async function tetrisAttachRating(player) {
   if (!player) return;
-  // ゲストは戦闘力を持たない (DB を引かず rating=null のまま)。
-  if (player.isGuest === true || isGuestUserId(player.userId)) {
-    player.rating = null;
-    player.wins = null;
-    player.losses = null;
-    player.streak = null;
-    return;
-  }
-  const r = await tetrisGetRating(player.userId);
+  const r = await tetrisGetRating(player.userId, {
+    create: true,
+    name: player.name,
+    ipHash: player.ipHash,
+  });
   player.rating = r.rating;
   player.wins = r.wins;
   player.losses = r.losses;
@@ -37478,55 +37597,157 @@ function tetrisFinishMatch(match, winnerUserId, loserUserId, reason) {
   return true;
 }
 
-// クイックマッチの結果を戦闘力へ反映し、両者へ tetris:rating を送る。
+// オンライン対戦の結果を戦闘力へ反映し、両者へ tetris:rating を送る。
+// ゲストもログイン済みもサーバー側で確定し、クライアント申告では動かせない。
 async function tetrisApplyRating(match, winnerUserId, loserUserId, reason) {
-  // ゲストが含まれる試合では絶対に呼ばれないことの保証 (2026-12-15)。
-  // tetrisFinishMatch 側でも ranked を落としているが、ここでも弾く。
-  if (!match || match.ranked !== true || !tetrisMatchRanked(match.players)
-    || isGuestUserId(winnerUserId) || isGuestUserId(loserUserId)) return;
-  const [w, l] = await Promise.all([tetrisGetRating(winnerUserId), tetrisGetRating(loserUserId)]);
-  const durationMs = Math.max(0, (match.finishedAt || Date.now()) - (match.startedAt || match.finishedAt || Date.now()));
+  if (!match || match.ranked !== true || !tetrisMatchRanked(match.players)) return;
   const winnerPlayer = match.players.find((p) => p && p.userId === winnerUserId);
   const loserPlayer = match.players.find((p) => p && p.userId === loserUserId);
+  const [w, l] = await Promise.all([
+    tetrisGetRating(winnerUserId, {
+      create: true,
+      name: winnerPlayer && winnerPlayer.name,
+      ipHash: winnerPlayer && winnerPlayer.ipHash,
+    }),
+    tetrisGetRating(loserUserId, {
+      create: true,
+      name: loserPlayer && loserPlayer.name,
+      ipHash: loserPlayer && loserPlayer.ipHash,
+    }),
+  ]);
+  const durationMs = Math.max(0, (match.finishedAt || Date.now()) - (match.startedAt || match.finishedAt || Date.now()));
+  const guestInvolved = w.isGuest === true || l.isGuest === true;
+  const loserGames = l.wins + l.losses;
+  const loserGuestProvisional = l.isGuest === true && loserGames < TETRIS_PROVISIONAL_GAMES;
   // サブ垢対策1: 同じ相手との連戦はリマッチでなくても減衰させる。
   const pairRecent = tetrisPairRecentCount(winnerUserId, loserUserId, Date.now());
   const effectiveRematch = Math.max(match.rematchCount || 0, pairRecent);
-  // サブ垢対策2: 同一IP同士の再戦はさらに半分。初戦は減らさない
-  // (学校NAT等で同一IPの正規対戦が多いため。IPはメモリ内のみで公開しない)。
-  const sameIp = !!(winnerPlayer && loserPlayer && winnerPlayer.ip && loserPlayer.ip
-    && winnerPlayer.ip !== "unknown" && winnerPlayer.ip === loserPlayer.ip);
-  const extraMult = sameIp && pairRecent >= 1 ? 0.5 : 1;
-  let d = tetrisComputeDeltas(w, l, reason, durationMs, effectiveRematch, extraMult);
+  // サブ垢対策2: 同一IP判定はハッシュ同士で行う。ログイン済み同士の
+  // 再戦は従来どおり両者半分。ゲスト相手の場合は下の勝者ゲイン倍率で
+  // 狙い撃ちし、学校NATの正規対戦をゼロにはしない。
+  const sameIp = !!(winnerPlayer && loserPlayer && winnerPlayer.ipHash && loserPlayer.ipHash
+    && winnerPlayer.ipHash !== "unknown" && winnerPlayer.ipHash === loserPlayer.ipHash);
+  const extraMult = !guestInvolved && sameIp && pairRecent >= 1 ? 0.5 : 1;
+  // 新規ゲスト (最初の10試合) 本人の増減は通常どおり。相手がその
+  // ゲストに勝って得る分だけ半分にし、同一IPなら新規×0.25・
+  // 10試合以上のゲスト相手×0.5にする。
+  let winnerGainMult = 1;
+  if (l.isGuest === true && sameIp) winnerGainMult = loserGuestProvisional ? 0.25 : 0.5;
+  else if (loserGuestProvisional) winnerGainMult = 0.5;
+  let d = tetrisComputeDeltas(
+    w, l, reason, durationMs, effectiveRematch, extraMult, winnerGainMult,
+  );
   // サブ垢対策3: どちらかの操作が極端に少ない KO は無効試合
   // (放置したサブ垢に勝つ / 自滅させる稼ぎを止める。勝敗数も動かさない)。
   if (!d.voidMatch && reason === "ko"
     && (tetrisIsIdleActivity(winnerPlayer && winnerPlayer.activity, durationMs)
       || tetrisIsIdleActivity(loserPlayer && loserPlayer.activity, durationMs))) {
-    d = { voidMatch: true, voidReason: "idle", winnerDelta: 0, loserDelta: 0, streakBonus: 0, upsetBonus: 0, protection: 0, comebackBonus: 0, returnBonus: 0, lossCushion: 0 };
+    d = { voidMatch: true, voidReason: "idle", winnerDelta: 0, loserDelta: 0, streakBonus: 0, upsetBonus: 0, protection: 0, comebackBonus: 0, returnBonus: 0, lossCushion: 0, winnerGainMult };
   }
   if (!d.voidMatch) tetrisPairRecord(winnerUserId, loserUserId, Date.now());
+
+  // サブ垢対策4: ゲストが絡む試合の勝者ゲインには1日上限を付ける。
+  // ログイン済みは+48、ゲスト本人は+96まで。負けの下がりは上限なし。
+  const dateKey = tetrisJstDateKey(match.finishedAt || Date.now());
+  const dailyCap = guestInvolved
+    ? (w.isGuest ? TETRIS_GUEST_DAILY_GAIN_CAP : TETRIS_LOGGED_GUEST_DAILY_GAIN_CAP)
+    : null;
+  const dailyGainBefore = w.dailyGainDate === dateKey ? Math.max(0, w.dailyGainToday || 0) : 0;
+  const uncappedWinnerDelta = d.winnerDelta;
+  const cappedWinnerDelta = d.voidMatch || dailyCap === null
+    ? uncappedWinnerDelta
+    : Math.min(uncappedWinnerDelta, Math.max(0, dailyCap - dailyGainBefore));
+  const dailyCapReduction = Math.max(0, uncappedWinnerDelta - cappedWinnerDelta);
+  d = { ...d, winnerDelta: cappedWinnerDelta };
+
   const clamp = (v) => Math.min(TETRIS_RATING_MAX, Math.max(TETRIS_RATING_MIN, v));
   const wAfter = clamp(w.rating + d.winnerDelta);
   const lAfter = clamp(l.rating + d.loserDelta);
+  const actualWinnerDelta = Math.max(0, wAfter - w.rating);
+  const winnerDailyGainAfter = dailyGainBefore + (d.voidMatch ? 0 : actualWinnerDelta);
+  const loserDailyGainAfter = l.dailyGainDate === dateKey ? Math.max(0, l.dailyGainToday || 0) : 0;
   const wStreak = d.voidMatch ? w.streak : (w.streak > 0 ? w.streak + 1 : 1);
   const lStreak = d.voidMatch ? l.streak : (l.streak < 0 ? l.streak - 1 : -1);
+
   if (!d.voidMatch) {
+    const makeUpsert = (player, row, after, isWinner, streak) => {
+      const wins = isWinner ? 1 : 0;
+      const losses = isWinner ? 0 : 1;
+      const peak = Math.max(row.peak, after);
+      const bestStreak = Math.max(row.bestStreak, streak);
+      const dailyGainToday = isWinner ? winnerDailyGainAfter : loserDailyGainAfter;
+      if (row.isGuest) {
+        const displayName = sanitizeGuestName(
+          player && player.name,
+          player.userId.slice("guest:".length),
+        );
+        const guestKeyHash = tetrisGuestKeyHash(player.userId);
+        return prisma.tetrisGuestRating.upsert({
+          where: { guestKeyHash },
+          create: {
+            guestKeyHash,
+            displayName,
+            nameKey: normalizeGuestNameKey(displayName),
+            rating: after,
+            wins,
+            losses,
+            peak: Math.max(TETRIS_RATING_INITIAL, after),
+            streak,
+            bestStreak: Math.max(0, streak),
+            dailyGainDate: dateKey,
+            dailyGainToday,
+            lastIpHash: player.ipHash && player.ipHash !== "unknown" ? player.ipHash : null,
+          },
+          update: {
+            displayName,
+            nameKey: normalizeGuestNameKey(displayName),
+            rating: after,
+            wins: { increment: wins },
+            losses: { increment: losses },
+            peak,
+            streak,
+            bestStreak,
+            dailyGainDate: dateKey,
+            dailyGainToday,
+            ...(player.ipHash && player.ipHash !== "unknown"
+              ? { lastIpHash: player.ipHash } : {}),
+          },
+        });
+      }
+      return prisma.tetrisRating.upsert({
+        where: { userId: player.userId },
+        create: {
+          userId: player.userId,
+          rating: after,
+          wins,
+          losses,
+          peak: Math.max(TETRIS_RATING_INITIAL, after),
+          streak,
+          bestStreak: Math.max(0, streak),
+          ...(guestInvolved ? { guestGainDate: dateKey, guestGainToday: dailyGainToday } : {}),
+        },
+        update: {
+          rating: after,
+          wins: { increment: wins },
+          losses: { increment: losses },
+          peak,
+          streak,
+          bestStreak,
+          ...(guestInvolved ? { guestGainDate: dateKey, guestGainToday: dailyGainToday } : {}),
+        },
+      });
+    };
     await prisma.$transaction([
-      prisma.tetrisRating.upsert({
-        where: { userId: winnerUserId },
-        create: { userId: winnerUserId, rating: wAfter, wins: 1, losses: 0, peak: Math.max(TETRIS_RATING_INITIAL, wAfter), streak: wStreak, bestStreak: wStreak },
-        update: { rating: wAfter, wins: { increment: 1 }, peak: Math.max(w.peak, wAfter), streak: wStreak, bestStreak: Math.max(w.bestStreak, wStreak) },
-      }),
-      prisma.tetrisRating.upsert({
-        where: { userId: loserUserId },
-        create: { userId: loserUserId, rating: lAfter, wins: 0, losses: 1, peak: TETRIS_RATING_INITIAL, streak: lStreak, bestStreak: 0 },
-        update: { rating: lAfter, losses: { increment: 1 }, streak: lStreak },
-      }),
+      makeUpsert(winnerPlayer, w, wAfter, true, wStreak),
+      makeUpsert(loserPlayer, l, lAfter, false, lStreak),
     ]);
   }
-  const info = (before, after, isWinner, wins, losses, streak) => ({
+
+  const info = (before, after, isWinner, wins, losses, streak, row) => ({
     matchId: match.id,
     ranked: true,
+    guestMatch: guestInvolved,
+    isGuest: row.isGuest === true,
     voidMatch: d.voidMatch,
     voidReason: d.voidMatch ? (d.voidReason || null) : null,
     before,
@@ -37538,6 +37759,11 @@ async function tetrisApplyRating(match, winnerUserId, loserUserId, reason) {
     comebackBonus: isWinner ? d.comebackBonus : 0,
     returnBonus: isWinner ? d.returnBonus : 0,
     lossCushion: isWinner ? 0 : d.lossCushion,
+    gainMultiplier: isWinner ? winnerGainMult : 1,
+    dailyCapReduction: isWinner ? dailyCapReduction : 0,
+    dailyGainLeft: isWinner && dailyCap !== null
+      ? Math.max(0, dailyCap - winnerDailyGainAfter)
+      : null,
     provisionalLeft: Math.max(0, TETRIS_PROVISIONAL_GAMES - (wins + losses)),
     wins,
     losses,
@@ -37545,8 +37771,22 @@ async function tetrisApplyRating(match, winnerUserId, loserUserId, reason) {
     rankUp: tetrisRankName(after) !== tetrisRankName(before) && after > before ? tetrisRankName(after) : null,
     rankDown: tetrisRankName(after) !== tetrisRankName(before) && after < before ? tetrisRankName(after) : null,
   });
-  const wInfo = info(w.rating, wAfter, true, w.wins + (d.voidMatch ? 0 : 1), w.losses, wStreak);
-  const lInfo = info(l.rating, lAfter, false, l.wins, l.losses + (d.voidMatch ? 0 : 1), lStreak);
+  const wInfo = info(w.rating, wAfter, true, w.wins + (d.voidMatch ? 0 : 1), w.losses, wStreak, w);
+  const lInfo = info(l.rating, lAfter, false, l.wins, l.losses + (d.voidMatch ? 0 : 1), lStreak, l);
+  Object.assign(wInfo, {
+    opponentName: loserPlayer ? loserPlayer.name : "相手",
+    opponentIsGuest: l.isGuest === true,
+    opponentBefore: l.rating,
+    opponentAfter: lAfter,
+    opponentDelta: lAfter - l.rating,
+  });
+  Object.assign(lInfo, {
+    opponentName: winnerPlayer ? winnerPlayer.name : "相手",
+    opponentIsGuest: w.isGuest === true,
+    opponentBefore: w.rating,
+    opponentAfter: wAfter,
+    opponentDelta: wAfter - w.rating,
+  });
   // 試合オブジェクト側の表示値も新しい戦闘力に揃える (リマッチ画面用)。
   for (const p of match.players) {
     if (!p) continue;
@@ -37598,20 +37838,18 @@ function tetrisTryMatchQueue() {
       totalGarbageSent: 0,
       prevB2b: false,
       pendingGarbage: [],
-      ip: q.ip || "unknown",
+      ipHash: q.ipHash || "unknown",
       activity: tetrisNewActivity(),
-      // ゲストは戦闘力なし (表示は null)。マッチング幅の計算では
-      // キューエントリの rating=null が ?? で初期値1500扱いになる。
-      rating: (q.isGuest === true || isGuestUserId(q.userId)) ? null : (q.rating ?? TETRIS_RATING_INITIAL),
-      wins: (q.isGuest === true || isGuestUserId(q.userId)) ? null : (q.wins ?? 0),
-      losses: (q.isGuest === true || isGuestUserId(q.userId)) ? null : (q.losses ?? 0),
-      streak: (q.isGuest === true || isGuestUserId(q.userId)) ? null : (q.streak ?? 0),
+      // ゲストも永続戦闘力でマッチング・表示する。
+      rating: q.rating ?? TETRIS_RATING_INITIAL,
+      wins: q.wins ?? 0,
+      losses: q.losses ?? 0,
+      streak: q.streak ?? 0,
     });
     const match = {
       id: code,
       code,
       status: "ready",
-      // ゲストが含まれるキュー試合はフリー対戦 (ranked=false)。
       ranked: tetrisMatchRanked([a, b]),
       rematchCount: 0,
       ratingApplied: false,
@@ -43991,14 +44229,19 @@ setInterval(() => {
         if (cur && cur.status === "finished") socket.data.tetrisMatchId = null;
         const existing = tetrisQueue.find((q) => q.userId === userId);
         if (existing) return reply({ ok: true, queued: true, position: tetrisQueue.indexOf(existing) + 1, rating: existing.rating });
-        // ゲストは戦闘力を取得しない (rating=null。マッチングでは
-        // tetrisPickPair の ?? で初期値1500扱いになる)。
+        // ゲストも永続戦闘力を読み込む (無ければ初期1500で作成)。
+        // マッチングは固定1500ではなく実際の戦闘力で行う。
         const isGuest = socket.data.isGuest === true;
-        const r = isGuest ? null : await tetrisGetRating(userId);
-        const rating = r ? r.rating : null;
+        const ipHash = tetrisIpHash(socketHandshakeIp(socket));
+        const r = await tetrisGetRating(userId, {
+          create: true,
+          name: socket.data.displayName || "プレイヤー",
+          ipHash,
+        });
+        const rating = r.rating;
         // 読み込み中に別タブ等でキュー入りしていたら二重に入れない。
         if (tetrisQueue.some((q) => q.userId === userId)) return reply({ ok: true, queued: true, rating });
-        tetrisQueue.push({ socketId: socket.id, userId, isGuest, name: socket.data.displayName || "プレイヤー", enqueuedAt: Date.now(), rating, wins: r ? r.wins : null, losses: r ? r.losses : null, streak: r ? r.streak : null, ip: socketHandshakeIp(socket) });
+        tetrisQueue.push({ socketId: socket.id, userId, isGuest, name: socket.data.displayName || "プレイヤー", enqueuedAt: Date.now(), rating, wins: r.wins, losses: r.losses, streak: r.streak, ipHash });
         tetrisTryMatchQueue();
         const pos = tetrisQueue.findIndex((q) => q.userId === userId);
         if (pos === -1) return reply({ ok: true, queued: false, matched: true, rating });
@@ -44036,7 +44279,9 @@ setInterval(() => {
           id: code,
           code,
           status: "waiting",
-          ranked: false,
+          // 部屋・招待対戦もオンライン対戦として戦闘力に反映する
+          // (ゲストが絡んでもフリー対戦にしない)。
+          ranked: true,
           rematchCount: 0,
           ratingApplied: false,
           players: [tetrisNewPlayer(socket, socketHandshakeIp(socket)), null],
@@ -44052,7 +44297,7 @@ setInterval(() => {
         tetrisMatches.set(code, match);
         socket.data.tetrisMatchId = code;
         await tetrisAttachRating(match.players[0]);
-        return reply({ ok: true, code, matchId: code, ranked: false });
+        return reply({ ok: true, code, matchId: code, ranked: true, rating: match.players[0].rating });
       } catch (e) {
         process.stderr.write("[error] tetris:create-room failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
         reply({ ok: false, error: "failed" });
@@ -44080,7 +44325,7 @@ setInterval(() => {
           const p = match.players[slot];
           tetrisClearDisconnectTimer(match, userId);
           p.socketId = socket.id;
-          p.ip = socketHandshakeIp(socket);
+          p.ipHash = tetrisIpHash(socketHandshakeIp(socket));
           socket.data.tetrisMatchId = match.id;
           const other = tetrisOtherPlayer(match, userId);
           if (other && match.status === "playing") io.to(other.socketId).emit("tetris:opponent-rejoined", { matchId: match.id, opponent: tetrisPublicPlayer(p) });
@@ -44462,7 +44707,7 @@ setInterval(() => {
         // 同じソケットからの再送では通知しない (UI のちらつき防止)。
         const socketChanged = p.socketId !== socket.id;
         p.socketId = socket.id;
-        p.ip = socketHandshakeIp(socket);
+        p.ipHash = tetrisIpHash(socketHandshakeIp(socket));
         socket.data.tetrisMatchId = match.id;
         const other = tetrisOtherPlayer(match, userId);
         if (other && match.status === "playing" && socketChanged) io.to(other.socketId).emit("tetris:opponent-rejoined", { matchId: match.id, opponent: tetrisPublicPlayer(p) });
