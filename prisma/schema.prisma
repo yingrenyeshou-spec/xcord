@@ -2009,9 +2009,6 @@ model Tournament {
   // コード側で無視する (既存行の JSON は触らない)。
   settings    Json
   creatorId   String
-  ingressId   String?
-  ingressUrl  String?
-  streamKeyHash String?
   creator     User                  @relation("TournamentCreator", fields: [creatorId], references: [id], onDelete: Cascade)
   candidates  TournamentCandidate[]
   matches     TournamentMatch[]
@@ -2221,6 +2218,9 @@ model LiveStream {
   status      String   @default("starting")
   creatorId   String
   creator     User     @relation("LiveStreamCreator", fields: [creatorId], references: [id], onDelete: Cascade)
+  ingressId   String?
+  ingressUrl  String?
+  streamKeyHash String?
   messages    LiveStreamMessage[]
   createdAt   DateTime @default(now())
   startedAt   DateTime?
