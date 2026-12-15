@@ -51,9 +51,6 @@ export interface StudioMessage {
     totalTokens: number;
     sourceCount: number;
     serverToolCount: number;
-    webSearchCalls?: number;
-    xSearchCalls?: number;
-    codeExecutionCalls?: number;
     reasoningTokens?: number;
     cachedInputTokens?: number;
   };
