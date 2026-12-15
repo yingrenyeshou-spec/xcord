@@ -25,9 +25,9 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     const res = await fetch(`/api/live/rooms/${streamId}`, { cache: "no-store" });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || "配信を取得できませんでした");
-    setStream(data.stream);
+    setStream(data);
     setIsHost(Boolean(data.isHost));
-    return data.stream as Stream;
+    return data as Stream;
   }, [streamId]);
 
   const loadChat = useCallback(async () => {
@@ -51,12 +51,24 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
       if (!tokenResponse.ok) throw new Error(tokenData.error || "配信に接続できませんでした");
       const room = new Room({ adaptiveStream: true, dynacast: true });
       roomRef.current = room;
-      room.on(RoomEvent.TrackSubscribed, (track) => { if (videoRef.current) track.attach(videoRef.current); });
-      room.on(RoomEvent.TrackUnsubscribed, (track) => { track.detach(); });
+      room.on(RoomEvent.TrackSubscribed, (track) => {
+        const element = track.attach();
+        element.className = track.kind === "video" ? "h-full w-full object-contain" : "sr-only";
+        videoRef.current?.appendChild(element);
+      });
+      room.on(RoomEvent.LocalTrackPublished, (publication) => {
+        const track = publication.track;
+        if (!track || !videoRef.current) return;
+        const element = track.attach();
+        element.className = track.kind === "video" ? "h-full w-full object-contain" : "sr-only";
+        videoRef.current.appendChild(element);
+      });
+      room.on(RoomEvent.TrackUnsubscribed, (track) => { track.detach().forEach(element => element.remove()); });
       room.on(RoomEvent.DataReceived, (payload) => {
         try {
           const event = JSON.parse(new TextDecoder().decode(payload));
-          if (event.type === "chat" && event.message) setMessages(prev => prev.some(m => m.id === event.message.id) ? prev : [...prev, event.message].slice(-100));
+          if (event.type === "chat" && event.message?.deleted) setMessages(prev => prev.filter(m => m.id !== event.message.id));
+          else if (event.type === "chat" && event.message) setMessages(prev => prev.some(m => m.id === event.message.id) ? prev : [...prev, event.message].slice(-100));
           if (event.type === "delete" && event.messageId) setMessages(prev => prev.filter(m => m.id !== event.messageId));
         } catch { /* ignore malformed realtime packet */ }
       });
