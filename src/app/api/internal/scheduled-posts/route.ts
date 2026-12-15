@@ -5,7 +5,7 @@ import { isRateLimited } from "@/lib/rateLimit";
 import { logger } from "@/lib/logger";
 import { extractMentions } from "@/lib/mentions";
 import { filterNotifiable, shouldNotify } from "@/lib/notifyPrefs";
-import { pushNotification, pushPost, pushPostToUsers } from "@/lib/realtimeNotify";
+import { postAudienceUserIds, pushNotification, pushPost, pushPostToUsers } from "@/lib/realtimeNotify";
 import { canViewPost, getCloseFriendOwnerIds, getFollowingIds, normalizeVisibility } from "@/lib/visibility";
 import { hasActiveTimeout } from "@/lib/timeout";
 import { getExcludedAuthorIds } from "@/lib/postAccess";
@@ -512,15 +512,13 @@ export async function POST(req: Request) {
             // 予約投稿は常にトップレベルなので parentId の判定は不要。
             // 購読者への投稿通知は通常投稿同様 public のみが対象のため、
             // ここでは送らない。
-            const targets = await prisma.closeFriend
-              .findMany({ where: { ownerId: sp.authorId }, select: { targetId: true } })
-              .catch(() => [] as { targetId: string }[]);
-            // 2026-12-07 blitz 1941 #3: targets に作者本人を含める。通常投稿は
-            // PostComposer の onPosted で即時反映されるため送り先に含めないが、
-            // 予約の公開時には onPosted が存在しない (従来は作者だけリロード必須だった)。
+            // 通常投稿・編集・復元・件数配信と同じ audience resolver を使う。
+            // 鍵アカの場合は close friends とフォロワーの積集合になり、
+            // 配信経路ごとに別の公開範囲判定を持つことで起きる漏えいを防ぐ。
+            const targets = await postAudienceUserIds(sp.authorId, sp.visibility);
             await pushPostToUsers(
               { ...result, poll: null, reactions: [], liked: false, reposted: false, bookmarked: false },
-              [...targets.map((t) => t.targetId), sp.authorId],
+              targets,
               { allowPrivateAuthor: true }
             );
           } else if (sp.visibility === "followers") {

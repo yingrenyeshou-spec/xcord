@@ -280,6 +280,8 @@ export function formatNumber(n: number): string {
     v /= 1000;
     i += 1;
   }
+  // 単位表の末尾 (Td) を超えたときは桁あふれ表示を避けて指数表記へ。
+  if (v >= 1000) return n.toExponential(2);
   return `${v.toFixed(v < 10 ? 2 : v < 100 ? 1 : 0)}${units[i]}`;
 }
 

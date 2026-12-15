@@ -17,7 +17,13 @@ const PostComposer = dynamic(() => import("./PostComposer"), { ssr: false });
 
 export default function ComposePostModal() {
   const [open, setOpen] = useState(false);
+  const [composerBusy, setComposerBusy] = useState(false);
+  const composerBusyRef = useRef(false);
   const panelRef = useRef<HTMLDivElement>(null);
+  const handleComposerBusyChange = useCallback((busy: boolean) => {
+    composerBusyRef.current = busy;
+    setComposerBusy(busy);
+  }, []);
   // 2026-12-13 日次 #11: 閉じる前にコンポーザーの自動下書きを即時保存
   // する。保存できないときだけ確認を出す (従来は8秒未満の書きかけが
   // 無確認で消えていた)。
@@ -28,12 +34,22 @@ export default function ComposePostModal() {
   const closingRef = useRef(false);
   const requestClose = useCallback(async () => {
     if (closingRef.current) return;
+    // 送信・添付アップロード中は閉じない。flush に失敗した場合の
+    // 「破棄して閉じる」確認で送信中データを失う経路も塞ぐ。
+    if (composerBusyRef.current) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "送信・アップロード中です。完了後に閉じてください", kind: "discord" } }));
+      return;
+    }
     closingRef.current = true;
     try {
       const flush = flushDraftRef.current;
       if (flush) {
         const saved = await flush().catch(() => false);
         if (!saved && !window.confirm("入力中の内容を下書きに保存できませんでした。閉じると消えます。閉じますか？")) return;
+      }
+      if (composerBusyRef.current) {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "送信・アップロード中です。完了後に閉じてください", kind: "discord" } }));
+        return;
       }
       setOpen(false);
     } finally {
@@ -121,7 +137,8 @@ export default function ComposePostModal() {
           <h3 className="text-base font-bold tracking-tight">投稿する</h3>
           <button
             onClick={() => void requestClose()}
-            className="text-muted hover:text-primary p-1.5 rounded-full hover:bg-tertiary transition-colors"
+            disabled={composerBusy}
+            className="text-muted hover:text-primary p-1.5 rounded-full hover:bg-tertiary transition-colors disabled:cursor-not-allowed disabled:opacity-40"
             aria-label="閉じる"
           >
             <X size={18} />
@@ -130,6 +147,7 @@ export default function ComposePostModal() {
         <div className="border-t border-app">
           <PostComposer
             registerFlushDraft={registerFlushDraft}
+            onBusyChange={handleComposerBusyChange}
             onPosted={(post, opts) => {
               // 2026-11-28 0341 #1: モーダルからの投稿もホームへ即時反映する。
               // 従来は onPosted={() => setOpen(false)} で投稿を捨てるだけだったため、
