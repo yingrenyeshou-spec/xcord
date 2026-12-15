@@ -1,9 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
-import { Room, RoomEvent, Track } from "livekit-client";
-import { ArrowLeft, BadgeCheck, Bell, BellOff, Camera, CameraOff, Captions, CaptionsOff, Check, Copy, Eye, Heart, Mic, MicOff, Radio, Send, Settings2, Share2, UserCheck, UserPlus, Users, Monitor, X } from "lucide-react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AudioPresets, Room, RoomEvent, Track, VideoPreset, type RemoteTrackPublication, type RemoteVideoTrack } from "livekit-client";
+import { ArrowLeft, BadgeCheck, Bell, BellOff, Camera, CameraOff, Captions, CaptionsOff, Check, Copy, Eye, Gauge, Heart, Mic, MicOff, Radio, Send, Settings2, Share2, UserCheck, UserPlus, Users, Monitor, X } from "lucide-react";
 import LiveSettingsForm, { type LiveSettingsValues } from "@/components/live/LiveSettingsForm";
 import { formatLiveElapsed, liveNameColor } from "@/lib/liveSettings";
 import { CAPTION_SIZES, captionDisplayMs, cleanCaptionText, splitCaptionLines, type CaptionSizeId } from "@/lib/liveCaptions";
@@ -11,6 +11,10 @@ import { getCallDeviceId, setCallDeviceId } from "@/lib/callDevices";
 import { liveSharePath } from "@/lib/liveStreamState";
 import CallDeviceSettings from "@/components/CallDeviceSettings";
 import { getSocket } from "@/lib/socket";
+import {
+  LIVE_QUALITY_OPTIONS, autoQualityDimensions, formatEffectiveQuality, isLiveQualityDisabled,
+  isLiveQualityId, liveQualityHeight, manualQualityDimensions, type LiveQualityId,
+} from "@/lib/liveQuality";
 
 type Message = { id: string; content: string; createdAt: string; user: { id: string; username: string; displayName: string | null; avatarUrl?: string | null; isVerified?: boolean } };
 type FollowEvent = {
@@ -29,6 +33,51 @@ type Stream = {
 // 色は明示指定（shadcn系ユーティリティは無く、bg-primaryは背景色を指すため同化する）
 const btnClass = "inline-flex items-center gap-2 rounded-xl border-2 border-[color-mix(in_srgb,var(--text-primary)_28%,transparent)] bg-[var(--bg-secondary)] px-3.5 py-2 text-sm font-bold text-[var(--text-primary)] transition hover:border-rose-500";
 const primaryBtnClass = "inline-flex items-center gap-2 rounded-xl bg-rose-600 px-5 py-2.5 font-extrabold text-white shadow-lg shadow-rose-600/30 transition hover:bg-rose-500 disabled:opacity-50";
+
+// 配信画質（2026-12-15）。従来は SDK 既定のカメラ720p/1.7Mbps・
+// 画面共有1080p15fps/2.5Mbpsで、画質不足とカクつきの主因だった。
+// 1080p30を上限に simulcast 3層（360/720/1080）を出し、dynacast で
+// 見られていない層の送信を止める。カメラが720pまでしか無い場合は
+// ブラウザがその解像度で出す（無理に引き伸ばさない）。
+const CAMERA_CAPTURE = { resolution: { width: 1920, height: 1080, frameRate: 30 } };
+const CAMERA_CAPTURE_FALLBACK = { resolution: { width: 1280, height: 720, frameRate: 30 } };
+const CAMERA_PUBLISH = {
+  simulcast: true,
+  videoCodec: "h264" as const,
+  backupCodec: { codec: "vp8" as const },
+  videoEncoding: { maxBitrate: 4_500_000, maxFramerate: 30, priority: "high" as const },
+  videoSimulcastLayers: [
+    new VideoPreset(640, 360, 600_000, 30),
+    new VideoPreset(1280, 720, 2_200_000, 30),
+  ],
+  degradationPreference: "balanced" as const,
+};
+const SCREEN_CAPTURE = {
+  resolution: { width: 1920, height: 1080, frameRate: 30 },
+  contentHint: "detail" as const,
+};
+const SCREEN_PUBLISH = {
+  simulcast: true,
+  videoCodec: "h264" as const,
+  backupCodec: { codec: "vp8" as const },
+  screenShareEncoding: { maxBitrate: 6_000_000, maxFramerate: 30, priority: "high" as const },
+  screenShareSimulcastLayers: [
+    new VideoPreset(640, 360, 600_000, 15),
+    new VideoPreset(1280, 720, 2_200_000, 30),
+  ],
+  degradationPreference: "maintain-resolution" as const,
+};
+
+// 経過時間だけを毎秒更新する。以前はページ全体が毎秒再描画され、
+// コメント一覧まで描き直されてカクつきの一因になっていた。
+function LiveElapsed({ startedAt }: { startedAt: string }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const tick = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(tick);
+  }, []);
+  return <span className="tabular-nums">{formatLiveElapsed(startedAt, now)}</span>;
+}
 
 export default function LiveRoomClient({ streamId }: { streamId: string }) {
   const videoRef = useRef<HTMLDivElement>(null);
@@ -57,7 +106,6 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   const [copied, setCopied] = useState(false);
   const [shareUrl, setShareUrl] = useState("");
   const [shareCopied, setShareCopied] = useState(false);
-  const [now, setNow] = useState(() => Date.now());
   const [followEvents, setFollowEvents] = useState<FollowEvent[]>([]);
   const [followAlertQueue, setFollowAlertQueue] = useState<FollowEvent[]>([]);
   const [followSoundOn, setFollowSoundOn] = useState(true);
@@ -74,6 +122,17 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   const lastCaptionSeqRef = useRef(0);
   const lastInterimSentRef = useRef(0);
   const recognitionRestartRef = useRef<{ timer: number | null; failures: number }>({ timer: null, failures: 0 });
+  const [quality, setQuality] = useState<LiveQualityId>("auto");
+  const [qualityMenuOpen, setQualityMenuOpen] = useState(false);
+  const [hasRemoteVideo, setHasRemoteVideo] = useState(false);
+  const [remoteMaxHeight, setRemoteMaxHeight] = useState<number | null>(null);
+  const [effectiveQuality, setEffectiveQuality] = useState("");
+  const qualityRef = useRef<LiveQualityId>("auto");
+  const qualityLoadedRef = useRef(false);
+  const remoteVideoPubsRef = useRef<Map<string, { pub: RemoteTrackPublication; identity: string }>>(new Map());
+  const statsPrevRef = useRef<{ sid: string; framesDecoded: number; at: number } | null>(null);
+  const pollStreamKeyRef = useRef("");
+  const pollChatKeyRef = useRef("");
 
   useEffect(() => { isHostRef.current = isHost; }, [isHost]);
   useEffect(() => {
@@ -85,11 +144,9 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     if (window.localStorage.getItem("xcord-live-follow-sound") === "off") setFollowSoundOn(false);
     const saved = window.localStorage.getItem("xcord-live-caption-size");
     if (saved && CAPTION_SIZES.some(s => s.id === saved)) setCaptionSize(saved as CaptionSizeId);
-  }, []);
-
-  useEffect(() => {
-    const tick = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(tick);
+    const savedQuality = window.localStorage.getItem("xcord-live-quality");
+    if (isLiveQualityId(savedQuality)) { setQuality(savedQuality); qualityRef.current = savedQuality; }
+    qualityLoadedRef.current = true;
   }, []);
 
   // コメントは下に張り付いているときだけ自動スクロール（読み返し中は邪魔しない）
@@ -179,11 +236,105 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     return () => window.clearTimeout(timer);
   }, [followAlertQueue]);
 
+  const applyQualityToPublication = useCallback((pub: RemoteTrackPublication, selected: LiveQualityId) => {
+    try {
+      if (selected === "audio") {
+        // 音声のみ: 映像データ自体を止めて帯域とCPUを下げる。
+        pub.setEnabled(false);
+        return;
+      }
+      pub.setEnabled(true);
+      const height = liveQualityHeight(selected);
+      if (height) {
+        pub.setVideoDimensions(manualQualityDimensions(height));
+      } else {
+        const el = videoRef.current;
+        pub.setVideoDimensions(autoQualityDimensions(
+          el?.clientWidth || 1280,
+          el?.clientHeight || 720,
+          window.devicePixelRatio || 1,
+        ));
+      }
+      pub.setVideoFPS(30);
+    } catch { /* 画質指定に失敗しても視聴は続ける */ }
+  }, []);
+
+  const applyQualityToAll = useCallback((selected: LiveQualityId) => {
+    remoteVideoPubsRef.current.forEach(({ pub }) => applyQualityToPublication(pub, selected));
+  }, [applyQualityToPublication]);
+
+  const refreshRemoteVideoInfo = useCallback(() => {
+    const pubs = [...remoteVideoPubsRef.current.values()];
+    setHasRemoteVideo(pubs.length > 0);
+    const heights = pubs.map(({ pub }) => pub.dimensions?.height || 0).filter(h => h > 0);
+    setRemoteMaxHeight(heights.length ? Math.max(...heights) : null);
+  }, []);
+
+  const registerRemotePublication = useCallback((pub: RemoteTrackPublication, identity: string) => {
+    if (pub.kind !== Track.Kind.Video) return;
+    remoteVideoPubsRef.current.set(pub.trackSid, { pub, identity });
+    refreshRemoteVideoInfo();
+    applyQualityToPublication(pub, qualityRef.current);
+  }, [applyQualityToPublication, refreshRemoteVideoInfo]);
+
+  useEffect(() => {
+    qualityRef.current = quality;
+    if (qualityLoadedRef.current) window.localStorage.setItem("xcord-live-quality", quality);
+    applyQualityToAll(quality);
+    if (quality === "audio") setEffectiveQuality("音声のみ");
+  }, [quality, applyQualityToAll]);
+
+  // 自動画質は表示領域の大きさに追従する（全画面化・リサイズ含む）。
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    let timer: number | null = null;
+    const observer = new ResizeObserver(() => {
+      if (qualityRef.current !== "auto") return;
+      if (timer) window.clearTimeout(timer);
+      timer = window.setTimeout(() => applyQualityToAll("auto"), 250);
+    });
+    observer.observe(el);
+    return () => { observer.disconnect(); if (timer) window.clearTimeout(timer); };
+  }, [applyQualityToAll, stream?.id]);
+
+  // 実効画質（受信している解像度とfps）を小さく表示する。
+  useEffect(() => {
+    if (!connected || quality === "audio") return;
+    let alive = true;
+    const update = async () => {
+      const pubs = [...remoteVideoPubsRef.current.values()].map(v => v.pub);
+      const pub = pubs.find(p => p.source === Track.Source.ScreenShare) || pubs[0];
+      const track = pub?.videoTrack as RemoteVideoTrack | undefined;
+      if (!pub || !track) return;
+      try {
+        const stats = await track.getReceiverStats();
+        if (!alive || !stats) return;
+        const nowMs = Date.now();
+        const prev = statsPrevRef.current;
+        let fps: number | null = null;
+        if (prev && prev.sid === pub.trackSid && nowMs > prev.at) {
+          fps = ((stats.framesDecoded - prev.framesDecoded) * 1000) / (nowMs - prev.at);
+        }
+        statsPrevRef.current = { sid: pub.trackSid, framesDecoded: stats.framesDecoded, at: nowMs };
+        const label = formatEffectiveQuality(stats.frameWidth, stats.frameHeight, fps);
+        if (label) setEffectiveQuality(prevLabel => prevLabel === label ? prevLabel : label);
+      } catch { /* 統計が取れない環境では表示しない */ }
+    };
+    void update();
+    const timer = window.setInterval(() => { if (!document.hidden) void update(); }, 2000);
+    return () => { alive = false; window.clearInterval(timer); };
+  }, [connected, quality, hasRemoteVideo]);
+
   const load = useCallback(async () => {
     const res = await fetch(`/api/live/rooms/${streamId}`, { cache: "no-store" });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || "配信を取得できませんでした");
-    setStream(data);
+    const key = JSON.stringify(data);
+    if (key !== pollStreamKeyRef.current) {
+      pollStreamKeyRef.current = key;
+      setStream(data);
+    }
     setIsHost(Boolean(data.isHost));
     if (!captionsDefaultAppliedRef.current) {
       captionsDefaultAppliedRef.current = true;
@@ -195,7 +346,14 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   const loadChat = useCallback(async () => {
     const res = await fetch(`/api/live/rooms/${streamId}/chat`, { cache: "no-store" });
     const data = await res.json();
-    if (res.ok) setMessages(data.messages || []);
+    if (res.ok) {
+      const messages = data.messages || [];
+      const key = JSON.stringify(messages);
+      if (key !== pollChatKeyRef.current) {
+        pollChatKeyRef.current = key;
+        setMessages(messages);
+      }
+    }
   }, [streamId]);
 
   useEffect(() => {
@@ -204,6 +362,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     // 状態（開始前→配信中→終了）・視聴者数・関連配信を定期的に合わせる。
     // 開いたまま放置しても「表示されない/終了後も残る」にならないようにする。
     const poll = window.setInterval(() => {
+      if (document.hidden) return;
       void (async () => {
         try {
           const s = await load();
@@ -213,7 +372,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
           if (alive) setStream(prev => prev && prev.status !== "ended" ? { ...prev, status: "ended" } : prev);
         }
       })();
-    }, 15000);
+    }, 30000);
     return () => { alive = false; window.clearInterval(poll); if (recognitionRestartRef.current.timer) window.clearTimeout(recognitionRestartRef.current.timer); recognitionRef.current?.stop(); recognitionRef.current = null; roomRef.current?.disconnect(); roomRef.current = null; };
   }, [load, loadChat]);
 
@@ -227,12 +386,35 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
       // 再接続時に古い映像要素が残って二重表示・固まった画面にならないようにする
       roomRef.current?.disconnect(); roomRef.current = null;
       videoRef.current?.querySelectorAll("video, audio").forEach(el => el.remove());
-      const room = new Room({ adaptiveStream: true, dynacast: true });
+      const room = new Room({
+        adaptiveStream: { pixelDensity: Math.min(2, window.devicePixelRatio || 1), pauseVideoInBackground: true },
+        dynacast: true,
+        videoCaptureDefaults: CAMERA_CAPTURE,
+        publishDefaults: {
+          simulcast: true,
+          videoCodec: "h264",
+          backupCodec: { codec: "vp8" },
+          audioPreset: AudioPresets.musicHighQuality,
+        },
+      });
       roomRef.current = room;
-      room.on(RoomEvent.TrackSubscribed, (track) => {
+      room.on(RoomEvent.TrackPublished, (publication, participant) => {
+        registerRemotePublication(publication, participant.identity);
+      });
+      room.on(RoomEvent.TrackSubscribed, (track, publication, participant) => {
+        registerRemotePublication(publication, participant.identity);
         const element = track.attach();
         element.className = track.kind === "video" ? `absolute inset-0 h-full w-full object-contain ${track.source === Track.Source.ScreenShare ? "z-10" : "z-0"}` : "sr-only";
+        if (element instanceof HTMLVideoElement) {
+          element.playsInline = true;
+          element.muted = true;
+          element.autoplay = true;
+        }
         videoRef.current?.appendChild(element);
+      });
+      room.on(RoomEvent.TrackUnpublished, (publication) => {
+        remoteVideoPubsRef.current.delete(publication.trackSid);
+        refreshRemoteVideoInfo();
       });
       room.on(RoomEvent.LocalTrackPublished, (publication) => {
         const track = publication.track;
@@ -271,13 +453,26 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
         return { ...s, viewerCount: remotes + (isHost ? 0 : 1) };
       });
       room.on(RoomEvent.ParticipantConnected, recountViewers);
-      room.on(RoomEvent.ParticipantDisconnected, recountViewers);
+      room.on(RoomEvent.ParticipantDisconnected, (participant) => {
+        recountViewers();
+        remoteVideoPubsRef.current.forEach((value, sid) => {
+          if (value.identity === participant.identity) remoteVideoPubsRef.current.delete(sid);
+        });
+        refreshRemoteVideoInfo();
+      });
       await room.connect(tokenData.url, tokenData.token);
+      room.remoteParticipants.forEach(participant => {
+        participant.trackPublications.forEach(publication => registerRemotePublication(publication, participant.identity));
+      });
       setConnected(true);
       if (isHost && mode === "browser") {
         // Camera/mic denial must not kill the stream: fall back step by step.
         let cam = false, mic = false; const notes: string[] = [];
-        try { await room.localParticipant.setCameraEnabled(true); cam = true; } catch { notes.push("カメラを使えませんでした"); }
+        try {
+          try { await room.localParticipant.setCameraEnabled(true, CAMERA_CAPTURE, CAMERA_PUBLISH); }
+          catch { await room.localParticipant.setCameraEnabled(true, CAMERA_CAPTURE_FALLBACK, CAMERA_PUBLISH); }
+          cam = true;
+        } catch { notes.push("カメラを使えませんでした"); }
         // 2026-12-15 外部マイク対応: 保存済みマイク選択で開始し、
         // 抜去等で失敗したら既定マイクへ落とす。
         try {
@@ -481,10 +676,10 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
 
   const chatEnabled = stream.chatEnabled !== false;
   const currentFollowAlert = followAlertQueue[0] || null;
-  const chatItems: Array<{ kind: "message"; at: string; message: Message } | { kind: "follow"; at: string; event: FollowEvent }> = [
+  const chatItems = useMemo<Array<{ kind: "message"; at: string; message: Message } | { kind: "follow"; at: string; event: FollowEvent }>>(() => [
     ...messages.map(message => ({ kind: "message" as const, at: message.createdAt, message })),
     ...followEvents.map(event => ({ kind: "follow" as const, at: event.createdAt, event })),
-  ].sort((a, b) => a.at.localeCompare(b.at));
+  ].sort((a, b) => a.at.localeCompare(b.at)), [messages, followEvents]);
   return <main className="mx-auto max-w-7xl px-4 py-6">
     <style>{`
       @keyframes liveFollowPop {
@@ -509,7 +704,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
           )}
           {!connected && <div className="relative z-10 rounded-2xl bg-black/70 px-6 py-5 backdrop-blur-sm"><Radio className="mx-auto mb-3 text-rose-500" size={40}/><p className="font-extrabold">{stream.status === "ended" ? "この配信は終了しました" : stream.status === "starting" && !isHost ? "まもなく開始します。このまま待ってね" : "ライブ映像は接続後に表示されます"}</p></div>}
           {stream.status === "live" && <span className="absolute left-3 top-3 z-20 inline-flex items-center gap-1.5 rounded-md bg-rose-600 px-2.5 py-1 text-xs font-black tracking-wider text-white shadow-lg"><span className="h-1.5 w-1.5 animate-pulse rounded-full bg-white"/>LIVE</span>}
-          {stream.status === "live" && <span className="absolute right-3 top-3 z-20 inline-flex items-center gap-3 rounded-md bg-black/75 px-2.5 py-1 text-xs font-extrabold text-white"><span className="inline-flex items-center gap-1"><Eye size={13}/>{stream.viewerCount}</span>{stream.startedAt && <span className="tabular-nums">{formatLiveElapsed(stream.startedAt, now)}</span>}</span>}
+          {stream.status === "live" && <span className="absolute right-3 top-3 z-20 inline-flex items-center gap-3 rounded-md bg-black/75 px-2.5 py-1 text-xs font-extrabold text-white"><span className="inline-flex items-center gap-1"><Eye size={13}/>{stream.viewerCount}</span>{stream.startedAt && <LiveElapsed startedAt={stream.startedAt} />}</span>}
           {isHost && currentFollowAlert && (
             <div key={currentFollowAlert.id} role="status" aria-live="polite"
               className="live-follow-alert pointer-events-none absolute inset-x-0 top-12 z-30 flex justify-center px-3 sm:top-14">
@@ -536,6 +731,43 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
                   </span>
                 </span>
               </div>
+            </div>
+          )}
+          {connected && hasRemoteVideo && (
+            <div className="absolute right-3 top-12 z-30 flex flex-col items-end gap-1.5">
+              <button type="button" aria-haspopup="menu" aria-expanded={qualityMenuOpen}
+                onClick={() => setQualityMenuOpen(v => !v)}
+                className="inline-flex items-center gap-1.5 rounded-md bg-black/75 px-2.5 py-1.5 text-xs font-extrabold text-white shadow-lg ring-1 ring-white/25 transition hover:bg-black/90">
+                <Gauge size={14} className="text-rose-400" />
+                画質 {LIVE_QUALITY_OPTIONS.find(o => o.id === quality)?.label}
+                {effectiveQuality && quality !== "audio" && <span className="font-bold text-white/70">{effectiveQuality}</span>}
+              </button>
+              {qualityMenuOpen && (
+                <div role="menu" aria-label="画質" className="w-40 overflow-hidden rounded-xl bg-black/90 p-1.5 text-left shadow-2xl ring-1 ring-white/25 backdrop-blur-sm">
+                  {LIVE_QUALITY_OPTIONS.map(option => {
+                    const disabled = isLiveQualityDisabled(option.id, remoteMaxHeight);
+                    return (
+                      <button key={option.id} type="button" role="menuitemradio" aria-checked={quality === option.id}
+                        disabled={disabled}
+                        onClick={() => { setQuality(option.id); setQualityMenuOpen(false); }}
+                        className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-sm font-extrabold transition ${quality === option.id ? "bg-rose-600 text-white" : "text-white hover:bg-white/15"} disabled:cursor-not-allowed disabled:opacity-35`}>
+                        <span>{option.label}</span>
+                        {quality === option.id && <Check size={15} />}
+                      </button>
+                    );
+                  })}
+                  {remoteMaxHeight && remoteMaxHeight < 1080 && (
+                    <p className="px-3 pb-1.5 pt-1 text-[11px] font-semibold leading-snug text-white/55">
+                      この配信は最大{remoteMaxHeight}pです
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+          {connected && hasRemoteVideo && quality === "audio" && (
+            <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
+              <p className="rounded-2xl bg-black/70 px-6 py-5 font-extrabold text-white backdrop-blur-sm">音声のみで視聴中</p>
             </div>
           )}
           {captionsOn && (captionFinal || captionInterim) && (() => {
@@ -632,7 +864,18 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
           </span>}
           {isHost && stream.status !== "ended" && !connected && <button onClick={() => void toggleCaptions()} aria-pressed={captioning} className={btnClass}><Captions size={16}/>{captioning ? "字幕を止める" : "リアルタイム字幕（OBSでも可）"}</button>}
           {connected && isHost && <>
-            <button onClick={async () => { const next = !cameraOn; await roomRef.current?.localParticipant.setCameraEnabled(next); setCameraOn(next); }} className={btnClass}>{cameraOn ? <Camera size={16}/> : <CameraOff size={16}/>}カメラ</button>
+            <button onClick={async () => {
+              const next = !cameraOn;
+              try {
+                if (next) {
+                  try { await roomRef.current?.localParticipant.setCameraEnabled(true, CAMERA_CAPTURE, CAMERA_PUBLISH); }
+                  catch { await roomRef.current?.localParticipant.setCameraEnabled(true, CAMERA_CAPTURE_FALLBACK, CAMERA_PUBLISH); }
+                } else {
+                  await roomRef.current?.localParticipant.setCameraEnabled(false);
+                }
+                setCameraOn(next);
+              } catch { setError("カメラを使えませんでした"); }
+            }} className={btnClass}>{cameraOn ? <Camera size={16}/> : <CameraOff size={16}/>}カメラ</button>
             <button onClick={async () => { const next = !micOn; const savedMic = getCallDeviceId("audioinput"); await roomRef.current?.localParticipant.setMicrophoneEnabled(next, next && savedMic ? { deviceId: { exact: savedMic } } : undefined); setMicOn(next); }} className={btnClass}>{micOn ? <Mic size={16}/> : <MicOff size={16}/>}マイク</button>
             <CallDeviceSettings micOnly micTest onSwitchAudio={async (deviceId) => {
               const room = roomRef.current;
@@ -642,7 +885,16 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
             <button onClick={async () => {
               try {
                 const next = !screenShareOn;
-                await roomRef.current?.localParticipant.setScreenShareEnabled(next);
+                if (next) {
+                  try { await roomRef.current?.localParticipant.setScreenShareEnabled(true, SCREEN_CAPTURE, SCREEN_PUBLISH); }
+                  catch (e) {
+                    // 解像度指定だけが原因なら既定で再試行する。共有キャンセル時は再表示しない。
+                    if ((e as { name?: string })?.name !== "OverconstrainedError") throw e;
+                    await roomRef.current?.localParticipant.setScreenShareEnabled(true, undefined, SCREEN_PUBLISH);
+                  }
+                } else {
+                  await roomRef.current?.localParticipant.setScreenShareEnabled(false);
+                }
                 setScreenShareOn(next);
                 setError("");
               } catch (e) {
@@ -674,6 +926,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
             <li>下のボタンで配信キーを発行する</li>
             <li>OBSの「設定 → 配信」でサービスを「カスタム」にし、サーバーとストリームキーに貼る</li>
             <li>OBSで「配信開始」を押す（映像が届くと自動でLIVEになります）</li>
+            <li>画質のおすすめ：出力1920×1080・30fps・映像ビットレート6000kbps・キーフレーム間隔2秒。OBS側の出力が画質の上限になります。既に発行済みのキーは、再発行すると新しい高画質設定（1080p30・3層）になります</li>
             <li>字幕はこの画面で「リアルタイム字幕」を押すと、OBS配信中でもあなたのマイクの声が字幕になります（Chrome推奨）</li>
           </ol>
           {!obs ? <button disabled={obsBusy} onClick={() => void fetchObsKey()} className={`mt-3 ${primaryBtnClass}`}>{obsBusy ? "発行中…" : "OBS用配信キーを発行"}</button> :
