@@ -1751,9 +1751,9 @@ export default function PostComposer({
                   [detail.field, detail.message].filter((part) => typeof part === "string" && part).join(": ")
                 )
                 .filter(Boolean)
-                .join("\\n")
+                .join("\n")
             : "";
-          alert([data.error || "投稿に失敗しました。時間をおいて再度お試しください", detailText].filter(Boolean).join("\\n"));
+          alert([data.error || "投稿に失敗しました。時間をおいて再度お試しください", detailText].filter(Boolean).join("\n"));
           return;
         }
         clearClientRequestId(mainRequestIdRef, mainSignature);
