@@ -3,7 +3,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
 import { useSession } from "next-auth/react";
 import Link from "next/link";
-import { Home, Users, Bell, Mail, Settings, Compass, User, Hash, Bookmark, Plus, Sparkles, Feather, CalendarClock, List, Gamepad2, Music, Trophy, BookOpen, Camera, Search, MoreHorizontal } from "lucide-react";
+import { Home, Users, Bell, Mail, Settings, Compass, User, Hash, Bookmark, Plus, Sparkles, Feather, CalendarClock, List, Gamepad2, Music, Trophy, BookOpen, Camera, Search, MoreHorizontal, Radio } from "lucide-react";
 import useSWR from "swr";
 import AccountSwitcher from "./AccountSwitcher";
 import { LogoMark } from "./Logo";
@@ -31,6 +31,10 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
   // 通知バッジは軽量カウント (?count=1) を使う。全件取得はしない。
   // 数え方は一覧と同じ（最新200件・陳腐化除外・いいね/リアクションのグループ化・返信グループの件数合計）。
   const notifCount = useNotificationCount();
+  // 2026-12-15: ライブ配信の入口がナビに無く到達できなかったため追加。
+  // 配信中件数は軽量カウントAPIを60秒間隔で取得しバッジ表示する。
+  const { data: liveCountData } = useSWR(session?.user ? "/api/live/count" : null, fetcher, { refreshInterval: 60000 });
+  const liveCount = typeof liveCountData?.count === "number" ? liveCountData.count : 0;
   // C-U1: 最後に開いたサーバーを覚えておき、「サーバー」リンクの行き先にする。
   // Team A がチャンネル画面で書き込むキー (xcord:lastServerId) を読む。
   // SSR では localStorage を読まないよう、クライアント側で読んで state に入れる。
@@ -130,6 +134,7 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
               <NavItem href="/games" icon={<Gamepad2 size={22} />} label="ゲーム" active={pathname?.startsWith("/games")} compact={isX} />
               <NavItem href="/tournaments" icon={<Trophy size={22} />} label="トーナメント" active={pathname?.startsWith("/tournaments")} compact={isX} />
               <NavItem href="/music" icon={<Music size={22} />} label="ミュージック" active={pathname?.startsWith("/music")} compact={isX} />
+              <NavItem href="/live" icon={<Radio size={22} className={liveCount > 0 ? "text-red-500" : undefined} />} label="ライブ" active={pathname?.startsWith("/live")} badge={liveCount} compact={isX} />
               <NavItem href="/wiki" icon={<BookOpen size={22} />} label="Wiki" active={pathname?.startsWith("/wiki")} compact={isX} />
               <NavItem href="/log" icon={<Camera size={22} />} label="今ログ" active={pathname?.startsWith("/log")} compact={isX} />
             </>
@@ -257,6 +262,7 @@ function NavItem({ href, onClick, icon, label, active, badge = 0, compact = fals
 // 下部ナビは 6 項目のまま (U-01 の 6 列と衝突させないため増やさない)。
 // Wiki は下部ナビのタブからここへ移設する。
 const MORE_MENU_LINKS = [
+  { href: "/live", label: "ライブ", icon: <Radio size={18} /> },
   { href: "/games", label: "ゲーム", icon: <Gamepad2 size={18} /> },
   { href: "/music", label: "ミュージック", icon: <Music size={18} /> },
   { href: "/tournaments", label: "トーナメント", icon: <Trophy size={18} /> },

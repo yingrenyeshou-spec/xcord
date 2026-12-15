@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import useSWR from "swr";
-import { Search, Home, Bell, Mail, Settings, Compass, Bookmark, Users, Hash, Volume2, Keyboard } from "lucide-react";
+import { Search, Home, Bell, Mail, Settings, Compass, Bookmark, Users, Hash, Volume2, Keyboard, Radio } from "lucide-react";
 import Avatar from "./Avatar";
 import { registerEsc } from "@/lib/escStack";
 import { useSession } from "next-auth/react";
@@ -328,6 +328,7 @@ export default function QuickSwitcher() {
       { id: "nav-notifications", label: "通知", href: "/notifications", icon: <Bell size={16} /> },
       { id: "nav-dm", label: "メッセージ", href: "/dm", icon: <Mail size={16} /> },
       { id: "nav-bookmarks", label: "ブックマーク", href: "/bookmarks", icon: <Bookmark size={16} /> },
+      { id: "nav-live", label: "ライブ配信", href: "/live", icon: <Radio size={16} /> },
       { id: "nav-friends", label: "フレンド", href: "/friends", icon: <Users size={16} /> },
       { id: "nav-settings", label: "設定", href: "/settings", icon: <Settings size={16} /> },
       { id: "nav-discover", label: "サーバーを探す", href: "/servers/discover", icon: <Compass size={16} /> },
