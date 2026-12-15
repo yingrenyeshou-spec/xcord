@@ -305,9 +305,6 @@ export default function AdminPage() {
   // 2026-11-26 日次 #11: GET は { notes, nextCursor } を返す。未投稿メモが
   // 先に並ぶため、50 件を超えた分は「もっと見る」でカーソルを辿って読む。
   const notesList: any[] = updateNotes?.notes || [];
-  const [extraNotes, setExtraNotes] = useState<any[]>([]);
-  const [notesNextCursor, setNotesNextCursor] = useState<string | null | undefined>(undefined);
-  const [loadingMoreNotes, setLoadingMoreNotes] = useState(false);
   const allUpdateNotes = [...notesList, ...extraNotes];
   const updateNotesNextCursor = notesNextCursor !== undefined ? notesNextCursor : updateNotes?.nextCursor ?? null;
   const loadMoreNotes = async () => {
