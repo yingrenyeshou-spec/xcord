@@ -411,12 +411,13 @@ section("視聴者画質選択");
 /* ---------- 4b. 字幕ロジック ---------- */
 section("字幕ロジック");
 {
+  let c;
   try {
     const src = read("src/lib/liveCaptions.ts");
     const js = ts.transpileModule(src, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText;
     const mod = { exports: {} };
     new Function("module", "exports", js)(mod, mod.exports);
-    const c = mod.exports;
+    c = mod.exports;
     const cases = [
       ["辞書補正 テトリス", c.cleanCaptionText("てとりすで全消しした", { final: true }) === "テトリスで全消しした。"],
       ["辞書補正 xcord/OBS", c.cleanCaptionText("えっくすこーどでおーびーえす配信", { final: true }).includes("xcord")],
