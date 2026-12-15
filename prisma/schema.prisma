@@ -1100,19 +1100,48 @@ model FighterRating {
   @@index([userId])
 }
 
-// テトリス・クイックマッチの戦闘力 (2026-12-14)。Elo 方式・シーズンなし。
-// 更新は server.js の tetrisFinishMatch 経由のみ (部屋対戦は対象外)。
-// streak は現在の連勝数 (負けで 0)、peak は歴代最高戦闘力。
+// テトリス・オンライン対戦の戦闘力 (2026-12-14、ゲスト対応 2026-12-15)。
+// Elo 方式・シーズンなし。更新は server.js の tetrisFinishMatch 経由のみ。
+// streak は符号付き連勝/連敗数、peak は歴代最高戦闘力。
+// guestGain* はゲストが絡む試合でログイン済みアカウントが得た
+// 戦闘力の1日上限 (JST日付) 管理用。負けの下がりには上限を付けない。
 model TetrisRating {
-  id         String   @id @default(cuid())
-  userId     String   @unique
-  rating     Int      @default(1500)
-  wins       Int      @default(0)
-  losses     Int      @default(0)
-  peak       Int      @default(1500)
-  streak     Int      @default(0)
-  bestStreak Int      @default(0)
-  updatedAt  DateTime @updatedAt
+  id             String   @id @default(cuid())
+  userId         String   @unique
+  rating         Int      @default(1500)
+  wins           Int      @default(0)
+  losses         Int      @default(0)
+  peak           Int      @default(1500)
+  streak         Int      @default(0)
+  bestStreak     Int      @default(0)
+  guestGainDate  String?
+  guestGainToday Int      @default(0)
+  updatedAt      DateTime @updatedAt
+
+  @@index([rating])
+}
+
+// テトリス・ゲストの戦闘力 (2026-12-15)。
+// guestId の生値は保存せず sha256 ハッシュだけをキーにする。
+// displayName/nameKey はランキング表示とゲスト名重複禁止の永続予約用。
+// dailyGain* はゲスト本人の1日ゲイン上限 (JST日付)、lastIpHash は
+// 同一IP判定の補助用で IP の生値は保存しない。
+model TetrisGuestRating {
+  id             String   @id @default(cuid())
+  guestKeyHash   String   @unique
+  displayName    String
+  nameKey        String   @unique
+  rating         Int      @default(1500)
+  wins           Int      @default(0)
+  losses         Int      @default(0)
+  peak           Int      @default(1500)
+  streak         Int      @default(0)
+  bestStreak     Int      @default(0)
+  dailyGainDate  String?
+  dailyGainToday Int      @default(0)
+  lastIpHash     String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
 
   @@index([rating])
 }

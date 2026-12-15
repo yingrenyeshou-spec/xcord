@@ -19,7 +19,7 @@ export const TETRIS_GARBAGE_DELAY_MS = 600;
 export type TetrisPlayerInfo = {
   userId: string;
   name: string;
-  /** 独立サイトのゲスト相手か (2026-12-15)。ゲスト相手はフリー対戦。 */
+  /** ゲスト相手か (2026-12-15)。ゲストも永続戦闘力を持ち、試合はランク戦。 */
   isGuest?: boolean;
   /** 戦闘力 (2026-12-14)。未取得なら null。 */
   rating?: number | null;

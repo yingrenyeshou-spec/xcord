@@ -56,6 +56,7 @@ type TetrisRankTopEntry = {
   wins: number;
   losses: number;
   streak: number;
+  isGuest?: boolean;
   isMe: boolean;
 };
 
@@ -70,6 +71,15 @@ function RankChip({ rating, small }: { rating: number; small?: boolean }) {
       <span aria-hidden>{band.icon}</span>
       {band.name}
       <span className="tabular-nums">{rating.toLocaleString()}</span>
+    </span>
+  );
+}
+
+/** ゲスト表示バッジ (相手が独立サイトのゲストのとき)。 */
+function GuestBadge() {
+  return (
+    <span className="rounded-full bg-white/10 px-2 py-0.5 text-[11px] font-black text-white/70">
+      ゲスト
     </span>
   );
 }
@@ -148,6 +158,9 @@ function RankRanking({ top }: { top: TetrisRankTopEntry[] }) {
                 </span>
               )}
               <span className="min-w-0 flex-1 truncate font-bold">{e.displayName}</span>
+              {e.isGuest && (
+                <span className="shrink-0 rounded-full bg-white/10 px-1.5 py-0.5 text-[10px] font-black text-white/70">ゲスト</span>
+              )}
               {e.streak >= 3 && <span className="shrink-0 text-xs text-orange-300">🔥{e.streak}</span>}
               <span className="shrink-0 text-xs font-black" style={{ color: band.color }}>{band.name}</span>
               <span className="w-14 shrink-0 text-right font-black tabular-nums">{e.rating.toLocaleString()}</span>
@@ -540,12 +553,10 @@ export default function TetrisOnline({
     clearFallbackTimer();
     // opponentId は送らない (2026-12-15): サーバーは相補記録が無いと 400 で
     // 弾くため、先に送った側・相手が送らない場合は永久に記録されなかった。
-    // 相手が独立サイトのゲストの試合は勝敗記録を送らない (フリー対戦。
-    // ゲスト相手に勝ちを稼いで戦績を盛るのを防ぐ。戦闘力はサーバー側でも
-    // ゲスト含み試合では一切動かない)。
-    if (!oppInfoRef.current?.isGuest) {
-      reportGameResult("tetris", state.result.win ? "win" : "lose");
-    }
+    // ゲスト相手の試合も勝敗として記録する (2026-12-15)。
+    // 戦闘力の増減はサーバー側で確定し、量産対策の倍率・上限も
+    // サーバーが掛けるため、ここは通常どおり報告する。
+    reportGameResult("tetris", state.result.win ? "win" : "lose");
     if (state.result.myScore > 0) updateScoreRecord("tetris:score", state.result.myScore);
   }, [state.result, state.matchKey, state.opponentId, clearFallbackTimer]);
 
@@ -716,9 +727,10 @@ export default function TetrisOnline({
           {state.peerName && inMatch && (
             <p className="mt-1 flex flex-wrap items-center gap-2 text-xs text-white/70">
               <span>相手: {state.peerName}</span>
+              {oppInfo?.isGuest && <GuestBadge />}
               {typeof oppInfo?.rating === "number" && <RankChip rating={oppInfo.rating} small />}
               <span className={`rounded-full px-2 py-0.5 font-black ${ranked ? "bg-amber-400/20 text-amber-300" : "bg-white/10 text-white/60"}`}>
-                {ranked ? "⚔️ ランク戦" : "フリー対戦"}
+                {ranked ? "⚔️ ランク戦" : "オンライン対戦"}
               </span>
             </p>
           )}
@@ -817,8 +829,10 @@ export default function TetrisOnline({
               {copied ? "コピー済み" : "招待リンクをコピー"}
             </button>
           </div>
-          <p className="text-sm font-bold">
+          <p className="flex items-center gap-2 text-sm font-bold">
             {state.peerName ? `相手: ${state.peerName}` : "相手を待っています…"}
+            {state.peerName && oppInfo?.isGuest && <GuestBadge />}
+            {state.peerName && typeof oppInfo?.rating === "number" && <RankChip rating={oppInfo.rating} small />}
           </p>
           <button
             type="button"
@@ -842,8 +856,9 @@ export default function TetrisOnline({
               <TetrisGame key={`tetris-versus-${state.matchKey}`} versus={versus} />
             </div>
             <div className="w-[140px] shrink-0 text-center">
-              <div className="text-xs font-bold text-white/70">
-                {state.peerName ?? "相手"}
+              <div className="flex items-center justify-center gap-1.5 text-xs font-bold text-white/70">
+                <span className="min-w-0 truncate">{state.peerName ?? "相手"}</span>
+                {oppInfo?.isGuest && <GuestBadge />}
               </div>
               <div className="relative mx-auto mt-1 w-fit">
                 <OpponentBoard state={opp} />
@@ -895,11 +910,14 @@ export default function TetrisOnline({
                 <div className="text-2xl font-black text-amber-300">VS</div>
                 <div>
                   <div className="text-sm font-black">{state.peerName ?? "相手"}</div>
-                  {typeof oppInfo?.rating === "number" ? (
-                    <RankChip rating={oppInfo.rating} />
-                  ) : (
-                    <span className="text-xs font-bold text-white/60">戦闘力 ?</span>
-                  )}
+                  <span className="flex items-center justify-center gap-1.5">
+                    {oppInfo?.isGuest && <GuestBadge />}
+                    {typeof oppInfo?.rating === "number" ? (
+                      <RankChip rating={oppInfo.rating} />
+                    ) : (
+                      <span className="text-xs font-bold text-white/60">戦闘力 ?</span>
+                    )}
+                  </span>
                 </div>
               </div>
               {ranked && typeof oppInfo?.rating === "number" && (
@@ -992,6 +1010,24 @@ export default function TetrisOnline({
                       {ratingBreakdownText(ratingDelta) && (
                         <span className="text-[11px] font-bold text-white/55 tabular-nums">
                           {ratingBreakdownText(ratingDelta)}
+                        </span>
+                      )}
+                      {typeof ratingDelta.opponentDelta === "number" && (
+                        <span className="text-xs font-bold text-white/70 tabular-nums">
+                          {ratingDelta.opponentName ?? "相手"}
+                          {ratingDelta.opponentIsGuest ? "（ゲスト）" : ""}：
+                          {ratingDelta.opponentBefore?.toLocaleString()} → {ratingDelta.opponentAfter?.toLocaleString()}
+                          （{ratingDelta.opponentDelta >= 0 ? "+" : ""}{ratingDelta.opponentDelta}）
+                        </span>
+                      )}
+                      {(ratingDelta.gainMultiplier ?? 1) < 1 && (
+                        <span className="text-[11px] font-bold text-white/55">
+                          新規ゲスト相手のため、勝ち分の増加は抑えめです
+                        </span>
+                      )}
+                      {(ratingDelta.dailyCapReduction ?? 0) > 0 && (
+                        <span className="text-[11px] font-bold text-white/55">
+                          今日のゲスト戦ゲイン上限に達したため、増加はここまでです
                         </span>
                       )}
                       {(ratingDelta.provisionalLeft ?? 0) > 0 && (

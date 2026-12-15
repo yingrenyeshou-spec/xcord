@@ -1,12 +1,14 @@
 // テトリス独立サイトのゲスト名チェック (2026-12-15)。
 //
 // ゲスト名は重複禁止 (ユーザー要望): 既存ユーザーの username /
-// displayName、予約語、現在接続中 (＋切断後30分の猶予) の他のゲスト名と
+// displayName、予約語、現在接続中 (＋切断後30分の猶予) の他のゲスト名、
+// 戦闘力ランキングに載っている他のゲスト名 (TetrisGuestRating.nameKey) と
 // 重なる名前は使えない。接続時の強制チェックと予約は server.js の
 // acceptGuest が行い、ここは入力時の事前チェック用 API が使う。
 // 正規化ルールは server.js の normalizeGuestNameKey と揃えること
 // (NFKC → 小文字化 → 空白・ゼロ幅・双方向制御文字を除去)。
 
+import { createHash } from "crypto";
 import { prisma } from "./prisma";
 
 /** ゲスト名の上限 (文字単位)。server.js / 独立サイト側と揃える。 */
@@ -82,6 +84,21 @@ export async function checkGuestName(
   const registry = guestNameRegistry();
   if (registry?.isTakenByOther(key, guestId)) {
     return { ok: false, name, reason: "taken-guest" };
+  }
+
+  // ランキングに載っているゲストの名前は永続的にそのゲストのもの。
+  // 自分自身 (同じ guestId のハッシュ) なら再使用できる。
+  const persistedOwner = await prisma.tetrisGuestRating.findUnique({
+    where: { nameKey: key },
+    select: { guestKeyHash: true },
+  });
+  if (persistedOwner) {
+    const myHash = guestId
+      ? createHash("sha256").update(guestId).digest("hex")
+      : "";
+    if (persistedOwner.guestKeyHash !== myHash) {
+      return { ok: false, name, reason: "taken-guest" };
+    }
   }
 
   // 既存ユーザーの username / displayName との重複。NFKC 等の表記ゆれまで

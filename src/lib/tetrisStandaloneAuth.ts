@@ -67,7 +67,7 @@ export function corsHeaders(
   return {
     "Access-Control-Allow-Origin": normalizeOrigin(origin),
     "Access-Control-Allow-Methods": methods,
-    "Access-Control-Allow-Headers": "Authorization, Content-Type",
+    "Access-Control-Allow-Headers": "Authorization, Content-Type, X-Tetris-Guest-Id",
     "Access-Control-Max-Age": "600",
     Vary: "Origin",
   };

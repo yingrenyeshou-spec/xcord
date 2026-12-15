@@ -73,6 +73,9 @@ export function tetrisUpsetBonusPreview(
 }
 
 export type TetrisRatingInfo = {
+  /** ゲストの永続戦闘力か (2026-12-15)。 */
+  isGuest?: boolean;
+  displayName?: string;
   rating: number;
   wins: number;
   losses: number;
@@ -112,6 +115,20 @@ export type TetrisRatingDelta = {
   lossCushion?: number;
   /** 認定戦の残り試合数 (0=終了。旧サーバーでは未送信)。 */
   provisionalLeft?: number;
+  /** ゲストが絡む試合か / 自分がゲストか (2026-12-15)。 */
+  guestMatch?: boolean;
+  isGuest?: boolean;
+  /** 新規ゲスト・同一IP対策で勝者ゲインに掛かった倍率 (1=通常)。 */
+  gainMultiplier?: number;
+  /** 1日上限で削られた分と、今日あと得られる分。 */
+  dailyCapReduction?: number;
+  dailyGainLeft?: number | null;
+  /** 相手側の増減 (結果画面で双方分を出す)。 */
+  opponentName?: string;
+  opponentIsGuest?: boolean;
+  opponentBefore?: number;
+  opponentAfter?: number;
+  opponentDelta?: number;
   wins: number;
   losses: number;
   streak: number;
