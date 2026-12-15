@@ -277,11 +277,41 @@ export type CaptionRecognitionHint = { phrase: string; boost: number };
 
 // 配信者名・参加者名を最優先し、次にゲーム用語・技名・ファイター名を渡す。
 // 数千語を一括送信しないように上限を設ける。かな読みも一部追加する。
+export function normalizeCaptionNameHints(values: unknown[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const value of values) {
+    if (typeof value !== "string") continue;
+    const name = normalizeCaptionRaw(value).replace(/[\\u0000-\\u001f\\u007f]/g, "").slice(0, 48);
+    if (name.length < 2 || /^(https?:|www\\.)/i.test(name)) continue;
+    const key = name.toLocaleLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(name);
+    if (out.length >= 24) break;
+  }
+  return out;
+}
+
+function sampleCaptionTerms<T>(terms: readonly T[], max: number): T[] {
+  if (terms.length <= max) return [...terms];
+  if (max <= 1) return terms.length ? [terms[0]] : [];
+  const sampled: T[] = [];
+  const seen = new Set<number>();
+  for (let i = 0; i < max; i++) {
+    const index = Math.round((i * (terms.length - 1)) / (max - 1));
+    if (!seen.has(index)) { seen.add(index); sampled.push(terms[index]); }
+  }
+  return sampled;
+}
+
+// 配信者名・参加者名を最優先し、全ファイター名と幅広い技・対戦・配信用語を渡す。
+// 固有名詞辞書自体は全件を候補選択にも利用し、ブラウザヒントは偏りすぎない量に調整。
 export function buildCaptionRecognitionHints(
   dynamicTerms: string[] = [],
-  limit = 180,
+  limit = 260,
 ): CaptionRecognitionHint[] {
-  const cap = Math.max(1, Math.min(300, Math.floor(limit) || 180));
+  const cap = Math.max(1, Math.min(360, Math.floor(limit) || 260));
   const out: CaptionRecognitionHint[] = [];
   const seen = new Set<string>();
   const add = (raw: string, boost: number, addReading = false) => {
@@ -299,12 +329,12 @@ export function buildCaptionRecognitionHints(
     }
   };
 
-  for (const term of dynamicTerms) add(term, 7.0, true);
-  for (const term of SMASH_TECH_TERMS) add(term, 4.8);
-  for (const term of SMASH_SPECIAL_MOVES) add(term, 4.4);
-  for (const term of SMASH_FIGHTERS) add(term, 4.2, true);
-  for (const term of SMASH_STAGES_AND_ITEMS) add(term, 3.4);
-  for (const term of STREAMING_CAPTION_TERMS) add(term, 2.8);
+  for (const term of normalizeCaptionNameHints(dynamicTerms)) add(term, 7.0, true);
+  for (const term of SMASH_FIGHTERS) add(term, 5.2);
+  for (const term of sampleCaptionTerms(SMASH_TECH_TERMS, 35)) add(term, 4.8);
+  for (const term of sampleCaptionTerms(SMASH_SPECIAL_MOVES, 45)) add(term, 4.4);
+  for (const term of sampleCaptionTerms(SMASH_STAGES_AND_ITEMS, 14)) add(term, 3.4);
+  for (const term of sampleCaptionTerms(STREAMING_CAPTION_TERMS, 14)) add(term, 2.8);
 
   return out.slice(0, cap);
 }
