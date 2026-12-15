@@ -70,6 +70,9 @@ export default function AdminPage() {
   const [extraReports, setExtraReports] = useState<any[]>([]);
   const [reportsNextCursor, setReportsNextCursor] = useState<string | null | undefined>(undefined);
   const [loadingMoreReports, setLoadingMoreReports] = useState(false);
+  const [extraNotes, setExtraNotes] = useState<any[]>([]);
+  const [notesNextCursor, setNotesNextCursor] = useState<string | null | undefined>(undefined);
+  const [loadingMoreNotes, setLoadingMoreNotes] = useState(false);
   useEffect(() => {
     setExtraUsers([]);
     setUsersNextCursor(undefined);
