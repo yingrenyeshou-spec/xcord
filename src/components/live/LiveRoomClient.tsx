@@ -934,6 +934,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   async function toggleVideoFullscreen() {
     const element = videoRef.current;
     if (!element) return;
+    const orientation = screen.orientation as ScreenOrientation & { lock?: (orientation: "landscape") => Promise<void>; unlock?: () => void };
     if (videoFullscreen) {
       const doc = document as Document & { webkitExitFullscreen?: () => void };
       try {
@@ -943,6 +944,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
       } catch {
         setVideoFullscreen(false);
       }
+      try { orientation.unlock?.(); } catch { /* orientation lock is optional */ }
       return;
     }
 
@@ -960,6 +962,8 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
       // Safariの制約などでネイティブFullscreenに失敗した場合はCSS方式へ。
     }
     setVideoFullscreen(true);
+    // Mobile browsers may reject this outside supported fullscreen modes; CSS fullscreen still works.
+    try { await orientation.lock?.("landscape"); } catch { /* device/browser does not allow orientation lock */ }
   }
 
   async function endStream() {
@@ -1139,7 +1143,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     <Link href="/live" className="mb-5 inline-flex items-center gap-2 rounded-full border-2 border-[color-mix(in_srgb,var(--text-primary)_25%,transparent)] bg-[var(--bg-secondary)] px-3.5 py-1.5 text-sm font-extrabold text-[var(--text-primary)] transition hover:border-rose-500"><ArrowLeft size={16}/>配信一覧</Link>
     <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_360px]">
       <section className="min-w-0">
-        <div ref={videoRef} className={`xcord-live-stage relative flex items-center justify-center overflow-hidden bg-black text-center text-white shadow-2xl ring-1 ring-white/10 ${videoFullscreen ? "!fixed !inset-0 !z-[9999] !h-[100dvh] !w-screen !max-w-none !aspect-auto !rounded-none" : "aspect-video rounded-2xl"}`}>
+        <div ref={videoRef} className={`xcord-live-stage relative flex items-center justify-center overflow-hidden bg-black text-center text-white shadow-2xl ring-1 ring-white/10 ${videoFullscreen ? "xcord-live-stage-fullscreen !fixed !inset-0 !z-[99999] !h-[100dvh] !w-screen !max-w-none !aspect-auto !rounded-none" : "aspect-video rounded-2xl"}`} onDoubleClick={() => { if (!videoFullscreen) void toggleVideoFullscreen(); }}>
           {!connected && stream.thumbnailUrl && stream.status !== "ended" && (
             // eslint-disable-next-line @next/next/no-img-element
             <img src={stream.thumbnailUrl} alt="" className="absolute inset-0 h-full w-full object-cover opacity-60" />
