@@ -2255,6 +2255,68 @@ app.prepare().then(() => {
     if (!name) name = "ゲスト" + String(guestId || "").slice(-4);
     return name;
   }
+  // ---- ゲスト名の重複禁止 (2026-12-15 ユーザー要望) ----
+  // 既存ユーザーの username / displayName、予約語、接続中 (＋切断後
+  // 30分の猶予) の他のゲスト名と重なる名前は使えない。予約は接続時に
+  // ここで原子的に行う (確認と登録の間に await を挟まない)。事前
+  // チェック API (src/lib/guestName.ts) と正規化・予約語を揃えること。
+  const GUEST_NAME_RESERVED = new Set([
+    "ゲスト", "guest", "運営", "管理者", "公式",
+    "admin", "administrator", "system", "xcord",
+  ]);
+  const GUEST_NAME_GRACE_MS = 30 * 60 * 1000;
+  // 正規化キー -> { guestId, count (接続中ソケット数), expiresAt }
+  const guestNameReservations = new Map();
+  function normalizeGuestNameKey(name) {
+    return String(name || "")
+      .normalize("NFKC")
+      .toLowerCase()
+      .replace(/[\s\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]/g, "");
+  }
+  function guestNameTakenByOther(key, guestId, now) {
+    if (guestNameReservations.size > 5000) {
+      for (const [k, v] of guestNameReservations) {
+        if (v.count <= 0 && v.expiresAt <= now) guestNameReservations.delete(k);
+      }
+    }
+    const r = guestNameReservations.get(key);
+    if (!r) return false;
+    if (r.count <= 0 && r.expiresAt <= now) {
+      guestNameReservations.delete(key);
+      return false;
+    }
+    return r.guestId !== guestId;
+  }
+  // 既存ユーザー名の正規化キー集合 (60秒キャッシュ。ゲスト接続のたびに
+  // 全ユーザーを引かないため)。DB 障害時は古いキャッシュを使い、
+  // キャッシュが無ければ null (呼び出し側で fail-closed にする)。
+  let guestUserNameKeysCache = { at: 0, keys: null };
+  async function guestUserNameKeys() {
+    const now = Date.now();
+    if (guestUserNameKeysCache.keys && now - guestUserNameKeysCache.at < 60 * 1000) {
+      return guestUserNameKeysCache.keys;
+    }
+    try {
+      const users = await prisma.user.findMany({
+        select: { username: true, displayName: true },
+      });
+      const keys = new Set();
+      for (const u of users) {
+        keys.add(normalizeGuestNameKey(u.username));
+        if (u.displayName) keys.add(normalizeGuestNameKey(u.displayName));
+      }
+      guestUserNameKeysCache = { at: now, keys };
+      return keys;
+    } catch {
+      return guestUserNameKeysCache.keys;
+    }
+  }
+  // 事前チェック API から接続中ゲスト名を見られるよう公開する
+  // (API Route は同一プロセス。global._io 等と同じ方式)。
+  global._tetrisGuestNameRegistry = {
+    isTakenByOther: (key, guestId) =>
+      guestNameTakenByOther(key, guestId, Date.now()),
+  };
   // 両者ともログイン済みのときだけ ranked。players は試合プレイヤーでも
   // キューエントリでもよい (isGuest / userId を見る)。
   function tetrisMatchRanked(players) {
@@ -2303,7 +2365,7 @@ app.prepare().then(() => {
       // 上限とは別カウンタ。ハンドシェイクIPレート制限は共通)。
       const handshakeAuth = (socket.handshake && socket.handshake.auth) || {};
       const handshakeToken = typeof handshakeAuth.token === "string" ? handshakeAuth.token.trim() : "";
-      const acceptGuest = () => {
+      const acceptGuest = async () => {
         if (handshakeAuth.guest !== true) return false;
         const guestId = typeof handshakeAuth.guestId === "string" ? handshakeAuth.guestId : "";
         if (!/^[A-Za-z0-9_-]{16,64}$/.test(guestId)) {
@@ -2322,9 +2384,86 @@ app.prepare().then(() => {
           next(new Error("too-many-connections"));
           return true;
         }
-        // 確認と加算の間に await は無いため並行ハンドシェイクでも
-        // 上限を超えない。
-        guestSocketCountByIp.set(guestIp, currentGuestCount + 1);
+        // ゲスト名の重複禁止 (2026-12-15): 予約語・既存ユーザー名・
+        // 他のゲスト名と重なったら接続を拒否する (クライアントは
+        // guest-name-taken を受けて名前変更を促す)。名前未指定の
+        // 自動名 (ゲスト+末尾4文字) が重なった場合は末尾を変えて
+        // 空きを探す。
+        const rawGuestName = typeof handshakeAuth.guestName === "string"
+          ? handshakeAuth.guestName.trim() : "";
+        let guestDisplayName = sanitizeGuestName(handshakeAuth.guestName, guestId);
+        let guestNameKey = normalizeGuestNameKey(guestDisplayName);
+        const userNameKeys = await guestUserNameKeys();
+        if (!userNameKeys) {
+          // 既存ユーザー名を確認できない間はなりすましを防ぐため弾く。
+          next(new Error("guest-name-check-failed"));
+          return true;
+        }
+        const nameConflict = (key) =>
+          GUEST_NAME_RESERVED.has(key)
+          || userNameKeys.has(key)
+          || guestNameTakenByOther(key, guestId, Date.now());
+        if (nameConflict(guestNameKey)) {
+          if (rawGuestName) {
+            next(new Error("guest-name-taken"));
+            return true;
+          }
+          let resolved = false;
+          for (let i = 0; i < 20 && !resolved; i++) {
+            const suffix = crypto.createHash("sha256")
+              .update(guestId + ":" + i).digest("hex").slice(0, 4);
+            const candidate = "ゲスト" + suffix;
+            const candidateKey = normalizeGuestNameKey(candidate);
+            if (!nameConflict(candidateKey)) {
+              guestDisplayName = candidate;
+              guestNameKey = candidateKey;
+              resolved = true;
+            }
+          }
+          if (!resolved) {
+            next(new Error("guest-name-taken"));
+            return true;
+          }
+        }
+        // await の後に切断されていたら数えずに弾く (カウンタ漏れ防止)。
+        if (socket.client?.conn?.readyState !== "open") {
+          next(new Error("unauthorized"));
+          return true;
+        }
+        // ここから先は await なし: 名前予約と IP カウンタを原子的に
+        // 確定させる (並行ハンドシェイクでも重複・上限超過しない)。
+        if (guestNameTakenByOther(guestNameKey, guestId, Date.now())) {
+          next(new Error("guest-name-taken"));
+          return true;
+        }
+        const currentGuestCountAfter = guestSocketCountByIp.get(guestIp) || 0;
+        if (currentGuestCountAfter >= GUEST_SOCKET_LIMIT_PER_IP) {
+          next(new Error("too-many-connections"));
+          return true;
+        }
+        const reservation = guestNameReservations.get(guestNameKey);
+        if (reservation && reservation.guestId === guestId) {
+          reservation.count += 1;
+          reservation.expiresAt = Infinity;
+        } else {
+          guestNameReservations.set(guestNameKey, {
+            guestId, count: 1, expiresAt: Infinity,
+          });
+        }
+        let guestNameReleased = false;
+        const releaseGuestName = () => {
+          if (guestNameReleased) return;
+          guestNameReleased = true;
+          const r = guestNameReservations.get(guestNameKey);
+          if (!r || r.guestId !== guestId) return;
+          r.count = Math.max(0, r.count - 1);
+          // 切断後30分は同じ名前を他のゲストが取れない (なりすまし防止)。
+          // 同じ guestId の再接続はその間も同じ名前で戻れる。
+          if (r.count <= 0) r.expiresAt = Date.now() + GUEST_NAME_GRACE_MS;
+        };
+        socket.once("disconnect", releaseGuestName);
+        socket.client.conn.once("close", releaseGuestName);
+        guestSocketCountByIp.set(guestIp, currentGuestCountAfter + 1);
         let guestCountReleased = false;
         const releaseGuestCount = () => {
           if (guestCountReleased) return;
@@ -2336,7 +2475,7 @@ app.prepare().then(() => {
         socket.once("disconnect", releaseGuestCount);
         socket.client.conn.once("close", releaseGuestCount);
         socket.data.userId = `guest:${guestId}`;
-        socket.data.displayName = sanitizeGuestName(handshakeAuth.guestName, guestId);
+        socket.data.displayName = guestDisplayName;
         socket.data.username = null;
         socket.data.hidden = true;
         socket.data.status = "online";
@@ -2368,7 +2507,7 @@ app.prepare().then(() => {
       }
       const expMs = typeof token?.exp === "number" ? token.exp * 1000 : 0;
       if (!token?.id || (expMs && expMs <= Date.now())) {
-        if (acceptGuest()) return;
+        if (await acceptGuest()) return;
         return next(new Error("unauthorized"));
       }
       // 在席情報の初期値はDBから取得する(非表示ユーザーが接続直後に一瞬オンラインに見えるのを防ぐ)。
@@ -2378,7 +2517,7 @@ app.prepare().then(() => {
         select: { hideOnlineStatus: true, status: true, displayName: true, username: true },
       });
       if (!presenceUser) {
-        if (acceptGuest()) return;
+        if (await acceptGuest()) return;
         return next(new Error("unauthorized"));
       }
       socket.data.hidden = !!presenceUser.hideOnlineStatus;
@@ -2400,7 +2539,7 @@ app.prepare().then(() => {
           .findUnique({ where: { id: sid }, select: { id: true } })
           .catch(() => null);
         if (!sessionRow) {
-          if (acceptGuest()) return;
+          if (await acceptGuest()) return;
           return next(new Error("unauthorized"));
         }
         socket.data.sessionId = sid;
