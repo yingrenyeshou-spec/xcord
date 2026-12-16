@@ -951,7 +951,7 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
                   index === highlight ? "bg-tertiary" : "hover:bg-tertiary/60"
                 }`}
               >
-                <div className="w-6 h-6 rounded-full accent-bg flex items-center justify-center text-white text-[10px] font-bold shrink-0 overflow-hidden">
+                <div className="w-6 h-6 rounded-full accent-bg flex items-center justify-center text-white text-[11px] font-bold shrink-0 overflow-hidden">
                   {user.avatarUrl && isAllowedPostImageUrl(user.avatarUrl) ? (
                     <img loading="lazy" src={optimizedAvatarUrl(user.avatarUrl, 64)} className="w-full h-full object-cover" alt="" />
                   ) : (

@@ -1105,7 +1105,7 @@ export default function ProfilePage() {
                       ) : isAudio ? (
                         <span className="w-full h-full flex flex-col items-center justify-center gap-1 text-muted">
                           <Mic size={22} />
-                          <span className="text-[10px]">音声</span>
+                          <span className="text-[11px]">音声</span>
                         </span>
                       ) : (
                         <img src={optimizedImageUrl(src, 600)} loading="lazy" className={`w-full h-full object-cover transition-transform ${sensitiveBlurred ? "blur-xl scale-110" : "group-hover:scale-[1.03]"}`} alt="" />
@@ -1114,10 +1114,10 @@ export default function ProfilePage() {
                         <span className="absolute inset-0 flex items-center justify-center text-white text-[11px] font-bold bg-black/30">センシティブな内容</span>
                       )}
                       {isVideo && (
-                        <span className="absolute bottom-1.5 right-1.5 bg-black/70 text-white text-[10px] px-1.5 py-0.5 rounded tabular-nums">{videoDurationLabel ?? "動画"}</span>
+                        <span className="absolute bottom-1.5 right-1.5 bg-black/70 text-white text-[11px] px-1.5 py-0.5 rounded tabular-nums">{videoDurationLabel ?? "動画"}</span>
                       )}
                       {isAudio && (
-                        <span className="absolute bottom-1.5 right-1.5 bg-black/70 text-white text-[10px] px-1.5 py-0.5 rounded">音声</span>
+                        <span className="absolute bottom-1.5 right-1.5 bg-black/70 text-white text-[11px] px-1.5 py-0.5 rounded">音声</span>
                       )}
                     </Link>
                   );

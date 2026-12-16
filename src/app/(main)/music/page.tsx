@@ -106,6 +106,7 @@ import {
 } from "@/lib/musicRadio";
 import { MusicRadioStation, RadioArtistButton, RadioSongButton, RadioSongButtonWide } from "@/components/MusicRadio";
 import MusicMixes from "@/components/MusicMixes";
+import MusicHero from "@/components/MusicHero";
 import { EqualizerBars, ListenStreakStrip, MusicEmptyState, pickMusicQuip } from "@/components/MusicCraft";
 import type { NowPlayingMode } from "@/components/MusicNowPlaying";
 const MusicNowPlaying = dynamic(() => import("@/components/MusicNowPlaying"), {
@@ -771,6 +772,14 @@ export default function MusicPage() {
         </div>
 
         {/* 聴取記録ストリップ (連続日数 🔥・累計・曲数。既存の再生履歴から計算) */}
+        {!favView && !selectedPlaylist && !query.trim() && (
+          <MusicHero
+            songs={ALL_MUSIC_SONGS}
+            onPlay={(song) => playSongs(ALL_MUSIC_SONGS, song.id)}
+            onShuffle={() => playSongs(ALL_MUSIC_SONGS, undefined, true)}
+          />
+        )}
+
         <ListenStreakStrip history={playHistory} />
 
         <div className="flex flex-col lg:flex-row gap-4">
@@ -897,7 +906,7 @@ export default function MusicPage() {
                         <div className={`text-sm truncate ${isCurrent ? "font-bold text-[var(--accent)]" : "font-medium"}`}>
                           {song.title}
                           {hasMv(song.id) && (
-                            <span className="ml-2 inline-flex items-center gap-0.5 align-middle text-[10px] font-bold bg-[var(--accent)]/15 text-[var(--accent)] px-1.5 py-0.5 rounded-full">
+                            <span className="ml-2 inline-flex items-center gap-0.5 align-middle text-[11px] font-bold bg-[var(--accent)]/15 text-[var(--accent)] px-1.5 py-0.5 rounded-full">
                               <Clapperboard size={10} /> MV
                             </span>
                           )}
@@ -978,13 +987,13 @@ export default function MusicPage() {
                               <div key={song.id} className={`w-36 shrink-0 card p-2 ${isCurrent ? "ring-2 ring-[var(--accent)]" : ""}`}>
                                 <button
                                   onClick={() => playSongs(recentPlayed, song.id)}
-                                  className="relative w-full aspect-square rounded-lg overflow-hidden flex items-center justify-center"
+                                  className="song-art relative w-full aspect-square rounded-lg overflow-hidden flex items-center justify-center"
                                   style={jacketStyle(song.id)}
                                   title="再生"
                                 >
                                   {song.cover && <CoverImage src={song.cover} alt={song.title} className="absolute inset-0 w-full h-full object-cover" />}
                                   <span className="text-4xl font-bold text-white/90">{song.title[0]}</span>
-                                  <span className="absolute bottom-2 right-2 w-8 h-8 rounded-full bg-black/60 text-white flex items-center justify-center">
+                                  <span className="song-art-badge absolute bottom-2 right-2 w-8 h-8 rounded-full bg-black/60 text-white flex items-center justify-center">
                                     {isCurrent ? <Pause size={14} /> : <Play size={14} className="ml-0.5" />}
                                   </span>
                                 </button>
@@ -1037,13 +1046,13 @@ export default function MusicPage() {
                               <div key={song.id} className={`w-36 shrink-0 card p-2 ${isCurrent ? "ring-2 ring-[var(--accent)]" : ""}`}>
                                 <button
                                   onClick={() => playSongs(recommendations.map((r) => r.song), song.id)}
-                                  className="relative w-full aspect-square rounded-lg overflow-hidden flex items-center justify-center"
+                                  className="song-art relative w-full aspect-square rounded-lg overflow-hidden flex items-center justify-center"
                                   style={jacketStyle(song.id)}
                                   title="再生"
                                 >
                                   {song.cover && <CoverImage src={song.cover} alt={song.title} className="absolute inset-0 w-full h-full object-cover" />}
                                   <span className="text-4xl font-bold text-white/90">{song.title[0]}</span>
-                                  <span className="absolute bottom-2 right-2 w-8 h-8 rounded-full bg-black/60 text-white flex items-center justify-center">
+                                  <span className="song-art-badge absolute bottom-2 right-2 w-8 h-8 rounded-full bg-black/60 text-white flex items-center justify-center">
                                     {isCurrent ? <Pause size={14} /> : <Play size={14} className="ml-0.5" />}
                                   </span>
                                 </button>
@@ -1088,13 +1097,13 @@ export default function MusicPage() {
                           <div key={song.id} className={`w-36 shrink-0 card p-2 ${isCurrent ? "ring-2 ring-[var(--accent)]" : ""}`}>
                             <button
                               onClick={() => playSongs(popularSongs, song.id)}
-                              className="relative w-full aspect-square rounded-lg overflow-hidden flex items-center justify-center"
+                              className="song-art relative w-full aspect-square rounded-lg overflow-hidden flex items-center justify-center"
                               style={jacketStyle(song.id)}
                               title="再生"
                             >
                               {song.cover && <CoverImage src={song.cover} alt={song.title} className="absolute inset-0 w-full h-full object-cover" />}
                               <span className="text-4xl font-bold text-white/90">{song.title[0]}</span>
-                              <span className="absolute bottom-2 right-2 w-8 h-8 rounded-full bg-black/60 text-white flex items-center justify-center">
+                              <span className="song-art-badge absolute bottom-2 right-2 w-8 h-8 rounded-full bg-black/60 text-white flex items-center justify-center">
                                 {isCurrent ? <Pause size={14} /> : <Play size={14} className="ml-0.5" />}
                               </span>
                             </button>
@@ -1159,13 +1168,13 @@ export default function MusicPage() {
                           <div key={song.id} className={`w-36 shrink-0 card p-2 ${isCurrent ? "ring-2 ring-[var(--accent)]" : ""}`}>
                             <button
                               onClick={() => playSongs(top30d.map((t) => t.song), song.id)}
-                              className="relative w-full aspect-square rounded-lg overflow-hidden flex items-center justify-center"
+                              className="song-art relative w-full aspect-square rounded-lg overflow-hidden flex items-center justify-center"
                               style={jacketStyle(song.id)}
                               title="再生"
                             >
                               {song.cover && <CoverImage src={song.cover} alt={song.title} className="absolute inset-0 w-full h-full object-cover" />}
                               <span className="text-4xl font-bold text-white/90">{song.title[0]}</span>
-                              <span className="absolute bottom-2 right-2 w-8 h-8 rounded-full bg-black/60 text-white flex items-center justify-center">
+                              <span className="song-art-badge absolute bottom-2 right-2 w-8 h-8 rounded-full bg-black/60 text-white flex items-center justify-center">
                                 {isCurrent ? <Pause size={14} /> : <Play size={14} className="ml-0.5" />}
                               </span>
                             </button>
@@ -1226,14 +1235,14 @@ export default function MusicPage() {
                                 <div key={song.id} className={`w-40 shrink-0 card p-2 ${isCurrent ? "ring-2 ring-[var(--accent)]" : ""}`}>
                                   <button
                                     onClick={() => playSongs(easySongs.map((e) => e.song), song.id)}
-                                    className="relative w-full aspect-square rounded-lg overflow-hidden flex items-center justify-center"
+                                    className="song-art relative w-full aspect-square rounded-lg overflow-hidden flex items-center justify-center"
                                     style={jacketStyle(song.id)}
                                     title="再生"
                                   >
                                     {song.cover && <CoverImage src={song.cover} alt={song.title} className="absolute inset-0 w-full h-full object-cover" />}
                                     <span className="text-4xl font-bold text-white/90">{song.title[0]}</span>
-                                    <span className="absolute top-2 left-2 text-[10px] font-bold bg-black/60 text-white px-2 py-0.5 rounded-full">{i + 1}位</span>
-                                    <span className="absolute bottom-2 right-2 w-8 h-8 rounded-full bg-black/60 text-white flex items-center justify-center">
+                                    <span className="absolute top-2 left-2 text-[11px] font-bold bg-black/60 text-white px-2 py-0.5 rounded-full">{i + 1}位</span>
+                                    <span className="song-art-badge absolute bottom-2 right-2 w-8 h-8 rounded-full bg-black/60 text-white flex items-center justify-center">
                                       {isCurrent ? <Pause size={14} /> : <Play size={14} className="ml-0.5" />}
                                     </span>
                                   </button>
@@ -1476,7 +1485,7 @@ export default function MusicPage() {
                                   <div className={`text-sm truncate ${isCurrent ? "font-bold text-[var(--accent)]" : "font-medium"}`}>
                                     {song.title}
                                     {hasMv(song.id) && (
-                                      <span className="ml-2 inline-flex items-center gap-0.5 align-middle text-[10px] font-bold bg-[var(--accent)]/15 text-[var(--accent)] px-1.5 py-0.5 rounded-full">
+                                      <span className="ml-2 inline-flex items-center gap-0.5 align-middle text-[11px] font-bold bg-[var(--accent)]/15 text-[var(--accent)] px-1.5 py-0.5 rounded-full">
                                         <Clapperboard size={10} /> MV
                                       </span>
                                     )}
@@ -1563,7 +1572,7 @@ export default function MusicPage() {
                         <button
                           onClick={() => playSongs(visibleSongs, song.id)}
                           disabled={!playable}
-                          className={`music-jacket relative w-full aspect-square rounded-lg overflow-hidden flex items-center justify-center disabled:opacity-50${isCurrent ? " music-now-playing" : ""}`}
+                          className={`song-art music-jacket relative w-full aspect-square rounded-lg overflow-hidden flex items-center justify-center disabled:opacity-50${isCurrent ? " music-now-playing" : ""}`}
                           style={jacketStyle(song.id)}
                           title={playable ? "再生" : "原曲音源のダウンロード待ちです"}
                         >
@@ -1573,12 +1582,12 @@ export default function MusicPage() {
                             {isCurrent ? <Pause size={16} /> : <Play size={16} className="ml-0.5" />}
                           </span>
                           {isCurrent && (
-                            <span className="absolute top-2 left-2 text-[10px] font-bold bg-black/60 text-white px-2 py-0.5 rounded-full inline-flex items-center gap-1">
+                            <span className="absolute top-2 left-2 text-[11px] font-bold bg-black/60 text-white px-2 py-0.5 rounded-full inline-flex items-center gap-1">
                               <EqualizerBars playing />再生中
                             </span>
                           )}
                           {!playable && (
-                            <span className="absolute top-2 left-2 text-[10px] font-bold bg-black/60 text-white px-2 py-0.5 rounded-full">ダウンロード待ち</span>
+                            <span className="absolute top-2 left-2 text-[11px] font-bold bg-black/60 text-white px-2 py-0.5 rounded-full">ダウンロード待ち</span>
                           )}
                         </button>
                         <div className="flex items-start gap-1 mt-2">

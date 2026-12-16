@@ -37,7 +37,7 @@ function NoteMedia({ note }: { note: { gifUrl?: string | null; songId?: string |
       {song && (
         <button
           type="button"
-          className="max-w-[68px] inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full bg-[var(--accent)]/10 text-[var(--accent)] border border-[var(--accent)]/30 hover:bg-[var(--accent)]/20"
+          className="max-w-[68px] inline-flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded-full bg-[var(--accent)]/10 text-[var(--accent)] border border-[var(--accent)]/30 hover:bg-[var(--accent)]/20"
           title={`${song.title} - ${getMusicArtist(song.artist).name}`}
           onClick={(e) => {
             e.preventDefault();

@@ -95,7 +95,7 @@ function MentionText({
               <Link
                 key={i}
                 href={`/profile/${t.value}`}
-                className="accent hover:underline font-medium inline-flex items-center gap-0.5"
+                className="mention-chip accent hover:underline font-medium inline-flex items-center gap-0.5"
                 onClick={(e) => e.stopPropagation()}
               >
                 @{t.value}
@@ -159,7 +159,7 @@ function MentionText({
           return <span key={i}>{t.value}</span>;
         })}
       </span>
-      {edited && <span className="text-[10px] text-muted"> (編集済み)</span>}
+      {edited && <span className="text-[11px] text-muted"> (編集済み)</span>}
       {firstUrl && (
         firstPostId ? <PostEmbed postId={firstPostId} /> :
         inviteCode ? <ServerInviteEmbed code={inviteCode} /> :

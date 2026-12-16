@@ -554,7 +554,7 @@ export default function QuickSwitcher() {
             placeholder="サーバー・チャンネル・DM・ユーザーへ移動..."
             className="flex-1 bg-transparent outline-none text-sm"
           />
-          <kbd className="text-[10px] text-muted border border-app rounded px-1.5 py-0.5 shrink-0">Esc</kbd>
+          <kbd className="text-[11px] text-muted border border-app rounded px-1.5 py-0.5 shrink-0">Esc</kbd>
         </div>
         <div className="max-h-[50dvh] min-h-0 overflow-y-auto overscroll-contain py-1">
           {userSearchError && searchTerm && (

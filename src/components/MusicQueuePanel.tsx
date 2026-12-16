@@ -190,7 +190,7 @@ export default function MusicQueuePanel({
                   <span className="flex-1 min-w-0">
                     <span className={`block text-sm truncate ${isCurrent ? "font-bold" : ""}`}>
                       {song.title}
-                      {isCurrent && <span className="ml-2 text-[10px] font-bold bg-black/60 text-white px-2 py-0.5 rounded-full">止めた曲</span>}
+                      {isCurrent && <span className="ml-2 text-[11px] font-bold bg-black/60 text-white px-2 py-0.5 rounded-full">止めた曲</span>}
                     </span>
                     <span className="block text-[11px] text-muted truncate">{song.album}・{formatDuration(song.durationSec)}</span>
                   </span>

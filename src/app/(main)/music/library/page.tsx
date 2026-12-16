@@ -290,7 +290,7 @@ export default function MusicLibraryPage() {
                       {getMusicArtist(song.artist).name}
                     </div>
                     <div className="flex items-center gap-1 mt-1">
-                      <span className="text-[10px] text-muted truncate flex-1">
+                      <span className="text-[11px] text-muted truncate flex-1">
                         {count > 0 ? `${count} 回再生` : ""}
                       </span>
                       <button
@@ -334,7 +334,7 @@ export default function MusicLibraryPage() {
                     <span className="text-xl font-bold text-white/90">{artist.name[0]}</span>
                   </span>
                   <span className="block text-[11px] font-bold truncate mt-1">{artist.name}</span>
-                  <span className="block text-[10px] text-muted">{plays} 回再生</span>
+                  <span className="block text-[11px] text-muted">{plays} 回再生</span>
                 </Link>
               ))}
             </div>
@@ -410,7 +410,7 @@ function SongRow({
         <div className="text-sm font-medium truncate">
           {song.title}
           {hasMv(song.id) && (
-            <span className="ml-2 inline-flex items-center gap-0.5 align-middle text-[10px] font-bold bg-[var(--accent)]/15 text-[var(--accent)] px-1.5 py-0.5 rounded-full">
+            <span className="ml-2 inline-flex items-center gap-0.5 align-middle text-[11px] font-bold bg-[var(--accent)]/15 text-[var(--accent)] px-1.5 py-0.5 rounded-full">
               MV
             </span>
           )}

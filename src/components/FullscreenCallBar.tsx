@@ -73,7 +73,7 @@ export default function FullscreenCallBar() {
           {showVoice && (
             <div className="flex items-center gap-2 rounded-2xl bg-neutral-900/95 text-white shadow-2xl ring-1 ring-white/10 px-3 py-2 max-w-[calc(100vw-1.5rem)]">
               <div className="min-w-0 pr-1">
-                <div className="text-[10px] text-white/60 leading-none">ボイス接続中・{formatCallDuration(voice.callElapsedSec)}</div>
+                <div className="text-[11px] text-white/60 leading-none">ボイス接続中・{formatCallDuration(voice.callElapsedSec)}</div>
                 <div className="text-sm font-medium truncate max-w-[120px]">{voice.channelName}</div>
               </div>
               {/* 2026-12-13 連続スイープ 2141 #47: PTT中は audioEnabled が
@@ -119,7 +119,7 @@ export default function FullscreenCallBar() {
             <div className="flex items-center gap-2 rounded-2xl bg-neutral-900/95 text-white shadow-2xl ring-1 ring-white/10 px-3 py-2 max-w-[calc(100vw-1.5rem)]">
               <div className="min-w-0 pr-1">
                 {/* 2026-12-09 日次 #17: ボイス欄と同型に通話時間を表示する。 */}
-                <div className="text-[10px] text-white/60 leading-none">DM通話中{(dmCall.elapsed ?? 0) > 0 ? `・${formatCallDuration(dmCall.elapsed ?? 0)}` : ""}</div>
+                <div className="text-[11px] text-white/60 leading-none">DM通話中{(dmCall.elapsed ?? 0) > 0 ? `・${formatCallDuration(dmCall.elapsed ?? 0)}` : ""}</div>
                 <div className="text-sm font-medium truncate max-w-[120px]">{dmCall.partnerName || "通話相手"}</div>
               </div>
               {/* 2026-12-09 日次 #17: ミュート時は MicOff＋赤背景にする（ボイス欄と同型）。 */}

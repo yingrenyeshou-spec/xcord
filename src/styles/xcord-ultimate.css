@@ -2073,7 +2073,7 @@ html[data-ui-mode="hybrid"] .channel-sidebar-header > div:first-child > div:firs
 }
 html[data-ui-mode="discord"] .channel-sidebar-header-sub,
 html[data-ui-mode="hybrid"] .channel-sidebar-header-sub {
-  font-size: 10px !important;
+  font-size: 11px !important;
   color: #949ba4 !important;
 }
 html[data-ui-mode="discord"] .channel-category-heading,
@@ -2149,7 +2149,7 @@ html[data-ui-mode="hybrid"] .row-badge {
   border-radius: 9px;
   background: #ed4245 !important;
   color: #fff !important;
-  font-size: 10px !important;
+  font-size: 11px !important;
   font-weight: 800;
 }
 html[data-ui-mode="discord"] .row-menu-btn,

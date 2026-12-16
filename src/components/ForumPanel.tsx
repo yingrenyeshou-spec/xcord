@@ -99,7 +99,7 @@ export default function ForumPanel({ serverId, channelId, channelName, channel }
               <div className="flex items-center gap-2">
                 <span className="font-medium truncate">{t.name}</span>
                 {t.archivedAt && (
-                  <span className="text-[10px] font-bold bg-tertiary text-muted rounded px-1.5 py-px shrink-0 flex items-center gap-1">
+                  <span className="text-[11px] font-bold bg-tertiary text-muted rounded px-1.5 py-px shrink-0 flex items-center gap-1">
                     <Archive size={10} /> アーカイブ済み
                   </span>
                 )}

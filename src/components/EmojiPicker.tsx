@@ -741,7 +741,7 @@ function TabButton({
 
 function SectionLabel({ children }: { children: React.ReactNode }) {
   return (
-    <div className="text-[10px] text-muted px-1 mb-1 mt-1 uppercase font-bold tracking-wider">
+    <div className="text-[11px] text-muted px-1 mb-1 mt-1 uppercase font-bold tracking-wider">
       {children}
     </div>
   );

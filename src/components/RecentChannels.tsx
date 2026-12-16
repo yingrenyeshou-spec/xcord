@@ -62,7 +62,7 @@ export default function RecentChannels({
       <button
         type="button"
         onClick={toggle}
-        className="w-full flex items-center gap-1 text-[10px] uppercase tracking-wider font-bold text-muted hover:text-primary transition-colors px-1 py-1"
+        className="w-full flex items-center gap-1 text-[11px] uppercase tracking-wider font-bold text-muted hover:text-primary transition-colors px-1 py-1"
         aria-expanded={!collapsed}
       >
         <ChevronDown
@@ -85,7 +85,7 @@ export default function RecentChannels({
               >
                 <ChannelTypeIcon type={r.channelType} isPrivate={r.isPrivate ?? channelById.get(r.channelId)?.isPrivate ?? false} />
                 <span className="truncate flex-1">{r.channelName}</span>
-                <span className="text-[10px] text-muted opacity-0 group-hover:opacity-100">
+                <span className="text-[11px] text-muted opacity-0 group-hover:opacity-100">
                   {formatRelative(r.visitedAt)}
                 </span>
               </Link>

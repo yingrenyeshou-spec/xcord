@@ -482,7 +482,7 @@ export default function ArtistPage() {
                       </span>
                     </button>
                     {isCurrent && (
-                      <span className="text-[10px] font-bold bg-black/60 text-white px-2 py-0.5 rounded-full shrink-0">再生中</span>
+                      <span className="text-[11px] font-bold bg-black/60 text-white px-2 py-0.5 rounded-full shrink-0">再生中</span>
                     )}
                   </div>
                 );
@@ -550,11 +550,11 @@ export default function ArtistPage() {
                     <div className="text-sm font-medium truncate">
                       {song.title}
                       {hasMv(song.id) && (
-                        <span className="ml-2 inline-flex items-center gap-0.5 align-middle text-[10px] font-bold bg-[var(--accent)]/15 text-[var(--accent)] px-1.5 py-0.5 rounded-full">
+                        <span className="ml-2 inline-flex items-center gap-0.5 align-middle text-[11px] font-bold bg-[var(--accent)]/15 text-[var(--accent)] px-1.5 py-0.5 rounded-full">
                           <Clapperboard size={10} /> MV
                         </span>
                       )}
-                      {isCurrent && <span className="ml-2 text-[10px] font-bold bg-black/60 text-white px-2 py-0.5 rounded-full">再生中</span>}
+                      {isCurrent && <span className="ml-2 text-[11px] font-bold bg-black/60 text-white px-2 py-0.5 rounded-full">再生中</span>}
                     </div>
                     <div className="text-xs text-muted truncate">
                       {song.album}

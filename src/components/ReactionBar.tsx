@@ -46,13 +46,13 @@ function ReactionDetails({ emoji, postId, channelMessageId, dmMessageId, groupMe
         >
           <div className="font-bold mb-1.5 flex items-center gap-1.5">
             <span className="text-base leading-none">{baseEmoji(emoji)}</span>
-            {isSuperEmoji(emoji) && <span className="text-[10px] font-bold text-amber-500">SUPER</span>}
+            {isSuperEmoji(emoji) && <span className="text-[11px] font-bold text-amber-500">SUPER</span>}
             <span className="text-muted">{isLoading ? "読み込み中..." : `${data?.users?.length ?? 0}人`}</span>
           </div>
           <div className="space-y-1 max-h-48 overflow-y-auto">
             {(data?.users || []).slice(0, 12).map((u: any) => (
               <div key={u.id} className="flex items-center gap-2">
-                <span className="w-6 h-6 rounded-full bg-tertiary flex items-center justify-center text-[10px] font-bold overflow-hidden">
+                <span className="w-6 h-6 rounded-full bg-tertiary flex items-center justify-center text-[11px] font-bold overflow-hidden">
                   {u.avatarUrl && isAllowedPostImageUrl(u.avatarUrl) ? <img loading="lazy" src={optimizedAvatarUrl(u.avatarUrl, 64)} alt="" className="w-full h-full object-cover" /> : u.displayName?.[0]}
                 </span>
                 <div className="flex-1 min-w-0 truncate">
@@ -60,16 +60,16 @@ function ReactionDetails({ emoji, postId, channelMessageId, dmMessageId, groupMe
                     {u.displayName}
                     <UserBadge isPrivate={u.isPrivate} isVerified={u.isVerified} isAdmin={u.isAdmin} size={11} />
                   </div>
-                  <div className="text-[10px] text-muted">@{normalizeHandle(u.username)}</div>
+                  <div className="text-[11px] text-muted">@{normalizeHandle(u.username)}</div>
                 </div>
-                {u.reactedAt && <span className="text-[10px] text-muted">{timeAgo(u.reactedAt)}</span>}
+                {u.reactedAt && <span className="text-[11px] text-muted">{timeAgo(u.reactedAt)}</span>}
               </div>
             ))}
             {(data?.users || []).length === 0 && !isLoading && (
               <div className="text-muted text-[11px] text-center py-1">まだ誰もリアクションしていません</div>
             )}
             {(data?.users || []).length > 12 && (
-              <div className="text-muted text-[10px] text-center pt-1">他 {(data.users.length - 12)} 人</div>
+              <div className="text-muted text-[11px] text-center pt-1">他 {(data.users.length - 12)} 人</div>
             )}
           </div>
         </span>
@@ -165,7 +165,7 @@ export default function ReactionBar({
         );
       })}
       {hasSuperEligible && (
-        <span className="text-[10px] text-muted select-none">長押しでスーパー</span>
+        <span className="text-[11px] text-muted select-none">長押しでスーパー</span>
       )}
       {showAddButton && (
         <span className={`reaction-bar-add ${addButtonHoverOnly ? "hidden group-hover:inline-flex" : ""}`}>

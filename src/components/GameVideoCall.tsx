@@ -114,7 +114,7 @@ const PeerVideoTile = memo(function PeerVideoTile({
         style={{ display: showVideo ? "block" : "none" }}
       />
       {!showVideo && <Avatar src={avatarUrl} name={displayName || name} size={44} />}
-      <span className="absolute bottom-1 left-1 text-[10px] bg-black/60 text-white px-1.5 py-0.5 rounded truncate max-w-[calc(100%-8px)]">
+      <span className="absolute bottom-1 left-1 text-[11px] bg-black/60 text-white px-1.5 py-0.5 rounded truncate max-w-[calc(100%-8px)]">
         {displayName || name}
         {screenSharing ? "（共有中）" : ""}
         {focused ? "（フォーカス中）" : ""}
@@ -161,7 +161,7 @@ const LocalVideoTile = memo(function LocalVideoTile({ stream, video, audio, name
         style={{ display: showVideo ? "block" : "none" }}
       />
       {!showVideo && <Avatar src={avatarUrl} name={name} size={44} />}
-      <span className="absolute bottom-1 left-1 text-[10px] bg-black/60 text-white px-1.5 py-0.5 rounded">{name}（あなた）{focused ? "（フォーカス中）" : ""}</span>
+      <span className="absolute bottom-1 left-1 text-[11px] bg-black/60 text-white px-1.5 py-0.5 rounded">{name}（あなた）{focused ? "（フォーカス中）" : ""}</span>
       {deafened ? (
         <Headphones size={12} className="absolute top-1 right-1 text-red-400" />
       ) : (
@@ -259,7 +259,7 @@ export default function GameVideoCall() {
           >
             <Video size={15} className="text-muted shrink-0" />
             <span className="flex-1 min-w-0">
-              <span className="block text-sm font-bold truncate">{ch.name}{ch.type === "stage" && <span className="ml-1.5 text-[10px] font-bold text-amber-400">ステージ</span>}</span>
+              <span className="block text-sm font-bold truncate">{ch.name}{ch.type === "stage" && <span className="ml-1.5 text-[11px] font-bold text-amber-400">ステージ</span>}</span>
               <span className="block text-[11px] text-muted truncate">{ch.serverName}</span>
             </span>
             {joiningChannel === ch.id ? (

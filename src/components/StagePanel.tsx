@@ -162,13 +162,13 @@ export default function StagePanel({
               <span className="font-medium truncate">{displayNameOf(s)}</span>
               {s.id === meId && <span className="text-xs text-muted">(あなた)</span>}
               {s.implicit && (
-                <span className="text-[10px] px-1.5 py-0.5 rounded bg-tertiary text-muted shrink-0 flex items-center gap-0.5">
+                <span className="text-[11px] px-1.5 py-0.5 rounded bg-tertiary text-muted shrink-0 flex items-center gap-0.5">
                   {s.role === "owner" && <Crown size={10} />}
                   {s.role === "owner" ? "オーナー" : "モデレーター"}
                 </span>
               )}
               {!s.implicit && (
-                <span className="text-[10px] px-1.5 py-0.5 rounded bg-tertiary text-muted shrink-0">昇格</span>
+                <span className="text-[11px] px-1.5 py-0.5 rounded bg-tertiary text-muted shrink-0">昇格</span>
               )}
               <span className="ml-auto flex items-center gap-1 shrink-0">
                 <Mic size={13} className="text-emerald-400" />

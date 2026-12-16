@@ -2514,6 +2514,36 @@ function emitIllitFlacProgress(): void {
  * 回ったまま無音で「再生中」表示になり、キューも進まなくなるため、
  * 失敗したら illitAudioBlocked を立て、次ジェスチャで resumeOnGesture
  * が再試行する。成功したらフラグを下ろす。 */
+/** 曲の頭と終わりの音をなめらかにする (プチッという切れ目を無くす)。
+ *  頭 0.6 秒でフェードイン、終わりの 2 秒でフェードアウトする。
+ *  音量は illitVolume × フェード係数。曲の途中は係数 1 なので、
+ *  ユーザーの音量設定 (setIllitBgmVolume) とは干渉しない。
+ *  50ms ごとに更新し (timeupdate は約 250ms で粗いため)、
+ *  Audio 要素が入れ替わる・終わると自分で止まる。 */
+const ILLIT_FADE_IN_SEC = 0.6;
+const ILLIT_FADE_OUT_SEC = 2;
+function attachIllitFade(el: HTMLAudioElement): void {
+  if (typeof window === "undefined") return;
+  const id = window.setInterval(() => {
+    if (illitAudioEl !== el || el.ended) {
+      window.clearInterval(id);
+      return;
+    }
+    if (el.paused) return;
+    const d = el.duration;
+    const p = el.currentTime;
+    // 長さ不明・短すぎる音源 (効果音) はフェードしない。
+    if (!isFinite(d)) return;
+    if (d < 10) {
+      if (el.volume !== illitVolume) el.volume = Math.min(1, illitVolume);
+      return;
+    }
+    const f = Math.max(0, Math.min(1, p / ILLIT_FADE_IN_SEC, (d - p) / ILLIT_FADE_OUT_SEC));
+    const v = Math.max(0, Math.min(1, illitVolume * f));
+    if (Math.abs(el.volume - v) > 0.002) el.volume = v;
+  }, 50);
+}
+
 function playIllitAudioEl(el: HTMLAudioElement): void {
   try {
     const p = el.play();
@@ -2879,6 +2909,7 @@ async function startIllitAudioEl(song: IllitSong): Promise<void> {
   const el = new Audio(url);
   el.preload = "auto";
   el.volume = illitVolume;
+  attachIllitFade(el);
   // 進捗の購読者へ通知する (ミニプレイヤーの timeupdate 駆動用)。
   el.addEventListener("timeupdate", emitIllitPlayerProgress);
   el.addEventListener("loadedmetadata", emitIllitPlayerProgress);

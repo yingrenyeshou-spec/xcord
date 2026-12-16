@@ -327,7 +327,7 @@ export default function LiveObsDockClient({ streamId }: { streamId: string }) {
                   <span className="ml-1 font-bold text-white/50">@{event.follower.username}</span>
                 </span>
                 {event.follower.isVerified && <BadgeCheck size={12} className="shrink-0 text-sky-400" />}
-                <span className="shrink-0 text-[10px] font-semibold text-white/45">
+                <span className="shrink-0 text-[11px] font-semibold text-white/45">
                   {new Date(event.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
                 </span>
               </li>
@@ -376,7 +376,7 @@ export default function LiveObsDockClient({ streamId }: { streamId: string }) {
                 <p className="min-w-0 flex-1 leading-relaxed">
                   <span className="mr-1.5 inline-flex items-center gap-1 align-middle">
                     {isStreamer && (
-                      <span className="rounded bg-rose-600 px-1.5 py-px text-[10px] font-black tracking-wide">配信者</span>
+                      <span className="rounded bg-rose-600 px-1.5 py-px text-[11px] font-black tracking-wide">配信者</span>
                     )}
                     <strong
                       className="font-extrabold"

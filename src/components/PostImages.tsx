@@ -199,13 +199,13 @@ export default function PostImages({ images, rounded = "rounded-lg", meta }: { i
               <div className="w-full h-full flex flex-col items-center justify-center gap-1 text-muted px-2">
                 <Mic size={20} />
                 <audio controls src={img} preload="metadata" className="w-full max-w-[180px]" onClick={(e) => e.stopPropagation()} />
-                <span className="text-[10px] truncate w-full text-center">{getAttachmentFileName(img)}</span>
+                <span className="text-[11px] truncate w-full text-center">{getAttachmentFileName(img)}</span>
               </div>
             )}
             {getAttachmentKind(img) === "file" && (
               <div className="w-full h-full flex flex-col items-center justify-center gap-1 text-muted px-2">
                 <FileText size={20} />
-                <span className="text-[10px] truncate w-full text-center">{getAttachmentFileName(img)}</span>
+                <span className="text-[11px] truncate w-full text-center">{getAttachmentFileName(img)}</span>
               </div>
             )}
             {i === 3 && safeImages.length > 4 && (

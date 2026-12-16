@@ -1524,7 +1524,7 @@ export default function SettingsPage() {
                     className={`aspect-square rounded-xl border-2 flex flex-col items-center justify-center gap-1 p-1.5 transition-all press-scale ${avatarDecoration === id ? "border-[var(--accent)]" : "border-app hover:border-muted"}`}
                   >
                     <span className={`avatar-deco-swatch avatar-deco-${id} w-6 h-6`} />
-                    <span className="text-[10px] text-muted truncate w-full text-center">{AVATAR_DECORATION_LABELS[id]}</span>
+                    <span className="text-[11px] text-muted truncate w-full text-center">{AVATAR_DECORATION_LABELS[id]}</span>
                   </button>
                 ))}
               </div>

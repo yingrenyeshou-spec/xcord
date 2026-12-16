@@ -1612,7 +1612,7 @@ export default function AiStudioChat() {
                         </div>
                       )}
                       {(m.responseId || m.serviceTier) && (
-                        <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 px-1 text-[10px] text-muted/80" aria-label="APIレスポンス情報">
+                        <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 px-1 text-[11px] text-muted/80" aria-label="APIレスポンス情報">
                           {m.serviceTier && <span>API tier: {m.serviceTier}</span>}
                           {m.responseId && <span className="break-all font-mono">Response ID: {m.responseId}</span>}
                         </div>

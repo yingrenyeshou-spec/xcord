@@ -316,7 +316,7 @@ export default function AlbumPage() {
                   <div className="text-sm font-medium truncate">
                     {song.title}
                     {hasMv(song.id) && (
-                      <span className="ml-2 inline-flex items-center gap-0.5 align-middle text-[10px] font-bold bg-[var(--accent)]/15 text-[var(--accent)] px-1.5 py-0.5 rounded-full">
+                      <span className="ml-2 inline-flex items-center gap-0.5 align-middle text-[11px] font-bold bg-[var(--accent)]/15 text-[var(--accent)] px-1.5 py-0.5 rounded-full">
                         <Clapperboard size={10} /> MV
                       </span>
                     )}

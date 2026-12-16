@@ -135,7 +135,7 @@ export default function DraftsMenu({
         <FileText size={13} />
         下書き
         {manualCount > 0 && (
-          <span className="ml-0.5 rounded-full bg-[var(--accent)] text-white px-1.5 py-[1px] text-[10px] tabular-nums font-bold">
+          <span className="ml-0.5 rounded-full bg-[var(--accent)] text-white px-1.5 py-[1px] text-[11px] tabular-nums font-bold">
             {manualCount}
           </span>
         )}
@@ -177,17 +177,17 @@ export default function DraftsMenu({
                   onClick={() => { onRestore(autoDraft); setOpen(false); }}
                   className="flex-1 text-left min-w-0 disabled:opacity-50"
                 >
-                  <div className="text-[10px] text-[var(--accent)] font-bold mb-0.5">自動保存された下書き</div>
+                  <div className="text-[11px] text-[var(--accent)] font-bold mb-0.5">自動保存された下書き</div>
                   <div className="text-xs text-primary line-clamp-2 whitespace-pre-wrap break-words">
                     {autoDraft.content || <span className="text-muted italic">(本文なし)</span>}
                   </div>
-                  <div className="mt-1 text-[10px] text-muted flex items-center gap-2 flex-wrap">
+                  <div className="mt-1 text-[11px] text-muted flex items-center gap-2 flex-wrap">
                     {formatClockTime(autoDraft.updatedAt, true)}
                     {/* 2026-11-28 0341 #11: 自動下書き行にも手動行と同じ
                         画像／投票バッジを出す (従来は本文＋時刻だけで、
                         画像・投票付きか分からなかった)。 */}
-                    {autoDraft.images?.length > 0 && <span className="text-[10px]">🖼 {autoDraft.images.length}</span>}
-                    {autoDraft.pollDraft && <span className="text-[10px]">📊 投票</span>}
+                    {autoDraft.images?.length > 0 && <span className="text-[11px]">🖼 {autoDraft.images.length}</span>}
+                    {autoDraft.pollDraft && <span className="text-[11px]">📊 投票</span>}
                   </div>
                 </button>
                 {/* 2026-12-04 1141 #9: 自動下書き行にも手動行と同じ削除ボタン
@@ -214,11 +214,11 @@ export default function DraftsMenu({
                   <div className="text-xs text-primary line-clamp-2 whitespace-pre-wrap break-words">
                     {d.content || <span className="text-muted italic">(本文なし)</span>}
                   </div>
-                  <div className="mt-1 text-[10px] text-muted flex items-center gap-2 flex-wrap">
+                  <div className="mt-1 text-[11px] text-muted flex items-center gap-2 flex-wrap">
                     {formatClockTime(d.updatedAt, true)}
-                    {d.images?.length > 0 && <span className="text-[10px]">🖼 {d.images.length}</span>}
-                    {d.pollDraft && <span className="text-[10px]">📊 投票</span>}
-                    {d.visibility === "close" && <span className="text-[10px] text-[#4CC38A]">親しい友達</span>}
+                    {d.images?.length > 0 && <span className="text-[11px]">🖼 {d.images.length}</span>}
+                    {d.pollDraft && <span className="text-[11px]">📊 投票</span>}
+                    {d.visibility === "close" && <span className="text-[11px] text-[#4CC38A]">親しい友達</span>}
                   </div>
                 </button>
                 <button

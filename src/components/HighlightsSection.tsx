@@ -251,8 +251,8 @@ export default function HighlightsSection({ user, isMe }: { user: any; isMe: boo
                   ) : (
                     <span className="w-full h-full flex items-center justify-center text-xs p-1" style={{ background: s.bgColor || undefined }}>{s.caption || "テキスト"}</span>
                   )}
-                  {s.expired && <span className="absolute bottom-0 inset-x-0 text-[10px] text-center bg-black/60 text-white">期限切れ</span>}
-                  {isSelected && <span className="absolute top-1 right-1 w-4 h-4 rounded-full accent-bg text-white text-[10px] flex items-center justify-center">✓</span>}
+                  {s.expired && <span className="absolute bottom-0 inset-x-0 text-[11px] text-center bg-black/60 text-white">期限切れ</span>}
+                  {isSelected && <span className="absolute top-1 right-1 w-4 h-4 rounded-full accent-bg text-white text-[11px] flex items-center justify-center">✓</span>}
                 </button>
               );
             })}

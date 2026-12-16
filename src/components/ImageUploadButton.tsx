@@ -158,13 +158,13 @@ export default function ImageUploadButton({ images, setImages, max = 4, classNam
                 {kind === "audio" && (
                   <div className="w-full h-full rounded-lg border border-app bg-tertiary/50 flex flex-col items-center justify-center gap-1 px-1">
                     <Mic size={18} />
-                    <span className="text-[9px] text-muted truncate w-full text-center">{getAttachmentFileName(url)}</span>
+                    <span className="text-[11px] text-muted truncate w-full text-center">{getAttachmentFileName(url)}</span>
                   </div>
                 )}
                 {kind === "file" && (
                   <div className="w-full h-full rounded-lg border border-app bg-tertiary/50 flex flex-col items-center justify-center gap-1 px-1">
                     <FileText size={18} />
-                    <span className="text-[9px] text-muted truncate w-full text-center">{getAttachmentFileName(url)}</span>
+                    <span className="text-[11px] text-muted truncate w-full text-center">{getAttachmentFileName(url)}</span>
                   </div>
                 )}
                 {/* 2026-12-15 連続スイープ 0341 #14: disabled 中 (送信中など) は

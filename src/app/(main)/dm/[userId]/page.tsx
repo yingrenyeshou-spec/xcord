@@ -2635,7 +2635,7 @@ export default function DMChatPage() {
                 </div>
 
                 {isMine && m.id === lastReadMineId && (
-                  <div className="text-[10px] text-muted text-right mt-0.5 mr-5 flex items-center justify-end gap-1">
+                  <div className="text-[11px] text-muted text-right mt-0.5 mr-5 flex items-center justify-end gap-1">
                     <CheckCheck size={11} /> 既読
                   </div>
                 )}

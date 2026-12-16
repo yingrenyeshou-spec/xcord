@@ -904,7 +904,7 @@ export default function ChannelPage() {
           </button>
           <div className="flex items-center gap-1 shrink-0">
             {serverMentions > 0 && (
-              <span title={`あなた宛のメンション: ${serverMentions}`} className="bg-red-500 text-white text-[10px] px-1.5 py-0.5 rounded-full animate-scale-in">
+              <span title={`あなた宛のメンション: ${serverMentions}`} className="bg-red-500 text-white text-[11px] px-1.5 py-0.5 rounded-full animate-scale-in">
                 {serverMentions > 99 ? "99+" : serverMentions}
               </span>
             )}
@@ -2196,7 +2196,7 @@ function MemberRow({
           <div className={`member-name truncate flex items-center gap-1 ${!isDimmed && isGradientRole(colorRole) ? "role-gradient-text" : ""}`} style={isDimmed ? { color: "var(--text-muted)" } : getRoleTextStyle(colorRole)}>
             {m.user.displayName}
             {/* D2: メンバー一覧にも BOT タグを出す（メッセージ側の著者名と同じ表示）。 */}
-            {m.user?.isBot && <span className="text-[10px] font-bold bg-[#5865f2] text-white rounded px-1 py-px leading-none">BOT</span>}
+            {m.user?.isBot && <span className="text-[11px] font-bold bg-[#5865f2] text-white rounded px-1 py-px leading-none">BOT</span>}
             <RoleIcon role={iconRole} size={14} />
             {isTimedOut && <Clock size={11} className="text-amber-400 shrink-0" />}
           </div>
@@ -2334,7 +2334,7 @@ function ServerProfileCard({
             {mutualServers.slice(0, 3).map((sv: any) => (
               <span key={sv.id} className="flex items-center gap-1.5 text-xs bg-tertiary rounded-full pl-0.5 pr-2 py-0.5" title={sv.name}>
                 {/* B1以前の任意ホストアイコンは描画せずイニシャルに落とす。 */}
-                {sv.iconUrl && isAllowedPostImageUrl(sv.iconUrl) ? <img loading="lazy" src={optimizedImageUrl(sv.iconUrl, 64)} alt="" className="w-5 h-5 rounded-full object-cover" /> : <span className="w-5 h-5 rounded-full bg-secondary flex items-center justify-center text-[10px] font-bold">{sv.name?.slice(0, 1)}</span>}
+                {sv.iconUrl && isAllowedPostImageUrl(sv.iconUrl) ? <img loading="lazy" src={optimizedImageUrl(sv.iconUrl, 64)} alt="" className="w-5 h-5 rounded-full object-cover" /> : <span className="w-5 h-5 rounded-full bg-secondary flex items-center justify-center text-[11px] font-bold">{sv.name?.slice(0, 1)}</span>}
                 <span className="max-w-[100px] truncate">{sv.name}</span>
               </span>
             ))}
@@ -3597,8 +3597,8 @@ function TextChannelPanel({
         <div className="min-w-0 flex-1 flex items-center gap-2">
           <div className="font-semibold truncate text-base">{channelName}</div>
           {/* チャンネルトピック：未設定のときは表示しない。 */}
-          {channel?.isNsfw && <span className="shrink-0 rounded bg-red-500/20 text-red-400 text-[10px] font-bold px-1.5 py-0.5">NSFW</span>}
-          {channel?.isAnnouncement && <span className="shrink-0 rounded bg-tertiary text-muted text-[10px] font-bold px-1.5 py-0.5">お知らせ</span>}
+          {channel?.isNsfw && <span className="shrink-0 rounded bg-red-500/20 text-red-400 text-[11px] font-bold px-1.5 py-0.5">NSFW</span>}
+          {channel?.isAnnouncement && <span className="shrink-0 rounded bg-tertiary text-muted text-[11px] font-bold px-1.5 py-0.5">お知らせ</span>}
           {channel?.topic && (
             <span className="hidden lg:inline text-xs text-muted truncate" title={channel.topic}>{channel.topic}</span>
           )}
@@ -3735,7 +3735,7 @@ function TextChannelPanel({
             {firstUnread && <div className="discord-new-divider"><span>新着メッセージ</span></div>}
             <div
               data-message-id={m.id}
-              className={`message-row flex gap-4 group ${grouped ? "grouped mt-0" : "mt-2.5"} ${m.id === freshMessageId ? "msg-pop-in" : ""} ${replyHighlightId === m.id ? "is-reply-highlight" : ""} ${activeActionsId === m.id ? "actions-tapped" : ""} ${isSearchMode ? "cursor-pointer" : ""}`}
+              className={`message-row flex gap-4 group ${meName && typeof m.content === "string" && m.content.toLowerCase().includes("@" + meName.toLowerCase()) ? "is-mentions-me" : ""} ${grouped ? "grouped mt-0" : "mt-2.5"} ${m.id === freshMessageId ? "msg-pop-in" : ""} ${replyHighlightId === m.id ? "is-reply-highlight" : ""} ${activeActionsId === m.id ? "actions-tapped" : ""} ${isSearchMode ? "cursor-pointer" : ""}`}
               onAnimationEnd={() => { if (m.id === freshMessageId) setFreshMessageId(null); }}
               onClick={(e) => {
                 // 2026-11-24 日次 #10: 検索表示中の行クリックは検索を閉じて
@@ -3776,14 +3776,14 @@ function TextChannelPanel({
                     {isWebhook ? (
                       <span className="font-medium inline-flex items-center gap-1">
                         {authorName}
-                        <span className="text-[10px] font-bold bg-[#5865f2] text-white rounded px-1 py-px leading-none">BOT</span>
+                        <span className="text-[11px] font-bold bg-[#5865f2] text-white rounded px-1 py-px leading-none">BOT</span>
                       </span>
                     ) : (
                     <MessageAuthorPopover user={m.user} member={memberByUserId.get(m.user.id)} colorRole={roleByUserId.get(m.user.id)} {...authorPopoverProps}>
                       <span className={`${isGradientRole(roleByUserId.get(m.user.id)) ? "role-gradient-text" : ""} font-medium hover:underline cursor-pointer inline-flex items-center gap-1`}
                         style={getRoleTextStyle(roleByUserId.get(m.user.id))}>
                         {authorName}
-                        {m.user?.isBot && <span className="text-[10px] font-bold bg-[#5865f2] text-white rounded px-1 py-px leading-none">BOT</span>}
+                        {m.user?.isBot && <span className="text-[11px] font-bold bg-[#5865f2] text-white rounded px-1 py-px leading-none">BOT</span>}
                         <RoleIcon role={iconRoleByUserId.get(m.user.id)} size={15} />
                       </span>
                     </MessageAuthorPopover>
@@ -4046,13 +4046,13 @@ function TextChannelPanel({
                       {p.kind === "audio" && (
                         <div className="w-full h-full rounded-lg border border-app bg-tertiary/50 flex flex-col items-center justify-center gap-1 px-1">
                           <Mic size={18} />
-                          <span className="text-[9px] text-muted truncate w-full text-center">{p.name}</span>
+                          <span className="text-[11px] text-muted truncate w-full text-center">{p.name}</span>
                         </div>
                       )}
                       {p.kind === "file" && (
                         <div className="w-full h-full rounded-lg border border-app bg-tertiary/50 flex flex-col items-center justify-center gap-1 px-1">
                           <FileText size={18} />
-                          <span className="text-[9px] text-muted truncate w-full text-center">{p.name}</span>
+                          <span className="text-[11px] text-muted truncate w-full text-center">{p.name}</span>
                         </div>
                       )}
                       <button type="button" onClick={() => removePendingFile(p.url)}
@@ -4299,8 +4299,8 @@ function VoiceChannelPanel({
           </button>
           <Volume2 size={24} className="text-muted shrink-0" />
           <div className="font-semibold truncate min-w-0">{channelName}</div>
-          {channel?.isNsfw && <span className="shrink-0 rounded bg-red-500/20 text-red-400 text-[10px] font-bold px-1.5 py-0.5">NSFW</span>}
-          {channel?.isAnnouncement && <span className="shrink-0 rounded bg-tertiary text-muted text-[10px] font-bold px-1.5 py-0.5">お知らせ</span>}
+          {channel?.isNsfw && <span className="shrink-0 rounded bg-red-500/20 text-red-400 text-[11px] font-bold px-1.5 py-0.5">NSFW</span>}
+          {channel?.isAnnouncement && <span className="shrink-0 rounded bg-tertiary text-muted text-[11px] font-bold px-1.5 py-0.5">お知らせ</span>}
           {channel?.topic && <span className="hidden lg:inline text-xs text-muted truncate" title={channel.topic}>{channel.topic}</span>}
           <span className="text-muted text-sm ml-2 shrink-0">{participantCount}人が参加中{` / 上限${channel?.userLimit ? Math.min(25, channel.userLimit) : 25}人`}{isThisChannel ? `・通話中 ${formatCallDuration(callElapsedSec)}` : ""}</span>
           <div className="relative ml-auto">
@@ -5551,14 +5551,14 @@ function VoiceChatSidebar({
                     {isWebhook ? (
                       <span className="font-medium inline-flex items-center gap-1 text-sm">
                         {authorName}
-                        <span className="text-[10px] font-bold bg-[#5865f2] text-white rounded px-1 py-px leading-none">BOT</span>
+                        <span className="text-[11px] font-bold bg-[#5865f2] text-white rounded px-1 py-px leading-none">BOT</span>
                       </span>
                     ) : (
                     <MessageAuthorPopover user={m.user} member={memberByUserId.get(m.user.id)} colorRole={roleByUserId.get(m.user.id)} {...authorPopoverProps}>
                       <span className={`${isGradientRole(roleByUserId.get(m.user.id)) ? "role-gradient-text" : ""} font-medium hover:underline cursor-pointer inline-flex items-center gap-1 text-sm`}
                         style={getRoleTextStyle(roleByUserId.get(m.user.id))}>
                         {authorName}
-                        {m.user?.isBot && <span className="text-[10px] font-bold bg-[#5865f2] text-white rounded px-1 py-px leading-none">BOT</span>}
+                        {m.user?.isBot && <span className="text-[11px] font-bold bg-[#5865f2] text-white rounded px-1 py-px leading-none">BOT</span>}
                         <RoleIcon role={iconRoleByUserId.get(m.user.id)} size={13} />
                       </span>
                     </MessageAuthorPopover>
@@ -5801,13 +5801,13 @@ function VoiceChatSidebar({
                       {p.kind === "audio" && (
                         <div className="w-full h-full rounded-lg border border-app bg-tertiary/50 flex flex-col items-center justify-center gap-1 px-1">
                           <Mic size={18} />
-                          <span className="text-[9px] text-muted truncate w-full text-center">{p.name}</span>
+                          <span className="text-[11px] text-muted truncate w-full text-center">{p.name}</span>
                         </div>
                       )}
                       {p.kind === "file" && (
                         <div className="w-full h-full rounded-lg border border-app bg-tertiary/50 flex flex-col items-center justify-center gap-1 px-1">
                           <FileText size={18} />
-                          <span className="text-[9px] text-muted truncate w-full text-center">{p.name}</span>
+                          <span className="text-[11px] text-muted truncate w-full text-center">{p.name}</span>
                         </div>
                       )}
                       <button type="button" onClick={() => removePendingFile(p.url)}

@@ -1350,9 +1350,9 @@ export default function GamePanel({
                         )}
                       </div>
                       <span className="text-xs font-bold mt-1.5 max-w-full truncate">{p.displayName}</span>
-                      {p.isHost && <span className="text-[10px] font-black text-amber-500">ホスト</span>}
+                      {p.isHost && <span className="text-[11px] font-black text-amber-500">ホスト</span>}
                       {isHost && p.userId !== meId && (
-                        <button onClick={() => kickPlayer(p.userId)} className="text-[10px] text-red-400 hover:underline inline-flex items-center gap-0.5 mt-0.5" title="キック">
+                        <button onClick={() => kickPlayer(p.userId)} className="text-[11px] text-red-400 hover:underline inline-flex items-center gap-0.5 mt-0.5" title="キック">
                           <UserX size={11} /> キック
                         </button>
                       )}
@@ -1366,10 +1366,10 @@ export default function GamePanel({
                       して残りは文言で出す) */}
                   {Array.from({ length: Math.min(8, emptySeats) }).map((_, i) => (
                     <div key={`empty-${i}`} className="flex flex-col items-center w-[72px] opacity-50">
-                      <div className="w-14 h-14 rounded-full border-2 border-dashed border-gray-300 bg-gray-50 flex items-center justify-center text-gray-300 font-black text-[10px]">
+                      <div className="w-14 h-14 rounded-full border-2 border-dashed border-gray-300 bg-gray-50 flex items-center justify-center text-gray-300 font-black text-[11px]">
                         EMPTY
                       </div>
-                      <span className="text-[10px] font-bold mt-1.5 text-gray-400">空き</span>
+                      <span className="text-[11px] font-bold mt-1.5 text-gray-400">空き</span>
                     </div>
                   ))}
                   {emptySeats > 8 && (

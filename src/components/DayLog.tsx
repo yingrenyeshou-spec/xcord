@@ -9,6 +9,7 @@ import { BDR_REACTION_EMOJIS } from "@/lib/bdrReactions";
 import { isAllowedPostImageUrl, optimizedImageUrl } from "@/lib/imagekitUrl";
 import { callAudioConstraints, getUserMediaWithSavedMicFallback } from "@/lib/callDevices";
 import CallDeviceSettings from "@/components/CallDeviceSettings";
+import Avatar from "@/components/Avatar";
 
 const fetcher = async (url: string) => {
   const r = await fetch(url);
@@ -518,10 +519,22 @@ function Bdr() {
   const promptAt = data?.promptAt ? new Date(data.promptAt) : null;
   const promptLabel = promptAt ? `${promptAt.toLocaleTimeString("ja-JP", { hour: "numeric", minute: "2-digit", timeZone: "Asia/Tokyo" })}` : "";
   const posted = data?.friendPostedCount ?? 0;
+  // 日付ラベル (JST) と、今日投稿した友達のアバター (最大4人)。
+  const todayLabel = new Date().toLocaleDateString("ja-JP", { month: "long", day: "numeric", weekday: "short", timeZone: "Asia/Tokyo" });
+  const faceAuthors: any[] = ((data?.mine ? data?.friends : data?.teasers) ?? []).map((p: any) => p?.author).filter(Boolean).slice(0, 4);
 
   return (
     <div className="mt-4">
-      {!data ? <p className="text-sm text-muted">読み込み中…</p> : (
+      {!data ? (
+        // 読み込み中は枠だけ先に出す (文字だけの表示より待ち時間が短く感じる)。
+        <div aria-busy="true" aria-label="読み込み中">
+          <div className="bdr-skeleton h-[76px] rounded-3xl" />
+          <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="bdr-skeleton aspect-[3/4] rounded-3xl" />
+            <div className="bdr-skeleton aspect-[3/4] rounded-3xl hidden sm:block" />
+          </div>
+        </div>
+      ) : (
         <>
           <div className="overflow-hidden rounded-3xl bg-black text-white">
             <div className="flex items-center gap-3 px-4 py-4">
@@ -529,6 +542,7 @@ function Bdr() {
                 <Camera size={24} />
               </span>
               <div className="min-w-0 flex-1">
+                <p className="text-[11px] font-bold tracking-[.18em] text-white/55">{todayLabel}</p>
                 <p className="text-base font-black">
                   {data.mine ? "今日のBeReal、投稿済み" : posted > 0 ? `友達${posted}人の今日が待ってる` : "今日の今を撮ろう"}
                 </p>
@@ -541,8 +555,17 @@ function Bdr() {
                   {data.streak > 1 && <span className="ml-2 font-bold text-orange-400">🔥{data.streak}日連続</span>}
                 </p>
               </div>
+              {faceAuthors.length > 0 && (
+                <span className="hidden shrink-0 items-center sm:flex" aria-hidden="true">
+                  {faceAuthors.map((a, i) => (
+                    <span key={a.id ?? i} className={`rounded-full ring-2 ring-black ${i > 0 ? "-ml-2" : ""}`}>
+                      <Avatar src={a.avatarUrl} name={a.displayName} size={28} />
+                    </span>
+                  ))}
+                </span>
+              )}
               <button type="button" onClick={() => setCapture(true)}
-                className="shrink-0 rounded-full bg-white px-5 py-2.5 text-sm font-black text-black">
+                className="shrink-0 rounded-full bg-white px-5 py-2.5 text-sm font-black text-black min-h-[44px] transition-transform active:scale-95">
                 {data.mine ? "撮り直す" : "撮る"}
               </button>
             </div>
@@ -551,7 +574,10 @@ function Bdr() {
 
           {data.mine ? (
             <>
-              <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
+              {data.friends.length > 0 && (
+                <h3 className="mt-6 text-sm font-bold text-muted">友達の今日 <span className="font-normal">· {data.friends.length}人</span></h3>
+              )}
+              <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <BdrCard post={data.mine} onChanged={() => mutate()} onDelete={async () => { await fetch("/api/bdr", { method: "DELETE" }); mutate(); }} />
                 {data.friends.map((p: any) => <BdrCard key={p.id} post={p} onChanged={() => mutate()} />)}
               </div>
@@ -828,9 +854,24 @@ function BdrCard({ post, onDelete, onChanged, noReactions }: { post: any; onDele
   // (2026-12-15 ユーザー要望)。
   const main = swapped ? post.backUrl : post.frontUrl;
   const sub = swapped ? post.frontUrl : post.backUrl;
+  const timeLabel = new Date(post.createdAt).toLocaleTimeString("ja-JP", { hour: "numeric", minute: "2-digit", timeZone: "Asia/Tokyo" });
   return (
-    <div>
-    <figure className="relative overflow-hidden rounded-3xl bg-black">
+    <div className="bdr-card-in">
+    {/* 投稿者ヘッダー: 写真の上に文字を重ねず、誰がいつ撮ったかを先に読める */}
+    <div className="mb-2 flex items-center gap-2 px-1">
+      <Avatar src={post.author.avatarUrl} name={post.author.displayName} size={32} />
+      <div className="min-w-0 flex-1 leading-tight">
+        <p className="truncate text-sm font-bold">
+          {post.author.displayName}
+          {post.isMine && <span className="ml-1.5 rounded-full bg-tertiary px-1.5 py-0.5 text-[11px] font-bold text-muted">あなた</span>}
+        </p>
+        <p className="text-[11px] text-muted">{post.scene} · {timeLabel}</p>
+      </div>
+      {post.onTime
+        ? <span className="shrink-0 rounded-full bg-amber-400 px-2 py-0.5 text-[11px] font-black text-black">合図ぴったり</span>
+        : post.isLate && <span className="shrink-0 rounded-full bg-tertiary px-2 py-0.5 text-[11px] font-bold text-muted">あとから</span>}
+    </div>
+    <figure className="relative overflow-hidden rounded-3xl bg-black shadow-lg">
       <button type="button" className="block w-full" onClick={() => setSwapped(!swapped)} aria-label="前後を入れ替える">
         {isLogMediaUrl(main) ? (
           // eslint-disable-next-line @next/next/no-img-element
@@ -840,19 +881,16 @@ function BdrCard({ post, onDelete, onChanged, noReactions }: { post: any; onDele
         )}
         {isLogMediaUrl(sub) && (
           // eslint-disable-next-line @next/next/no-img-element
-          <img src={sub} alt="" className="absolute left-3 top-3 aspect-[3/4] w-24 rounded-2xl border-2 border-white object-cover" />
+          <img src={sub} alt="" className="absolute left-3 top-3 aspect-[3/4] w-24 rounded-2xl border-2 border-white object-cover shadow-xl" />
         )}
       </button>
-      <figcaption className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/70 to-transparent px-3 pb-2 pt-8 text-white">
-        <span className="text-sm font-bold">{post.author.displayName}</span>
-        <span className="ml-2 rounded-full bg-white/25 px-2 py-0.5 text-[11px] font-bold">
-          {post.scene} {new Date(post.createdAt).toLocaleTimeString("ja-JP", { hour: "numeric", minute: "2-digit", timeZone: "Asia/Tokyo" })}
-        </span>
-        {post.onTime && <span className="ml-1 rounded-full bg-amber-400 px-2 py-0.5 text-[11px] font-black text-black">合図ぴったり</span>}
-        {post.caption && <span className="ml-2 text-sm">{post.caption}</span>}
-      </figcaption>
+      {post.caption && (
+        <figcaption className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 via-black/30 to-transparent px-4 pb-3 pt-10 text-center text-[15px] font-semibold text-white">
+          {post.caption}
+        </figcaption>
+      )}
       {onDelete && (
-        <button type="button" aria-label="取り消す" className="absolute right-2 top-2 rounded-full bg-black/50 p-1.5 text-white"
+        <button type="button" aria-label="取り消す" className="absolute right-2 top-2 flex h-9 w-9 items-center justify-center rounded-full bg-black/55 text-white"
           onClick={() => { if (confirm("今日のBeRealを取り消しますか？")) onDelete(); }}>
           <Trash2 size={14} />
         </button>
@@ -1266,7 +1304,7 @@ function BdrMemories() {
       {data && data.posts.length === 0 && <p className="mt-6 text-center text-sm text-muted">この月の思い出はまだないよ</p>}
       {openPost && (
         <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/80 p-4" onClick={() => setOpenPost(null)}>
-          <div className="w-full max-w-sm" onClick={(e) => e.stopPropagation()}>
+          <div className="w-full max-w-sm text-white" onClick={(e) => e.stopPropagation()}>
             <BdrCard post={openPost} noReactions />
             <button type="button" onClick={() => setOpenPost(null)} className="mx-auto mt-3 block rounded-full bg-white px-5 py-2 text-sm font-bold text-black">閉じる</button>
           </div>

@@ -49,7 +49,7 @@ export default function PostAnalyticsModal({ postId, onClose }: { postId: string
           <div className="border border-app rounded-lg p-3 text-center">
             <div className="font-bold text-lg leading-none">{data ? `${data.engagementRate}%` : "—"}</div>
             <div className="text-xs text-muted mt-1">エンゲージメント率</div>
-            <div className="text-[10px] text-muted mt-0.5">反応数 ÷ 閲覧数</div>
+            <div className="text-[11px] text-muted mt-0.5">反応数 ÷ 閲覧数</div>
           </div>
         </div>
         {data?.topReactions?.length > 0 && (

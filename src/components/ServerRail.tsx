@@ -437,7 +437,7 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
                     {miniIcons.map((s: any, i: number) => {
                       const hasMiniIcon = !!(s.iconUrl && isAllowedPostImageUrl(s.iconUrl));
                       const span2 = miniIcons.length === 3 && i === 0 ? "col-span-2" : "";
-                      const miniText = miniIcons.length === 1 ? "text-sm md:text-base" : miniIcons.length === 2 ? "text-[10px] md:text-xs" : "text-[8px] md:text-[10px]";
+                      const miniText = miniIcons.length === 1 ? "text-sm md:text-base" : miniIcons.length === 2 ? "text-[11px] md:text-xs" : "text-[8px] md:text-[11px]";
                       return hasMiniIcon ? (
                         <img loading="lazy" key={s.id} src={optimizedImageUrl(s.iconUrl, 64)} className={`w-full h-full rounded-[3px] object-cover ${span2}`} alt="" />
                       ) : (

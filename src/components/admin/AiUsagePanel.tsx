@@ -196,7 +196,7 @@ export default function AiUsagePanel() {
                 <div className="space-y-1">
                   <div className="font-extrabold">接続成功 · {xaiTest.model}</div>
                   <div>応答: {xaiTest.preview} · 入力 {Number(xaiTest.usage?.inputTokens || 0).toLocaleString()} / 出力 {Number(xaiTest.usage?.outputTokens || 0).toLocaleString()} tokens</div>
-                  {xaiTest.responseId && <div className="break-all font-mono text-[10px]">ID: {xaiTest.responseId}</div>}
+                  {xaiTest.responseId && <div className="break-all font-mono text-[11px]">ID: {xaiTest.responseId}</div>}
                 </div>
               ) : xaiTest.error}
             </div>
@@ -213,7 +213,7 @@ export default function AiUsagePanel() {
                 {p.label}
               </div>
               {p.overThreshold && (
-                <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full bg-amber-400/15 text-amber-300">
+                <span className="inline-flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded-full bg-amber-400/15 text-amber-300">
                   <ShieldAlert size={10} /> 閾値超過
                 </span>
               )}

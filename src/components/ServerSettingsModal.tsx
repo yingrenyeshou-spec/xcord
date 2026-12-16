@@ -170,7 +170,7 @@ export default function ServerSettingsModal({ server, allMembers, onClose, onSav
         <span className="w-9 h-9 rounded-full border-2 border-current flex items-center justify-center group-hover:border-primary transition-colors">
           <X size={18} />
         </span>
-        <span className="text-[10px] font-bold">ESC</span>
+        <span className="text-[11px] font-bold">ESC</span>
       </button>
     </div>
   );
@@ -681,10 +681,10 @@ function EmojiTab({ serverId, canManage }: { serverId: string; canManage: boolea
               {isAllowedPostImageUrl(e.imageUrl) ? (
                 <img loading="lazy" src={optimizedImageUrl(e.imageUrl, 64)} className="w-8 h-8 object-contain" alt={e.name} />
               ) : (
-                <span className="text-[10px] font-bold text-muted px-1 text-center break-all">:{e.name}:</span>
+                <span className="text-[11px] font-bold text-muted px-1 text-center break-all">:{e.name}:</span>
               )}
               {(e.animated || /\.gif(\?|$)/i.test(e.imageUrl)) && (
-                <span className="absolute top-0.5 left-0.5 text-[9px] font-bold bg-black/60 text-white rounded px-1 py-px">アニメ</span>
+                <span className="absolute top-0.5 left-0.5 text-[11px] font-bold bg-black/60 text-white rounded px-1 py-px">アニメ</span>
               )}
             </div>
             {canManage && (
@@ -693,7 +693,7 @@ function EmojiTab({ serverId, canManage }: { serverId: string; canManage: boolea
                 <Trash2 size={10} />
               </button>
             )}
-            <div className="text-[10px] text-muted text-center truncate mt-0.5">:{e.name}:</div>
+            <div className="text-[11px] text-muted text-center truncate mt-0.5">:{e.name}:</div>
           </div>
         ))}
       </div>
@@ -939,7 +939,7 @@ function RoleEditor({ serverId, role, isOwner, myRoles, onCancel, onSaved }: { s
         <label className="text-sm text-muted">ロールアイコン</label>
         <div className="flex items-center gap-2 mt-1">
           <span className="w-10 h-10 rounded-lg bg-tertiary/60 border border-app flex items-center justify-center shrink-0">
-            {icon ? <RoleIcon role={{ icon, name }} size={22} /> : <span className="text-muted text-[10px]">なし</span>}
+            {icon ? <RoleIcon role={{ icon, name }} size={22} /> : <span className="text-muted text-[11px]">なし</span>}
           </span>
           <EmojiPicker onSelect={(e) => setIcon(e)} />
           {icon && (

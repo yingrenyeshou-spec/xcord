@@ -691,7 +691,7 @@ export default function GlobalMusicMiniPlayer() {
           <span className="block text-[13px] font-bold truncate">
             {currentSong ? currentSong.title : "まだ曲がありません"}
             {currentSong?.audioFile && (
-              <span className="ml-1.5 text-[10px] font-bold bg-[var(--accent)]/15 text-[var(--accent)] px-1.5 py-0.5 rounded-full whitespace-nowrap">
+              <span className="ml-1.5 text-[11px] font-bold bg-[var(--accent)]/15 text-[var(--accent)] px-1.5 py-0.5 rounded-full whitespace-nowrap">
                 {player.quality}
               </span>
             )}

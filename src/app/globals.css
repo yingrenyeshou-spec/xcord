@@ -993,7 +993,7 @@ html[data-ui-mode="x"] textarea.input {
   border-radius: 9999px;
   background: #f4212e;
   color: #fff;
-  font-size: 10px;
+  font-size: 11px;
   line-height: 18px;
   text-align: center;
   padding: 0 4px;
@@ -1115,14 +1115,14 @@ html[data-ui-mode="x"] textarea.input {
   border-radius: 9999px;
   background: #f4212e;
   color: #fff;
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 700;
   line-height: 17px;
   text-align: center;
   border: 2px solid var(--bg-secondary);
 }
 .mobile-server-label {
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1.1;
   color: var(--text-muted);
   max-width: 52px;
@@ -1404,7 +1404,7 @@ html[data-ui-mode="hybrid"] .server-rail {
   border: 2px solid var(--bg-tertiary);
   background: #f23f42; /* B班 2026-11-24: 本家の赤 (#f23f42) に統一（旧 #ef4444） */
   color: #fff;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   display: flex;
   align-items: center;
@@ -1766,7 +1766,7 @@ html[data-ui-mode="hybrid"] .presence-dot {
   border: 1.5px solid var(--bg-primary);
   background: var(--bg-secondary);
   box-shadow: 0 1px 4px rgba(0,0,0,.5);
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .avatar-deco-aurora  { background: conic-gradient(from 0deg, #22d3ee, #a78bfa, #f472b6, #22d3ee); }
@@ -6194,7 +6194,7 @@ html[data-ui-mode="hybrid"] .x-post-btn {
   align-items: center;
   justify-content: center;
   border: 2px solid var(--bg-primary);
-  font-size: 10px;
+  font-size: 11px;
   z-index: 3;
 }
 /* 他人ノートのアクセントリング */
@@ -6216,7 +6216,7 @@ html[data-ui-mode="hybrid"] .x-post-btn {
   border: 1px solid var(--panel-border);
   border-radius: 9999px;
   padding: 2px 8px;
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-primary);
   text-align: center;
   box-shadow: 0 1px 4px rgba(0,0,0,0.18);
@@ -6608,7 +6608,7 @@ html[data-ui-mode="hybrid"] .x-post-btn {
 /* 4. 接戦バッジ+脈打つグロー / 締切間際 */
 .tn-close-badge {
   display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0;
-  font-size: 10px; font-weight: 800; line-height: 1; padding: 3px 7px;
+  font-size: 11px; font-weight: 800; line-height: 1; padding: 3px 7px;
   border-radius: 9999px; color: #ea580c;
   background: rgba(249,115,22,.14); border: 1px solid rgba(249,115,22,.45);
 }
@@ -6884,7 +6884,7 @@ main > *{ animation:xcPageIn .32s var(--motion-spring) both; }
   position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 2;
   width: 26px; height: 26px; border-radius: 9999px;
   display: flex; align-items: center; justify-content: center;
-  font-size: 10px; font-weight: 900; letter-spacing: .03em;
+  font-size: 11px; font-weight: 900; letter-spacing: .03em;
   background: var(--bg-primary); color: var(--text-secondary);
   border: 1.5px solid color-mix(in srgb, var(--text-secondary) 10%, transparent);
   box-shadow: 0 2px 8px rgba(0,0,0,.25); pointer-events: none;
@@ -6928,7 +6928,7 @@ main > *{ animation:xcPageIn .32s var(--motion-spring) both; }
 .tn-check-pop {
   flex-shrink: 0; display: inline-flex; align-items: center; gap: 2px;
   margin-top: 2px; padding: 2px 7px; border-radius: 9999px;
-  background: var(--accent); color: #fff; font-size: 10.5px; font-weight: 900;
+  background: var(--accent); color: #fff; font-size: 11px; font-weight: 900;
 }
 .tn-vote-box {
   position: relative; z-index: 1; flex-shrink: 0; text-align: right; min-width: 46px;
@@ -7182,4 +7182,119 @@ main > *{ animation:xcPageIn .32s var(--motion-spring) both; }
 @keyframes clipbar {
   from { width: 0; }
   to { width: 100%; }
+}
+
+/* ------- タップ領域の底上げ (UI監査 T4) -------
+   見た目の大きさは変えず、押せる範囲だけ 44px 近くに広げる。 */
+.x-post-btn { min-height: 44px; }
+@media (pointer: coarse) {
+  /* 全ての button に掛けると、リアクションチップやタブなど密な UI の
+     バランスが崩れるため、ボタン系クラスに限定する。 */
+  .btn, .btn-ghost, .btn-danger, .btn-accent { min-height: var(--ui-control-h, 40px); }
+}
+
+/* ------- メンションを流し読みで見つけやすく (UI監査 B-03 / B-04) ------- */
+.mention-chip {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  border-radius: 4px;
+  padding: 0 4px;
+}
+.mention-chip:hover { background: color-mix(in srgb, var(--accent) 32%, transparent); text-decoration: none; }
+.message-row.is-mentions-me {
+  background: color-mix(in srgb, var(--accent-gold, #c7a96b) 10%, transparent);
+  box-shadow: inset 3px 0 0 var(--accent-gold, #c7a96b);
+}
+
+/* ------- /music ヒーロー「今日の一曲」 (UI監査 C-01) -------
+   ジャケット画像を大きくぼかして背景にする。色は曲ごとに変わる。 */
+.music-hero {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--ui-radius-lg, 18px);
+  margin-bottom: 16px;
+  border: 1px solid var(--panel-border);
+  isolation: isolate;
+}
+.music-hero-bg { position: absolute; inset: -30px; filter: blur(36px) saturate(1.25); transform: scale(1.1); z-index: -2; }
+.music-hero-scrim {
+  position: absolute; inset: 0; z-index: -1;
+  background: linear-gradient(90deg, rgba(8,10,14,.82) 0%, rgba(8,10,14,.55) 55%, rgba(8,10,14,.35) 100%);
+}
+.music-hero-body { display: flex; align-items: center; gap: 24px; padding: 28px; color: #fff; }
+.music-hero-art {
+  position: relative; flex: 0 0 auto; width: 168px; height: 168px; border-radius: 12px; overflow: hidden;
+  box-shadow: 0 18px 40px rgba(0,0,0,.5), 0 0 0 1px rgba(255,255,255,.12);
+}
+.music-hero-kicker {
+  display: flex; align-items: center; gap: 10px; margin: 0 0 8px;
+  font-size: 12px; font-weight: 700; letter-spacing: .22em; color: var(--accent-gold, #c7a96b);
+}
+.music-hero-kicker::before { content: ""; width: 28px; height: 1px; background: currentColor; }
+.music-hero-title { margin: 0; font-size: clamp(24px, 4.2vw, 40px); font-weight: 800; line-height: 1.15; letter-spacing: -.01em; overflow-wrap: anywhere; }
+.music-hero-sub { margin: 8px 0 0; font-size: 14px; color: rgba(255,255,255,.75); }
+.music-hero-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
+.music-hero-play, .music-hero-shuffle {
+  display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 20px;
+  border-radius: 999px; font-weight: 700; font-size: 15px; cursor: pointer;
+  transition: transform var(--motion-fast) var(--motion-ease), background var(--motion-fast);
+}
+.music-hero-play { background: #fff; color: #0a0d12; border: 0; }
+.music-hero-shuffle { background: rgba(255,255,255,.12); color: #fff; border: 1px solid rgba(255,255,255,.28); }
+.music-hero-play:hover, .music-hero-shuffle:hover { transform: translateY(-1px); }
+.music-hero-play:active, .music-hero-shuffle:active { transform: scale(.97); }
+@media (max-width: 640px) {
+  .music-hero-body { flex-direction: column; align-items: flex-start; gap: 16px; padding: 20px; }
+  .music-hero-art { width: 132px; height: 132px; }
+  .music-hero-scrim { background: linear-gradient(180deg, rgba(8,10,14,.45), rgba(8,10,14,.8)); }
+}
+
+/* ------- 曲カード: ホバーで拡大＋再生ボタンが浮かぶ (Apple Music風) ------- */
+.song-art::before {
+  content: ""; position: absolute; inset: 0; z-index: 1; pointer-events: none;
+  background: linear-gradient(180deg, transparent 45%, rgba(0,0,0,.5));
+  opacity: 0; transition: opacity var(--motion-base) var(--motion-ease);
+}
+.song-art img { transition: transform .5s var(--motion-spring); }
+.song-art:hover img, .song-art:focus-visible img { transform: scale(1.07); }
+.song-art:hover::before, .song-art:focus-visible::before { opacity: 1; }
+.song-art .song-art-badge {
+  z-index: 2; width: 40px; height: 40px;
+  background: #fff !important; color: #0a0d12 !important;
+  box-shadow: 0 6px 18px rgba(0,0,0,.4);
+  opacity: 0; transform: translateY(8px) scale(.88);
+  transition: opacity var(--motion-base) var(--motion-ease), transform var(--motion-base) var(--motion-spring);
+}
+.song-art:hover .song-art-badge, .song-art:focus-visible .song-art-badge { opacity: 1; transform: none; }
+.song-art .song-art-badge:hover { transform: scale(1.08); }
+/* タッチ端末にはホバーが無いので、ボタンは常に見せる */
+@media (hover: none) { .song-art .song-art-badge { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .song-art img, .song-art .song-art-badge { transition: none; }
+  .song-art:hover img { transform: none; }
+}
+
+/* ------- 再生バー: すりガラス (弱いPCでは blur を外す) ------- */
+.music-player-dock {
+  background: color-mix(in srgb, var(--bg-secondary) 72%, transparent) !important;
+  -webkit-backdrop-filter: blur(14px) saturate(1.4);
+  backdrop-filter: blur(14px) saturate(1.4);
+  border: 1px solid var(--panel-border);
+  border-radius: var(--ui-radius-lg, 18px);
+  box-shadow: 0 -8px 30px rgba(0,0,0,.28), inset 0 1px 0 rgba(255,255,255,.06);
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .music-player-dock { background: var(--bg-secondary) !important; }
+}
+
+/* ------- 今ログ / BeReal (DayLog) ------- */
+@keyframes bdrCardIn { from { opacity: 0; transform: translateY(10px) scale(.985); } to { opacity: 1; transform: none; } }
+.bdr-card-in { animation: bdrCardIn .38s var(--motion-spring, cubic-bezier(.22,1,.36,1)) both; }
+.bdr-skeleton {
+  background: linear-gradient(100deg, var(--bg-tertiary) 30%, color-mix(in srgb, var(--bg-tertiary) 70%, var(--text-primary) 8%) 50%, var(--bg-tertiary) 70%);
+  background-size: 200% 100%;
+  animation: bdrShimmer 1.4s ease-in-out infinite;
+}
+@keyframes bdrShimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .bdr-card-in, .bdr-skeleton { animation: none; }
 }

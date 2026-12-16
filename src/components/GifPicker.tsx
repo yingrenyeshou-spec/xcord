@@ -259,7 +259,7 @@ export default function GifPicker({
         )}
       </div>
 
-      <div className="px-3 py-1.5 border-t border-app text-[10px] text-muted">Powered by GIPHY</div>
+      <div className="px-3 py-1.5 border-t border-app text-[11px] text-muted">Powered by GIPHY</div>
     </div>
   );
 }

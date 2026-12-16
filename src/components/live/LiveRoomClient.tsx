@@ -2013,7 +2013,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
                     ) : (
                       <span className="flex h-full items-center justify-center bg-gradient-to-br from-rose-900 to-indigo-950"><Radio size={22} className="text-rose-400"/></span>
                     )}
-                    <span className="absolute left-1.5 top-1.5 rounded bg-rose-600 px-1.5 py-px text-[10px] font-black text-white">LIVE</span>
+                    <span className="absolute left-1.5 top-1.5 rounded bg-rose-600 px-1.5 py-px text-[11px] font-black text-white">LIVE</span>
                   </span>
                   <span className="min-w-0">
                     <span className="line-clamp-2 text-sm font-extrabold leading-snug text-[var(--text-primary)]">{r.title}</span>
@@ -2127,7 +2127,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
                 )}
                 <p className="min-w-0 flex-1 text-[15px] leading-relaxed">
                   <span className="mr-1.5 inline-flex items-center gap-1 align-middle">
-                    {isStreamer && <span className="rounded bg-rose-600 px-1.5 py-px text-[10px] font-black tracking-wide text-white">配信者</span>}
+                    {isStreamer && <span className="rounded bg-rose-600 px-1.5 py-px text-[11px] font-black tracking-wide text-white">配信者</span>}
                     <strong className="font-extrabold" style={{ color: isStreamer ? "#fda4af" : liveNameColor(m.user.username), textShadow: "0 1px 2px rgba(0,0,0,.8)" }}>
                       {m.user.displayName || m.user.username}
                     </strong>

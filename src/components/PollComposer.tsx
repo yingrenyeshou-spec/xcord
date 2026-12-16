@@ -98,7 +98,7 @@ export default function PollComposer({
       <div className="space-y-1.5">
         {local.options.map((opt, i) => (
           <div key={i} className="flex items-center gap-2">
-            <span className="text-[10px] font-bold text-muted w-5 text-center rounded-full border border-app px-1 py-0.5">
+            <span className="text-[11px] font-bold text-muted w-5 text-center rounded-full border border-app px-1 py-0.5">
               {String.fromCharCode(65 + i)}
             </span>
             <input

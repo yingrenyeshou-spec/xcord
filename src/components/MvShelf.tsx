@@ -112,13 +112,13 @@ export default function MvShelf({
                 )}
                 <span className="text-2xl font-bold text-white/90 drop-shadow">{song.title[0]}</span>
                 {/* MV バッジ (サムネイル左上。目立つよう黒地+白文字)。 */}
-                <span className="absolute top-1.5 left-1.5 inline-flex items-center gap-0.5 text-[10px] font-bold bg-black/70 text-white px-1.5 py-0.5 rounded-full">
+                <span className="absolute top-1.5 left-1.5 inline-flex items-center gap-0.5 text-[11px] font-bold bg-black/70 text-white px-1.5 py-0.5 rounded-full">
                   <Clapperboard size={10} /> MV
                 </span>
                 <span className="absolute bottom-1.5 right-1.5 w-8 h-8 rounded-full bg-black/60 text-white flex items-center justify-center">
                   <Play size={14} className="ml-0.5" />
                 </span>
-                <span className="absolute bottom-1.5 left-1.5 text-[10px] font-bold bg-black/60 text-white px-1.5 py-0.5 rounded-full tabular-nums">
+                <span className="absolute bottom-1.5 left-1.5 text-[11px] font-bold bg-black/60 text-white px-1.5 py-0.5 rounded-full tabular-nums">
                   {formatDuration(durationSec)}
                 </span>
               </button>
@@ -127,7 +127,7 @@ export default function MvShelf({
                   {song.title}
                 </div>
                 {/* MV バッジ (タイトル横。曲行と同じ目立つピル型)。 */}
-                <span className="shrink-0 inline-flex items-center gap-0.5 bg-[var(--accent)]/15 text-[var(--accent)] font-bold text-[10px] px-1.5 py-0.5 rounded-full">
+                <span className="shrink-0 inline-flex items-center gap-0.5 bg-[var(--accent)]/15 text-[var(--accent)] font-bold text-[11px] px-1.5 py-0.5 rounded-full">
                   <Clapperboard size={10} /> MV
                 </span>
               </div>

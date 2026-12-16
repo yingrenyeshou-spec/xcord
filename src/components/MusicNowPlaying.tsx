@@ -57,6 +57,7 @@ import {
 } from "@/lib/illitBgm";
 import { hasMv } from "@/lib/mvLibrary";
 import { hasLyrics } from "@/lib/lyrics";
+import { useCoverTint } from "@/lib/coverTint";
 
 export type NowPlayingMode = "player" | "lyrics" | "queue";
 
@@ -137,6 +138,9 @@ export default function MusicNowPlaying({
   }, [bgmSetAt]);
 
   const currentSong = player.songId ? getMusicSong(player.songId) ?? null : null;
+  // ジャケットの代表色。再生画面の背景とジャケットの影に使う (取れなければ従来の見た目)。
+  const tint = useCoverTint(currentSong?.cover);
+  const tintRgb = tint ? `${tint.r}, ${tint.g}, ${tint.b}` : null;
   const nextSong = nextSongId ? getMusicSong(nextSongId) ?? null : null;
 
   const togglePlay = () => {
@@ -190,7 +194,15 @@ export default function MusicNowPlaying({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-lg max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain rounded-2xl border border-app bg-primary shadow-xl flex flex-col">
+      <div
+        className="w-full max-w-lg max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain rounded-2xl border border-app bg-primary shadow-xl flex flex-col"
+        style={{
+          backgroundImage: tintRgb
+            ? `linear-gradient(180deg, rgba(${tintRgb}, .55) 0%, rgba(${tintRgb}, .18) 42%, transparent 78%)`
+            : undefined,
+          transition: "background-image .5s ease",
+        }}
+      >
         <div className="flex items-center gap-2 px-3 py-2">
           {mode !== "player" ? (
             <button onClick={() => setMode("player")} className="btn !px-2 !py-1 shrink-0" title="プレイヤーへ戻る">
@@ -234,7 +246,7 @@ export default function MusicNowPlaying({
             {/* ジャケット大 */}
             <div
               className="relative w-full max-w-[320px] aspect-square mx-auto rounded-2xl overflow-hidden flex items-center justify-center"
-              style={jacketStyle(currentSong.id)}
+              style={{ ...jacketStyle(currentSong.id), boxShadow: tintRgb ? `0 24px 60px -12px rgba(${tintRgb}, .7)` : undefined, transition: "box-shadow .5s ease" }}
             >
               {currentSong.cover && (
                 <CoverImage src={currentSong.cover} alt={currentSong.title} className="absolute inset-0 w-full h-full object-cover" />

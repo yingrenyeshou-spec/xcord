@@ -30,7 +30,7 @@ export default function CharCountRing({ length, max }: { length: number; max: nu
         />
       </svg>
       {remaining <= 20 && (
-        <span className="absolute text-[10px] font-medium tabular-nums" style={{ color }}>
+        <span className="absolute text-[11px] font-medium tabular-nums" style={{ color }}>
           {over ? `+${Math.abs(remaining)}` : remaining}
         </span>
       )}

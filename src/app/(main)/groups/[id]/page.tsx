@@ -1953,7 +1953,7 @@ function GroupChatPageInner() {
                 {!isMine && (
                   grouped ? (
                     <div className="w-7 shrink-0 flex items-end justify-center">
-                      <span className="text-[9px] text-muted opacity-0 group-hover:opacity-100 select-none">
+                      <span className="text-[11px] text-muted opacity-0 group-hover:opacity-100 select-none">
                         {formatClockTime(m.createdAt)}
                       </span>
                     </div>
@@ -1997,7 +1997,7 @@ function GroupChatPageInner() {
                           {m.content && <div className="message-content"><MentionText content={m.content} edited={!!m.editedAt} /></div>}
                           {/* 2026-12-07 blitz #4: imageUrl 単体のメッセージ（API直叩き等）も描画する。DM画面と同じフォールバック。 */}
                           <AttachmentGrid urls={m.images?.length ? m.images : m.imageUrl ? [m.imageUrl] : []} maxSize={180} allowPrivateFolders={["dm"]} />
-                          <div className={`text-[10px] mt-1 ${isMine ? "text-white/70" : "text-muted"}`}>
+                          <div className={`text-[11px] mt-1 ${isMine ? "text-white/70" : "text-muted"}`}>
                             {formatClockTime(m.createdAt)}
                           </div>
                           <ReactionBar reactions={toReactionItems(m.reactions, meId)} onToggle={(emoji) => react(m.id, emoji)} groupMessageId={m.id} showAddButton={false} />

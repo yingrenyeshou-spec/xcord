@@ -162,9 +162,9 @@ export default function ListsSection({ hideForm = false }: { hideForm?: boolean 
               <div className="font-medium truncate flex items-center gap-1.5">
                 {l.name}
                 {l.isPublic ? (
-                  <span className="inline-flex items-center gap-0.5 text-[10px] text-muted shrink-0" title="公開リスト"><Globe size={11} /> 公開</span>
+                  <span className="inline-flex items-center gap-0.5 text-[11px] text-muted shrink-0" title="公開リスト"><Globe size={11} /> 公開</span>
                 ) : (
-                  <span className="inline-flex items-center gap-0.5 text-[10px] text-muted shrink-0" title="非公開リスト"><Lock size={11} /> 非公開</span>
+                  <span className="inline-flex items-center gap-0.5 text-[11px] text-muted shrink-0" title="非公開リスト"><Lock size={11} /> 非公開</span>
                 )}
               </div>
               <div className="text-xs text-muted truncate">
