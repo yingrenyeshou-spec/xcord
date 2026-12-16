@@ -7171,3 +7171,9 @@ main > *{ animation:xcPageIn .32s var(--motion-spring) both; }
 .tn-list .tn-round-head { grid-column: 1 / -1; }
 .tn-list .tn-slot, .tn-list .tn-empty { position: static; transform: none; }
 .tn-list .tn-link, .tn-list .tn-link-v { display: none; }
+
+/* スマブラ: 選んだキャラの登場と待機の呼吸 */
+.fg-pick-in { display: inline-block; transform-origin: 50% 100%; animation: fgPickIn .28s cubic-bezier(.2,1.4,.4,1) both, fgBreathe 2.4s ease-in-out .28s infinite; }
+@keyframes fgPickIn { from { opacity: 0; transform: translateX(-18px) scale(.9); } to { opacity: 1; transform: none; } }
+@keyframes fgBreathe { 50% { transform: scale(.99, 1.025); } }
+@media (prefers-reduced-motion: reduce) { .fg-pick-in { animation: none; } }

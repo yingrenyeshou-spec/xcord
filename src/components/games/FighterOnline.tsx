@@ -1191,6 +1191,23 @@ function ledgeActionFor(f: MatchState["fighters"][number]): { kind: "roll" | "at
   return null;
 }
 
+/** 立ち絵の二次モーション。待機は足を地面に固定した呼吸、空中は速度に応じた伸び。
+    足元は原点から +33 なので、縦に伸ばした分は bobY で戻す。 */
+function addSecondaryMotion(a: FighterAnim, f: MatchState["fighters"][number], t: number): void {
+  if (f.hitstun > 0 || f.shieldBreak > 0 || f.attack || f.dodge || f.shielding || f.respawn > 0) return;
+  if (f.grounded && Math.abs(f.vx) <= 30 && f.tauntT <= 0 && !f.smashCharge && f.jumpSquat <= 0) {
+    const s = Math.sin(t * 2.6 + f.id * 1.7);
+    a.bobY -= Math.sin(t * 2.5) * 5; // 絵全体が浮く上下動を打ち消す
+    a.scaleY *= 1 + 0.022 * s;
+    a.scaleX *= 1 - 0.012 * s;
+    a.bobY -= 33 * 0.022 * s;
+  } else if (!f.grounded) {
+    const k = Math.min(1, Math.abs(f.vy) / 1400);
+    a.scaleY *= 1 + 0.07 * k;
+    a.scaleX *= 1 - 0.05 * k;
+  }
+}
+
 function computeFighterAnim(f: MatchState["fighters"][number], t: number): FighterAnim {
   const a: FighterAnim = { ...IDLE_ANIM };
   const dizzy = f.shieldBreak > 0;
@@ -11300,6 +11317,7 @@ function drawFighter(
     : "idle";
   // 動き: エンジンの状態からその瞬間のポーズを決める (FighterGame と同一ロジック)。
   const anim = computeFighterAnim(f, t);
+  addSecondaryMotion(anim, f, t);
   // タンブル回転 (360°スピン): 蓄積した回転角で往復の揺れを置き換える。
   const spin = tumbleSpinAngle(f, t);
   // V-2911-NEW239: 壁・天井スプラット中は張り付き姿勢を見せるため回転上書きを抑える。

@@ -1076,6 +1076,23 @@ function ledgeActionFor(f: MatchState["fighters"][number]): { kind: "roll" | "at
   return null;
 }
 
+/** 立ち絵の二次モーション。待機は足を地面に固定した呼吸、空中は速度に応じた伸び。
+    足元は原点から +33 なので、縦に伸ばした分は bobY で戻す。 */
+function addSecondaryMotion(a: FighterAnim, f: MatchState["fighters"][number], t: number): void {
+  if (f.hitstun > 0 || f.shieldBreak > 0 || f.attack || f.dodge || f.shielding || f.respawn > 0) return;
+  if (f.grounded && Math.abs(f.vx) <= 30 && f.tauntT <= 0 && !f.smashCharge && f.jumpSquat <= 0) {
+    const s = Math.sin(t * 2.6 + f.id * 1.7);
+    a.bobY -= Math.sin(t * 2.5) * 5; // 絵全体が浮く上下動を打ち消す
+    a.scaleY *= 1 + 0.022 * s;
+    a.scaleX *= 1 - 0.012 * s;
+    a.bobY -= 33 * 0.022 * s;
+  } else if (!f.grounded) {
+    const k = Math.min(1, Math.abs(f.vy) / 1400);
+    a.scaleY *= 1 + 0.07 * k;
+    a.scaleX *= 1 - 0.05 * k;
+  }
+}
+
 function computeFighterAnim(f: MatchState["fighters"][number], t: number): FighterAnim {
   const a: FighterAnim = { ...IDLE_ANIM };
   const dizzy = f.shieldBreak > 0;
@@ -3120,7 +3137,7 @@ function loadFighterRender(charId: CharacterId, priority?: "high" | "low"): HTML
   fetch(`/fighter-renders/${renderFileName(charId)}.png.b64`, init)
     .then((r) => (r.ok ? r.text() : Promise.reject(new Error("render not found"))))
     .then((b64) => { img.src = `data:image/png;base64,${b64.trim()}`; img.decode?.().catch(() => {}); })
-    .catch(() => { RENDER_FAILED.add(charId); RENDER_CACHE.delete(charId); });
+    .catch(() => { RENDER_FAILED.add(charId); RENDER_CACHE.delete(charId); RENDER_LISTENERS.get(charId)?.forEach((fn) => fn()); });
   return img;
 }
 // 読めた画像だけ返す。読み込み中・失敗時は null (ベクター描画へ)。
@@ -10903,6 +10920,7 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
     : "idle";
   // 動き: エンジンの状態からその瞬間のポーズを決める。
   const anim = computeFighterAnim(f, t);
+  addSecondaryMotion(anim, f, t);
   // タンブル回転 (360°スピン): 蓄積した回転角で往復の揺れを置き換える。
   const spin = tumbleSpinAngle(f, t);
   // V-2911-NEW239: 壁・天井スプラット中は張り付き姿勢を見せるため回転上書きを抑える。
@@ -12323,6 +12341,8 @@ function PortraitCanvas({ charId, size = 72, face = false, full = false, filter,
     ctx.beginPath();
     ctx.arc(size / 2, size / 2, size / 2 - 2, 0, Math.PI * 2);
     ctx.fill();
+    // 読み込み中は簡易な線画を出さない (取得に失敗した時だけ線画で代替)。
+    if ((face || full) && !RENDER_FAILED.has(charId)) return;
     drawCharacter(ctx, charId, size / 2, size / 2 + 5, size * 0.82, 1, 0.4, "idle", IDLE_ANIM);
   }, [charId, size, renderTick, face, full, cachedOnly]);
   return <canvas ref={ref} style={{ width: size, height: size, filter: filter || undefined }} />;
@@ -13592,14 +13612,15 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
     const queue = CHARACTER_LIST.map((c) => c.id).filter(
       (id) => !RENDER_CACHE.has(id) && !RENDER_FAILED.has(id),
     );
-    let busy = false;
+    let inFlight = 0;
     const step = () => {
-      if (cancelled || busy) return;
+      if (cancelled || inFlight >= 4) return;
       const next = queue.find((id) => !RENDER_CACHE.has(id) && !RENDER_FAILED.has(id));
       if (!next) return;
-      busy = true;
+      inFlight++;
       const img = loadFighterRender(next, "low");
-      const advance = () => { busy = false; if (!cancelled) timer = setTimeout(step, 120); };
+      let done = false;
+      const advance = () => { if (done) return; done = true; inFlight--; step(); };
       if (img && img.naturalWidth === 0) {
         img.addEventListener("load", advance, { once: true });
         img.addEventListener("error", advance, { once: true });
@@ -13609,7 +13630,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
         advance();
       }
     };
-    timer = setTimeout(step, 700);
+    timer = setTimeout(() => { for (let i = 0; i < 4; i++) step(); }, 50);
     return () => {
       cancelled = true;
       if (timer) clearTimeout(timer);
@@ -15409,7 +15430,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
         onMouseEnter={() => setHoverChar(ch.id)}
         onMouseLeave={() => setHoverChar((h) => (h === ch.id ? null : h))}
         className="relative flex flex-col items-center gap-0.5 rounded-xl p-1 transition active:scale-95 hover:bg-white/10"
-        style={glow ? { boxShadow: `0 0 0 2px ${glow}, 0 0 18px ${glow}66` } : undefined}
+        style={{ background: `linear-gradient(165deg, ${ch.colors.main}66, rgba(15,23,42,0.85) 75%)`, ...(glow ? { boxShadow: `0 0 0 2px ${glow}, 0 0 18px ${glow}66` } : null) }}
       >
         {/* 手カーソル (P1-7): 選んだ枠の手は常に表示、選ぶ枠の手はホバーに追従。 */}
         {isP1 && (
@@ -15429,7 +15450,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
             <span className="fg-select-sparkle pointer-events-none absolute right-1 top-4 z-10 text-xs text-white" style={{ animationDelay: "0.4s" }}>✦</span>
           </>
         )}
-        <PortraitCanvas charId={ch.id} size={64} face cachedOnly />
+        <PortraitCanvas charId={ch.id} size={72} face cachedOnly />
         <span className="fg-font text-xs font-black leading-none text-white">{ch.name}</span>
         <span className="text-xs font-bold leading-none text-white/75">{SERIES_MARK[CHAR_SERIES[ch.id]] ?? "?"} {CHAR_SERIES[ch.id]}</span>
         {/* V-T1c: 前試合の KO スター (本家のセレクト画面の KO スターはその試合で取ったストック数。5 個まで表示し、6 個以上は ×N)。 */}
@@ -16422,7 +16443,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                   {/* 大きな顔アップ (DRAWP-T1-9item3): 選択中のキャラの顔のドアップ＋シリーズシンボル。本家通り顔を大きく出す。 */}
                   <div className="flex items-center gap-3">
                     <div className="relative shrink-0">
-                      <PortraitCanvas charId={selP1} size={160} face filter={colorFilterFor(selP1, colP1)} />
+                      <span key={selP1} className="fg-pick-in"><PortraitCanvas charId={selP1} size={160} full filter={colorFilterFor(selP1, colP1)} /></span>
                       <span className="absolute right-0 top-0"><SeriesBadge series={CHAR_SERIES[selP1]} size={28} /></span>
                     </div>
                     <div className="min-w-0">
@@ -16463,7 +16484,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                   {/* 大きな顔アップ (DRAWP-T1-9item3): 選択中のキャラの顔のドアップ＋シリーズシンボル。本家通り顔を大きく出す。 */}
                   <div className="flex items-center gap-3">
                     <div className="relative shrink-0">
-                      <PortraitCanvas charId={selP2} size={160} face filter={colorFilterFor(selP2, colP2)} />
+                      <span key={selP2} className="fg-pick-in"><PortraitCanvas charId={selP2} size={160} full filter={colorFilterFor(selP2, colP2)} /></span>
                       <span className="absolute right-0 top-0"><SeriesBadge series={CHAR_SERIES[selP2]} size={28} /></span>
                     </div>
                     <div className="min-w-0">
