@@ -17,7 +17,7 @@ import { useEffect, useRef, useState } from "react";
 
 export function useMicLevel(stream: MediaStream | null | undefined, enabled: boolean = true): number {
   const [level, setLevel] = useState(0);
-  const rafRef = useRef<number | null>(null);
+  const samplingTimerRef = useRef<number | null>(null);
   const ctxRef = useRef<AudioContext | null>(null);
   const sourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
@@ -62,6 +62,10 @@ export function useMicLevel(stream: MediaStream | null | undefined, enabled: boo
 
       const tick = () => {
         if (cancelled) return;
+        if (document.hidden) {
+          setLevel((prev) => prev === 0 ? prev : 0);
+          return;
+        }
         const a = analyserRef.current;
         const b = bufRef.current;
         if (a && b) {
@@ -91,9 +95,11 @@ export function useMicLevel(stream: MediaStream | null | undefined, enabled: boo
           const quantized = Math.round(decayed * 50) / 50;
           setLevel((prev) => (prev === quantized ? prev : quantized));
         }
-        rafRef.current = requestAnimationFrame(tick);
       };
-      rafRef.current = requestAnimationFrame(tick);
+      // 発言リングは視覚補助なので、60fpsの毎フレーム解析は不要。
+      // 20Hzに落としても反応は十分速く、通話中のCPU処理を抑えられる。
+      tick();
+      samplingTimerRef.current = window.setInterval(tick, 50);
     } catch {
       // ブラウザが Audio API を許可しないケース(SSRや権限不足)はサイレントにフォールバック
       setLevel(0);
@@ -101,8 +107,8 @@ export function useMicLevel(stream: MediaStream | null | undefined, enabled: boo
 
     return () => {
       cancelled = true;
-      if (rafRef.current) cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
+      if (samplingTimerRef.current !== null) window.clearInterval(samplingTimerRef.current);
+      samplingTimerRef.current = null;
       try { sourceRef.current?.disconnect(); } catch {}
       try { analyserRef.current?.disconnect(); } catch {}
       if (ctxRef.current && ctxRef.current.state !== "closed") {

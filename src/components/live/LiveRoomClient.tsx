@@ -435,7 +435,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
         pub.setVideoDimensions(autoQualityDimensions(
           el?.clientWidth || 1280,
           el?.clientHeight || 720,
-          2,
+          window.devicePixelRatio || 1,
         ));
       }
       pub.setVideoFPS(60); // OBS 1080p60入力を視聴側で潰さない
@@ -634,8 +634,8 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
       roomRef.current?.disconnect(); roomRef.current = null;
       videoRef.current?.querySelectorAll("video, audio").forEach(el => el.remove());
       const room = new Room({
-        // ブラウザのDPRが1でも高精細レイヤーを要求。ネットワーク制御が必要時のみ下げる。
-        adaptiveStream: { pixelDensity: 2, pauseVideoInBackground: true },
+        // 端末のDPRに合わせて必要な解像度を要求し、回線が厳しい場合は適応的に下げる。
+        adaptiveStream: { pixelDensity: window.devicePixelRatio || 1, pauseVideoInBackground: true },
         dynacast: true,
         videoCaptureDefaults: CAMERA_CAPTURE,
         publishDefaults: {
@@ -951,6 +951,16 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     };
     recognitionRef.current = rec;
     try { rec.start(); setCaptioning(true); setError(""); } catch { setError("字幕を開始できませんでした。"); recognitionRef.current = null; }
+  }
+
+  // OBSからの配信開始と字幕認識を1回の操作にまとめる。
+  // SpeechRecognitionはOBSのRTMP音声を直接読むのではなく、ブラウザの既定マイクを使う。
+  // OBSへ送っているマイクをOSの既定入力にしておけば、別の字幕操作なしで開始できる。
+  async function startObsWithCaptions() {
+    setCaptionsOn(true);
+    await join("obs");
+    if (!roomRef.current) return;
+    if (!captioning) await toggleCaptions();
   }
 
   async function toggleVideoFullscreen() {
@@ -1392,13 +1402,12 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
         <div className="mt-5 flex flex-wrap gap-2">
           {!connected && stream.status !== "ended" && (isHost || stream.status === "live") && <button disabled={busy} onClick={() => void join()} className={primaryBtnClass}>{busy ? "接続中…" : isHost ? "カメラとマイクを開始" : "視聴する"}</button>}
           <button onClick={() => { issueShareLink(); }} className={btnClass}><Share2 size={16}/>配信リンクを発行</button>
-          {!connected && stream.status !== "ended" && isHost && <button disabled={busy} onClick={() => void join("obs")} className={btnClass}>OBSで配信する</button>}
+          {!connected && stream.status !== "ended" && isHost && <button disabled={busy} onClick={() => void startObsWithCaptions()} className={primaryBtnClass}><Captions size={16}/>OBS接続＋字幕を開始</button>}
           {!connected && stream.status !== "ended" && isHost && <CallDeviceSettings micOnly micTest />}
-          <button onClick={() => setCaptionsOn(v => !v)} aria-pressed={captionsOn} className={btnClass}>{captionsOn ? <Captions size={16}/> : <CaptionsOff size={16}/>}字幕{captionsOn ? "ON" : "OFF"}</button>
+          <button onClick={() => setCaptionsOn(v => !v)} aria-pressed={captionsOn} className={btnClass}>{captionsOn ? <Captions size={16}/> : <CaptionsOff size={16}/>}字幕表示{captionsOn ? "ON" : "OFF"}</button>
           {captionsOn && <span className="inline-flex items-center gap-1" role="group" aria-label="字幕の文字サイズ">
             {CAPTION_SIZES.map(s => <button key={s.id} aria-pressed={captionSize === s.id} onClick={() => { setCaptionSize(s.id); window.localStorage.setItem("xcord-live-caption-size", s.id); }} className={`rounded-lg border-2 px-2.5 py-2 text-sm font-bold ${captionSize === s.id ? "border-rose-600 bg-rose-600 text-white" : "border-[color-mix(in_srgb,var(--text-primary)_28%,transparent)] bg-[var(--bg-secondary)] text-[var(--text-primary)]"}`}>{s.label}</button>)}
           </span>}
-          {isHost && stream.status !== "ended" && !connected && <button onClick={() => void toggleCaptions()} aria-pressed={captioning} className={btnClass}><Captions size={16}/>{captioning ? "字幕を止める" : "リアルタイム字幕（OBSでも可）"}</button>}
           {captioning && <span role="status" className="inline-flex items-center rounded-lg border border-[color-mix(in_srgb,var(--text-primary)_18%,transparent)] bg-[var(--bg-secondary)] px-2.5 py-2 text-xs font-bold text-[color-mix(in_srgb,var(--text-primary)_78%,transparent)]">認識補助語彙 {captionHintCount}件</span>}
           {connected && isHost && <>
             <button onClick={() => void toggleCamera()} aria-pressed={cameraOn} className={btnClass}>{cameraOn ? <Camera size={16}/> : <CameraOff size={16}/>}カメラ{cameraOn ? "ON" : "OFF"}</button>

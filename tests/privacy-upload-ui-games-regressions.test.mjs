@@ -11,7 +11,8 @@ const read = (path) => readFileSync(fileURLToPath(new URL(path, import.meta.url)
 test("scheduled close-friends delivery uses the shared private-account audience resolver", () => {
   const source = read("../src/app/api/internal/scheduled-posts/route.ts");
   assert.match(source, /import \{ postAudienceUserIds,/);
-  assert.match(source, /postAudienceUserIds\(sp\.authorId, sp\.visibility\)/);
+  assert.match(source, /postAudienceUserIds\(sp\.authorId,\s*"close"\)/);
+  assert.match(source, /pushPostToUsers\([\s\S]{0,500}targets,[\s\S]{0,100}allowPrivateAuthor: true/);
   assert.doesNotMatch(source, /sp\.visibility === "close"[\s\S]{0,900}prisma\.closeFriend/);
 });
 
@@ -22,7 +23,8 @@ test("reply edit reads parent visibility even when the parent is soft-deleted", 
   const clampEnd = source.indexOf("// 11:41 #4", clampStart);
   assert.ok(visibilityOffset >= 0 && clampStart > visibilityOffset && clampEnd > clampStart);
   const clampBlock = source.slice(clampStart, clampEnd);
-  assert.match(clampBlock, /SELECT "visibility" FROM "Post" WHERE "id" = \$\{post\.parentId\}/);
+  assert.match(clampBlock, /prisma\.post\.findFirst\(\{[\s\S]*?where:\s*\{\s*id:\s*post\.parentId,[\s\S]*?deletedAt:\s*\{\s*not:\s*null\s*\}/);
+  assert.match(clampBlock, /select:\s*\{\s*visibility:\s*true\s*\}/);
   assert.doesNotMatch(clampBlock, /prisma\.post\.findUnique/);
 });
 
@@ -37,8 +39,8 @@ test("compose modal refuses to close while sending or uploading", () => {
 
 test("post edit and quote image upload use functional React state setters", () => {
   const source = read("../src/components/PostCard.tsx");
-  assert.match(source, /images=\{editImages\}[\s\S]{0,100}setImages=\{setEditImages\}/);
-  assert.match(source, /images=\{quoteImages\}[\s\S]{0,100}setImages=\{setQuoteImages\}/);
+  assert.match(source, /images=\{editImages\}[\s\S]{0,120}setImages=\{\(updater\)\s*=>\s*\{[\s\S]{0,500}editStateRef\.current\.images/);
+  assert.match(source, /images=\{quoteImages\}[\s\S]{0,120}setImages=\{\(updater\)\s*=>\s*\{[\s\S]{0,350}quoteStateRef\.current\.images/);
   assert.match(source, /setEditMeta\(\(prev\) =>/);
   assert.match(source, /setQuoteMeta\(\(prev\) =>/);
   assert.doesNotMatch(source, /\(updater as \(prev: string\[\]\) => string\[\]\)\(editImages\)/);
