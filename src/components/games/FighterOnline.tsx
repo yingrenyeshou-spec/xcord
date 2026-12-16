@@ -21221,11 +21221,11 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
               {fighterMuted ? "🔇 ミュート中" : "🔊 サウンド"}
             </button>
           </div>
-          {/* P0-B: 回線状態 (対戦中のみ。数字は fighter:netstats から)。 */}
+          {/* P0-B: 回線状態 (対戦中のみ。数字は fighter:netstats から)。O-NEW196: delayFrames は120Hz tick単位のため、F表示は60fps換算で /2 する。 */}
           {phase === "fight" && net && netQ && myRtt !== null && (
             <div className="flex justify-center">
               <span className="rounded-full bg-white/10 px-3 py-1 text-[11px] font-bold" style={{ color: netQ.color }}>
-                RTT {myRtt}ms・遅延 {net.delayFrames}F・品質 {netQ.dots}
+                RTT {myRtt}ms・遅延 {net.delayFrames / 2}F・品質 {netQ.dots}
               </span>
             </div>
           )}
@@ -21303,7 +21303,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
             {/* ?netdbg=1: デバッグオーバーレイ (D/K/RTT/drops)。 */}
             {netdbg && phase === "fight" && (
               <div className="pointer-events-none absolute left-2 top-2 z-20 rounded-lg bg-black/70 px-2 py-1 font-mono text-[11px] leading-5 text-green-300">
-                <div>D {net?.delayFrames ?? 4}F / K {net?.displayMs ?? displayDelayRef.current}ms</div>
+                <div>D {net?.delayFrames ?? 4}tick ({(net?.delayFrames ?? 4) / 2}F) / K {net?.displayMs ?? displayDelayRef.current}ms</div>
                 <div>RTT {net ? `${net.rtt[0] ?? "—"} / ${net.rtt[1] ?? "—"}` : "—"} ms</div>
                 <div>drops {net ? `${net.drops[0]} / ${net.drops[1]}` : "—"}</div>
                 <div>予測 {predictEnabledRef.current ? `ON ${predictStatsRef.current.ticks}F` : "OFF"} / merged {predictStatsRef.current.merged} skip {predictStatsRef.current.skipped}</div>
