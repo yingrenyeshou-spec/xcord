@@ -1,0 +1,385 @@
+/* Xcord premium experience layer — scoped visual polish; no feature or data behavior changes. */
+:root {
+  --xc-premium-line: color-mix(in srgb, var(--text-primary) 10%, transparent);
+  --xc-premium-surface: color-mix(in srgb, var(--bg-secondary) 94%, var(--accent) 6%);
+}
+
+/* Arcade: give the game collection a clear identity without turning it into a template landing page. */
+.xcord-games-page {
+  scrollbar-gutter: stable;
+  background:
+    radial-gradient(900px 520px at 88% 0%, rgba(124, 137, 255, .045), transparent 62%),
+    var(--bg-primary);
+}
+.xcord-games-header {
+  min-height: 56px;
+  border-color: var(--xc-premium-line) !important;
+  background: color-mix(in srgb, var(--bg-primary) 88%, transparent) !important;
+}
+.xcord-games-content {
+  width: 100%;
+  max-width: 1480px !important;
+  margin-inline: auto;
+  padding: clamp(14px, 2.2vw, 30px) !important;
+}
+.xcord-games-hub {
+  min-width: 0;
+  --games-control-height: 46px;
+}
+.games-editorial-hero {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(230px, .8fr);
+  align-items: center;
+  min-height: 270px;
+  overflow: hidden;
+  margin-bottom: 22px;
+  padding: clamp(22px, 3vw, 38px) clamp(22px, 3.4vw, 46px);
+  border: 1px solid rgba(202, 211, 233, .13);
+  border-radius: 24px;
+  color: #f7f8fc;
+  background:
+    linear-gradient(112deg, rgba(15, 23, 35, .985) 0%, rgba(20, 29, 44, .97) 59%, rgba(32, 29, 43, .98) 100%);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, .16), inset 0 1px 0 rgba(255, 255, 255, .045);
+}
+.games-editorial-hero::before {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  content: "";
+  opacity: .28;
+  background-image:
+    linear-gradient(rgba(211, 220, 245, .045) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(211, 220, 245, .045) 1px, transparent 1px);
+  background-size: 34px 34px;
+  mask-image: linear-gradient(90deg, transparent, #000 45%, #000);
+  pointer-events: none;
+}
+.games-editorial-hero::after {
+  position: absolute;
+  z-index: -1;
+  top: -150px;
+  right: 4%;
+  width: 430px;
+  height: 430px;
+  border: 1px solid rgba(210, 185, 133, .11);
+  border-radius: 50%;
+  content: "";
+  box-shadow: 0 0 0 34px rgba(210, 185, 133, .025), 0 0 0 70px rgba(210, 185, 133, .018);
+  pointer-events: none;
+}
+.games-editorial-copy {
+  position: relative;
+  z-index: 2;
+  max-width: 650px;
+}
+.games-editorial-eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 16px;
+  color: #c9b58a;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: .22em;
+}
+.games-editorial-eyebrow > span {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #d6bd8b;
+  box-shadow: 0 0 0 4px rgba(214, 189, 139, .12);
+}
+.games-editorial-copy h2 {
+  margin: 0;
+  color: #f7f8fc;
+  font-size: clamp(28px, 3.4vw, 44px);
+  font-weight: 850;
+  letter-spacing: -.045em;
+  line-height: 1.2;
+  text-wrap: balance;
+}
+.games-editorial-description {
+  max-width: 510px;
+  margin: 13px 0 0;
+  color: rgba(231, 235, 245, .73);
+  font-size: 14px;
+  line-height: 1.85;
+}
+.games-editorial-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 9px 18px;
+  margin-top: 18px;
+  color: rgba(224, 230, 241, .56);
+  font-size: 9px;
+  font-weight: 750;
+  letter-spacing: .12em;
+}
+.games-editorial-meta > span + span {
+  padding-left: 18px;
+  border-left: 1px solid rgba(255, 255, 255, .16);
+}
+.games-editorial-meta strong {
+  margin-right: 4px;
+  color: #f4e7c8;
+  font-size: 15px;
+  letter-spacing: .02em;
+  font-variant-numeric: tabular-nums;
+}
+.games-editorial-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 22px;
+}
+.games-editorial-actions button {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  padding: 0 18px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 750;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 140ms ease;
+}
+.games-editorial-actions button:active { transform: translateY(1px); }
+.games-editorial-primary {
+  border: 1px solid #eee5d2;
+  color: #17202c;
+  background: #eee5d2;
+}
+.games-editorial-primary:hover { background: #fff9ec; border-color: #fff9ec; }
+.games-editorial-secondary {
+  border: 1px solid rgba(232, 237, 247, .22);
+  color: #edf0f7;
+  background: rgba(255, 255, 255, .045);
+}
+.games-editorial-secondary:hover { background: rgba(255, 255, 255, .1); border-color: rgba(232, 237, 247, .38); }
+.games-editorial-stage {
+  position: relative;
+  display: grid;
+  min-width: 0;
+  min-height: 220px;
+  place-items: center;
+}
+.games-editorial-orbit {
+  position: absolute;
+  width: min(220px, 80%);
+  aspect-ratio: 1;
+  border: 1px solid rgba(222, 204, 166, .19);
+  border-radius: 50%;
+  box-shadow: 0 0 0 20px rgba(222, 204, 166, .035), 0 0 0 48px rgba(222, 204, 166, .02);
+}
+.games-art-tile {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  border: 1px solid rgba(255, 255, 255, .17);
+  color: #f3e8d0;
+  background: linear-gradient(145deg, rgba(63, 75, 96, .94), rgba(32, 41, 58, .96));
+  box-shadow: 0 14px 30px rgba(0, 0, 0, .28), inset 0 1px 0 rgba(255, 255, 255, .09);
+}
+.games-art-tile--main {
+  z-index: 2;
+  width: 136px;
+  height: 136px;
+  border-radius: 29px;
+  color: #eee3ca;
+  background: linear-gradient(145deg, #303f57, #1d293a);
+  transform: rotate(-7deg);
+}
+.games-art-tile--versus {
+  top: 13px;
+  right: 9%;
+  width: 64px;
+  height: 64px;
+  border-radius: 19px;
+  color: #f4c7c5;
+  transform: rotate(9deg);
+}
+.games-art-tile--music {
+  bottom: 23px;
+  left: 10%;
+  width: 58px;
+  height: 58px;
+  border-radius: 17px;
+  color: #c9c5fb;
+  transform: rotate(-11deg);
+}
+.games-art-tile--puzzle {
+  right: 11%;
+  bottom: 17px;
+  width: 54px;
+  height: 54px;
+  border-radius: 16px;
+  color: #b9d7ca;
+  transform: rotate(8deg);
+}
+.games-editorial-stage-caption {
+  position: absolute;
+  right: 0;
+  bottom: -2px;
+  color: rgba(227, 232, 243, .42);
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: .2em;
+  white-space: nowrap;
+}
+.xcord-games-hub > [role="tablist"] {
+  gap: 9px;
+  margin-bottom: 2px;
+}
+.xcord-games-hub > [role="tablist"] > button {
+  min-height: var(--games-control-height);
+  border-radius: 12px;
+  font-size: 13px;
+  box-shadow: none !important;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+.xcord-games-hub > [role="tablist"] > button[aria-selected="true"] {
+  border-color: rgba(201, 181, 138, .44);
+  background: color-mix(in srgb, var(--accent) 20%, var(--bg-secondary));
+}
+.xcord-games-hub .game-pop { min-width: 0; }
+.xcord-games-hub button:focus-visible,
+.games-editorial-actions button:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 78%, white);
+  outline-offset: 3px;
+}
+
+/* Music: let the album artwork lead; keep the ambient treatment restrained and crisp. */
+.xcord-music-page > .max-w-6xl {
+  width: 100%;
+  max-width: 1320px;
+  padding-inline: clamp(14px, 2.1vw, 30px);
+}
+.xcord-music-page .music-hero {
+  min-height: 224px;
+  margin-bottom: 22px;
+  border-color: color-mix(in srgb, var(--panel-border) 70%, rgba(211, 190, 151, .25));
+  border-radius: 22px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, .14);
+}
+.xcord-music-page .music-hero-bg {
+  filter: blur(24px) saturate(1.12);
+  opacity: .9;
+}
+.xcord-music-page .music-hero-scrim {
+  background: linear-gradient(90deg, rgba(8, 10, 15, .88) 0%, rgba(8, 10, 15, .68) 54%, rgba(8, 10, 15, .5) 100%);
+}
+.xcord-music-page .music-hero-body {
+  display: grid;
+  grid-template-columns: clamp(136px, 17vw, 184px) minmax(0, 1fr);
+  gap: clamp(18px, 2.6vw, 34px);
+  min-height: 224px;
+  align-items: center;
+  padding: clamp(20px, 3vw, 34px);
+}
+.xcord-music-page .music-hero-art {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1;
+  border-radius: 13px;
+  box-shadow: 0 16px 34px rgba(0, 0, 0, .38), 0 0 0 1px rgba(255, 255, 255, .16);
+}
+.xcord-music-page .music-hero-kicker {
+  font-size: 10px;
+  letter-spacing: .2em;
+}
+.xcord-music-page .music-hero-title {
+  max-width: 760px;
+  font-size: clamp(26px, 3.5vw, 42px);
+  letter-spacing: -.035em;
+}
+.xcord-music-page .music-hero-sub {
+  font-size: 13px;
+  line-height: 1.65;
+}
+.xcord-music-page .music-hero-actions { margin-top: 20px; }
+.xcord-music-page .music-hero-play,
+.xcord-music-page .music-hero-shuffle {
+  min-height: 46px;
+  padding-inline: 19px;
+  border-radius: 10px;
+  font-size: 13px;
+}
+.xcord-music-page .music-hero-play { box-shadow: 0 4px 16px rgba(0, 0, 0, .18); }
+.xcord-music-page .music-hero-play:focus-visible,
+.xcord-music-page .music-hero-shuffle:focus-visible {
+  outline: 2px solid #f2e4c7;
+  outline-offset: 3px;
+}
+.xcord-music-page .music-player-dock {
+  border: 1px solid var(--xc-premium-line);
+  box-shadow: 0 10px 32px rgba(0, 0, 0, .2);
+}
+.xcord-music-page .music-player-dock button { min-height: 40px; }
+
+@media (max-width: 900px) {
+  .games-editorial-hero {
+    grid-template-columns: minmax(0, 1fr) 210px;
+    min-height: 250px;
+  }
+  .games-editorial-stage { min-height: 190px; }
+  .games-art-tile--main { width: 116px; height: 116px; border-radius: 24px; }
+  .xcord-games-content { padding: 16px !important; }
+}
+@media (max-width: 680px) {
+  .games-editorial-hero {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+    min-height: 0;
+    padding: 22px 20px 16px;
+    border-radius: 19px;
+  }
+  .games-editorial-copy h2 { font-size: clamp(27px, 7.4vw, 36px); }
+  .games-editorial-description { max-width: 38rem; font-size: 13px; }
+  .games-editorial-meta { gap: 7px 12px; margin-top: 14px; font-size: 8px; }
+  .games-editorial-meta > span + span { padding-left: 12px; }
+  .games-editorial-actions { margin-top: 17px; }
+  .games-editorial-actions button { flex: 1 1 140px; }
+  .games-editorial-stage {
+    min-height: 132px;
+    margin-top: 4px;
+  }
+  .games-editorial-orbit { width: 116px; }
+  .games-art-tile--main { width: 82px; height: 82px; border-radius: 20px; }
+  .games-art-tile--main svg { width: 46px; height: 46px; }
+  .games-art-tile--versus { top: 0; right: 20%; width: 44px; height: 44px; border-radius: 13px; }
+  .games-art-tile--versus svg,
+  .games-art-tile--music svg,
+  .games-art-tile--puzzle svg { width: 20px; height: 20px; }
+  .games-art-tile--music { bottom: 9px; left: 20%; width: 42px; height: 42px; border-radius: 12px; }
+  .games-art-tile--puzzle { right: 19%; bottom: 5px; width: 40px; height: 40px; border-radius: 12px; }
+  .games-editorial-stage-caption { right: 1px; bottom: -1px; font-size: 7px; }
+  .xcord-games-content { padding: 12px !important; }
+  .xcord-games-hub > [role="tablist"] > button { min-height: 44px; font-size: 12px; }
+  .xcord-music-page > .max-w-6xl { padding-inline: 14px; }
+  .xcord-music-page .music-hero-body {
+    grid-template-columns: 104px minmax(0, 1fr);
+    gap: 15px;
+    min-height: 0;
+    padding: 16px;
+  }
+  .xcord-music-page .music-hero-art { width: 104px; }
+  .xcord-music-page .music-hero-title { font-size: clamp(21px, 6vw, 30px); }
+  .xcord-music-page .music-hero-sub { font-size: 11px; }
+  .xcord-music-page .music-hero-actions { gap: 7px; margin-top: 13px; }
+  .xcord-music-page .music-hero-play,
+  .xcord-music-page .music-hero-shuffle { min-height: 42px; padding-inline: 12px; font-size: 12px; }
+}
+@media (max-width: 370px) {
+  .xcord-music-page .music-hero-body { grid-template-columns: 88px minmax(0, 1fr); gap: 12px; padding: 13px; }
+  .xcord-music-page .music-hero-art { width: 88px; }
+  .xcord-music-page .music-hero-actions { flex-wrap: wrap; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .games-editorial-actions button { transition: none; }
+  .xcord-games-hub > [role="tablist"] > button { transition: none; }
+}

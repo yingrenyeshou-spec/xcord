@@ -715,7 +715,7 @@ export default function MusicPage() {
     player.repeat === "all" ? "すべて繰り返し" : player.repeat === "one" ? "1曲繰り返し" : "繰り返しなし";
 
   return (
-    <div className="music-main-page flex-1 overflow-y-auto">
+    <div className="music-main-page xcord-music-page flex-1 overflow-y-auto">
       <MusicKeyboardSeek />
       <div className="max-w-6xl mx-auto px-4 py-5 pb-8">
         <div className="sticky top-0 z-20 -mx-4 px-4 pt-2 pb-3 mb-4 bg-[var(--bg-primary)]/95 backdrop-blur">
