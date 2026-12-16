@@ -7,6 +7,7 @@ import { notExpiredWhere } from "@/lib/dmPrivacy";
 import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 import { pushNotification } from "@/lib/realtimeNotify";
 import { isRateLimited } from "@/lib/rateLimit";
+import { lockBlockPair } from "@/lib/blockPairLock";
 
 // GET /api/dm/requests → 自分宛てのメッセージ申請一覧（pending のみ）
 export async function GET(req: Request) {
@@ -209,9 +210,15 @@ export async function POST(req: Request) {
     // 2026-12-13 1341 #3: 削除ではなく cancelled 遷移 (上のコメント参照)。
     // 2回目の取り消しは status !== "pending" 分岐で現在状態を返す冪等のまま。
     const cancelledAt = new Date();
-    const cancelled = await prisma.dMRequest.updateMany({
-      where: { id: ownRequest.id, status: "pending" },
-      data: { status: "cancelled", declinedAt: cancelledAt, hiddenBeforeAt: cancelledAt },
+    // 2026-12-16 連続スイープ 0541 #18: 送信Txと同じ block-pair ロック
+    // 内で状態遷移する。ロック外だと ensure後・作成前に取消され、
+    // クールダウン中の本文が再承認後に漏れた。
+    const cancelled = await prisma.$transaction(async (tx) => {
+      await lockBlockPair(tx, me, toUserId);
+      return tx.dMRequest.updateMany({
+        where: { id: ownRequest.id, status: "pending" },
+        data: { status: "cancelled", declinedAt: cancelledAt, hiddenBeforeAt: cancelledAt },
+      });
     });
     if (cancelled.count === 0) {
       const current = await prisma.dMRequest.findUnique({
@@ -256,6 +263,8 @@ export async function POST(req: Request) {
   // 状態を上書きしてしまう。0件なら現在状態を返し、逆方向更新も通知も
   // 実行しない（行が消えていれば取り消し済みとして "cancelled"）。
   const updated = await prisma.$transaction(async (tx) => {
+    // #18: 承認／却下も送信Txと同じロックで直列化する。
+    await lockBlockPair(tx, me, fromUserId);
     const self = await tx.dMRequest.updateMany({
       where: { id: request.id, status: "pending" },
       // 2026-12-06 日次スイープ #2: 却下時刻を記録する（却下後24hの再申請

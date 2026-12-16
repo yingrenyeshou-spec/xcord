@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { isRateLimited } from "@/lib/rateLimit";
+import { checkRateLimited, isRateLimited, recordRateLimitHit } from "@/lib/rateLimit";
 import { getStageSpeakers } from "@/lib/stage";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
@@ -95,9 +95,19 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     }
   }
 
-  if (isRateLimited(`soundboard:${params.id}`, 1, PLAY_COOLDOWN_MS)) {
+  // 2026-12-16 連続スイープ 0541 #16: クールダウンはユーザー+チャンネル
+  // 単位 (1回/3秒) を主とし、チャンネル全体 1回/秒・サーバー全体
+  // 10回/3秒の緩い上限を併設する。従来のサーバー全体単一キーでは
+  // 1人が別チャンネル含め全員を独占できた。
+  const cooldownKeys: [string, number, number][] = [
+    [`soundboard:user:${me}:${joinedChannelId}`, 1, PLAY_COOLDOWN_MS],
+    [`soundboard:channel:${joinedChannelId}`, 1, 1000],
+    [`soundboard:server:${params.id}`, 10, PLAY_COOLDOWN_MS],
+  ];
+  if (cooldownKeys.some(([key, limit, windowMs]) => checkRateLimited(key, limit, windowMs))) {
     return NextResponse.json({ error: "少し待ってからもう一度押してください" }, { status: 429 });
   }
+  for (const [key] of cooldownKeys) recordRateLimitHit(key);
 
   try {
     io.to(`voice:${joinedChannelId}`).emit("soundboard:played", {

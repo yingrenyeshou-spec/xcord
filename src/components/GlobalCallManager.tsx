@@ -834,6 +834,7 @@ export async function startOutgoingCall(toUserId: string, toName: string, video:
     throw new Error("incoming-call-ringing");
   }
   let callId = existingCallId || "";
+  let effectiveVideo = video;
   if (!callId) {
     // サーバー側で DMCallLog を事前作成し、その id を callId として使う。
     // これにより「不在着信」「通話時間」の集計が DM ページで確実に行えるようになる。
@@ -862,9 +863,17 @@ export async function startOutgoingCall(toUserId: string, toName: string, video:
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "通話を開始できませんでした", kind: "discord" } }));
         throw new Error("call-start-failed");
       }
+      // 2026-12-16 連続スイープ 0541 #15: 相手が先に発信していた
+      // (incoming:true) 場合は発信せず着信応答へ誘導する。両者発信者に
+      // なると誰も応答せず不在着信化していた。
+      if (data?.incoming) {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "相手から着信中です。着信に応答してください", kind: "discord" } }));
+        throw new Error("incoming-call-ringing");
+      }
+      if (data?.alreadyRinging && typeof data?.video === "boolean") effectiveVideo = data.video;
       if (data?.callId) callId = data.callId;
     } catch (e) {
-      if (e instanceof Error && (e.message === "already-in-call" || e.message === "call-start-failed")) throw e;
+      if (e instanceof Error && (e.message === "already-in-call" || e.message === "call-start-failed" || e.message === "incoming-call-ringing")) throw e;
       // 2026-11-24 calls-persist D-14: ネットワークエラー等で POST の成否が
       // 不明な場合もフォールバック発信しない（POST がサーバー側で成功して
       // いた場合、ログだけ残り相手は70秒バックストップで消える。空呼び出し
@@ -889,7 +898,7 @@ export async function startOutgoingCall(toUserId: string, toName: string, video:
   // 抜けてしまっていた。existingCallId 付きの DM画面経路は POST 済みの
   // ため従来どおりここで抜ける (呼び出し方の変更なし)。
   window.dispatchEvent(new CustomEvent("app:voice-leave"));
-  getSocket().emit("call:invite", { to: toUserId, callId, video });
-  window.dispatchEvent(new CustomEvent("app:start-call", { detail: { callId, partnerUserId: toUserId, partnerName: toName, video } }));
+  getSocket().emit("call:invite", { to: toUserId, callId, video: effectiveVideo });
+  window.dispatchEvent(new CustomEvent("app:start-call", { detail: { callId, partnerUserId: toUserId, partnerName: toName, video: effectiveVideo } }));
   return callId;
 }

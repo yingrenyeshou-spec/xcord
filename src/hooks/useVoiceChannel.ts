@@ -194,6 +194,8 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
   const reofferAttemptsRef = useRef<Map<string, number>>(new Map());
   const reofferInFlightRef = useRef<Set<string>>(new Set());
   const iceRestartInFlightRef = useRef<Map<string, object>>(new Map());
+  // 2026-12-16 連続スイープ 0541 #10: 再ネゴ中に必要になった offer の保留キュー (socketId→channelId)。
+  const pendingReofferRef = useRef<Map<string, string>>(new Map());
   const attemptReofferRef = useRef<((socketId: string) => void) | null>(null);
   const clearReofferTimer = (socketId: string) => {
     const t = reofferTimersRef.current.get(socketId);
@@ -246,6 +248,7 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     clearIceRecoveryTimer(socketId);
     iceRestartAttemptsRef.current.delete(socketId);
     iceRestartInFlightRef.current.delete(socketId);
+    pendingReofferRef.current.delete(socketId);
     const pc = pcsRef.current.get(socketId);
     if (pc) pc.onconnectionstatechange = null;
     pc?.close();
@@ -423,6 +426,44 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
   }, [handleAudioTrackEnded, handleVideoTrackEnded]);
   const [joining, setJoining] = useState(false);
   const channelIdRef = useRef<string | null>(null);
+  // #10: signalingState が stable でなければ offer を保留し、stable 復帰
+  // (onsignalingstatechange / ポーリング) で flush する。従来は無言で落ち、
+  // UIはONなのに声・映像が届かなかった。戻り値 true=送信済み or 保留済み。
+  const sendVoiceOfferOrQueue = useCallback(async (socketId: string, channelId: string): Promise<boolean> => {
+    const pc = pcsRef.current.get(socketId);
+    if (!pc || channelIdRef.current !== channelId) return false;
+    if (pc.signalingState !== "stable") {
+      pendingReofferRef.current.set(socketId, channelId);
+      return true;
+    }
+    try {
+      const offer = await withCallTimeout(pc.createOffer(), 10000);
+      if (pcsRef.current.get(socketId) !== pc || channelIdRef.current !== channelId) return false;
+      if (pc.signalingState !== "stable") {
+        pendingReofferRef.current.set(socketId, channelId);
+        return true;
+      }
+      await withCallTimeout(pc.setLocalDescription(offer), 10000);
+      if (pcsRef.current.get(socketId) !== pc || channelIdRef.current !== channelId) return false;
+      getSocket().emit("voice:signal", { channelId, targetSocketId: socketId, signal: { type: "offer", sdp: offer } });
+      return true;
+    } catch {
+      if (pcsRef.current.get(socketId) === pc && pc.signalingState !== "stable") {
+        pendingReofferRef.current.set(socketId, channelId);
+        return true;
+      }
+      return false;
+    }
+  }, []);
+  const flushPendingReoffer = useCallback((socketId: string) => {
+    const channelId = pendingReofferRef.current.get(socketId);
+    if (!channelId) return;
+    const pc = pcsRef.current.get(socketId);
+    if (!pc || channelIdRef.current !== channelId) { pendingReofferRef.current.delete(socketId); return; }
+    if (pc.signalingState !== "stable") return;
+    pendingReofferRef.current.delete(socketId);
+    void sendVoiceOfferOrQueue(socketId, channelId);
+  }, [sendVoiceOfferOrQueue]);
   const userIdRef = useRef<string | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const cameraTrackRef = useRef<MediaStreamTrack | null>(null);
@@ -523,6 +564,7 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     pcsRef.current.forEach((pc) => { pc.onconnectionstatechange = null; pc.close(); });
     pcsRef.current.clear();
     pendingCandidatesRef.current.clear();
+    pendingReofferRef.current.clear();
     // 2026-12-13 連続スイープ 0541 #3: 参加拒否・別タブ置き換えでも
     // 画面／画面音声トラックを必ず止め、共有状態を初期化する。止めないと
     // 次回参加時の createPC が生きている画面を無条件で載せてしまう。
@@ -596,24 +638,35 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       const restartIce = (pc as unknown as { restartIce?: unknown }).restartIce;
       if (typeof restartIce === "function") (restartIce as () => void).call(pc);
       const offer = await withCallTimeout(pc.createOffer({ iceRestart: true }), 10000);
-      if (!isCurrent()) return;
+      if (!isCurrent()) {
+        if (iceRestartInFlightRef.current.get(targetSocketId) === inFlightToken) iceRestartInFlightRef.current.delete(targetSocketId);
+        return;
+      }
       await withCallTimeout(pc.setLocalDescription(offer), 10000);
-      if (!isCurrent()) return;
+      if (!isCurrent()) {
+        if (iceRestartInFlightRef.current.get(targetSocketId) === inFlightToken) iceRestartInFlightRef.current.delete(targetSocketId);
+        return;
+      }
       getSocket().emit("voice:signal", { channelId, targetSocketId, signal: { type: "offer", sdp: offer } });
       // answer が返らない場合も期限を切って次回再試行／切断へ進める。
+      // 2026-12-16 連続スイープ 0541 #12: inFlight は offer 送信直後に
+      // 消さず、接続成立・drop・15秒タイマーまで保持する。checking 中の
+      // failed 連発で試行回数を早く使い切らないため。
       window.setTimeout(() => {
+        if (iceRestartInFlightRef.current.get(targetSocketId) === inFlightToken) {
+          iceRestartInFlightRef.current.delete(targetSocketId);
+        }
         if (!isCurrent()) return;
         if (pc.connectionState === "connected" || pc.connectionState === "closed") return;
         void restartIceForPeer(pc, targetSocketId, channelId);
       }, 15000);
     } catch {
-      if (!isCurrent()) return;
-      dropPeer(targetSocketId);
-      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "接続が切れました。通話を切り直してください" } }));
-    } finally {
       if (iceRestartInFlightRef.current.get(targetSocketId) === inFlightToken) {
         iceRestartInFlightRef.current.delete(targetSocketId);
       }
+      if (!isCurrent()) return;
+      dropPeer(targetSocketId);
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "接続が切れました。通話を切り直してください" } }));
     }
   }, [dropPeer]);
 
@@ -681,10 +734,13 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     }
     // #12: 画面共有のシステム音声も同じく新規参加者向けに載せる（映像と同じ扱い）。
     const screenAudioTrack = screenAudioTrackRef.current;
-    if (screenAudioTrack && screenAudioTrack.readyState === "live") {
+    if (screenAudioTrack && screenAudioTrack.readyState === "live" && !pc.getSenders().some((snd) => snd.track === screenAudioTrack)) {
       pc.addTrack(screenAudioTrack, new MediaStream([screenAudioTrack]));
     }
     }
+    pc.onsignalingstatechange = () => {
+      if (pc.signalingState === "stable") flushPendingReoffer(targetSocketId);
+    };
     pc.onicecandidate = (e) => {
       if (e.candidate) {
         getSocket().emit("voice:signal", { channelId, targetSocketId, signal: { type: "candidate", candidate: e.candidate } });
@@ -696,8 +752,14 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       // enabled を戻す (onVoiceState)。サーバー側の中継ゲートが主で、
       // ここは降格直後・既存PC経由の漏れへの防壁。
       const senderPeer = peersRef.current.find((p) => p.socketId === targetSocketId) ?? peerMetaRef.current.get(targetSocketId);
-      if (senderPeer?.canSpeak === false) {
-        try { e.track.enabled = false; } catch {}
+      // 2026-12-16 連続スイープ 0541 #13: 表示状態 (audio/video/
+      // screenSharing) が false の相手のトラックは再生しない
+      // (ミュート表示のまま声を届ける改変クライアント対策)。
+      if (senderPeer) {
+        const allowed = senderPeer.canSpeak !== false && (e.track.kind === "audio"
+          ? !!(senderPeer.audio || senderPeer.screenSharing)
+          : !!(senderPeer.video || senderPeer.screenSharing));
+        try { e.track.enabled = allowed; } catch {}
       }
       // #1(b): ストリーム無しで追加されたトラックは e.streams が空になる。
       // その場合に既存の peer.stream を undefined で上書きすると、その人の
@@ -752,6 +814,7 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       if (state === "connected") {
         // 回復したので再試行回数と待機タイマーをリセットする。
         iceRestartAttemptsRef.current.delete(targetSocketId);
+        iceRestartInFlightRef.current.delete(targetSocketId);
         clearIceRecoveryTimer(targetSocketId);
         droppedPeersRef.current.delete(targetSocketId);
         reofferAttemptsRef.current.delete(targetSocketId);
@@ -1044,8 +1107,10 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
             // 2141 #2: 非スピーカーの既存ストリームはトラックを無効化して
             // 再生を止め、スピーカーへ戻ったら有効化し直す。
             if (existing?.stream) {
-              const shouldEnable = p.canSpeak !== false;
               existing.stream.getTracks().forEach((t) => {
+                const shouldEnable = p.canSpeak !== false && (t.kind === "audio"
+                  ? !!(p.audio || p.screenSharing)
+                  : !!(p.video || p.screenSharing));
                 if (t.enabled !== shouldEnable) t.enabled = shouldEnable;
               });
             }
@@ -1067,6 +1132,12 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     const onAudioChanged = ({ socketId, audio }: any) => {
       const meta = peerMetaRef.current.get(socketId);
       if (meta) peerMetaRef.current.set(socketId, { ...meta, audio: !!audio });
+      // #13: ミュート表示になったら受信音声トラックも即止める
+      // (画面共有中はシステム音声があるため止めない)。
+      const peerNow = peersRef.current.find((p) => p.socketId === socketId);
+      if (!audio && peerNow?.stream && !peerNow.screenSharing) {
+        peerNow.stream.getAudioTracks().forEach((t) => { try { t.enabled = false; } catch {} });
+      }
       setPeers((prev) => {
         const peer = prev.find((p) => p.socketId === socketId);
         if (!peer || peer.audio === !!audio) return prev;
@@ -1613,9 +1684,7 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
                 const reusableTransceiver = pc.getTransceivers().find((tr) => tr.sender === reusable);
                 if (reusableTransceiver && reusableTransceiver.direction === "recvonly") {
                   reusableTransceiver.direction = "sendrecv";
-                  const offer = await withCallTimeout(pc.createOffer(), 10000);
-                  await withCallTimeout(pc.setLocalDescription(offer), 10000);
-                  getSocket().emit("voice:signal", { channelId, targetSocketId: socketId, signal: { type: "offer", sdp: offer } });
+                  if (!(await sendVoiceOfferOrQueue(socketId, channelId))) throw new Error("camera-offer-failed");
                 }
                 for (const extra of videoSenders) {
                   if (extra !== reusable && extra.track && extra.track !== track) {
@@ -1624,9 +1693,7 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
                 }
               } else {
                 addedSender = pc.addTrack(track, stream);
-                const offer = await withCallTimeout(pc.createOffer(), 10000);
-                await withCallTimeout(pc.setLocalDescription(offer), 10000);
-                getSocket().emit("voice:signal", { channelId, targetSocketId: socketId, signal: { type: "offer", sdp: offer } });
+                if (!(await sendVoiceOfferOrQueue(socketId, channelId))) throw new Error("camera-offer-failed");
               }
               succeeded += 1;
             } catch {
@@ -1811,14 +1878,9 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
           } catch {}
         }
         for (const socketId of renegotiateTargets) {
-          const pc = pcsRef.current.get(socketId);
           const channelId = channelIdRef.current;
-          if (!pc || !channelId || pc.signalingState !== "stable") continue;
-          try {
-            const offer = await withCallTimeout(pc.createOffer(), 10000);
-            await withCallTimeout(pc.setLocalDescription(offer), 10000);
-            getSocket().emit("voice:signal", { channelId, targetSocketId: socketId, signal: { type: "offer", sdp: offer } });
-          } catch {}
+          if (!channelId) continue;
+          await sendVoiceOfferOrQueue(socketId, channelId);
         }
         // 2026-12-11 連続スイープ 2141 通話 #1: replaceTrack の待機中に
         // 抜けていたら、新マイクを止めて抜ける（toggleVideo の2回目照合と同型）。
@@ -1915,13 +1977,7 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     if (channelId) {
       for (const socketId of renegotiateTargets) {
         if (screenShareGenRef.current !== stopGen) return;
-        const pc = pcsRef.current.get(socketId);
-        if (!pc || pc.signalingState !== "stable") continue;
-        try {
-          const offer = await withCallTimeout(pc.createOffer(), 10000);
-          await withCallTimeout(pc.setLocalDescription(offer), 10000);
-          getSocket().emit("voice:signal", { channelId, targetSocketId: socketId, signal: { type: "offer", sdp: offer } });
-        } catch {}
+        await sendVoiceOfferOrQueue(socketId, channelId);
       }
     }
   }, [stopGameShareWatch]);
@@ -2044,8 +2100,12 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
         // （マイクの sender を replaceTrack すると自分の声が消えるため）。
         // addTrack は新しい m-line になるので再ネゴシエーションが必要。
         if (screenAudioTrack && screenAudioTrack.readyState === "live") {
-          pc.addTrack(screenAudioTrack, new MediaStream([screenAudioTrack]));
-          if (!renegotiateTargets.includes(socketId)) renegotiateTargets.push(socketId);
+          // 2026-12-16 連続スイープ 0541 #11: 開始処理中に参加したピアは
+          // createPC で既に画面音声を載せている。二重 sender を作らない。
+          if (!pc.getSenders().some((snd) => snd.track === screenAudioTrack)) {
+            pc.addTrack(screenAudioTrack, new MediaStream([screenAudioTrack]));
+            if (!renegotiateTargets.includes(socketId)) renegotiateTargets.push(socketId);
+          }
         }
       } catch {
         shareFailed = true;
@@ -2072,9 +2132,7 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       const pc = pcsRef.current.get(socketId);
       if (!pc) continue;
       try {
-        const offer = await withCallTimeout(pc.createOffer(), 10000);
-        await withCallTimeout(pc.setLocalDescription(offer), 10000);
-        getSocket().emit("voice:signal", { channelId, targetSocketId: socketId, signal: { type: "offer", sdp: offer } });
+        if (!(await sendVoiceOfferOrQueue(socketId, channelId))) throw new Error("share-offer-failed");
         renegotiated += 1;
       } catch {
         // 2026-12-13 1341 #17: この PC だけ通常経路と同じロールバックを
@@ -2579,7 +2637,7 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
             }
             // 交渉中 (glare) は方向だけ確定させ、相手の offer への
             // answer / 次の再ネゴで反映させる。
-            if (pc.signalingState !== "stable") continue;
+            if (pc.signalingState !== "stable") { pendingReofferRef.current.set(socketId, channelId); continue; }
             const offer = await withCallTimeout(pc.createOffer(), 10000);
             await withCallTimeout(pc.setLocalDescription(offer), 10000);
             if (pcsRef.current.get(socketId) !== pc || channelIdRef.current !== channelId) continue;
@@ -2876,10 +2934,7 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
               } else {
                 pc.addTrack(newTrack, stream);
               }
-              if (pc.signalingState !== "stable") continue;
-              const offer = await withCallTimeout(pc.createOffer(), 10000);
-              await withCallTimeout(pc.setLocalDescription(offer), 10000);
-              getSocket().emit("voice:signal", { channelId, targetSocketId: socketId, signal: { type: "offer", sdp: offer } });
+              await sendVoiceOfferOrQueue(socketId, channelId);
             } catch {}
           }
         }

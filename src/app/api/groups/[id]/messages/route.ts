@@ -12,6 +12,7 @@ import { decryptMessages, notExpiredWhere } from "@/lib/dmPrivacy";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { getBidirectionalBlockedIds } from "@/lib/blockPairLock";
 import { getClientIp } from "@/lib/clientIp";
+import { attachAggregatedGroupReactions } from "@/lib/groupReactionAggregate";
 
 const userSelect = { id: true, username: true, displayName: true, avatarUrl: true } as const;
 // 引用元 (replyTo) にも期限切れフィルタを付ける (1:1 DM の V-M5 と同じ)。
@@ -62,18 +63,6 @@ async function withReplyTombstones(messages: any[]): Promise<any[]> {
     const expired = !!target && !!target.expiresAt && target.expiresAt <= now;
     return { ...m, replyTo: { id: m.replyToId, ...(expired ? { expired: true } : { deleted: true }) } };
   });
-}
-
-// 2026-11-26 0541 #9: リアクションにも閲覧者のブロック除外を付ける。
-// 本文は notBlockedSender で隠れるのに、ブロックした相手のリアクション
-// だけが履歴に残る不整合があったため (around・本体の両 include で使う)。
-function reactionsInclude(blockedIds: string[]) {
-  return {
-    reactions: {
-      ...(blockedIds.length > 0 ? { where: { userId: { notIn: blockedIds } } } : {}),
-      select: { userId: true, emoji: true },
-    },
-  };
 }
 
 async function ensureMember(conversationId: string, userId: string) {
@@ -151,7 +140,6 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     if (!target || target.conversationId !== params.id) return NextResponse.json([]);
     const aroundInclude = {
       sender: { select: userSelect },
-      ...reactionsInclude(blockedIds),
       ...replyInclude(blockedIds),
     };
     const older = await prisma.groupMessage.findMany({
@@ -176,7 +164,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
       take: 12,
       include: aroundInclude,
     });
-    return NextResponse.json(withRead(await withReplyTombstones(decryptMessages([...older.reverse(), ...newer])), session.user.id, myLastReadAt));
+    return NextResponse.json(withRead(await attachAggregatedGroupReactions(await withReplyTombstones(decryptMessages([...older.reverse(), ...newer])), session.user.id, blockedIds), session.user.id, myLastReadAt));
   }
 
   const messages = await prisma.groupMessage.findMany({
@@ -194,9 +182,9 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     },
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     take: 50,
-    include: { sender: { select: userSelect }, ...reactionsInclude(blockedIds), ...replyInclude(blockedIds) },
+    include: { sender: { select: userSelect }, ...replyInclude(blockedIds) },
   });
-  return NextResponse.json(withRead(await withReplyTombstones(decryptMessages(messages.reverse())), session.user.id, myLastReadAt));
+  return NextResponse.json(withRead(await attachAggregatedGroupReactions(await withReplyTombstones(decryptMessages(messages.reverse())), session.user.id, blockedIds), session.user.id, myLastReadAt));
 }
 
 export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {

@@ -101,6 +101,11 @@ export default function DMListPage() {
     return [...first, ...extraDms.filter((c: any) => !seen.has(c.partner.id))];
   }, [data, extraDms]);
   const dmHasMore = extraDmsHasMore ?? (allDms.filter((c: any) => !c.isPinned).length >= 200);
+  // 2026-12-16 連続スイープ 0541 #21: 追加ページ分 (extraDms) も
+  // ピン・既読操作で更新する (mutate は1ページ目だけのため)。
+  const updateExtraDm = (partnerId: string, patch: (c: any) => any) => {
+    setExtraDms((prev) => prev.map((c: any) => (c.partner?.id === partnerId ? patch(c) : c)));
+  };
   const loadMoreDms = async () => {
     if (loadingMoreDms || !dmHasMore) return;
     const offset = allDms.filter((c: any) => !c.isPinned).length;
@@ -376,7 +381,11 @@ export default function DMListPage() {
       const url = kind === "dm" ? `/api/dm/${id}/pin` : `/api/groups/${id}/pin`;
       const res = await fetch(url, { method: "POST" });
       if (res.ok) {
-        kind === "dm" ? mutate() : mutateGroups();
+        if (kind === "dm") {
+          const d = await res.json().catch(() => ({}));
+          if (typeof d?.pinned === "boolean") updateExtraDm(id, (c) => ({ ...c, isPinned: d.pinned }));
+          mutate();
+        } else mutateGroups();
       } else {
         notifyFailed();
       }
@@ -469,7 +478,10 @@ export default function DMListPage() {
       notifyFailed();
       return;
     }
-    item.kind === "dm" ? mutate() : mutateGroups();
+    if (item.kind === "dm") {
+      updateExtraDm(item.id, (c) => ({ ...c, unreadCount: 0 }));
+      mutate();
+    } else mutateGroups();
   };
 
   const toggleDmMute = async (item: any) => {
@@ -492,6 +504,7 @@ export default function DMListPage() {
       if (res.ok) {
         menuDmLevelCache.current.set(item.id, next);
         setMenuDmLevel(next);
+        if (next === "none") updateExtraDm(item.id, (c) => ({ ...c, unreadCount: 0 }));
         mutate();
       } else {
         notifyFailed();
@@ -555,7 +568,9 @@ export default function DMListPage() {
 
   return (
     <div className="flex-1 flex overflow-hidden discord-dm-shell">
-      <aside className="discord-dm-sidebar w-full sm:w-[clamp(240px,30vw,320px)] sm:shrink-0 border-r border-app overflow-y-auto">
+      {/* R-01 (2026-12-15): 一覧は clamp で縮む (768px:240 / 1024px:287 / 1280px以上:320)。
+          スマホ (<768px) は一覧が全幅で、会話は別画面 (/dm/[userId]) へ切替わる。 */}
+      <aside className="discord-dm-sidebar w-full md:w-[clamp(240px,28vw,320px)] shrink-0 border-r border-app overflow-y-auto">
         <div className="discord-dm-sidebar-top">
           <div className="discord-dm-search-wrap">
             <Search size={16} className="text-muted shrink-0" />
@@ -566,7 +581,7 @@ export default function DMListPage() {
               value={q}
               onChange={(e) => setQ(e.target.value)}
             />
-            <button onClick={() => setShowNewGroup(true)} className="discord-dm-top-action" title="グループDMを作成">
+            <button onClick={() => setShowNewGroup(true)} className="discord-dm-top-action min-w-[44px] min-h-[44px]" title="グループDMを作成" aria-label="グループDMを作成">
               <Plus size={16} />
             </button>
           </div>
@@ -598,13 +613,13 @@ export default function DMListPage() {
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center justify-between gap-2">
                     <Link href={`/dm/${r.fromUser.id}`} className="font-semibold truncate hover:underline">{r.fromUser.displayName}</Link>
-                    <span className="text-[11px] text-muted shrink-0">@{r.fromUser.username}</span>
+                    <span className="text-xs text-muted shrink-0">@{r.fromUser.username}</span>
                   </div>
                   <div className="text-sm truncate text-muted">{r.preview || "メッセージ申請"}</div>
                 </div>
                 <div className="flex gap-1 shrink-0">
-                  <button className="btn text-xs" onClick={() => respondRequest(r.fromUser.id, "accept")}>承認する</button>
-                  <button className="btn-ghost border border-app text-xs text-red-400" onClick={() => respondRequest(r.fromUser.id, "decline")}>削除する</button>
+                  <button className="btn text-xs min-h-[44px]" onClick={() => respondRequest(r.fromUser.id, "accept")}>承認する</button>
+                  <button className="btn-ghost border border-app text-xs text-red-400 min-h-[44px]" onClick={() => respondRequest(r.fromUser.id, "decline")}>削除する</button>
                 </div>
               </div>
             ))}
@@ -649,7 +664,7 @@ export default function DMListPage() {
                           {groupName}
                           {activeGroupCalls[g.id] && (
                             <span
-                              className="inline-flex items-center gap-1 rounded-full bg-green-500/15 px-1.5 py-0.5 text-[11px] font-bold text-green-500 shrink-0"
+                              className="inline-flex items-center gap-1 rounded-full bg-green-500/15 px-1.5 py-0.5 text-xs font-bold text-green-500 shrink-0"
                               title="通話中です。タップしてグループを開くと参加できます"
                             >
                               <Phone size={11} /> 通話中{activeGroupCalls[g.id].participantCount > 0 ? `・${activeGroupCalls[g.id].participantCount}人` : ""}
@@ -659,7 +674,7 @@ export default function DMListPage() {
                         {/* 2026-12-09 日次 #15: グループ行にも最終メッセージ時刻を
                             表示する (DM行と同型)。メンバー数はツールチップへ移す。
                             メッセージが無いグループは作成時刻を使う。 */}
-                        <span className="text-[11px] text-muted shrink-0" title={`${g.members?.length || 0}人のメンバー${g.messages?.[0] ? `・${new Date(g.messages[0].createdAt).toLocaleString("ja-JP")}` : ""}`}>{timeAgo(g.messages?.[0]?.createdAt ?? g.createdAt)}</span>
+                        <span className="text-xs text-muted shrink-0" title={`${g.members?.length || 0}人のメンバー${g.messages?.[0] ? `・${new Date(g.messages[0].createdAt).toLocaleString("ja-JP")}` : ""}`}>{timeAgo(g.messages?.[0]?.createdAt ?? g.createdAt)}</span>
                       </div>
                       <div className={`text-sm truncate ${g.unreadCount > 0 ? "text-primary font-medium" : "text-muted"}`}>{preview}</div>
                     </div>
@@ -672,7 +687,7 @@ export default function DMListPage() {
                       onClick={(e) => { e.preventDefault(); e.stopPropagation(); togglePin("group", g.id); }}
                       disabled={pinBusy === g.id}
                       title={item.isPinned ? "ピン留めを解除" : "ピン留めする"}
-                      className="discord-dm-pin-btn opacity-0 group-hover/dmitem:opacity-100 focus:opacity-100"
+                      className="discord-dm-pin-btn relative after:absolute after:-inset-2.5 after:content-[''] opacity-0 group-hover/dmitem:opacity-100 focus:opacity-100"
                     >
                       {item.isPinned ? <PinOff size={14} /> : <Pin size={14} />}
                     </button>
@@ -702,7 +717,7 @@ export default function DMListPage() {
                         {item.isPinned && <Pin size={11} className="text-muted shrink-0" />}
                         {c.partner.displayName}
                       </span>
-                      <span className="text-[11px] text-muted shrink-0" title={new Date(c.lastMessage.createdAt).toLocaleString("ja-JP")}>{timeAgo(c.lastMessage.createdAt)}</span>
+                      <span className="text-xs text-muted shrink-0" title={new Date(c.lastMessage.createdAt).toLocaleString("ja-JP")}>{timeAgo(c.lastMessage.createdAt)}</span>
                     </div>
                     {/* 2026-12-10 連続スイープ 0541 #11 [Low]: 未読のときプレビューを
                         太字・primary 色にする（グループ行と同型。従来は常に text-muted
@@ -720,7 +735,7 @@ export default function DMListPage() {
                     onClick={(e) => { e.preventDefault(); e.stopPropagation(); togglePin("dm", c.partner.id); }}
                     disabled={pinBusy === c.partner.id}
                     title={item.isPinned ? "ピン留めを解除" : "ピン留めする"}
-                    className="discord-dm-pin-btn opacity-0 group-hover/dmitem:opacity-100 focus:opacity-100"
+                    className="discord-dm-pin-btn relative after:absolute after:-inset-2.5 after:content-[''] opacity-0 group-hover/dmitem:opacity-100 focus:opacity-100"
                   >
                     {item.isPinned ? <PinOff size={14} /> : <Pin size={14} />}
                   </button>
@@ -751,7 +766,7 @@ export default function DMListPage() {
         </section>
       </aside>
 
-      <div className="hidden sm:flex flex-1 min-w-0 items-center justify-center overflow-y-auto discord-dm-stage">
+      <div className="hidden md:flex flex-1 min-w-0 items-center justify-center overflow-y-auto discord-dm-stage">
         <h1 className="discord-dm-empty-title">会話を選択してください</h1>
       </div>
 
@@ -770,20 +785,20 @@ export default function DMListPage() {
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-3 py-1.5 text-xs text-muted truncate">{menuTitle}</div>
-            <button className="w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center gap-2" onClick={() => { void markItemRead(menuItem); setMenu(null); }}>
+            <button className="w-full text-left px-3 py-1.5 min-h-[44px] hover:bg-tertiary flex items-center gap-2" onClick={() => { void markItemRead(menuItem); setMenu(null); }}>
               <CheckCheck size={14} /> すべて既読にする
             </button>
-            <button className="w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center gap-2" onClick={() => { const href = menuItem.kind === "dm" ? `/dm/${menuItem.id}` : `/groups/${menuItem.id}`; setMenu(null); router.push(href); }}>
+            <button className="w-full text-left px-3 py-1.5 min-h-[44px] hover:bg-tertiary flex items-center gap-2" onClick={() => { const href = menuItem.kind === "dm" ? `/dm/${menuItem.id}` : `/groups/${menuItem.id}`; setMenu(null); router.push(href); }}>
               <MessageSquareText size={14} /> 会話を開く
             </button>
-            <button className="w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center gap-2" onClick={() => { void togglePin(menuItem.kind, menuItem.id); setMenu(null); }}>
+            <button className="w-full text-left px-3 py-1.5 min-h-[44px] hover:bg-tertiary flex items-center gap-2" onClick={() => { void togglePin(menuItem.kind, menuItem.id); setMenu(null); }}>
               {menuItem.isPinned ? <PinOff size={14} /> : <Pin size={14} />} {menuItem.isPinned ? "ピン留めを解除" : "ピン留めする"}
             </button>
             {menuItem.kind === "dm" ? (
               // 2026-12-09 日次 #10: ミュート状態の取得完了まで無効化し
               // 「読み込み中…」と表示する。取得前は menuDmLevel が null で
               // 常に「ミュートする」と出て、ミュート済みの早押しが無操作に見えた。
-              <button className="w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center gap-2 disabled:opacity-40 disabled:cursor-wait" disabled={menuDmLevel === null} onClick={() => { void toggleDmMute(menuItem); setMenu(null); }}>
+              <button className="w-full text-left px-3 py-1.5 min-h-[44px] hover:bg-tertiary flex items-center gap-2 disabled:opacity-40 disabled:cursor-wait" disabled={menuDmLevel === null} onClick={() => { void toggleDmMute(menuItem); setMenu(null); }}>
                 {menuDmLevel === null ? null : menuDmMuted ? <Bell size={14} /> : <BellOff size={14} />} {menuDmLevel === null ? "読み込み中…" : menuDmMuted ? "ミュートを解除" : "ミュートする"}
               </button>
             ) : (
@@ -791,13 +806,13 @@ export default function DMListPage() {
                 <div className="my-1 border-t border-app" />
                 <div className="px-3 py-1 text-xs text-muted uppercase">通知</div>
                 {([["all", "すべて通知"], ["mentions", "メンションのみ"], ["none", "通知しない"]] as const).map(([value, label]) => (
-                  <button key={value} className={`w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center justify-between ${menuGroupLevel === value ? "text-primary font-medium" : ""}`} onClick={() => { void setGroupNotify(menuItem, value); setMenu(null); }}>
+                  <button key={value} className={`w-full text-left px-3 py-1.5 min-h-[44px] hover:bg-tertiary flex items-center justify-between ${menuGroupLevel === value ? "text-primary font-medium" : ""}`} onClick={() => { void setGroupNotify(menuItem, value); setMenu(null); }}>
                     {label}
                     {menuGroupLevel === value && <Check size={14} />}
                   </button>
                 ))}
                 <div className="my-1 border-t border-app" />
-                <button className="w-full text-left px-3 py-1.5 hover:bg-red-500/10 text-red-400 flex items-center gap-2" onClick={() => { setMenu(null); void leaveGroup(menuItem); }}>
+                <button className="w-full text-left px-3 py-1.5 min-h-[44px] hover:bg-red-500/10 text-red-400 flex items-center gap-2" onClick={() => { setMenu(null); void leaveGroup(menuItem); }}>
                   <LogOut size={14} /> グループから退出
                 </button>
               </>
@@ -827,7 +842,7 @@ function NewDmModal({ onClose }: { onClose: () => void }) {
       <div className="card w-[420px] max-w-[92vw]" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between mb-3">
           <h3 className="font-bold text-lg">新規DM</h3>
-          <button onClick={onClose} className="text-muted hover:text-primary" aria-label="閉じる"><X size={18} /></button>
+          <button onClick={onClose} className="text-muted hover:text-primary inline-flex min-w-[44px] min-h-[44px] items-center justify-center" aria-label="閉じる"><X size={18} /></button>
         </div>
         <div className="relative">
           <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
@@ -921,7 +936,7 @@ function NewGroupModal({ onClose, onCreated }: { onClose: () => void; onCreated:
       <div className="card w-[420px] max-w-[92vw]" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between mb-3">
           <h3 className="font-bold text-lg">グループDMを作成</h3>
-          <button onClick={onClose} className="text-muted hover:text-primary"><X size={18} /></button>
+          <button onClick={onClose} className="text-muted hover:text-primary inline-flex min-w-[44px] min-h-[44px] items-center justify-center" aria-label="閉じる"><X size={18} /></button>
         </div>
         <input className="input mb-2" placeholder="グループ名(任意)" value={name} onChange={(e) => setName(e.target.value)} maxLength={50} />
         {selected.length > 0 && (

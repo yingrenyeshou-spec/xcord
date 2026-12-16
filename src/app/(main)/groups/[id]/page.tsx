@@ -17,7 +17,7 @@ import ImageUploadButton from "@/components/ImageUploadButton";
 import VoiceMessageRecorder from "@/components/VoiceMessageRecorder";
 import GifPicker from "@/components/GifPicker";
 import AttachmentGrid from "@/components/AttachmentGrid";
-import ReactionBar, { aggregateReactions } from "@/components/ReactionBar";
+import ReactionBar, { toReactionItems } from "@/components/ReactionBar";
 // 2026-12-14: リアクション追加はホバー/タップ時の操作行内ピッカーだけ。
 const EmojiPicker = dynamic(() => import("@/components/EmojiPicker"), { ssr: false });
 import { ReplyComposerBanner, ReplyReference } from "@/components/ChatReply";
@@ -59,18 +59,27 @@ function formatGroupTypingLabel(names: string[]): string {
 // reactions だけを書き換える (全件再取得しない)。グループの reactions は
 // API が生の { userId, emoji }[] で返すためこの形で扱える。
 // 楽観更新とソケット受信の二重適用でも同じ結果になる (冪等)。
-function applyGroupReaction(list: any[], data: any): any[] {
+function applyGroupReaction(list: any[], data: any, meId?: string): any[] {
   if (!Array.isArray(list) || !data?.messageId || !data?.emoji || !data?.userId) return list;
   return list.map((m) => {
     if (m.id !== data.messageId) return m;
-    const reactions = Array.isArray(m.reactions) ? [...m.reactions] : [];
-    const idx = reactions.findIndex((r: any) => r.userId === data.userId && r.emoji === data.emoji);
+    // 2026-12-16 連続スイープ 0541 #3: APIは集計済み {emoji,count,reacted}。
+    // 自分の分は reacted フラグで二重適用 (API応答＋ソケット) を弾く。
+    const reactions = (Array.isArray(m.reactions) ? m.reactions : []).map((r: any) => ({ ...r }));
+    const item = reactions.find((r: any) => r.emoji === data.emoji);
+    const isMe = !!meId && data.userId === meId;
     if (data.reacted) {
-      if (idx === -1) reactions.push({ userId: data.userId, emoji: data.emoji });
-    } else if (idx !== -1) {
-      reactions.splice(idx, 1);
+      if (item) {
+        if (!(isMe && item.reacted)) item.count += 1;
+        if (isMe) item.reacted = true;
+      } else {
+        reactions.push({ emoji: data.emoji, count: 1, reacted: isMe });
+      }
+    } else if (item) {
+      if (!(isMe && !item.reacted)) item.count -= 1;
+      if (isMe) item.reacted = false;
     }
-    return { ...m, reactions };
+    return { ...m, reactions: reactions.filter((r: any) => r.count > 0) };
   });
 }
 
@@ -196,6 +205,8 @@ function GroupChatPageInner() {
   const { data: notifData, mutate: mutateNotif } = useSWR(groupId ? `/api/groups/${groupId}/notifications` : null, fetcher);
   const [text, setText] = useState("");
   const [images, setImages] = useState<string[]>([]);
+  // 2026-12-16 連続スイープ 0541 #6: 添付アップロード中は送信を止める (DM版と同じ)。
+  const [uploadingImages, setUploadingImages] = useState(false);
   const [showGif, setShowGif] = useState(false);
 
   // GIF ピッカーで選んだ GIF を画像添付として追加する（最大4件）。
@@ -1140,10 +1151,10 @@ function GroupChatPageInner() {
     // 2026-11-24 軽量化: リアクション受信は全件再取得 (mutate()) せず、
     // チャンネル画面と同じ差分更新にする (該当メッセージの reactions だけ)。
     const onReaction = (data: any) => {
-      mutate((prev: any[] = []) => applyGroupReaction(prev, data), { revalidate: false });
-      setOlderMessages((prev) => applyGroupReaction(prev, data));
+      mutate((prev: any[] = []) => applyGroupReaction(prev, data, meId), { revalidate: false });
+      setOlderMessages((prev) => applyGroupReaction(prev, data, meId));
       // 2026-12-13 連続スイープ 2341 #35: 検索結果にも差分を適用する。
-      setSearchResults((prev) => applyGroupReaction(prev, data));
+      setSearchResults((prev) => applyGroupReaction(prev, data, meId));
     };
     // 他のメンバーがメッセージを編集・削除したら、自分の画面にも即時反映する。
     // (最新 50 件だけでなく、読み込んだ過去分 olderMessages 側も差し替える)
@@ -1274,12 +1285,14 @@ function GroupChatPageInner() {
     let joinRetries = 0;
     const onRoomDenied = (data: any) => {
       if (data?.type !== "group" || data?.reason !== "rate-limited" || data?.id !== groupId) return;
-      if (joinRetries >= 5 || joinRetryTimer) return;
+      // 2026-12-16 連続スイープ 0541 #5: サーバー制限は10回/分のため、
+      // 合計65秒以上リトライする (7+14+21+28=70秒で窓を跨ぐ)。
+      if (joinRetries >= 10 || joinRetryTimer) return;
       joinRetries += 1;
       joinRetryTimer = setTimeout(() => {
         joinRetryTimer = null;
         if (s.connected) s.emit("join:group", groupId);
-      }, 7000);
+      }, Math.min(7000 * joinRetries, 30000));
     };
     s.on("connect", onReconnect);
     s.on("room:denied", onRoomDenied);
@@ -1334,9 +1347,9 @@ function GroupChatPageInner() {
         // なのでソケット経由の二重適用でも同じ結果になる。API の返りは
         // { messageId, emoji, reacted, userId } で applyGroupReaction の
         // 期待する形と一致する。DM版 2026-11-27 1341 #6 と同じ）。
-        mutate((prev: any[] = []) => applyGroupReaction(prev, data), { revalidate: false });
-        setOlderMessages((prev) => applyGroupReaction(prev, data));
-        setSearchResults((prev) => applyGroupReaction(prev, data));
+        mutate((prev: any[] = []) => applyGroupReaction(prev, data, meId), { revalidate: false });
+        setOlderMessages((prev) => applyGroupReaction(prev, data, meId));
+        setSearchResults((prev) => applyGroupReaction(prev, data, meId));
       } else {
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "リアクションに失敗しました。", kind: "discord" } }));
       }
@@ -1364,6 +1377,7 @@ function GroupChatPageInner() {
   }, [messages]);
 
   const send = async () => {
+    if (uploadingImages) return;
     if (!text.trim() && images.length === 0) return;
     if (sendingRef.current) return;
     sendingRef.current = true;
@@ -1954,7 +1968,7 @@ function GroupChatPageInner() {
                           <div className={`text-[10px] mt-1 ${isMine ? "text-white/70" : "text-muted"}`}>
                             {formatClockTime(m.createdAt)}
                           </div>
-                          <ReactionBar reactions={aggregateReactions(m.reactions, meId)} onToggle={(emoji) => react(m.id, emoji)} groupMessageId={m.id} showAddButton={false} />
+                          <ReactionBar reactions={toReactionItems(m.reactions, meId)} onToggle={(emoji) => react(m.id, emoji)} groupMessageId={m.id} showAddButton={false} />
                         </>
                       )}
                     </div>
@@ -2020,7 +2034,7 @@ function GroupChatPageInner() {
         </div>
         <div className="border-t border-app p-3 space-y-2 relative mobile-composer-shell" style={screenshotProtection && windowHidden ? { filter: "blur(10px)" } : undefined}>
           {replyTo && <ReplyComposerBanner message={replyTo} onClear={() => setReplyTo(null)} />}
-          <ImageUploadButton images={images} setImages={setImages} />
+          <ImageUploadButton images={images} setImages={setImages} folder="dm" onUploadingChange={setUploadingImages} />
           {showGif && <GifPicker onSelect={addGif} onClose={() => setShowGif(false)} />}
           {/* 2026-12-09 日次 #6: 残り字数カウンター (チャンネル画面と同じ書式)。 */}
           {text.trim().length > 0 && (
@@ -2037,8 +2051,8 @@ function GroupChatPageInner() {
             <button type="button" onClick={() => setShowGif((v) => !v)} className="btn" title="GIF" aria-label="GIF">
               <span className="text-[11px] font-extrabold leading-none">GIF</span>
             </button>
-            <VoiceMessageRecorder folder="posts" disabled={images.length >= 4} onRecorded={(url) => setImages((current) => [...current, url].slice(0, 4))} className="btn" />
-            <button className="btn" onClick={send}><Send size={16} /></button>
+            <VoiceMessageRecorder folder="dm" disabled={images.length >= 4} onRecorded={(url) => setImages((current) => [...current, url].slice(0, 4))} className="btn" />
+            <button className="btn" onClick={send} disabled={uploadingImages}><Send size={16} /></button>
           </div>
         </div>
         {/* 2026-11-27 1341 #7: 黒オーバーレイはメッセージ一覧の内側ではなく

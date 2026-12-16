@@ -7,6 +7,8 @@ import { getAttachmentKind } from "@/lib/attachments";
 import { isRateLimited } from "@/lib/rateLimit";
 import { parseQuery } from "@/lib/messageSearchQuery";
 import { getExcludedAuthorIds } from "@/lib/postAccess";
+import { escapeLikePattern } from "@/lib/likeEscape";
+import { attachAggregatedGroupReactions } from "@/lib/groupReactionAggregate";
 
 const URL_RE = /https?:\/\/\S+/;
 
@@ -27,18 +29,6 @@ const SEARCH_WINDOW = 500;
 //   (次の演算子 key: まで)。from:山田 こんにちは のように本文も絞りたい
 //   場合は from:"山田" こんにちは と引用符で区切ること。
 
-// 2026-11-27 1341 #10 (Team A): メッセージ GET と同じく、ブロックした相手の
-// リアクションを検索結果からも除外する (src/app/api/groups/[id]/messages/route.ts
-// の reactionsInclude と同じ形)。
-function reactionsInclude(blockedIds: string[]) {
-  return {
-    reactions: {
-      ...(blockedIds.length > 0 ? { where: { userId: { notIn: blockedIds } } } : {}),
-      select: { userId: true, emoji: true },
-    },
-  };
-}
-
 export async function GET(req: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
   const session = await getServerSession(authOptions);
@@ -50,7 +40,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   const q = (searchParams.get("q") || "").trim();
   if (q.length > 200) return NextResponse.json({ error: "検索クエリは200字までです" }, { status: 400 });
   if (!q) return NextResponse.json({ results: [], hasMore: false, nextCursorCreatedAt: null, nextCursorId: null });
-  const { text, from, since, until, has, error } = parseQuery(q);
+  const { text, quotedText, from, since, until, has, error } = parseQuery(q);
   if (error) return NextResponse.json({ error }, { status: 400 });
   if (text.length === 0 && !from && !since && !until && !has) return NextResponse.json({ results: [], hasMore: false, nextCursorCreatedAt: null, nextCursorId: null });
 
@@ -97,8 +87,8 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
         // (除外相手だけに当たる場合は不存在と同じ 400。存在オラクル防止)。
         ...(blockedIds.size > 0 ? { id: { notIn: Array.from(blockedIds) } } : {}),
         OR: [
-          { username: { contains: from, mode: "insensitive" } },
-          { displayName: { contains: from, mode: "insensitive" } },
+          { username: { contains: escapeLikePattern(from), mode: "insensitive" } },
+          { displayName: { contains: escapeLikePattern(from), mode: "insensitive" } },
         ],
       },
       select: { id: true },
@@ -120,7 +110,6 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     take: SEARCH_WINDOW,
     include: {
       sender: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
-      ...reactionsInclude([...blockedIds]),
     },
   });
 
@@ -139,7 +128,12 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     const isVoiceUrl = (u: any) => typeof u === "string" && u.includes("#voice");
     // 2026-12-13 連続スイープ 1541 #66: 各キーワードを AND で判定する
     // (ボイス語の特別扱いは単独指定のときだけ)。
-    const wantsVoice = needles.length === 1 && /^(ボイス|音声|voice|audio)$/i.test(needles[0]);
+    // 2026-12-14 連続スイープ 2341 #24: 引用符で囲んだ "ボイス" 等は
+    // リテラル検索の意図なのでボイス検索への変換対象から外す
+    // (DM検索・チャンネル検索 2341 #50 と同型)。
+    const singleQuoted =
+      needles.length === 1 && (quotedText ?? []).some((qt) => qt.toLowerCase() === needles[0]);
+    const wantsVoice = !singleQuoted && needles.length === 1 && /^(ボイス|音声|voice|audio)$/i.test(needles[0]);
     if (needles.length > 0 && !needles.every((n) => (m.content || "").toLowerCase().includes(n))) {
       const urls = [...(m.images || []), ...(m.imageUrl ? [m.imageUrl] : [])];
       if (!wantsVoice || !urls.some(isVoiceUrl)) return false;
@@ -156,7 +150,24 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     }
     return true;
   });
-  const results = filtered.slice(0, limit);
+  // 2026-12-14 連続スイープ 2141 #5: スクショ防止ON (誰か1人でも) の
+  // グループは検索結果プレビューに本文・添付を出さない (一覧
+  // プレビューと同じ定型文。該当メッセージ自体は履歴画面で
+  // 保護モードのまま開ける)。一致判定自体は従来通り行う。
+  // 2026-12-14 連続スイープ 2341 #18: 消えるメッセージ (expiresAt
+  // 付き) も一覧プレビューと同じくマスクする (従来は期限付きだけ
+  // 素通りで本文・添付が出ていた)。
+  const anyScreenshot = await prisma.groupMember.findFirst({
+    where: { conversationId: params.id, screenshotProtection: true },
+    select: { userId: true },
+  });
+  const screenshotProtection = !!anyScreenshot;
+  const sliced = await attachAggregatedGroupReactions(filtered.slice(0, limit), me, [...blockedIds]);
+  const results = sliced.map((m: any) =>
+    screenshotProtection || m.expiresAt
+      ? { ...m, content: "メッセージ", images: [], imageUrl: null, replyTo: null, hidePreview: true }
+      : m
+  );
   // 2026-12-12 連続スイープ 0541 グループ #2: 次窓のカーソルをサーバーが
   // 返す (DM検索 0541 #2 と同型・同フィールド名)。従来はクライアントが
   // 表示済み最古一致 (0件時は読み込み済み履歴の最古) をカーソルにしていた
@@ -167,6 +178,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   const nextCursorRow = filtered.length > limit ? results[results.length - 1] : window_[window_.length - 1];
   return NextResponse.json({
     results,
+    screenshotProtection,
     // 2026-12-12 連続スイープ 0541 グループ #2: 窓が満杯なら一致 0 件
     // でも hasMore: true にする (DM検索 2141 #2・チャンネル検索と同型。
     // 旧条件は窓満杯かつ一致 limit 件以上で、0 件の窓で行き止まりになり

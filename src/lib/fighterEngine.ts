@@ -5943,10 +5943,12 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
         d.active = 14 / 60; d.activeF = 14;
         d.recovery = 28 / 60; d.recoveryF = 28;
         d.damageFalloff = [{ damage: 12, fromF: 18 }, { damage: 9, fromF: 24 }];
-        // C-2906-NEW447: 空中 late は実F25〜 (damageFalloff fromF24) のため角度段も
-        // fromF24 に揃える (地上 fromF23 のままだと実F24=mid最終Fだけ 46° になる)。
-        // 空中角度自体は出典未確認で地上値 (52°/46°) の暫定継承。
-        d.angleFalloff = [{ angleDeg: 46, fromF: 24 }];
+        // C-2906-NEW500: 空中版は全段桜井角度 361° (本家)。旧は地上値 52°/46° の
+        // 暫定継承だった。着地ヒットは 9%・60°・BKB80/KBG35 → 比率法 474/1.45
+        // (旧は def の 320/3.4 流用で高%で吹っ飛びすぎていた)。
+        d.angleDeg = 361;
+        d.angleFalloff = [];
+        if (d.landingHit) d.landingHit = { ...d.landingHit, baseKb: 474, growthKb: 1.45 };
       }
     }
     if (spec.behavior === "spinAttack" && air) {
@@ -6663,7 +6665,13 @@ function applyDi(f: FighterState, input: FighterInput): void {
   const speed = Math.hypot(f.vx, f.vy);
   if (speed <= 0) return;
   const sx = (input.right ? 1 : 0) - (input.left ? 1 : 0);
-  const sy = (input.up ? 1 : 0) - (input.down ? 1 : 0);
+  // S-2911-NEW264: LSI/DI の縦成分はアナログ倒し量に比例する (本家)。
+  // stickY は -1=上いっぱい / +1=下いっぱいのため符号を反転する。
+  // 未指定 (キーボード・オンライン) は二値のフル倒しとして扱う。
+  // 横成分は stickX が入力型にないため二値のまま (UI 側の配線が要る)。
+  const sy = input.stickY != null
+    ? Math.max(-1, Math.min(1, -input.stickY))
+    : (input.up ? 1 : 0) - (input.down ? 1 : 0);
   if (sx === 0 && sy === 0) return;
   // ふっとばし角度 (数学座標: 画面の vy は下が正なので符号を反転する)。
   const launchAngle = Math.atan2(-f.vy, f.vx);
@@ -6672,8 +6680,9 @@ function applyDi(f: FighterState, input: FighterInput): void {
   const lsiDisabled = (deg >= 65 && deg <= 115) || (deg >= 245 && deg <= 295);
   let scale = 1;
   if (!lsiDisabled) {
-    if (sy > 0) scale = 1.095;
-    else if (sy < 0) scale = 0.92;
+    // S-2911-NEW264: 浅い倒しでは最大倍率にならない (倒し量に比例)。
+    if (sy > 0) scale = 1 + 0.095 * sy;
+    else if (sy < 0) scale = 1 + 0.08 * sy;
   }
   // DI: スティックのふっとばし方向に対する垂直成分で角度を回す。
   // 外積 (L×S) が正 = スティックがふっとばし方向から反時計回り = 角度を増やす向き。
@@ -7063,6 +7072,9 @@ function tryGrabConnect(f: FighterState, state: MatchState): boolean {
   // つかみが繋がったら壁張り付きは消える (C-2106-NEW8)。C-2906-NEW458:
   // 空振りでは消えないよう成功確定後に移した (旧: 射程判定前に消えていた)。
   f.wallClingT = null;
+  // C-2906-NEW494: 運び中の相手をつかんだら、その運び相手を解放する
+  // (attack=null だけだと commandGrab が孤児化し被害者が永久拘束になる)。
+  if (victim.commandGrab) releaseCommandGrab(state, victim);
   f.grabbing = victim.id;
   victim.grabbedBy = f.id;
   // S-DJ1: つかまれることで二段ジャンプが回復する (本家 SmashWiki「double jump」)。
@@ -7184,7 +7196,9 @@ function armorFor(f: FighterState, kind: AttackKind, def: AttackDef, grounded: b
     // 相手に到達してから F1-5 の相対窓 (UFD は F1-4)。xcord の開始 10F・終了 14F は
     // 技開始からの絶対指定の近似（未確認）。本家の窓と xcord の窓は数え方が
     // 違うため、単なる数値の比較はできない。NEW224)。
-    if (kind === "sideB") return { damageThreshold: 10, activeF: 10, endF: 14 };
+    // C-2906-NEW496: アーマーは地上版のみ (本家)。空中版は発生 19F より前の
+    // F10-13 に付いていたため grounded で分ける。
+    if (kind === "sideB" && grounded) return { damageThreshold: 10, activeF: 10, endF: 14 };
   }
   return null;
 }
@@ -7615,6 +7629,8 @@ function tryCommandGrabConnect(f: FighterState, state: MatchState, range: number
     (o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && o.grabImmune <= 0 && o.grabbedBy == null && o.swallowed == null && o.buried <= 0 && o.crumple <= 0 && !(state.teamMode && !state.teamAttack && f.team >= 0 && o.team === f.team) && circleHitsBox(center.x, center.y, range, o),
   );
   if (!victim) return null;
+  // C-2906-NEW494: 運び中の相手をコマンドつかみしたら、その運び相手を解放する。
+  if (victim.commandGrab) releaseCommandGrab(state, victim);
   victim.grabbedBy = f.id;
   // S-DJ1: つかまれることで二段ジャンプが回復する (本家 SmashWiki「double jump」)。
   victim.jumpsLeft = maxAirJumps(victim);
@@ -9561,11 +9577,12 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     victim.shieldHitCount += 1;
     // S-2911-NEW158: 今のシールドで被弾したことを記録する (シールドつかみ +4F の条件)。
     victim.shieldWasHit = true;
-    // S-SH5: シールド押し出し (本家式: (シールドストゥン + 1) × 0.09 × shield、
-    // 上限 1.3 単位/F)。shield は残りシールドの割合。1 単位 ≒ 540px/s (エンジンの
+    // S-SH5: シールド押し出し (本家式: (シールドストゥン + 1) × 0.09、
+    // 上限 1.3 単位/F。S-2911-NEW262: 係数は通常 1 でシールド残量比ではない。
+    // 旧式は残量が減るほど押し出しが弱くなっていた)。1 単位 ≒ 540px/s (エンジンの
     // ステージ幅に合わせた換算。スマッシュ級で約 700px/s)。弱い技ほど押し出しが小さい。
     const shieldStunF = victim.hitstun * 60;
-    const pushUnits = Math.min(1.3, (shieldStunF + 1) * 0.09 * (victim.shield / 100));
+    const pushUnits = Math.min(1.3, (shieldStunF + 1) * 0.09);
     victim.vx = o.dir * pushUnits * 540;
     victim.vy = 0;
     // S-2911-NEW84: 攻撃側の押し出しは本家式 ダメージ × 0.04 + 0.025
@@ -9651,7 +9668,7 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     const parryMCoef = o.shieldstunMult ?? 1;
     const parryPCoef = (o.indirect || o.fromProjectile) && parryTCoef === 1 && parryMCoef === 1 ? 0.29 : 1;
     const parryStunF = Math.min(60, Math.floor(0.8 * d * parryTCoef * parryMCoef * parryPCoef + 2));
-    const parryPushUnits = Math.min(1.3, (parryStunF + 1) * 0.09 * (victim.shield / 100));
+    const parryPushUnits = Math.min(1.3, (parryStunF + 1) * 0.09); // S-2911-NEW262: 残量比は掛けない (0.15 倍は下の行)
     victim.vx = o.dir * parryPushUnits * 540 * 0.15;
     victim.vy = 0;
     if (!o.fromProjectile) attacker.vx = -o.dir * (d * 0.04 + 0.025) * 540;
@@ -9924,6 +9941,9 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
   if (o.fixedKb == null) kb *= state.launchRate;
   // R-1906-NEW4: アンダードッグブーストのふっとび分 (固定ふっとびには掛けない)。
   if (o.fixedKb == null) kb *= underdogKbMult;
+  // S-2911-NEW265: KB 上限 2500 (本家)。エンジン KB は本家×5.4 のため上限は
+  // 13500。バルーン boost は速度側の倍率のためこの上限の対象外 (関係は未確認)。
+  kb = Math.min(kb, 2500 * 5.4);
   // ダメージだけ受け、ふっとび・ヒットストゥン・タンブルなし (N4/N7)。
   // ヒットラグとヒットイベントだけ出す。
   const absorbHit = () => {
@@ -10078,7 +10098,13 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
       const rad = (ang * Math.PI) / 180;
       const vx0 = kb * 0.9 * LAUNCH_SPEED_SCALE;
       const vy0 = Math.max(100, kb * 0.6 * LAUNCH_SPEED_SCALE);
-      const speed = Math.hypot(vx0, vy0);
+      // S-2911-NEW265: 地上で角度0°のふっとびは初速×0.8・上限8.3単位/F
+      // (本家 damage_angle_ground_zero_speed_mul / damage_speed_limit。
+      // 8.3×322.5≒2677px/s)。空中・斜め角度には掛けない。
+      const groundZero = victim.grounded && ang === 0;
+      const speed = groundZero
+        ? Math.min(Math.hypot(vx0, vy0) * 0.8, 8.3 * 322.5)
+        : Math.hypot(vx0, vy0);
       victim.vx = o.dir * speed * Math.cos(rad);
       victim.vy = -speed * Math.sin(rad) - o.lift * 0.5 * LAUNCH_SPEED_SCALE;
     } else if (o.semiSpike) {
@@ -16053,7 +16079,14 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       const grabber = state.fighters.find((o) => o.id === f.grabbedBy);
       // コマンドつかみ (本家 §14-4) は grabbing ではなく commandGrab で保持する。
       const cg = grabber?.commandGrab?.target === f.id ? grabber.commandGrab : null;
-      if (!grabber || (grabber.grabbing !== f.id && !cg)) {
+      // C-2906-NEW494: 掴み手の攻撃が消えた (崖つかみ・着地キャンセル・卵化・
+      // 吸い込み・通常つかみ等) のに commandGrab だけ残る孤児化をここで解消する。
+      // carryT は攻撃進行内でしか減らないため、放置すると grabTimer 999 の
+      // 被害者が永久拘束になる。コマンドつかみは常に攻撃と対で存在する。
+      if (grabber && cg && !grabber.attack) {
+        releaseCommandGrab(state, grabber);
+        f.grabbedBy = null;
+      } else if (!grabber || (grabber.grabbing !== f.id && !cg)) {
         f.grabbedBy = null;
       } else {
         // 投げモーション中はもがきで抜けられない (本家: 投げが始まったら確定。
@@ -20000,6 +20033,8 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       // (SmashWiki「Neutral special」Timing。C-NEW-4)。1単位/F ≒ 333px/s
       // (プロジェクト内の未検証の換算。リンク回転斬り 2.4単位/F ⇔ -800px/s から推定)
       // のため 0.2 ≒ 67px/s。開始時の 1 回だけ適用する。
+      // C-2906-NEW498: 空中開始でも着地したら地上版として発動する (ダメージ25/28%)。
+      if (beh === "falconPunch" && !atk.grounded && f.grounded) atk.grounded = true;
       if (beh === "falconPunch" && !atk.grounded && !atk.punchRiseApplied) {
         atk.punchRiseApplied = true;
         f.vy -= 67;
@@ -20323,6 +20358,11 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       }
       if (beh === "raptorBoost" && atk.raptorHit && atk.t >= (atk.raptorHitAt ?? 0)) {
         atk.raptorHit = false;
+        // C-2906-NEW499: 接触後6Fで被害者が無敵化・KO・つかまれ等で外れていたら
+        // ヒット扱いにしない (後隙短縮・無力化回避が無条件に付く不整合)。
+        // シールド接触は判定作動として従来通りヒット扱い (本家未確認分は不変)。
+        const raptorVictim = state.fighters.find((o) => o.id === atk.raptorVictim && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && o.grabbedBy == null && o.swallowed == null && o.buried <= 0 && o.crumple <= 0);
+        if (raptorVictim) {
         if (!atk.hits) f.attacksHit += 1;
         atk.hits = true;
         // ヒット時後隙 (C-NEW-3): 空中版はヒット確定時刻 (raptorHitAt) ＋39F
@@ -20333,7 +20373,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         atk.totalOverride = atk.grounded ? 28 / 60 : ((atk.raptorHitAt ?? atk.t) + 39 / 60);
         // 接触時に掴んだ相手に出す (距離の再判定はしない。突進で通り過ぎた
         // 後でも当たる — 本家は接触でヒットが確定する)。
-        const victim = state.fighters.find((o) => o.id === atk.raptorVictim && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0);
+        const victim = raptorVictim;
         if (victim) {
           const center = hitboxCenter(f, d);
           const vInput = inputs[victim.id - 1] ?? EMPTY_INPUT;
@@ -20363,6 +20403,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
             // S-2911-NEW134: ラプターブーストのシールド削り (Shield damage 表: 地上 +4 / 空中 +2)。
             shieldBonus: atk.grounded ? 4 : 2,
           });
+        }
         }
       }
       // ファルコンキック: 地上版は前方へ、空中版は斜め下へ突進する。
@@ -20466,6 +20507,8 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
             });
             victim.swallowed = { by: f.id, t: 1.6, egg: true, eggT: (100 + victim.damage * 1.8) / 60 };
             f.swallowing = victim.id;
+            // C-2906-NEW494: 卵化した相手が運んでいた相手を解放する。
+            if (victim.commandGrab) releaseCommandGrab(state, victim);
             victim.attack = null;
             victim.smashCharge = null;
             atk.eggHit = true;
@@ -22100,6 +22143,8 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
             // 最大 290F、最低 14F。旧は固定 96F (1.6s))。
             victim.swallowed = { by: f.id, t: Math.max(14, Math.min(290, 180 + 1.1 * victim.damage - f.damage)) / 60 };
             f.swallowing = victim.id;
+            // C-2906-NEW494: 吸い込んだ相手が運んでいた相手を解放する。
+            if (victim.commandGrab) releaseCommandGrab(state, victim);
             // K-28: 吸い込み成功で使い切った空中ジャンプを全回復 (本家。SmashWiki「Final Cutter」)。
             f.jumpsLeft = maxAirJumps(f);
             victim.attack = null;
@@ -23349,8 +23394,23 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       f.vy = 0;
     }
     const prevBottom = f.y + f.h;
+    const prevX = f.x;
     f.x += f.vx * STEP;
     f.y += f.vy * STEP;
+    // C-2906-NEW495: 地上ラプターブーストは崖際で止まる (本家、Smash4 以降)。
+    // 旧は崖を越えると grounded が外れ、atk.grounded=true のまま vx=850 で
+    // 落下し判定が続いていた。ロール崖停止 (T-5) と同じクランプ。
+    // 開始時点で既に崖外へはみ出している場合は引き戻さない (本家はそのまま
+    // 崖外へ出る。空中版への変換は未対応)。
+    if (f.attack?.behavior === "raptorBoost" && f.attack.grounded && f.grounded && f.groundPlatform >= 0) {
+      const gp = state.platforms[f.groundPlatform];
+      if (gp) {
+        const minX = gp.x;
+        const maxX = gp.x + gp.w - f.w;
+        if (prevX >= minX && f.x < minX) { f.x = minX; f.vx = 0; }
+        else if (prevX <= maxX && f.x > maxX) { f.x = maxX; f.vx = 0; }
+      }
+    }
     // T-5: ロールは崖端で止まる (本家: 崖端に向かって転がると崖端で止まる)。
     // ロール中 (受け身・起き上がり・回避・崖ロール) に地上の足場の端へ達したら
     // x を端で止め、vx を 0 にする (崖外へ落ちない)。ロール進行側が毎ティック
@@ -23816,7 +23876,10 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       // 突進系 (C-F3 フォックスイリュージョン + リトル・マック ジョルトブロー。本家):
       // 空中で出して着地しても技は続く (地上を滑走する)。着地でキャンセルされない
       // (着地隙もない。ジョルトブローは残り総F分のラグが技の継続で表現される)。
-      const isDashHit = f.attack ? (behaviorOf(f, f.attack.kind) === "dashHit" || behaviorOf(f, f.attack.kind) === "joltHaymaker" || f.attack.kind === "finalSmash") : false; // FS-TEAMC: 着地で切りふだを消さない
+      // C-2906-NEW498: ファルコンパンチは空中でためて着地しても消えず、地上で
+      // 発動する (本家。空中ダメージ減衰も付かない)。旧は着地キャンセル+約4F で
+      // 総103Fの技が崖際・着地で即消えていた。専用着地隙なし (UFD「--」) とも一致。
+      const isDashHit = f.attack ? (behaviorOf(f, f.attack.kind) === "dashHit" || behaviorOf(f, f.attack.kind) === "joltHaymaker" || behaviorOf(f, f.attack.kind) === "falconPunch" || f.attack.kind === "finalSmash") : false; // FS-TEAMC: 着地で切りふだを消さない
       if (!teched && f.attack && !isDashHit) {
         // 空中攻撃は着地隙、上必殺ワザは 15f、地上ワザは小さな隙。
         // オートキャンセル窓で着地すると通常着地 (4F) になる (本家と同じ)。
@@ -23873,11 +23936,19 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           const cgKind = f.attack.kind;
           if (cgBeh === "flyingSlam" || cgBeh === "heavensDoor" || cgBeh === "falconDive" || cgKind === "rageDrive" || (cgBeh === "flameChoke" && f.attack.cgAir)) {
             executeCommandGrabThrow(state, f);
+          } else {
+            // C-2906-NEW494: 着地で攻撃が消える技 (地上フレイムチョーク等) は
+            // 運び相手を解放する (孤児化による永久拘束の防止)。
+            releaseCommandGrab(state, f);
           }
         }
         // 着地ヒット (本家 §14-2): マリオ空下・フォックス空前の着地時に周囲へダメージ。
         // 金床の失敗モーション (C-A6: 鉄なし) は金床が出ていないため着地ヒットも出ない。
-        if (def.landingHit && !f.attack.fail) {
+        // C-2906-NEW498: ファルコンキックは発生前 (F1-13) に着地しても着地ヒット
+        // 9% は出ない (判定が出る前に着地判定だけ出る不整合。着地隙35Fは維持。
+        // 本家の発生条件は未確認のため、明らかな不整合の解消に留める)。
+        const kickPreStartup = behaviorOf(f, f.attack.kind) === "falconKick" && frame < def.startupF;
+        if (def.landingHit && !f.attack.fail && !kickPreStartup) {
           const lhHitIds: number[] = [];
           for (const o of state.fighters) {
             if (o === f || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0) continue;
@@ -24098,6 +24169,12 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       if (atk.kind === "sideB" && f.charId === "fox") {
         return atk.t < 24 / 60;
       }
+      if (atk.kind === "sideB" && f.charId === "falcon" && !(atk.grounded ?? f.grounded)) {
+        // C-2906-NEW497: 空中ラプターブーストは F26 以降に崖つかみ可 (本家 UFD)。
+        // SYS-1: 「F26 から」は不可窓が実F F1-25 のため atk.t < 25/60。
+        // パンチ/キック/ダイブの解禁Fは本家未確認のため制限を入れない。
+        return atk.t < 25 / 60;
+      }
       if (atk.kind === "sideB" && f.charId === "pikachu") {
         // ロケットずつき (C-2906-NEW441。本家): 前方の崖は F27 から、
         // 後方の崖は F54 からつかめる。向き判定はクロム式 (近い方の崖に
@@ -24172,10 +24249,14 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           // 崖トランプ: 相手が崖をつかんでいたら無敵なしで落とす (本家と同じ)
           const holder = state.fighters.find((o) => o !== f && o.ledge && o.ledge.side === side);
           if (holder) {
+            // C-2906-NEW494: 崖奪いされた側が運んでいた相手を解放する。
+            if (holder.commandGrab) releaseCommandGrab(state, holder);
             holder.ledge = null;
             holder.invuln = 0;
-            holder.vx = side === -1 ? -160 : 160;
-            holder.vy = 0;
+            // S-2911-NEW261: 奪われた側は横 0.9 単位/F (≒290px/s)・頂点 20F の
+            // 縦速 (本家)。旧 vx=±160・vy=0 では崖近くに残りすぎていた。
+            holder.vx = side === -1 ? -290 : 290;
+            holder.vy = -GRAVITY * getCharacter(holder.charId).gravity * customGravityMult(state) * (20 / 60);
             holder.grounded = false;
             holder.ledgeCooldown = 44 / 60; // L-2: 崖離し後の再つかみ不可は 44F
             // L-3: 崖奪いされた側は 28F 操作不能 (本家 cliff_robbed_no_control_frame)。
@@ -24239,6 +24320,9 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           f.tumbleT = 0;
           f.grabStartup = 0;
           f.tether = null;
+          // C-2906-NEW494: 崖つかみで攻撃が消える前に運び相手を解放する
+          // (ダイブ運び中の崖つかみが最も到達しやすい孤児化経路)。
+          if (f.commandGrab) releaseCommandGrab(state, f);
           f.attack = null;
           f.smashCharge = null;
           // スティーブのエリトラ滑空・自由落下は崖つかまりで解除される (本家 §2)。

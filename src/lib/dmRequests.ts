@@ -1,4 +1,5 @@
 import { prisma } from "./prisma";
+import { isRateLimited } from "./rateLimit";
 
 // DM のメッセージ申請（フォロー外からの DM は承認制）。
 // 受信者が送信者をフォローしている、または申請が承認済みなら申請は不要。
@@ -144,6 +145,15 @@ export async function ensureDMRequest(
   // 2026-12-13 1341 #3: クールダウン中の送信のたびに hiddenBeforeAt を
   // 今へ進める。進めないと、クールダウン中に送った分が再申請・承認後に
   // 相手へまとめて見えてしまう (今回の送信分も境界の内側に入る)。
+  // 2026-12-16 連続スイープ 0541 #19: 新規 pending 化 (新規作成・
+  // クールダウン明け再申請) はユーザー単位 10回/時まで。相手を変えた
+  // 申請スパム (理論上3600件/時) を止める。既存 pending への再送・
+  // 承認済み会話は対象外。
+  const assertNewPendingAllowed = () => {
+    if (isRateLimited(`dm-request-new:${fromUserId}`, 10, 60 * 60_000)) {
+      throw new Error("DM_REQUEST_RATE_LIMITED");
+    }
+  };
   if (existing?.status === "declined" || existing?.status === "cancelled") {
     const declinedAt = existing.declinedAt ?? existing.createdAt;
     if (Date.now() - declinedAt.getTime() < DM_DECLINE_COOLDOWN_MS) {
@@ -153,6 +163,7 @@ export async function ensureDMRequest(
       });
       return reread();
     }
+    assertNewPendingAllowed();
     const { row, changed } = await transition(existing, "pending");
     if (changed) await notifyNewPending();
     return row;
@@ -160,6 +171,7 @@ export async function ensureDMRequest(
   // 既存 pending は書き換え不要（無条件 upsert だと並走した承認／却下を
   // 上書きした）。現在状態を読み直して返す。再送で通知もしない。
   if (existing) return reread();
+  assertNewPendingAllowed();
   const { row, created } = await create("pending");
   if (created) await notifyNewPending();
   return row;

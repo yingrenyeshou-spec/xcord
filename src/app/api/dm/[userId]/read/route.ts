@@ -25,7 +25,9 @@ export async function POST(_: Request, context: { params: Promise<{ userId: stri
   // 2026-12-13 日次 #20: クライアントは既読化を1回/秒に集約するため、
   // 10回/分だと新着が続く会話で11回目以降が429になり既読が60秒以上
   // 遅れた。集約ペース (最大60回/分) に合わせて60回/分にする。
-  if (isRateLimited(`dm-read:${me}:${params.userId}`, 60, 60_000)) {
+  // 2026-12-16 連続スイープ 0541 #20: 相手ID回転で回避できないよう
+  // ユーザー単位の全体枠も併設する。
+  if (isRateLimited(`dm-read:user:${me}`, 180, 60_000) || isRateLimited(`dm-read:${me}:${params.userId}`, 60, 60_000)) {
     return NextResponse.json({ error: "既読の更新が多すぎます。少し待ってください" }, { status: 429 });
   }
   // 承認前の会話は受信者に内容を見せないため、既読化もしない。

@@ -82,14 +82,15 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
 
   const { conversation, target } = await loadContext(params.id, session.user.id, params.userId);
   if (!conversation) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
-  if (!target) return NextResponse.json({ error: "このユーザーはグループのメンバーではありません" }, { status: 404 });
-
+  // 2026-12-16 連続スイープ 0541 #7: オーナー判定を対象メンバー判定より
+  // 先に行い、非オーナーには所属有無を漏らさない (一律403)。
   if (conversation.creatorId !== session.user.id) {
     return NextResponse.json({ error: "管理人の任命・解任はオーナーのみ行えます" }, { status: 403 });
   }
   if (params.userId === conversation.creatorId) {
     return NextResponse.json({ error: "オーナーの権限は変更できません" }, { status: 400 });
   }
+  if (!target) return NextResponse.json({ error: "このユーザーはグループのメンバーではありません" }, { status: 404 });
 
   // 2026-11-29 連続スイープ 2141 #10: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413)。
   let body: any;
@@ -299,6 +300,12 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
       return NextResponse.json({ error: "メンバーのキックには管理人権限が必要です" }, { status: 403 });
     }
   }
+  // 2026-12-16 連続スイープ 0541 #2: 追い出しを掃除より先に実行し、
+  // 掃除失敗でも対象が部屋・通話に残らないようにする。
+  void pushGroupMemberRemoved(params.id, params.userId)
+    .then(() => (global as any)._notifyGroupCallEndedIfEmpty?.(params.id))
+    .catch(() => {});
+  try {
   // 2026-11-24 0541 #5: キックされた本人の pinnedGroupIds から当該 ID を
   // 除去する。残すと死んだ ID がピン上限 20 件のカウントに含まれ続ける。
   await removePinnedGroupId(params.userId, params.id);
@@ -330,11 +337,8 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
       `${kickActor?.displayName || "誰か"}さんが${kickTargetUser?.displayName || "誰か"}さんをグループから削除しました`
     );
   }
-  // 2026-12-07 連続スイープ 0541 #8: 追い出しで通話部屋が空になった場合、
-  // 終了通知を出す (pushGroupMemberRemoved は server.js の
-  // broadcastGroupCallState を通らないため、完了後に global 経由で判定する)。
-  void pushGroupMemberRemoved(params.id, params.userId)
-    .then(() => (global as any)._notifyGroupCallEndedIfEmpty?.(params.id))
-    .catch(() => {});
+  } catch (e) {
+    console.error("[group kick cleanup] failed", e);
+  }
   return NextResponse.json({ ok: true });
 }

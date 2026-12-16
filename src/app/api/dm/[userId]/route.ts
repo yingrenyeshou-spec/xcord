@@ -633,6 +633,9 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
     if (error?.message === "DM_SEND_BLOCKED") {
       return NextResponse.json({ error: "ブロック関係のためDMを送信できません" }, { status: 403 });
     }
+    if (error?.message === "DM_REQUEST_RATE_LIMITED") {
+      return NextResponse.json({ error: "メッセージ申請が多すぎます。しばらくしてからお試しください" }, { status: 429 });
+    }
     if (error?.message === "DM_SEND_REPLY_PENDING") {
       return NextResponse.json({ error: "メッセージ申請の承認が必要です" }, { status: 403 });
     }

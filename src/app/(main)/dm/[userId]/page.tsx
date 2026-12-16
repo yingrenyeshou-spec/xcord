@@ -476,7 +476,7 @@ export default function DMChatPage() {
   const callsExhaustedRef = useRef(false);
   // 2026-11-26 0541 #5: 返信ジャンプでできた未読込ギャップ（around 窓の最新
   // と最新 50 件の最古の間）。boundary は最新 50 件の最古メッセージ。
-  const [historyGap, setHistoryGap] = useState<{ boundaryId: string; boundaryCreatedAt: string } | null>(null);
+  const [historyGap, setHistoryGap] = useState<{ boundaryId: string; boundaryCreatedAt: string; targetIds?: string[] } | null>(null);
   const [fillingGap, setFillingGap] = useState(false);
   const fillingGapRef = useRef(false);
   // 2026-11-26 0541 #8: refreshOlderMessages から最新のコピーを読むための
@@ -734,7 +734,7 @@ export default function DMChatPage() {
   // グで新しい方から埋め、既知のメッセージ（around 窓）に当たるか履歴が尽
   // きたら完了とする。失敗・20 ページ上限到達時は historyGap を残し、手動
   // ボタンで再試行できる。ギャップが閉じたら true、残ったら false を返す。
-  const fillHistoryGap = async (boundary: { id: string; createdAt: string }, knownIds: Set<string>): Promise<boolean> => {
+  const fillHistoryGap = async (boundary: { id: string; createdAt: string }, knownIds: Set<string>, targetIds?: Set<string>): Promise<boolean> => {
     if (fillingGapRef.current) return false;
     // 2026-12-13 1341 #7: 取得中に会話を切り替えたら、前の相手の
     // メッセージを切替先へ書かない (loadMoreHistory と同じガード)。
@@ -764,7 +764,9 @@ export default function DMChatPage() {
         const fresh = batch
           .filter((m: any) => !knownIds.has(m.id) && !deletedMessageIdsRef.current.has(m.id))
           .map((m: any) => mergeEditedMessage(m));
-        const hitKnown = batch.some((m: any) => knownIds.has(m.id));
+        // 2026-12-16 連続スイープ 0541 #17: 閉判定は around 窓 (targetIds)
+        // 到達時のみ。既知バッチ (部分補填済み分) は通過させて更に遡る。
+        const hitKnown = batch.some((m: any) => (targetIds ? targetIds.has(m.id) : knownIds.has(m.id)));
         if (fresh.length > 0) {
           setOlderMessages((prev: any[]) => {
             // 2026-12-13 連続スイープ 0541 #29: 重なった行は新しく
@@ -793,6 +795,10 @@ export default function DMChatPage() {
         cursor = { id: batch[0].id, createdAt: batch[0].createdAt };
       }
       // 20 ページ（1000 件）でも埋まらない巨大なギャップは手動再試行に残す。
+      // #17: 境界を到達地点まで進め、手動再試行が同じ区間を繰り返さない。
+      if (stillCurrent()) {
+        setHistoryGap((prev) => (prev ? { ...prev, boundaryId: cursor.id, boundaryCreatedAt: cursor.createdAt } : prev));
+      }
       return false;
     } finally {
       // 2026-12-13 1341 #7: 切替先で始めたギャップ埋めの表示・フラグを
@@ -1744,8 +1750,9 @@ export default function DMChatPage() {
         const latestTime = new Date(latestOldest.createdAt).getTime();
         if (aroundTime < latestTime || (aroundTime === latestTime && aroundNewest.id < latestOldest.id)) {
           const knownIds = new Set<string>([...olderMessages.map((m: any) => m.id), ...around.map((m: any) => m.id)]);
-          setHistoryGap({ boundaryId: latestOldest.id, boundaryCreatedAt: latestOldest.createdAt });
-          void fillHistoryGap({ id: latestOldest.id, createdAt: latestOldest.createdAt }, knownIds);
+          const targetIds = new Set<string>(around.map((m: any) => m.id));
+          setHistoryGap({ boundaryId: latestOldest.id, boundaryCreatedAt: latestOldest.createdAt, targetIds: [...targetIds] });
+          void fillHistoryGap({ id: latestOldest.id, createdAt: latestOldest.createdAt }, knownIds, targetIds);
         }
       }
       // 描画を待ってからスクロールする (切替後は切替先を動かさない)。
@@ -2480,7 +2487,7 @@ export default function DMChatPage() {
                   <button
                     type="button"
                     className="load-more-history"
-                    onClick={() => void fillHistoryGap({ id: historyGap.boundaryId, createdAt: historyGap.boundaryCreatedAt }, new Set(olderMessages.map((mm: any) => mm.id)))}
+                    onClick={() => void fillHistoryGap({ id: historyGap.boundaryId, createdAt: historyGap.boundaryCreatedAt }, new Set(olderMessages.map((mm: any) => mm.id)), historyGap.targetIds ? new Set(historyGap.targetIds) : undefined)}
                     disabled={fillingGap}
                   >
                     {fillingGap ? "読み込み中…" : "間のメッセージを読み込む"}

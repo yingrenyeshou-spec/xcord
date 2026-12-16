@@ -3,6 +3,8 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
+import { cancelledHiddenPartnerIds, declinedHiddenPartnerIds, pendingRequestSenderIds } from "@/lib/dmRequests";
+import { notExpiredWhere } from "@/lib/dmPrivacy";
 
 // DMピンの上限。グループピン (groups/[id]/pin) と同じ 20 件。
 const MAX_PINNED_DMS = 20;
@@ -57,7 +59,37 @@ export async function POST(_: Request, context: { params: Promise<{ userId: stri
         if (!isPinned) {
           if (params.userId === session.user.id) throw new Error("SELF_PIN");
           if (!liveIds.has(params.userId)) throw new Error("PARTNER_NOT_FOUND");
-          if (livePinnedIds.length >= MAX_PINNED_DMS) throw new Error("PIN_LIMIT");
+          // 2026-12-16 連続スイープ 0541 #22: 一覧に出ない相手
+          // (ブロック・却下/取消中・申請中未フォロー・期限切れのみ・
+          // 会話なし) のピンは上限に数えない。数えると解除UIの無い
+          // ピンが枠を占有し新規ピンが永久にできなくなった。
+          const [blocks, declinedHidden, cancelledHidden, pendingSenders, follows, msgPartners, callPartners] = await Promise.all([
+            tx.block.findMany({ where: { OR: [{ blockerId: session.user.id }, { blockedId: session.user.id }] }, select: { blockerId: true, blockedId: true } }),
+            declinedHiddenPartnerIds(session.user.id),
+            cancelledHiddenPartnerIds(session.user.id),
+            pendingRequestSenderIds(session.user.id),
+            tx.follow.findMany({ where: { followerId: session.user.id }, select: { followingId: true } }),
+            tx.directMessage.findMany({
+              where: { AND: [notExpiredWhere()], OR: [{ senderId: session.user.id, receiverId: { in: livePinnedIds } }, { receiverId: session.user.id, senderId: { in: livePinnedIds } }] },
+              select: { senderId: true, receiverId: true },
+            }),
+            tx.dMCallLog.findMany({
+              where: { OR: [{ fromId: session.user.id, toId: { in: livePinnedIds } }, { toId: session.user.id, fromId: { in: livePinnedIds } }] },
+              select: { fromId: true, toId: true },
+            }),
+          ]);
+          const blockedIds = new Set(blocks.map((b: any) => (b.blockerId === session.user.id ? b.blockedId : b.blockerId)));
+          const hiddenIds = new Set([...declinedHidden, ...cancelledHidden]);
+          const followedIds = new Set(follows.map((f: any) => f.followingId));
+          const pendingSet = new Set(pendingSenders);
+          const hasConversation = new Set<string>();
+          for (const m of msgPartners) hasConversation.add(m.senderId === session.user.id ? m.receiverId : m.senderId);
+          for (const c of callPartners) hasConversation.add(c.fromId === session.user.id ? c.toId : c.fromId);
+          const countablePinned = livePinnedIds.filter((id) =>
+            hasConversation.has(id) && !blockedIds.has(id) && !hiddenIds.has(id) &&
+            (followedIds.has(id) || !pendingSet.has(id))
+          );
+          if (countablePinned.length >= MAX_PINNED_DMS) throw new Error("PIN_LIMIT");
         }
         const pinnedDmIds = isPinned
           ? livePinnedIds.filter((id) => id !== params.userId)

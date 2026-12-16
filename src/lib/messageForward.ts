@@ -127,7 +127,10 @@ export async function forwardToDm(
       await advanceCooldownHiddenBefore(tx, requestRow, created.createdAt);
       return created;
     });
-  } catch (e) {
+  } catch (e: any) {
+    if (e?.message === "DM_REQUEST_RATE_LIMITED") {
+      return { ok: false, status: 429, error: "メッセージ申請が多すぎます。しばらくしてからお試しください" };
+    }
     console.error("[forwardToDm] ensure/create failed, message not saved", e);
     return { ok: false, status: 500, error: "転送に失敗しました" };
   }

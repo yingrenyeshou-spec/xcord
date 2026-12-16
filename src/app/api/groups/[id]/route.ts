@@ -383,6 +383,12 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   if (result.notMember) {
     return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
   }
+  // 2026-12-16 連続スイープ 0541 #2: 追い出しを掃除より先に実行する。
+  // 掃除 (ピン・通知・履歴) が失敗しても退出者が部屋・通話に残らない。
+  void pushGroupMemberRemoved(params.id, session.user.id, "left")
+    .then(() => (global as any)._notifyGroupCallEndedIfEmpty?.(params.id))
+    .catch(() => {});
+  try {
   // 2026-11-24 0541 #5: 退出した本人の pinnedGroupIds から当該 ID を除去する。
   // グループ自体が削除された (最後の1人の退出) 場合は全員のピンから除去する。
   // 残すと死んだ ID がピン上限 20 件のカウントに含まれ続ける。
@@ -468,10 +474,9 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
       );
     }
   }
-  // 2026-12-07 連続スイープ 0541 #8: 退出で通話部屋が空になった場合、
-  // 終了通知を出す (キックと同じく pushGroupMemberRemoved の完了後に判定)。
-  void pushGroupMemberRemoved(params.id, session.user.id, "left")
-    .then(() => (global as any)._notifyGroupCallEndedIfEmpty?.(params.id))
-    .catch(() => {});
+  } catch (e) {
+    // #2: 掃除は best-effort。退出自体は確定済みのため成功を返す。
+    console.error("[group leave cleanup] failed", e);
+  }
   return NextResponse.json({ ok: true });
 }

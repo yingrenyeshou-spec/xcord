@@ -31,6 +31,7 @@ export function computeSaltedGroupMemberHash(userIds: string[], conversationId: 
 // tx は Prisma.TransactionClient ではなく構造型で受ける (prisma クライアント
 // は拡張されており、TransactionClient 型への代入が tsc で弾かれるため)。
 type MemberHashTx = {
+  $executeRaw: (query: TemplateStringsArray, ...values: any[]) => Promise<unknown>;
   groupMember: { findMany: (args: any) => Promise<Array<{ userId: string }>> };
   groupConversation: {
     findFirst: (args: any) => Promise<{ id: string } | null>;
@@ -55,22 +56,24 @@ export async function refreshGroupMemberHash(tx: MemberHashTx, conversationId: s
     select: { id: true },
   });
   const hashToWrite = clash ? computeSaltedGroupMemberHash(userIds, conversationId) : plainHash;
+  // 2026-12-16 連続スイープ 0541 #8: P2002 で abort した Tx 内では
+  // そのまま書き直せないため、書き込み前に SAVEPOINT を張り、競合時は
+  // そこまで戻してからソルト付きハッシュを書く。戻せなければ P2002 を
+  // 外へ伝播させ、呼び出し側の Tx リトライ (招待) に委ねる。
+  await tx.$executeRaw`SAVEPOINT group_member_hash`;
   try {
     await tx.groupConversation.updateMany({
       where: { id: conversationId },
       data: { memberHash: hashToWrite },
     });
+    await tx.$executeRaw`RELEASE SAVEPOINT group_member_hash`;
   } catch (e: any) {
-    // 並走レース: 事前確認と書き込みの間に別グループが同じ集合になった
-    // 場合の P2002 は、ソルト付きハッシュで書き直す。招待ルートは
-    // Serializable + P2034 リトライのため、ここで失敗してもリトライ時に
-    // 事前確認が衝突を見てソルト付きになる。キック・退出はリトライなし
-    // のため、同時刻の同一集合への並走変更という極めて狭いレースだけ
-    // 500 が残る (従来と同じ)。
     if (e?.code !== "P2002") throw e;
+    await tx.$executeRaw`ROLLBACK TO SAVEPOINT group_member_hash`;
     await tx.groupConversation.updateMany({
       where: { id: conversationId },
       data: { memberHash: computeSaltedGroupMemberHash(userIds, conversationId) },
     });
+    await tx.$executeRaw`RELEASE SAVEPOINT group_member_hash`;
   }
 }

@@ -93,11 +93,25 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   }
   // 2026-12-13 連続スイープ 0541 #29: 確認と更新の間に退出・キックされると
   // update が P2025 で 500 になっていた。updateMany の件数で判定する。
+  // 2026-12-16 連続スイープ 0541 #4: 実際に値が変わる場合だけ更新し、
+  // 無変更POSTで全メンバーへ再取得を撒かない。where に「現行値が
+  // 希望値と異なる」条件を入れ、並走する同一変更も1件だけ通す。
+  const differ: any[] = [];
+  if (data.disappearSeconds !== undefined) differ.push({ disappearSeconds: { not: data.disappearSeconds } });
+  if (data.screenshotProtection !== undefined) differ.push({ screenshotProtection: { not: data.screenshotProtection } });
   const updated = await prisma.groupMember.updateMany({
-    where: { conversationId: params.id, userId: session.user.id },
+    where: { conversationId: params.id, userId: session.user.id, OR: differ },
     data,
   });
-  if (updated.count === 0) return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
+  if (updated.count === 0) {
+    const still = await prisma.groupMember.findUnique({
+      where: { conversationId_userId: { conversationId: params.id, userId: session.user.id } },
+      select: { notifyLevel: true, disappearSeconds: true, screenshotProtection: true },
+    });
+    if (!still) return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
+    const anyS = await prisma.groupMember.findFirst({ where: { conversationId: params.id, screenshotProtection: true }, select: { userId: true } });
+    return NextResponse.json({ level: still.notifyLevel, disappearSeconds: still.disappearSeconds, screenshotProtection: !!anyS, ownScreenshotProtection: still.screenshotProtection, anyScreenshotProtection: !!anyS });
+  }
   // 2026-11-19 13:41 #12: プライバシー変更を他のメンバーが見ている画面へ
   // 即時反映する (group:updated → mutateGroup())。設定自体は
   // メンバーごとの行だが、画面側の再取得で表示を揃えるための合図になる。
