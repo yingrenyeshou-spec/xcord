@@ -5,7 +5,7 @@
 //   bg-primary はページ背景色を指すため使うと背景と同化する）。
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BadgeCheck, ChevronDown, Eye, Heart, MessageSquare, Radio, RefreshCw, Video } from "lucide-react";
 import LiveSettingsForm, { type LiveSettingsValues } from "@/components/live/LiveSettingsForm";
 import { LIVE_CATEGORIES, formatLiveElapsed } from "@/lib/liveSettings";
@@ -49,15 +49,21 @@ export default function LiveIndex() {
   const [createOpen, setCreateOpen] = useState(false);
   const [error, setError] = useState("");
   const [missingEnv, setMissingEnv] = useState<string[]>([]);
+  const refreshInFlightRef = useRef(false);
 
   const refresh = useCallback(async () => {
+    if (refreshInFlightRef.current) return;
+    refreshInFlightRef.current = true;
     try {
       const response = await fetch("/api/live/rooms", { cache: "no-store" });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "配信一覧を取得できませんでした");
       setStreams(data.streams || []); setMissingEnv(data.missingEnv || []); setError("");
     } catch (e) { setError(e instanceof Error ? e.message : "通信に失敗しました"); }
-    finally { setLoading(false); }
+    finally {
+      refreshInFlightRef.current = false;
+      setLoading(false);
+    }
   }, []);
 
   useEffect(() => {
