@@ -435,7 +435,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
         pub.setVideoDimensions(autoQualityDimensions(
           el?.clientWidth || 1280,
           el?.clientHeight || 720,
-          2,
+          window.devicePixelRatio || 1,
         ));
       }
       pub.setVideoFPS(60); // OBS 1080p60入力を視聴側で潰さない
