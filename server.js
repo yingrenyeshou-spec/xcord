@@ -6463,9 +6463,17 @@ app.prepare().then(() => {
                       id: "ground",
                       dur: 30,
                       // Ground 形: 右側の土管 (下の長い足場 + 上の短い足場)。
-                      // 位置・サイズは近似値 (未確認)。左の土の山は描画のみ (192 の領域)。
+                      // 位置・サイズは近似値 (未確認)。
+                      // S-2911-NEW298: 左の土の山に地形判定を付ける (旧は描画のみで素通り)。
+                      // 本家の正確な形状は未確認のため、描画 (drawStageBackdrop の山:
+                      // 基部 x120〜470・頂部 y約466・草地 x210〜350) に合わせた階段状の
+                      // 固体3矩形で近似する。斜面歩行はエンジン未対応のため段差になる
+                      // (近似値・要実機確認)。
                       platforms: [
                           { x: 136, y: 560, w: 1008, h: 160, oneWay: false },
+                          { x: 172, y: 516, w: 42, h: 44, oneWay: false },
+                          { x: 214, y: 472, w: 166, h: 88, oneWay: false },
+                          { x: 380, y: 516, w: 42, h: 44, oneWay: false },
                           { x: 642, y: 479, w: 296, h: 18, oneWay: true },
                           { x: 723, y: 372, w: 134, h: 18, oneWay: true },
                       ],
@@ -7364,12 +7372,27 @@ app.prepare().then(() => {
       const superSudden = opts.superSudden ?? false;
       const superSuddenShrink = opts.superSuddenShrink ?? true;
       const superSuddenBobombs = superSuddenShrink && (opts.superSuddenBobombs ?? true);
+      // S-2911-NEW301: タイム戦+体力制は本家SPで併用可 (R-NEW1444 / SmashWiki
+      // Stamina Mode: 通常ルールとして Time/Stock と併用できる)。排他にしない。
       const timeBattle = superSudden ? false : (opts.timeBattle ?? false);
       const staminaHp = superSudden ? 0 : ([10, 50, 100, 150, 200, 250, 300, 500, 999].includes(opts.staminaHp ?? 0) ? (opts.staminaHp ?? 0) : 0);
       const training = opts.training ?? false;
       // S-2911-NEW212: いろいろ乱闘 (未知値は off)。いずれか on なら最大4人
       // (本家。5人以上指定は開始不可ではなく4人に丸める)。
-      const customSmash = fighterNormalizeCustomSmash(opts.customSmash);
+      // S-2911-NEW295: いろいろ乱闘はスペシャル乱闘の独立モードで、スーパー
+      // サドンデス/トレーニングとは併用不可 (エンジン入口でも丸める。
+      // スマッシュダウンはローカル連戦状態のため UI 側で排他する)。
+      const customSmash = (superSudden || training)
+          ? fighterNormalizeCustomSmash()
+          : fighterNormalizeCustomSmash(opts.customSmash);
+      // S-2911-NEW296: ハンデが体力制HP以上だと開始直後 HP0 で即KOループに
+      // なるため、体力制ではハンデを HP-1 以下に丸める (最低1HP残す。
+      // 本家の併用時の扱いは未確認のため暫定。開始時・復活時・シェア
+      // ストック時の全てがこの配列を読む)。
+      const effHandicaps = (opts.handicaps ?? []).map((h) => {
+          const v = Math.max(0, Math.min(300, Math.floor(h || 0)));
+          return staminaHp > 0 ? Math.min(v, staminaHp - 1) : v;
+      });
       const customSmashCap = fighterCustomSmashAnyOn(customSmash) ? 4 : 8;
       // S-NEW24 / N-FFA-58-S3: 3〜8人乱闘のスポーン (P3/P4 は主足場の中央 ±90、
       // P5/P6 は ±180、P7/P8 は ±270。P1/P2 は従来通り。±180/±270 は暫定値
@@ -7445,9 +7468,10 @@ app.prepare().then(() => {
       // ハンデ値を残す)。
       if (!superSudden && opts.handicaps) {
           fighters.forEach((f, i) => {
-              const h = opts.handicaps?.[i];
+              const h = effHandicaps[i];
+              // S-2911-NEW296: effHandicaps は体力制HP-1 以下に丸め済み。
               if (typeof h === "number")
-                  f.damage = Math.max(0, Math.min(300, Math.floor(h)));
+                  f.damage = h;
           });
       }
       // S-NEW25: 練習モードは P2 がダミー (ダメージ固定・無限ストックの対象)。
@@ -7597,7 +7621,7 @@ app.prepare().then(() => {
           suddenDeathParticipants: null,
           superSuddenActive: false,
           underdogBoost: superSudden ? false : (opts.underdogBoost ?? false), // S-2911-NEW216: 併用不可
-          handicaps: superSudden ? [] : (opts.handicaps ?? []).map((h) => Math.max(0, Math.min(300, Math.floor(h || 0)))),
+          handicaps: superSudden ? [] : effHandicaps,
           customSmash,
           // S-2911-NEW211: 値は -3〜+3 の整数へクランプし、0 は落として保持する。
           customBalanceOn: opts.customBalanceOn ?? false,
@@ -13098,7 +13122,9 @@ app.prepare().then(() => {
       const donors = state.fighters.filter((f) => f.id !== borrowerId && f.team === borrower.team && f.team >= 0 && f.stocks >= 2 && !f.eliminated);
       if (donors.length === 0)
           return false;
-      donors.sort((a, b) => b.stocks - a.stocks);
+      // S-2911-NEW297: 本家は最も番号の小さいポートの味方から取る
+      // (SmashWiki「Share stock」)。旧は最多ストックの味方から取っていた。
+      donors.sort((a, b) => a.id - b.id);
       const donor = donors[0];
       donor.stocks -= 1;
       borrower.stocks = 1;
@@ -17263,6 +17289,23 @@ app.prepare().then(() => {
           if (f.grounded && f.groundPlatform !== mainIdx) {
               f.grounded = false;
               f.groundPlatform = -1;
+          }
+          // S-2911-NEW298: 変形で現れた固体 (PS2地面形態の土の山等) の内部に
+          // 埋まったファイターは、その上面へ持ち上げる (壁押し出しで横へ
+          // 弾かれるのを防ぐ)。主足場は対象外 (従来通り)。
+          if (f.respawn <= 0 && !f.eliminated) {
+              for (let pi = 0; pi < state.platforms.length; pi++) {
+                  const p = state.platforms[pi];
+                  if (p.oneWay || pi === mainIdx)
+                      continue;
+                  if (f.x + f.w > p.x && f.x < p.x + p.w && f.y + f.h > p.y + 8 && f.y < p.y + p.h) {
+                      f.y = p.y - f.h;
+                      if (f.vy > 0)
+                          f.vy = 0;
+                      f.grounded = true;
+                      f.groundPlatform = pi;
+                  }
+              }
           }
       }
       state.transformForm = formId;
