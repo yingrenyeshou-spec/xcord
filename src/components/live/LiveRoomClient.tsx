@@ -635,7 +635,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
       videoRef.current?.querySelectorAll("video, audio").forEach(el => el.remove());
       const room = new Room({
         // ブラウザのDPRが1でも高精細レイヤーを要求。ネットワーク制御が必要時のみ下げる。
-        adaptiveStream: { pixelDensity: 2, pauseVideoInBackground: true },
+        adaptiveStream: { pixelDensity: window.devicePixelRatio || 1, pauseVideoInBackground: true },
         dynacast: true,
         videoCaptureDefaults: CAMERA_CAPTURE,
         publishDefaults: {
