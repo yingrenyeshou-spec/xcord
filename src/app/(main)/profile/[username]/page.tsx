@@ -818,7 +818,7 @@ export default function ProfilePage() {
       </header>
       {/* 2026-11-27 AI-UI第2波 2-5 (5-7): 未設定バナーは本家Xと同じ無地グレー。
           画像がある場合は従来どおり表示し、グラデーションは画像の下の予備として残す。 */}
-      <div className={`profile-banner ${user.bannerUrl && isAllowedPostImageUrl(user.bannerUrl) ? "bg-gradient-to-r from-violet-700 via-blue-600 to-indigo-600" : "bg-tertiary"}`} style={{ backgroundImage: user.bannerUrl && isAllowedPostImageUrl(user.bannerUrl) ? cssBackgroundUrl(optimizedImageUrl(user.bannerUrl, 1200)) : undefined, backgroundSize: "cover", backgroundPosition: "center" }} />
+      <div className={`profile-banner ${user.bannerUrl && isAllowedPostImageUrl(user.bannerUrl) ? "bg-tertiary" : "bg-tertiary"}`} style={{ backgroundImage: user.bannerUrl && isAllowedPostImageUrl(user.bannerUrl) ? cssBackgroundUrl(optimizedImageUrl(user.bannerUrl, 1200)) : undefined, backgroundSize: "cover", backgroundPosition: "center" }} />
       {/* 2026-12-14 プロフィール横空白修正: デスクトップは左=プロフィール情報、
           右=タブ+投稿一覧の2カラム。モバイルは従来どおり縦積み600px。 */}
       <div className="profile-body">

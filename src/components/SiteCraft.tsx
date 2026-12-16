@@ -2,6 +2,7 @@
 // CSS アニメーション中心の軽い遊び心だけを集めた共通部品。
 // 重いライブラリ・画像・常駐ループは使わない。
 import type { ReactNode } from "react";
+import { Ban, Flame, HeartCrack, ImageOff, Lock, MessageCircle, Search, Sprout, Users, VolumeX, Waves, type LucideIcon } from "lucide-react";
 
 /** 読み込み中はスケルトンのみ（ジョーク文は出さない）。
  * 呼び出し側（home / profile）は他班の担当のため、export は残し空文字を返す。 */
@@ -46,9 +47,24 @@ export function computeStreakDayCount(
   return count;
 }
 
-/** 空状態のイラスト付き表示。絵文字＋CSS のみ（画像ファイルなし）。
- *  size="sm" はサイドバー内の検索0件など、狭い場所向けのコンパクト版
- *  （余白とイラストを小さくするだけ。既定 md は従来どおり）。 */
+// デザイン基準 (DESIGN.md): 空状態は絵文字でなく Lucide 線画。
+// art は従来の絵文字文字列を受け取り、対応するアイコンに変換する
+// （呼び出し側を変えずに一括で線画化するため）。
+const EMPTY_ART_ICONS: Record<string, LucideIcon> = {
+  "🐳": Waves,
+  "🔍": Search,
+  "🚫": Ban,
+  "🔇": VolumeX,
+  "🔒": Lock,
+  "🖼️": ImageOff,
+  "💔": HeartCrack,
+  "💬": MessageCircle,
+  "🌱": Sprout,
+  "🫂": Users,
+};
+
+/** 空状態の表示。Lucide線画＋文字（画像ファイルなし）。
+ *  size="sm" はサイドバー内の検索0件など、狭い場所向けのコンパクト版。 */
 export function EmptyState({
   art,
   title,
@@ -65,7 +81,7 @@ export function EmptyState({
   return (
     <div className={size === "sm" ? "px-3 py-6 text-center animate-fade-in" : "px-6 py-12 text-center animate-fade-in"} role="status">
       <div className={size === "sm" ? "craft-empty-art-sm" : "craft-empty-art"} aria-hidden="true">
-        {art}
+        {(() => { const Icon = EMPTY_ART_ICONS[art] ?? Search; return <Icon size={size === "sm" ? 32 : 48} strokeWidth={1.5} />; })()}
       </div>
       <p className={size === "sm" ? "text-sm font-semibold text-primary mt-2" : "text-base font-semibold text-primary mt-3"}>{title}</p>
       <p className="text-sm text-muted mt-2">{sub}</p>
@@ -89,7 +105,7 @@ export function StreakBadge({ posts, days: daysProp }: { posts: Array<{ createdA
   return (
     <span className="craft-streak-badge" title={`${days}日連続`}>
       <span className="craft-streak-flame" aria-hidden="true">
-        🔥
+        <Flame size={13} />
       </span>
       {days}日連続
     </span>

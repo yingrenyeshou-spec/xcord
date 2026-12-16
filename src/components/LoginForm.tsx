@@ -178,9 +178,7 @@ export default function LoginForm({ isAddMode = false }: { isAddMode?: boolean }
             <LogoMark size={72} rounded="rounded-[20px]" />
           </div>
           <h1 className="text-[28px] font-black text-primary tracking-tight">Xcord へようこそ</h1>
-          <p className="text-muted text-sm mt-2">
-            {isAddMode ? "別のアカウントでログインします。今のアカウントは保存されたまま残ります。" : "アカウントにログインしてください"}
-          </p>
+          {isAddMode && <p className="text-muted text-sm mt-2">別のアカウントでログイン</p>}
           {isAddMode && (
             <p className="text-sm mt-3">
               <Link href="/home" className="accent hover:underline">← キャンセルしてホームに戻る</Link>
@@ -192,7 +190,6 @@ export default function LoginForm({ isAddMode = false }: { isAddMode?: boolean }
           <div className="card border-amber-400/30 bg-amber-400/10 space-y-3">
             <div>
               <h2 className="text-sm font-semibold">以前のアカウントを検出しました</h2>
-              <p className="text-xs text-muted mt-1">このブラウザに残っている安全なログイン情報から、@{recoveryCandidate.username} を復旧できます。</p>
             </div>
             <Link href="/recover" className="btn w-full">アカウントを復旧する</Link>
           </div>
@@ -202,14 +199,13 @@ export default function LoginForm({ isAddMode = false }: { isAddMode?: boolean }
           <div className="card space-y-3">
             <div>
               <h2 className="text-sm font-semibold">この端末のアカウント</h2>
-              <p className="text-xs text-muted mt-1">ログイン済みのアカウントはワンタップで切り替えられます。</p>
             </div>
             <div className="space-y-2">
               {savedAccounts.map((account) => {
                 const isSwitching = switchingUsername === account.username;
                 const tokenStatus = getSwitchTokenStatus(account);
                 return (
-                  <div key={account.username} className="flex items-center gap-3 rounded-2xl bg-tertiary/40 p-3 border border-app shadow-[0_14px_36px_rgba(0,0,0,.18)]">
+                  <div key={account.username} className="flex items-center gap-3 rounded-xl px-2 py-2.5 hover:bg-tertiary/40">
                     <button
                       type="button"
                       onClick={() => (tokenStatus === "valid" ? quickSwitch(account.username) : setUsername(account.username))}
@@ -225,7 +221,7 @@ export default function LoginForm({ isAddMode = false }: { isAddMode?: boolean }
                         <div className="text-xs text-muted truncate">
                           @{account.username}
                           {tokenStatus === "valid" ? (
-                            <span className="ml-1.5 accent">・{removingUsername === account.username ? "削除中…" : isSwitching ? "切り替え中…" : "タップでログイン"}</span>
+                            <span className="ml-1.5 accent">・{removingUsername === account.username ? "削除中…" : isSwitching ? "切り替え中…" : "ログイン"}</span>
                           ) : tokenStatus === "expired" ? (
                             <span className="ml-1.5">・期限切れ：パスワードが必要</span>
                           ) : (

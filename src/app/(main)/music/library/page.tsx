@@ -131,7 +131,7 @@ export default function MusicLibraryPage() {
         <div className="flex flex-wrap items-center gap-3 mb-4">
           <div
             className="w-11 h-11 rounded-xl flex items-center justify-center text-white shrink-0"
-            style={{ background: "linear-gradient(135deg, #ec4899, #8b5cf6)" }}
+            style={{ background: "var(--accent-btn)" }}
           >
             <Music2 size={24} />
           </div>
@@ -186,7 +186,7 @@ export default function MusicLibraryPage() {
         {playlists.length > 0 && (
           <section className="card p-3 mb-4">
             <div className="flex flex-wrap items-center gap-2 mb-2">
-              <ListMusic size={16} className="text-violet-500" />
+              <ListMusic size={16} className="text-accent" />
               <h2 className="text-sm font-bold">プレイリスト ({playlists.length})</h2>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">

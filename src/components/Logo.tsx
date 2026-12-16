@@ -1,4 +1,5 @@
-export const LOGO_GRADIENT = "linear-gradient(135deg, #6F7DFF 0%, #8B6CFF 52%, #C7A96B 100%)";
+// デザイン基準 (DESIGN.md): ロゴは単色。紫青グラデーションは使わない。
+export const LOGO_GRADIENT = "var(--accent-btn)";
 
 type LogoMarkProps = {
   size?: number;

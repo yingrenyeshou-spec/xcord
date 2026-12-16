@@ -1236,7 +1236,7 @@ export default function GamePanel({
 
               {/* カスタムお題 (G-02: ホストがお題を決められる。1行1お題) */}
               <div>
-                <div className="font-black text-sm mb-2 flex items-center gap-1.5"><PenLine size={15} /> カスタムお題 <span className="text-xs font-bold text-gray-400">(任意)</span></div>
+                <div className="font-black text-sm mb-2 flex items-center gap-1.5"><PenLine size={15} /> カスタムお題 <span className="text-xs font-bold text-gray-500">(任意)</span></div>
                 <textarea
                   value={customPrompts}
                   onChange={(e) => setCustomPrompts(e.target.value)}
@@ -1244,7 +1244,7 @@ export default function GamePanel({
                   className="w-full rounded-2xl border-2 border-gray-200 focus:border-[#7c5cff] focus:outline-none p-3 text-sm font-bold"
                   placeholder={"例:\n宇宙でラーメンを食べる猫\n先生のヒミツの趣味"}
                 />
-                <div className="text-[11px] text-gray-400 mt-1">
+                <div className="text-[11px] text-gray-500 mt-1">
                   1行に1つずつ書いてください (最大50件)。空のままなら約150件の固定お題リストから出題します。
                 </div>
               </div>
@@ -1262,7 +1262,7 @@ export default function GamePanel({
                       <Plus size={16} />
                     </button>
                   </div>
-                  <div className="text-[11px] text-gray-400 mt-1">2〜30人。開始するには {garticMinPlayers(mode)} 人以上が必要です。</div>
+                  <div className="text-[11px] text-gray-500 mt-1">2〜30人。開始するには {garticMinPlayers(mode)} 人以上が必要です。</div>
                 </div>
                 {/* G-09: フェーズ別タイマー (描画・推測を別々に。既定は従来通り 60 秒) */}
                 <div>
@@ -1284,7 +1284,7 @@ export default function GamePanel({
                       </div>
                     ))}
                   </div>
-                  <div className="text-[11px] text-gray-400 mt-1">時間切れで次のステップへ進みます。お題を書く時間は描く時間と同じです。</div>
+                  <div className="text-[11px] text-gray-500 mt-1">時間切れで次のステップへ進みます。お題を書く時間は描く時間と同じです。</div>
                 </div>
               </div>
 
@@ -1299,7 +1299,7 @@ export default function GamePanel({
                   進行中のゲームを開く →
                 </button>
               )}
-              <p className="text-center text-xs text-gray-400">参加できるのはこのサーバーのメンバーだけ。作った人がホストになります。</p>
+              <p className="text-center text-xs text-gray-500">参加できるのはこのサーバーのメンバーだけ。作った人がホストになります。</p>
             </div>
           )}
 
@@ -1359,7 +1359,7 @@ export default function GamePanel({
                     </div>
                   ))}
                   {activePlayers.length === 0 && (
-                    <div className="text-sm text-gray-400">まだ誰もいません。</div>
+                    <div className="text-sm text-gray-500">まだ誰もいません。</div>
                   )}
                   {/* 空き席 (本家のロビーと同じく EMPTY 行で見せる。多いと
                       開始ボタンが下へ押し出されるため、表示は 8 個までに
@@ -1369,11 +1369,11 @@ export default function GamePanel({
                       <div className="w-14 h-14 rounded-full border-2 border-dashed border-gray-300 bg-gray-50 flex items-center justify-center text-gray-300 font-black text-[11px]">
                         EMPTY
                       </div>
-                      <span className="text-[11px] font-bold mt-1.5 text-gray-400">空き</span>
+                      <span className="text-[11px] font-bold mt-1.5 text-gray-500">空き</span>
                     </div>
                   ))}
                   {emptySeats > 8 && (
-                    <div className="w-full text-center text-xs font-bold text-gray-400">他 {emptySeats - 8} 席空き</div>
+                    <div className="w-full text-center text-xs font-bold text-gray-500">他 {emptySeats - 8} 席空き</div>
                   )}
                 </div>
               </div>
@@ -1407,15 +1407,15 @@ export default function GamePanel({
                 )}
               </div>
               {amActivePlayer && activePlayers.length < minPlayersToStart && (
-                <p className="text-center text-xs text-gray-400">あと {minPlayersToStart - activePlayers.length} 人集まるとスタートできます。</p>
+                <p className="text-center text-xs text-gray-500">あと {minPlayersToStart - activePlayers.length} 人集まるとスタートできます。</p>
               )}
               {amActivePlayer && onMinimize && (
-                <p className="text-center text-xs text-gray-400">「投稿を見る」は待機します（ゲームからは抜けません）。始まったら自動でゲームに戻ります。</p>
+                <p className="text-center text-xs text-gray-500">「投稿を見る」は待機します（ゲームからは抜けません）。始まったら自動でゲームに戻ります。</p>
               )}
               {/* 2026-11-20 日次スイープ #14: ホスト以外は開始ボタンが
                   無効な理由が分からなかったため、文言で示す。 */}
               {amActivePlayer && !isHost && activePlayers.length >= minPlayersToStart && (
-                <p className="text-center text-xs text-gray-400">ホストが開始します。開始されるのを待っています。</p>
+                <p className="text-center text-xs text-gray-500">ホストが開始します。開始されるのを待っています。</p>
               )}
             </div>
           )}
@@ -1473,9 +1473,9 @@ export default function GamePanel({
                         >
                           <Dices size={14} /> ランダムなお題
                         </button>
-                        <div className="text-xs text-gray-400">{text.length}/{GAME_TEXT_MAX}</div>
+                        <div className="text-xs text-gray-500">{text.length}/{GAME_TEXT_MAX}</div>
                       </div>
-                      <div className="mt-1 text-xs text-gray-400">{GARTIC_SECRET_HINT}</div>
+                      <div className="mt-1 text-xs text-gray-500">{GARTIC_SECRET_HINT}</div>
                       <button onClick={() => submitText("game:submit-prompt")} disabled={!text.trim() || submitting || remainingSec === 0} className="game-btn-primary w-full py-3.5 rounded-2xl font-black text-lg mt-2">
                         {submitting ? "送信中…" : "お題を提出する"}
                       </button>
@@ -1529,7 +1529,7 @@ export default function GamePanel({
                         placeholder="例: 宇宙でラーメンを食べる猫"
                         autoFocus
                       />
-                      <div className="text-xs text-gray-400 text-right mt-1">{text.length}/{GAME_TEXT_MAX}</div>
+                      <div className="text-xs text-gray-500 text-right mt-1">{text.length}/{GAME_TEXT_MAX}</div>
                       <button onClick={() => submitText("game:submit-guess")} disabled={!text.trim() || submitting || remainingSec === 0} className="game-btn-primary w-full py-3.5 rounded-2xl font-black text-lg mt-2">
                         {submitting ? "送信中…" : "推測を提出する"}
                       </button>
@@ -1615,7 +1615,7 @@ export default function GamePanel({
                   <Eye size={20} /> 発表を見る
                 </button>
               ) : (
-                <p className="text-sm text-gray-400">発表は参加者と観戦者だけが見られます。</p>
+                <p className="text-sm text-gray-500">発表は参加者と観戦者だけが見られます。</p>
               )}
             </div>
           )}
@@ -1628,7 +1628,7 @@ export default function GamePanel({
               <button onClick={openResults} className="game-btn-primary w-full py-4 rounded-2xl font-black text-lg inline-flex items-center justify-center gap-2">
                 <Eye size={20} /> アルバムを見る
               </button>
-              {!game.chains?.length && <p className="text-sm text-gray-400">結果がまだ読み込めていません。上のボタンで読み込み直せます。</p>}
+              {!game.chains?.length && <p className="text-sm text-gray-500">結果がまだ読み込めていません。上のボタンで読み込み直せます。</p>}
               <button onClick={playAgain} className="w-full py-3.5 rounded-2xl font-black bg-gray-100 hover:bg-gray-200 text-gray-700 inline-flex items-center justify-center gap-2">
                 <Play size={18} /> もう一度遊ぶ
               </button>

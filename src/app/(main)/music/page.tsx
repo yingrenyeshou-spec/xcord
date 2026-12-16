@@ -720,7 +720,7 @@ export default function MusicPage() {
       <div className="max-w-6xl mx-auto px-4 py-5 pb-8">
         <div className="sticky top-0 z-20 -mx-4 px-4 pt-2 pb-3 mb-4 bg-[var(--bg-primary)]/95 backdrop-blur">
           <div className="flex flex-wrap items-center gap-3">
-          <div className="w-11 h-11 rounded-xl flex items-center justify-center text-white shrink-0" style={{ background: "linear-gradient(135deg, #ec4899, #8b5cf6)" }}>
+          <div className="w-11 h-11 rounded-xl flex items-center justify-center text-white shrink-0" style={{ background: "var(--accent-btn)" }}>
             <Music2 size={24} />
           </div>
           <div className="min-w-0">
@@ -832,7 +832,7 @@ export default function MusicPage() {
               href="/music/library"
               className="w-full text-left px-3 py-2 rounded-lg text-sm mb-1 hover:bg-tertiary block"
             >
-              <Library size={14} className="inline mr-1 text-violet-500" /> ライブラリ
+              <Library size={14} className="inline mr-1 text-accent" /> ライブラリ
             </Link>
             {playlists.map((pl) => (
               <button
@@ -1154,7 +1154,7 @@ export default function MusicPage() {
                 {!favView && !selectedPlaylist && !query.trim() && moodGroups.length > 0 && (
                   <div className="card p-3 mb-4">
                     <div className="flex flex-wrap items-center gap-2 mb-2">
-                      <Sparkles size={16} className="text-violet-500" />
+                      <Sparkles size={16} className="text-accent" />
                       <h2 className="text-base font-bold">気分で選ぶ</h2>
                     </div>
                     <ShelfRow label="気分で選ぶ">
@@ -1325,7 +1325,7 @@ export default function MusicPage() {
                         className={`flex items-center gap-2.5 rounded-lg px-2 py-2 text-left hover:bg-tertiary ${artist === "all" ? "ring-2 ring-[var(--accent)] bg-[var(--accent)]/10" : ""}`}
                         title="すべてのアーティスト"
                       >
-                        <span className="w-12 h-12 rounded-full shrink-0 flex items-center justify-center text-white font-bold text-xl" style={{ background: "linear-gradient(135deg, #ec4899, #8b5cf6)" }}>
+                        <span className="w-12 h-12 rounded-full shrink-0 flex items-center justify-center text-white font-bold text-xl" style={{ background: "var(--accent-btn)" }}>
                           全
                         </span>
                         <span className="min-w-0">

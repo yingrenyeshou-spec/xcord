@@ -821,15 +821,13 @@ export default function GamesHub() {
       {tab === "play" && (
         <section
           aria-labelledby="games-hub-title"
-          className="relative overflow-hidden rounded-3xl text-white shadow-[0_24px_60px_-24px_rgba(30,16,80,0.85)] ring-1 ring-white/10"
-          style={{ background: "linear-gradient(118deg, #171233 0%, #2b1658 52%, #57153d 100%)" }}
+          className="relative overflow-hidden rounded-3xl text-white ring-1 ring-white/10"
+          style={{ background: "#14171d" }}
         >
-          <span aria-hidden="true" className="pointer-events-none absolute -right-24 -top-32 h-72 w-72 rounded-full opacity-35" style={{ background: "radial-gradient(closest-side, #d946ef, transparent)" }} />
-          <span aria-hidden="true" className="pointer-events-none absolute -bottom-40 left-1/3 h-72 w-72 rounded-full opacity-25" style={{ background: "radial-gradient(closest-side, #2563eb, transparent)" }} />
           <div className="relative grid gap-5 p-5 sm:p-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] lg:items-center">
             <div className="min-w-0">
               <p className="flex items-center gap-2 text-[11px] font-black tracking-[0.28em] text-white/60">
-                <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-fuchsia-400" />
+                <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-white/50" />
                 XCORD ARCADE
               </p>
               <h2 id="games-hub-title" className="mt-2 text-[28px] font-black leading-[1.15] tracking-tight sm:text-4xl">
@@ -862,9 +860,8 @@ export default function GamesHub() {
                     onClick={() => openGame(id)}
                     aria-label={`${g.title}を遊ぶ`}
                     className="group relative flex min-h-[92px] flex-col justify-between overflow-hidden rounded-2xl p-3.5 text-left ring-1 ring-white/20 transition-transform duration-150 hover:-translate-y-0.5 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
-                    style={{ background: `linear-gradient(135deg, ${meta.grad[0]}, ${meta.grad[1]})` }}
+                    style={{ background: meta.grad[1] }}
                   >
-                    <span aria-hidden="true" className="pointer-events-none absolute inset-0 opacity-30" style={{ background: "radial-gradient(110% 90% at 88% 0%, rgba(255,255,255,0.65), transparent 55%)" }} />
                     <span className="relative flex items-start justify-between">
                       <Icon size={26} strokeWidth={1.9} />
                       <span className="flex h-7 w-7 items-center justify-center rounded-full bg-white text-slate-900 opacity-0 transition-[opacity,transform] duration-150 group-hover:opacity-100 group-focus-visible:opacity-100 max-sm:opacity-100">

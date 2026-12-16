@@ -1485,7 +1485,7 @@ export default function SettingsPage() {
         <div className="card space-y-4">
           <div className="overflow-hidden rounded-3xl border border-app bg-tertiary/40">
             {/* 2026-11-27 AI-UI第2波 2-5 (5-7): 未設定時は本家Xと同じ無地グレー。画像がある場合は従来どおり表示する。 */}
-            <div className={`h-36 ${bannerUrl && isAllowedPostImageUrl(bannerUrl) ? "bg-gradient-to-r from-purple-600 to-blue-600" : "bg-tertiary"}`} style={{ backgroundImage: bannerUrl && isAllowedPostImageUrl(bannerUrl) ? cssBackgroundUrl(bannerUrl) : undefined, backgroundSize: "cover", backgroundPosition: "center" }} />
+            <div className={`h-36 ${bannerUrl && isAllowedPostImageUrl(bannerUrl) ? "bg-tertiary" : "bg-tertiary"}`} style={{ backgroundImage: bannerUrl && isAllowedPostImageUrl(bannerUrl) ? cssBackgroundUrl(bannerUrl) : undefined, backgroundSize: "cover", backgroundPosition: "center" }} />
             <div className="px-4 pb-4">
               <div className="flex items-end gap-3 -mt-8">
                 <div className="relative w-16 h-16 shrink-0">
@@ -2153,7 +2153,7 @@ function ProfileImagePicker({
         className={`group relative overflow-hidden border border-app bg-tertiary/40 active:scale-[0.99] transition ${wide ? `w-full ${rounded}` : `inline-flex ${rounded}`}`}
       >
         {wide ? (
-          <div className={`h-36 w-full ${showPreview ? "bg-gradient-to-r from-purple-600 to-blue-600" : "bg-tertiary"} ${rounded}`} style={showPreview ? { backgroundImage: cssBackgroundUrl(preview), backgroundSize: "cover", backgroundPosition: "center" } : undefined}>
+          <div className={`h-36 w-full ${showPreview ? "bg-tertiary" : "bg-tertiary"} ${rounded}`} style={showPreview ? { backgroundImage: cssBackgroundUrl(preview), backgroundSize: "cover", backgroundPosition: "center" } : undefined}>
             {!showPreview && <div className="w-full h-full flex items-center justify-center text-sm text-muted">{fallbackText}</div>}
           </div>
         ) : (

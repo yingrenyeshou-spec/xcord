@@ -34,6 +34,33 @@ module.exports = {
           self: "#949BA4",
         },
       },
+      // デザイン基準トークン (2026-12-17、DESIGN.md)。
+      // primary/secondary/tertiary/accent は従来 config 未定義で、
+      // hover:/透明度/border/ring 等が生成されず globals.css の手書きで補完していた。
+      // 背景と文字で参照先が違うため backgroundColor/textColor を分けて定義する。
+      // 透明度付き (bg-tertiary/40 等) は CSS変数がhexのため Tailwind では
+      // 正しく生成できないので、globals.css の color-mix 手書きが引き続き正
+      // (レイヤー無しの手書きが utilities レイヤーより優先される)。
+      backgroundColor: {
+        primary: "var(--bg-primary)",
+        secondary: "var(--bg-secondary)",
+        tertiary: "var(--bg-tertiary)",
+        accent: "var(--accent)",
+      },
+      textColor: {
+        primary: "var(--text-primary)",
+        secondary: "var(--text-secondary)",
+        accent: "var(--accent)",
+      },
+      borderColor: {
+        primary: "var(--bg-primary)",
+        secondary: "var(--bg-secondary)",
+        tertiary: "var(--bg-tertiary)",
+        accent: "var(--accent)",
+      },
+      ringColor: {
+        accent: "var(--accent)",
+      },
       fontFamily: {
         sans: ["var(--font-app)", "var(--font-jp)", "Noto Sans JP", "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Yu Gothic", "system-ui", "sans-serif"], // F-04 (2026-11-26): next/font(--font-app/--font-jp)基軸の1系統に統一
       },
