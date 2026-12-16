@@ -6,7 +6,7 @@
   - scheduled close-friends delivery uses the shared audience resolver with the explicit `close` visibility;
   - soft-deleted parent visibility is read through Prisma `findFirst` with both deleted and non-deleted rows included;
   - post edit and quote image upload setters apply functional updates against the latest state refs.
-- Add a single OBS start action that joins the LiveKit OBS room and starts the existing browser caption recognizer.
+- Add a single OBS connect action that joins the LiveKit OBS room and starts the existing browser caption recognizer. OBS Studio's own Start Streaming button remains a separate action.
 - Separate the live list and OBS dock elapsed-time clocks from their parent components so timer ticks do not rerender the full list or chat dock.
 - Pause live-list refreshes and OBS-dock polling while the document is hidden.
 - Use the real device-pixel ratio for automatic live quality sizing rather than forcing 2x on every display.
