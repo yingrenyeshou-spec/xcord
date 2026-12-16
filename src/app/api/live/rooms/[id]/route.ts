@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { canViewLiveArchive, canViewLiveStream } from "@/lib/liveStreamAccess";
 import { broadcastLiveEvent, deleteObsIngress, liveKitRoomService } from "@/lib/liveKitServer";
 import { parseLiveSettings } from "@/lib/liveSettings";
+import { normalizeSlowMode } from "@/lib/liveChatRules";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import { isRateLimited } from "@/lib/rateLimit";
 import { ensureLiveArchiveStarted, stopLiveArchiveForStream } from "@/lib/liveArchive";
@@ -91,7 +92,7 @@ export async function GET(_req: Request, context: Ctx) {
   return NextResponse.json({
     id: stream.id, title: stream.title, description: stream.description, visibility: stream.visibility,
     category: stream.category, thumbnailUrl: stream.thumbnailUrl, tags: stream.tags,
-    chatEnabled: stream.chatEnabled, captionsDefault: stream.captionsDefault,
+    chatEnabled: stream.chatEnabled, chatSlowModeSec: stream.chatSlowModeSec, captionsDefault: stream.captionsDefault,
     likeCount: stream.likeCount, likedByMe: Boolean(liked),
     isFollowingCreator: Boolean(following), followerCount, messageCount, related,
     status: stream.status, creatorId: stream.creatorId,
@@ -154,6 +155,16 @@ export async function PATCH(req: Request, context: Ctx) {
     // 視聴中の画面にも即反映する
     void broadcastLiveEvent(stream.roomName, { type: "settings", settings: updated })
       .catch((err) => console.error("[live.settings.broadcast] failed", err));
+    return NextResponse.json(updated, { headers: { "Cache-Control": "no-store" } });
+  }
+  // スローモードだけを素早く切り替える (配信中のチャット画面から)。
+  if (body?.chatSlowModeSec !== undefined) {
+    if (stream.status === "ended") return NextResponse.json({ error: "終了済みの配信は編集できません" }, { status: 409 });
+    const sec = normalizeSlowMode(body.chatSlowModeSec);
+    if (Number(body.chatSlowModeSec) !== sec) return NextResponse.json({ error: "スローモードの秒数が不正です" }, { status: 400 });
+    const updated = await prisma.liveStream.update({ where: { id }, data: { chatSlowModeSec: sec }, select: { id: true, chatSlowModeSec: true } });
+    void broadcastLiveEvent(stream.roomName, { type: "settings", settings: { chatSlowModeSec: sec } })
+      .catch((err) => console.error("[live.slowmode.broadcast] failed", err));
     return NextResponse.json(updated, { headers: { "Cache-Control": "no-store" } });
   }
   if (body?.status === "live") {

@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { canViewLiveStream } from "@/lib/liveStreamAccess";
 import { broadcastLiveChat } from "@/lib/liveKitServer";
+import { isDuplicateChat, slowModeWaitSeconds } from "@/lib/liveChatRules";
 
 type Ctx = { params: Promise<{ id: string }> };
 const authorSelect = { id: true, username: true, displayName: true, avatarUrl: true, isVerified: true } as const;
@@ -46,6 +47,23 @@ export async function POST(req: Request, context: Ctx) {
   }
   const content = typeof body?.content === "string" ? body.content.trim() : "";
   if (!content || content.length > 500) return NextResponse.json({ error: "コメントは1〜500文字で入力してください" }, { status: 400 });
+  // 連投対策: 配信者以外はスローモードと同文連投の制限を受ける。
+  // 直前の自分のコメント1件だけを見る (インデックス: streamId+createdAt)。
+  if (stream.creatorId !== session.user.id) {
+    const last = await prisma.liveStreamMessage.findFirst({
+      where: { streamId: id, userId: session.user.id },
+      orderBy: { createdAt: "desc" },
+      select: { content: true, createdAt: true },
+    });
+    const now = new Date();
+    const wait = slowModeWaitSeconds(last?.createdAt, now, stream.chatSlowModeSec);
+    if (wait > 0) {
+      return NextResponse.json({ error: `スローモード中です。あと${wait}秒待ってね`, retryAfter: wait }, { status: 429, headers: { "Retry-After": String(wait) } });
+    }
+    if (isDuplicateChat(last, content, now)) {
+      return NextResponse.json({ error: "同じコメントを続けて送れません" }, { status: 409 });
+    }
+  }
   const message = await prisma.liveStreamMessage.create({ data: { streamId: id, userId: session.user.id, content }, include: { user: { select: authorSelect } } });
   const shaped = { id: message.id, content: message.content, createdAt: message.createdAt, user: message.user };
   void broadcastLiveChat(stream.roomName, shaped).catch((err) => console.error("[live.chat.broadcast] failed", err));
