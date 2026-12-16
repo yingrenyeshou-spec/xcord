@@ -15966,6 +15966,8 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         // 台ブロックが次ティックから動く。
         f.platformT = 5.0;
         f.platformWaited = 0;
+        // S-2911-NEW270: 降下開始位置 (260px 上) に置く。台ブロックの式と連続。
+        f.y -= 260;
         f.invuln = Math.max(f.invuln, RESPAWN_INVULN);
       }
       syncEdges(f, input);
@@ -15985,8 +15987,20 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       f.invuln = Math.max(1.0, RESPAWN_INVULN - Math.max(0, f.platformWaited * 60 - 120) * 0.5 / 60);
       f.vx = 0;
       f.vy = 0;
+      // S-2911-NEW270: 降下はエンジン位置に反映する (旧は描画オフセットのみで
+      // 判定位置と見た目がずれていた)。復活直後 0.55 秒、260px 上から
+      // easeOutCubic で降りる。降りた瞬間の位置もこの式の位置になる。
+      {
+        const spawn270 = state.matchSpawns?.[f.id - 1] ?? getStage(state.stageId).spawns[f.id - 1];
+        const age270 = Math.min(0.55, f.platformWaited);
+        const p270 = age270 / 0.55;
+        const e270 = 1 - Math.pow(1 - p270, 3);
+        f.y = spawn270.y - f.h - (1 - e270) * 260;
+      }
+      // 保持入力では降りない (新規押しのみ。本家は「動く」と降りる)。
       const drop =
-        input.left || input.right || input.up || input.down ||
+        (input.left && !f.prevLeft) || (input.right && !f.prevRight) ||
+        (input.up && !f.prevUp) || (input.down && !f.prevDown) ||
         (input.jump && !f.prevJump) || (input.attack && !f.prevAttack) ||
         (input.special && !f.prevSpecial) || (input.shield && !f.prevShield) ||
         (input.grab && !f.prevGrab);
@@ -16538,10 +16552,10 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         // 旧 32F/24F は本家より総 2F・無敵 7〜9F 短かった)。
         f.ledgeClimbLockT = ld.normalTotal / 60;
         f.invuln = (ld.normalInvuln / 60) * ledgeActMult;
-      } else if (f.ledge.t > 6.5) {
-        // 自動落下 (§1。本家 SmashWiki「Edge」: 100% 未満のぶら下がりは 6.5 秒。
-        // 100% 以上の欄は出典の表が空欄のため % によらず 6.5 秒とする (未確認)。
-        // 旧 6.0 秒は本家より 0.5 秒 = 30F 短かった)。
+      } else if (f.ledge.t > 379 / 60) {
+        // 自動落下 (S-2911-NEW272。本家データ cliff_catch_time_quick = 360F の
+        // ぶら下がり＋崖つかみ 19F = 合計 379F ≒ 6.32 秒。ledge.t はつかんだ
+        // 瞬間から数えるため 379/60。旧 6.5 秒は約 11F 長かった。% によらない)。
         const dropSide = f.ledge.side;
         f.ledge = null;
         f.ledgeCooldown = 44 / 60; // L-2: 崖離し後の再つかみ不可は 44F (本家 cliff_no_catch_frame)
@@ -17893,9 +17907,11 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           // 一律式で 7 キャラが 171〜196px の狭い範囲に収まり、本家最下位の
           // フォックスが xcord では下から 2 番目になるなど順位も入れ替わっていた。
           // wallJumpVelMult でマリオ比の高さに合わせる (倍率は √比)。
+          // S-2911-NEW274: 0.96 減衰は高さ (wall_jump_speed_dec) のみで、横速度には
+          // 掛からない (本家パラメータ表: 横は別係数 wall_jump_x_speed_dec = 0.9)。
           const decay = Math.pow(0.96, f.wallJumps);
           f.vy = char.jumpVel * 0.95 * decay * (wallJumpVelMult[f.charId] ?? 1);
-          f.vx = wdir * 420 * decay;
+          f.vx = wdir * 420;
           f.facing = wdir > 0 ? 1 : -1;
           f.wallJumps += 1;
           f.wallJumpUsed = true;
@@ -18657,17 +18673,17 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
     // 硬直 30F は grabStartup でロックし、外したら発生待ちが空振りにする。
     // Zエア (C-SA1。本家): 空中つかみは攻撃でもある (2.5% + 4.0%、総 59F)。
     // テザーと同時に Zエア攻撃 (kind "air") を出す。
-    if (f.charId === "samus" && canActBase && !busy && grabEdge && !f.grounded && !attacking && !f.smashCharge && f.grabCooldown <= 0 && f.grabStartup <= 0 && !f.tether && f.tetherUsed < 3) {
+    if (f.charId === "samus" && canActBase && !busy && grabEdge && !f.grounded && !attacking && !f.smashCharge && f.grabCooldown <= 0 && f.grabStartup <= 0 && !f.tether) {
       f.grabBuffer = 0;
       f.attackBuffer = 0;
       f.holdUsedGrab = true;
       f.holdUsedAttack = true;
-      f.tetherUsed += 1;
+      // S-2911-NEW267: 3 回制限は「つかんだ回数」(tetherGrabs) のみで、空振りでは
+      // 封印されない (本家 SmashWiki「Tether recovery」: 4 回目は崖で弾かれる)。
+      // 狙う崖は向いている側のみ (グラップルビームは前方に伸びる。後ろ向きでは
+      // 後ろの崖につかまらない)。ジョーカーのフックは自動で崖を狙うため位置基準のまま。
       const main = mainPlatform(state);
-      // テザーの狙う崖は位置基準 (近い方の崖。ジョーカーのフックと同じ式)。
-      // facing 基準だと崖向きで遠い方の崖を指し、ビームが反対側を向く
-      // (2026-11-27 テザー向き修正)。
-      const edgeX = (f.x + f.w / 2) < main.x + main.w / 2 ? main.x : main.x + main.w;
+      const edgeX = f.facing === -1 ? main.x : main.x + main.w;
       f.tether = { t: 0, tx: edgeX, ty: main.y };
       f.grabStartup = 30 / 60;
       // Zエア攻撃 (attackDefOf でサムス専用の Zエア定義に上書きされる)。
@@ -24249,7 +24265,9 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         // テザーの near は位置基準 (近い方の崖までの距離)。facing 基準だと崖向きで
         // 遠い方の崖までの距離を見て絶対につかめない (2026-11-27 テザー向き修正)。
         const near = tethered
-          ? (Math.min(dLeft, dRight) < reachX)
+          ? (f.charId === "samus"
+            ? (f.facing === -1 ? dLeft : dRight) < reachX
+            : Math.min(dLeft, dRight) < reachX)
           : (dLeft < reachLeft || dRight < reachRight);
         // L-4: テザーの崖つかみ上限は 3 回 (本家 air_lasso_catch_num)。通常は 6 回。
         // L-1906-NEW3: テザーも 6 回制限に加算される (本家 SmashWiki「Tether recovery」)。
@@ -24257,7 +24275,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         if (near && (tethered ? (f.tetherGrabs < 3 && f.ledgeGrabs < 6) : f.ledgeGrabs < 6)) {
           // テザーの side も位置基準 (近い方の崖)。facing だと反対側の崖に
           // ワープしてしまう (2026-11-27 テザー向き修正)。非テザーは従来通り。
-          const side = dLeft <= dRight ? -1 : 1;
+          const side = tethered && f.charId === "samus" ? f.facing : (dLeft <= dRight ? -1 : 1);
           // 崖トランプ: 相手が崖をつかんでいたら無敵なしで落とす (本家と同じ)
           const holder = state.fighters.find((o) => o !== f && o.ledge && o.ledge.side === side);
           if (holder) {
@@ -24601,7 +24619,11 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         // S-NEW25: 練習モードは無限ストック (撃墜されても 99 に戻して復活する)。
         if (state.training) f.stocks = 99;
         const spawn = state.matchSpawns?.[f.id - 1] ?? stage.spawns[f.id - 1];
-        f.x = spawn.x;
+        // S-2911-NEW270: 復帰台はステージ中央上空 (本家 SmashWiki「Revival
+        // platform」)。同時復活で重ならないよう人数分だけ横にずらす。
+        const mainPlat270 = mainPlatform(state);
+        const idx270 = state.fighters.indexOf(f);
+        f.x = mainPlat270.x + mainPlat270.w / 2 - f.w / 2 + (idx270 - (state.fighters.length - 1) / 2) * 90;
         f.y = spawn.y - f.h;
         f.vx = 0;
         f.vy = 0;
@@ -25660,7 +25682,7 @@ function cpuInputWithProfile(state: MatchState, self: FighterState, p: CpuProfil
       })();
       // CPU-8 テザー (サムス): 崖の射程 (横 220px・下 160px) に入っていて崖の
       // 方向を向いていれば、つかみを押してテザーで崖をつかむ。上Bより優先する。
-      const tetherRange = self.charId === "samus" && !self.tether && self.tetherUsed < 3 &&
+      const tetherRange = self.charId === "samus" && !self.tether && self.tetherGrabs < 3 &&
         self.y > platMain.y - 24 && self.y < platMain.y + 160 &&
         ((self.facing === -1 && Math.abs(cx - platMain.x) < 200) ||
          (self.facing === 1 && Math.abs(cx - (platMain.x + platMain.w)) < 200));
@@ -26461,7 +26483,7 @@ export function cpuInputByLevel(state: MatchState, self: FighterState, level: nu
     S-0306-NEW19: Shield (シールドを張り続ける) を追加。本家トレーニングモードの
     CPU 行動「シールド」に対応し、シールド削り・シールドストゥンの練習ができる。
     evade は離れて近づかれたらシールドするが、常時シールドではない。 */
-export type TrainingCpuBehavior = "stand" | "walk" | "jump" | "evade" | "attack" | "shield";
+export type TrainingCpuBehavior = "stand" | "walk" | "jump" | "evade" | "attack" | "shield" | "neutralSpecial" | "sideSmash" | "human";
 export function trainingCpuInput(state: MatchState, self: FighterState, behavior: TrainingCpuBehavior, t: number, level = 5): FighterInput {
   // C-CPU-NEW3: 練習モードの「こうげき」CPU のレベル (1〜9。既定 5 = 従来通り)。
   // 本家トレーニングモードは CPU レベル 1〜9 を選べる (旧仕様は Lv5 固定)。
@@ -26471,7 +26493,10 @@ export function trainingCpuInput(state: MatchState, self: FighterState, behavior
   if (!foe) return input;
   const dx = (foe.x + foe.w / 2) - (self.x + self.w / 2);
   const toward = dx >= 0 ? 1 : -1;
-  if (behavior === "shield") {
+  if (behavior === "human") {
+    // S-2911-NEW268: 本家「Human/Control」。エンジン側は無入力を返し、
+    // UI 側 (FighterGame) が 2P 入力をそのまま渡す。
+  } else if (behavior === "shield") {
     // S-0306-NEW19: シールドを張り続ける (本家トレーニングモードの CPU「シールド」)。
     // 移動しない・攻撃しない。シールドブレイクしたら自然に復帰し、また張り直す
     // (shieldBreak 中はシールド入力が効かないため、入力し続けても問題ない)。
@@ -26482,6 +26507,25 @@ export function trainingCpuInput(state: MatchState, self: FighterState, behavior
   } else if (behavior === "jump") {
     // その場で 1 秒おきにジャンプする (地上にいるときだけ)。
     if (self.grounded && Math.floor(t) % 2 === 0) input.jump = true;
+  } else if (behavior === "neutralSpecial") {
+    // S-2911-NEW268: 本家「Neutral Special」: その場で必殺ワザを繰り返す。
+    // 相手の方向を向いてから出す (方向入力と同時だと横Bになるため分ける)。
+    if (self.grounded && !self.attack && self.hitstun <= 0) {
+      if (self.facing !== toward) { if (toward > 0) input.right = true; else input.left = true; }
+      else if (Math.floor(t * 60) % 2 === 0) input.special = true;
+    }
+  } else if (behavior === "sideSmash") {
+    // S-2911-NEW268: 本家「Side Smash」: 1 秒ためた横スマッシュを繰り返す。
+    if (self.smashCharge) {
+      if (self.smashCharge.t < 1.0) {
+        input.attack = true;
+        if (toward > 0) input.right = true; else input.left = true;
+      }
+    } else if (self.grounded && !self.attack && self.hitstun <= 0) {
+      const prevToward = toward > 0 ? self.prevRight : self.prevLeft;
+      if (toward > 0) input.right = true; else input.left = true;
+      if (prevToward) input.attack = true;
+    }
   } else if (behavior === "evade") {
     // 相手から離れて、近づかれたらシールドする。
     if (toward > 0) input.left = true; else input.right = true;
