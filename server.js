@@ -10556,13 +10556,19 @@ app.prepare().then(() => {
       const speed = Math.hypot(f.vx, f.vy);
       if (speed <= 0)
           return;
-      const sx = (input.right ? 1 : 0) - (input.left ? 1 : 0);
-      // S-2911-NEW264: LSI/DI の縦成分はアナログ倒し量に比例する (本家)。
+      // S-2911-NEW264: DI/LSI の縦横成分はアナログ倒し量に比例する (本家)。
       // stickY は -1=上いっぱい / +1=下いっぱいのため符号を反転する。
-      // 未指定 (キーボード・オンライン) は二値のフル倒しとして扱う。
-      // 横成分は stickX が入力型にないため二値のまま (UI 側の配線が要る)。
+      // 未指定 (キーボード) は二値のフル倒しとして扱う。微小な倒し
+      // (|値| < 0.05) はスティックのドリフトとして 0 にする。
+      const analog = (v) => {
+          const c = Math.max(-1, Math.min(1, v));
+          return Math.abs(c) < 0.05 ? 0 : c;
+      };
+      const sx = input.stickX != null
+          ? analog(input.stickX)
+          : (input.right ? 1 : 0) - (input.left ? 1 : 0);
       const sy = input.stickY != null
-          ? Math.max(-1, Math.min(1, -input.stickY))
+          ? analog(-input.stickY)
           : (input.up ? 1 : 0) - (input.down ? 1 : 0);
       if (sx === 0 && sy === 0)
           return;
@@ -32814,6 +32820,8 @@ app.prepare().then(() => {
       // O-NEW121: 観戦待ち (次試合から観戦) も配信する (ホストが把握・キックできる)。
       pendingSpectators: (Array.isArray(match.pendingSpectators) ? match.pendingSpectators : []).map((sp) => ({ userId: sp.userId, name: sp.name })),
       spectatorCount: fighterSpectatorList(match).length, status: match.status,
+      // O-NEW171: 保留中ルールも配信する (次試合で突然変わらないように)。
+      pendingRules: fighterPendingArenaRulesPayload(match),
       // N-2306-NEW1/3/5: 待機列・ログ・ローテーション・タイプも載せる。
       waitingQueue: fighterArenaQueueList(match),
       arenaLog: Array.isArray(match.arenaLog) ? match.arenaLog.slice(-30) : [],
@@ -32828,7 +32836,7 @@ app.prepare().then(() => {
   }
   // N-ARENA: 観戦者を外すだけの処理。fighterAfterFighterGone / fighterEndMatch /
   // レディアップ / リマッチには一切触れない (試合への影響なし)。
-  function fighterRemoveSpectator(match, socket, reason) {
+  function fighterRemoveSpectator(match, socket, reason, opts) {
     if (!match || !socket) return false;
     // N-2306-NEW7: 観戦待ち (pendingSpectators) にいる場合も外す
     // (試合中の入室で次試合まで待たされている人。観戦リストにはいない)。
@@ -32840,6 +32848,9 @@ app.prepare().then(() => {
         try { socket.leave("fighter-spec:" + match.id); } catch { /* noop */ }
         match.lastActive = Date.now();
         fighterEmitArenaUpdate(match);
+        // O-NEW175: メンバーでなくなったらボイス在籍も外す (待機列等に
+        // 残っている間は fighterArenaVoiceRemoveSocket が残す)。
+        if (!(opts && opts.keepVoice)) fighterArenaVoiceRemoveSocket(match, socket.id, reason === "kicked");
         return true;
       }
     }
@@ -32847,6 +32858,7 @@ app.prepare().then(() => {
     const idx = list.findIndex((s) => s.socketId === socket.id);
     if (idx < 0) {
       if (socket.data && socket.data.fighterSpectateId === match.id) socket.data.fighterSpectateId = null;
+      if (!(opts && opts.keepVoice)) fighterArenaVoiceRemoveSocket(match, socket.id, reason === "kicked");
       return false;
     }
     list.splice(idx, 1);
@@ -32854,6 +32866,8 @@ app.prepare().then(() => {
     try { socket.leave("fighter-spec:" + match.id); } catch { /* noop */ }
     match.lastActive = Date.now();
     fighterEmitArenaUpdate(match);
+    // O-NEW175: 同上。
+    if (!(opts && opts.keepVoice)) fighterArenaVoiceRemoveSocket(match, socket.id, reason === "kicked");
     return true;
   }
   function fighterArenaInfoPayload(match) {
@@ -32910,6 +32924,8 @@ app.prepare().then(() => {
       spectators: fighterSpectatorList(match).map((sp) => ({ userId: sp.userId, name: sp.name })),
       pendingSpectators: (Array.isArray(match.pendingSpectators) ? match.pendingSpectators : []).map((sp) => ({ userId: sp.userId, name: sp.name })),
       maxSpectators: typeof match.maxSpectators === "number" ? match.maxSpectators : 8,
+      // O-NEW171: 保留中ルール (次の試合から適用) も返す。
+      pendingRules: fighterPendingArenaRulesPayload(match),
       hostName: host ? host.name : null,
       // N-0706-NEW6/NEW7: 部屋BGM (ロビー曲)・ボイスチャットの可否 (トップレベルにも載せる)。
       bgm: fighterSanitizeArenaBgm(match.bgm),
@@ -33216,6 +33232,143 @@ app.prepare().then(() => {
     if (Array.isArray(match.pendingSpectators) && match.pendingSpectators.some((q) => q.userId === uid)) return true;
     return false;
   }
+  // O-NEW172: 待機列在籍中の切断は順番を即消さず、切断猶予 (対戦の
+  // FIGHTER_DISCONNECT_GRACE_MS と同じ 30 秒) の間だけ保持する。猶予内に
+  // 再接続 (fighter:spectate / fighter:arena-join-queue 再送) すれば
+  // socketId を差し替えて同じ順番で継続し、猶予切れは掃除で外す。
+  const FIGHTER_ARENA_QUEUE_GRACE_MS = 30000;
+  function fighterArenaQueueEntryInGrace(q) {
+    return !!(q && q.disconnectedAt && Date.now() - q.disconnectedAt < FIGHTER_ARENA_QUEUE_GRACE_MS
+      && !(q.socketId && io.sockets.sockets.get(q.socketId)));
+  }
+  // O-NEW175: アリーナボイスの在籍をサーバー側で外す。force でなければ
+  // まだアリーナのメンバー (対戦者・観戦者・待機列・観戦待ちのいずれか)
+  // の間は残す (観戦しながら待機列、等の併存で音声を切らないため)。
+  // キック・明示退出は force で外し、シグナリング中継を止める。
+  function fighterArenaVoiceRemoveSocket(match, socketId, force) {
+    if (!match || !socketId) return false;
+    const room = fighterArenaVoiceRooms.get(match.id);
+    if (!room || !room.has(socketId)) return false;
+    const peer = room.get(socketId);
+    if (!force && peer && peer.userId && fighterArenaIsMember(match, { data: { userId: peer.userId } })) return false;
+    if (peer && peer._arenaVoiceStateTimer) { clearTimeout(peer._arenaVoiceStateTimer); peer._arenaVoiceStateTimer = null; }
+    room.delete(socketId);
+    const s = io.sockets.sockets.get(socketId);
+    if (s) { try { s.leave("fighter-voice:" + match.id); } catch { /* noop */ } }
+    if (room.size === 0) fighterArenaVoiceRooms.delete(match.id);
+    else fighterEmitArenaVoicePeers(match);
+    return true;
+  }
+  function fighterArenaVoiceRemoveUser(match, userId, force) {
+    if (!match || !userId) return false;
+    const room = fighterArenaVoiceRooms.get(match.id);
+    if (!room) return false;
+    let removed = false;
+    for (const [sid, peer] of [...room.entries()]) {
+      if (peer && peer.userId === userId && fighterArenaVoiceRemoveSocket(match, sid, force)) removed = true;
+    }
+    return removed;
+  }
+  // O-NEW169: 所属の排他。入口 (作成・参加・観戦・待機列・QP) ごとに
+  // 解除範囲が不揃いで、対戦中に別アリーナを観戦すると入力が全破棄され、
+  // 複数アリーナの待機列に同時在籍して昇格が所属を奪う経路があった。
+  // 確定時にこのヘルパーで他所属を全て解除する。同一アリーナ内の
+  // 観戦＋待機列の併存は opts で維持できる。
+  // O-NEW171: 保留中ルール (次の試合から適用) を参加者へ見せる形にする。
+  function fighterPendingArenaRulesPayload(match) {
+    const p = match && match._pendingArenaRules;
+    if (!p || typeof p !== "object") return null;
+    const out = {};
+    if (typeof p.teamMode === "boolean") out.teamMode = p.teamMode;
+    if (typeof p.firstTo === "number") out.firstTo = [0, 2, 3, 5].includes(Math.floor(p.firstTo)) ? Math.floor(p.firstTo) : 0;
+    if (typeof p.rotation === "string") out.rotation = fighterSanitizeArenaRotation(p.rotation, typeof p.teamMode === "boolean" ? p.teamMode : match.teamMode, match.maxPlayers);
+    if (typeof p.maxSpectators === "number") out.maxSpectators = Math.max(0, Math.min(8, Math.floor(p.maxSpectators)));
+    return Object.keys(out).length > 0 ? out : null;
+  }
+  // O-NEW172: 再接続時に待機列エントリの socketId を差し替えて順番を
+  // 継続する。猶予で昇格が止まっていた空きスロットがあれば昇格も再開する。
+  function fighterArenaRebindQueue(match, socket) {
+    if (!match || !socket || !socket.data || !Array.isArray(match.waitingQueue)) return null;
+    const q = match.waitingQueue.find((e) => e && e.userId === socket.data.userId);
+    if (!q) return null;
+    q.socketId = socket.id;
+    delete q.disconnectedAt;
+    if (match.status === "waiting") {
+      match.players.forEach((pp, i) => { if (!pp) fighterArenaPromoteQueueToSlot(match, i); });
+    }
+    return match.waitingQueue.indexOf(q) + 1;
+  }
+  function fighterOtherPlayerMatch(socket, keepMatch) {
+    const uid = socket && socket.data ? socket.data.userId : null;
+    if (!uid) return null;
+    let first = null;
+    for (const m of fighterMatches.values()) {
+      if (keepMatch && m === keepMatch) continue;
+      if (Array.isArray(m.players) && m.players.some((pp) => pp && pp.userId === uid)) {
+        // 対戦中の所属を優先して返す (入口の in-match 判定用)。
+        if (m.status === "fighting" || m.status === "paused") return m;
+        if (!first) first = m;
+      }
+    }
+    return first;
+  }
+  function fighterClearOtherAffiliations(socket, keepMatch, opts) {
+    const o = opts || {};
+    const uid = socket && socket.data ? socket.data.userId : null;
+    if (!uid) return;
+    // 対戦者としての他所属を抜ける (呼び出し側で fighting/paused の
+    // 拒否判定が要る入口は事前に fighterOtherPlayerMatch で弾くこと)。
+    // 先に一覧化してから抜ける (over は退出後もスロットが残るため、
+    // 再走査すると同じ試合を繰り返し拾う)。
+    const prevMatches = [...fighterMatches.values()].filter((m) => m !== keepMatch
+      && Array.isArray(m.players) && m.players.some((pp) => pp && pp.userId === uid));
+    for (const prev of prevMatches) fighterLeaveMatch(socket, prev, "leave");
+    // 観戦・観戦待ち (fighterRemoveSpectator が両方を外す)。
+    const spec = fighterSpectateOf(socket);
+    if (spec && (spec !== keepMatch || o.clearSpectateInKeep)) {
+      fighterRemoveSpectator(spec, socket, "leave", { keepVoice: spec === keepMatch });
+    }
+    // 待機列・観戦待ちの残り (観戦解除で消えた分は二重にならない)。
+    for (const m of fighterMatches.values()) {
+      let changed = false;
+      if (Array.isArray(m.waitingQueue) && !(m === keepMatch && o.keepQueueInKeep)) {
+        const before = m.waitingQueue.length;
+        m.waitingQueue = m.waitingQueue.filter((q) => q.userId !== uid);
+        if (m.waitingQueue.length !== before) changed = true;
+      }
+      if (Array.isArray(m.pendingSpectators) && !(m === keepMatch && o.keepPendingInKeep)) {
+        const before = m.pendingSpectators.length;
+        m.pendingSpectators = m.pendingSpectators.filter((q) => q.userId !== uid);
+        if (m.pendingSpectators.length !== before) changed = true;
+      }
+      // fighterSpectateId が指していないアリーナに残った観戦者登録も外す。
+      if (m !== keepMatch && Array.isArray(m.spectators) && m.spectators.some((sp) => sp && sp.userId === uid)) {
+        m.spectators = m.spectators.filter((sp) => !sp || sp.userId !== uid);
+        changed = true;
+      }
+      if (changed) {
+        m.lastActive = Date.now();
+        fighterEmitArenaUpdate(m);
+        // O-NEW175: 所属が無くなったらボイス在籍も外す。
+        fighterArenaVoiceRemoveUser(m, uid, false);
+      }
+    }
+    if (socket.data && socket.data.fighterSpectateId && (!keepMatch || socket.data.fighterSpectateId !== keepMatch.id || o.clearSpectateInKeep)) {
+      socket.data.fighterSpectateId = null;
+    }
+    if (!o.keepQp) fighterQuickplayRemove(uid);
+  }
+  // O-NEW169: 待機列昇格の候補が他所属 (他試合の対戦者・QPキュー) に
+  // 移っていないか。await (ペナルティゲート) 中の移動で所属を奪わない。
+  function fighterQueueCandidateMovedOn(match, userId) {
+    if (!userId) return true;
+    if (fighterQuickplayQueue.has(userId)) return true;
+    for (const m of fighterMatches.values()) {
+      if (m === match) continue;
+      if (Array.isArray(m.players) && m.players.some((pp) => pp && pp.userId === userId)) return true;
+    }
+    return false;
+  }
   // N-2306-NEW1: ローテーションで抜けるスロットを決める (純粋計算)。
   // 順位はストック多→少、蓄積%少→多。チーム戦はチーム単位の合計で順位を付ける。
   // 返すのはスロット番号の配列 (抜ける順)。待機列の人数での上限は
@@ -33374,7 +33527,8 @@ app.prepare().then(() => {
   async function fighterArenaApplyRotation(match) {
     if (!match || !match.arena) return null;
     if (!Array.isArray(match.waitingQueue)) match.waitingQueue = [];
-    match.waitingQueue = match.waitingQueue.filter((q) => q.socketId && io.sockets.sockets.get(q.socketId));
+    // O-NEW172: 切断猶予中の待機者は順番を保持する (死ソケットでも落とさない)。
+    match.waitingQueue = match.waitingQueue.filter((q) => (q.socketId && io.sockets.sockets.get(q.socketId)) || fighterArenaQueueEntryInGrace(q));
     const queue = match.waitingQueue;
     if (queue.length === 0) return null;
     const waiterCount = queue.length;
@@ -33404,14 +33558,20 @@ app.prepare().then(() => {
     // 待機列の先頭から空きスロットへ入れる。死ソケット・停止中の候補は
     // 飛ばして次の待機者を当てる (leavers 追加前の待機者まで)。
     let taken = 0;
+    const heldGrace = [];
     for (const slot of leaving) {
       let member = null;
       while (taken < waiterCount && queue.length > 0) {
         const cand = queue.shift();
         taken += 1;
         const cs = cand.socketId ? io.sockets.sockets.get(cand.socketId) : null;
+        // O-NEW172: 猶予中の切断者は順番を保持したまま今回だけ飛ばす。
+        if (!cs && fighterArenaQueueEntryInGrace(cand)) { heldGrace.push(cand); continue; }
         if (!cs || !cand.userId) continue;
+        // O-NEW169: 他所属へ移った候補はリングへ入れない。
+        if (fighterQueueCandidateMovedOn(match, cand.userId)) continue;
         const gate = await fighterCheckPlayGate(cand.userId);
+        if (fighterQueueCandidateMovedOn(match, cand.userId)) continue;
         if (gate.blocked) {
           try { io.to(cand.socketId).emit("fighter:arena-queue-blocked", { matchId: match.id, error: gate.suspendReason === "grief" ? "suspended-grief" : "suspended", suspendedUntil: gate.suspendedUntil || null }); } catch { /* noop */ }
           continue;
@@ -33444,6 +33604,8 @@ app.prepare().then(() => {
       }
       fighterArenaApplyQueueMemberPrefs(match, slot, member);
     }
+    // O-NEW172: 猶予中の待機者を元の順番で先頭へ戻す。
+    if (heldGrace.length > 0) queue.unshift(...heldGrace);
     // 状態を新しいメンバーで作り直す (次のリマッチが新しいキャラで始まるように)。
     fighterArenaRebuildState(match);
     return { leavers: leaverNames, joiners: joinerNames };
@@ -33464,7 +33626,8 @@ app.prepare().then(() => {
     if (!match || !match.arena) return;
     if (!Array.isArray(match.waitingQueue)) match.waitingQueue = [];
     // 死ソケットの待機者を落とす (fighterArenaApplyRotation と同じ)。
-    match.waitingQueue = match.waitingQueue.filter((q) => q.socketId && io.sockets.sockets.get(q.socketId));
+    // O-NEW172: 切断猶予中の待機者は順番を保持する (死ソケットでも落とさない)。
+    match.waitingQueue = match.waitingQueue.filter((q) => (q.socketId && io.sockets.sockets.get(q.socketId)) || fighterArenaQueueEntryInGrace(q));
     const queue = match.waitingQueue;
     const waiterCount = queue.length;
     const unreadySlots = [];
@@ -33506,13 +33669,18 @@ app.prepare().then(() => {
     // 期限切れ前に待機列にいた人だけを先頭からリングへ入れる。
     const joinerNames = [];
     let taken = 0;
+    const heldGrace = [];
     for (const slot of unreadySlots) {
       let member = null;
       while (taken < waiterCount && queue.length > 0) {
         const cand = queue.shift();
         taken += 1;
         const cs = cand.socketId ? io.sockets.sockets.get(cand.socketId) : null;
+        // O-NEW172: 猶予中の切断者は順番を保持したまま今回だけ飛ばす。
+        if (!cs && fighterArenaQueueEntryInGrace(cand)) { heldGrace.push(cand); continue; }
         if (!cs || !cand.userId) continue;
+        // O-NEW169: 他所属へ移った候補はリングへ入れない。
+        if (fighterQueueCandidateMovedOn(match, cand.userId)) continue;
         // DB エラー時はゲートを通す (切断セッション確認と同じ fail-open)。
         let gate = null;
         try { gate = await fighterCheckPlayGate(cand.userId); } catch { gate = null; }
@@ -33545,6 +33713,8 @@ app.prepare().then(() => {
       }
       fighterArenaApplyQueueMemberPrefs(match, slot, member);
     }
+    // O-NEW172: 猶予中の待機者を元の順番で先頭へ戻す。
+    if (heldGrace.length > 0) queue.unshift(...heldGrace);
     // 待機列の最後尾へ送った未準備者へ、最終位置を送る。
     for (const entry of moved) {
       const pos = queue.indexOf(entry);
@@ -33593,8 +33763,18 @@ app.prepare().then(() => {
       while (match.waitingQueue.length > 0) {
         const cand = match.waitingQueue[0];
         const s = cand.socketId ? io.sockets.sockets.get(cand.socketId) : null;
+        // O-NEW172: 先頭が切断猶予中なら順番を守って昇格を待つ
+        // (再接続時の fighterArenaRebindQueue が昇格を再開する)。
+        if (!s && fighterArenaQueueEntryInGrace(cand)) return null;
         if (!s || !cand.userId) { match.waitingQueue.shift(); continue; }
+        // O-NEW169: 他所属へ移った候補は外して次へ進む。
+        if (fighterQueueCandidateMovedOn(match, cand.userId)) { match.waitingQueue.shift(); continue; }
         const gate = await fighterCheckPlayGate(cand.userId);
+        if (fighterQueueCandidateMovedOn(match, cand.userId)) {
+          const movedIdx = match.waitingQueue.indexOf(cand);
+          if (movedIdx >= 0) match.waitingQueue.splice(movedIdx, 1);
+          continue;
+        }
         // O-NEW164: await 中に列・スロット・状態が変わっていたら、無関係な
         // 先頭を消したり埋まったスロットを上書きしたりしない。
         if (match.status !== "waiting" || match.players[slot]) return null;
@@ -33612,9 +33792,13 @@ app.prepare().then(() => {
     const memberSocket = io.sockets.sockets.get(member.socketId);
     if (!memberSocket) return null;
     if (match.status !== "waiting" || match.players[slot]) return null; // O-NEW164
+    // O-NEW175: 先にリング所属にしてから観戦を外す (同一アリーナの
+    // ボイス在籍がメンバー判定で切れないようにする)。
+    match.players[slot] = { userId: member.userId, socketId: member.socketId, name: member.name, slot: slot + 1, rttMs: [], ctl: member.ctl };
+    memberSocket.data.fighterMatchId = match.id;
+    try { memberSocket.join("fighter:" + match.id); } catch { /* noop */ }
     const specMatch = fighterSpectateOf(memberSocket);
     if (specMatch) fighterRemoveSpectator(specMatch, memberSocket, "leave");
-    match.players[slot] = { userId: member.userId, socketId: member.socketId, name: member.name, slot: slot + 1, rttMs: [], ctl: member.ctl };
     const stage = fighterGetStage(match.stageId);
     const spawn = (match.state.matchSpawns && match.state.matchSpawns[slot]) || stage.spawns[slot] || stage.spawns[0];
     const mainPlat = stage.platforms.find((p) => !p.oneWay) ?? stage.platforms[0];
@@ -33626,8 +33810,6 @@ app.prepare().then(() => {
       fighterApplyCtlToFighter(match, slot);
     }
     fighterArenaApplyQueueMemberPrefs(match, slot, member);
-    memberSocket.data.fighterMatchId = match.id;
-    try { memberSocket.join("fighter:" + match.id); } catch { /* noop */ }
       match.lastActive = Date.now();
       fighterArenaLogPush(match, "join", `${member.name} が待機列からリングに入りました`, member.name);
       fighterEmitLobby(match);
@@ -33717,9 +33899,27 @@ app.prepare().then(() => {
     for (const m of fighterMatches.values()) {
       let changed = false;
       if (Array.isArray(m.waitingQueue)) {
-        const before = m.waitingQueue.length;
-        m.waitingQueue = m.waitingQueue.filter((q) => q.socketId !== socket.id); // O-NEW162/166: 再接続済み (新ソケット) の登録は旧ソケットの切断で消さない
-        if (m.waitingQueue.length !== before) changed = true;
+        // O-NEW172: 待機列は即削除せず切断猶予 (30秒) の間順番を保持する。
+        // O-NEW162/166: 再接続済み (新ソケット) の登録は旧ソケットの
+        // 切断で触らない (socketId 一致分だけ猶予入りする)。
+        let graced = false;
+        for (const q of m.waitingQueue) {
+          if (q && q.socketId === socket.id && !q.disconnectedAt) { q.disconnectedAt = Date.now(); graced = true; }
+        }
+        if (graced) {
+          // 猶予切れで先頭が詰まらないよう、期限に掃除＋昇格を試みる。
+          const timer = setTimeout(() => {
+            if (fighterMatches.get(m.id) !== m || !Array.isArray(m.waitingQueue)) return;
+            const before = m.waitingQueue.length;
+            m.waitingQueue = m.waitingQueue.filter((q) => !q.disconnectedAt
+              || Date.now() - q.disconnectedAt < FIGHTER_ARENA_QUEUE_GRACE_MS
+              || (q.socketId && io.sockets.sockets.get(q.socketId)));
+            if (m.waitingQueue.length === before) return;
+            fighterEmitArenaUpdate(m);
+            if (m.status === "waiting") m.players.forEach((pp, i) => { if (!pp) fighterArenaPromoteQueueToSlot(m, i); });
+          }, FIGHTER_ARENA_QUEUE_GRACE_MS + 100);
+          if (timer.unref) timer.unref();
+        }
       }
       if (Array.isArray(m.pendingSpectators)) {
         const before = m.pendingSpectators.length;
@@ -33850,6 +34050,43 @@ app.prepare().then(() => {
       maxIdleMs: match.maxIdleMs || [0, 0],
       createdAt: match.createdAt || Date.now(),
       lastActive: match.lastActive || Date.now(),
+      // O-NEW170: アリーナ属性・協力・セット戦等も保存する (従来は復元で
+      // 非アリーナ化し、待機列・ローテーション・協力相方が消えていた)。
+      // パスワードは平文でなく salt 付きハッシュのまま保存する
+      // (保存しないと復元後にパスワード無しで入れてしまうため)。
+      arena: !!match.arena,
+      hostUserId: match.hostUserId || null,
+      maxPlayers: typeof match.maxPlayers === "number" ? match.maxPlayers : (match.players || []).length,
+      maxSpectators: typeof match.maxSpectators === "number" ? match.maxSpectators : 8,
+      spectators: fighterSpectatorList(match).map((sp) => ({ userId: sp.userId, name: sp.name, joinedAt: sp.joinedAt || 0 })),
+      waitingQueue: (Array.isArray(match.waitingQueue) ? match.waitingQueue : []).map((q) => ({
+        userId: q.userId, name: q.name, charId: q.charId, stageId: q.stageId ?? null,
+        color: typeof q.color === "number" ? q.color : 0, joinedAt: q.joinedAt || 0,
+        ...(q.ctl ? { ctl: q.ctl } : {}),
+      })),
+      pendingSpectators: (Array.isArray(match.pendingSpectators) ? match.pendingSpectators : []).map((sp) => ({ userId: sp.userId, name: sp.name, joinedAt: sp.joinedAt || 0 })),
+      rotation: fighterSanitizeArenaRotation(match.rotation, match.teamMode, match.maxPlayers),
+      arenaType: fighterSanitizeArenaType(match.arenaType),
+      arenaVisibility: fighterSanitizeArenaVisibility(match.arenaVisibility, match.isPublic),
+      isPublic: !!match.isPublic,
+      arenaPasswordHash: match.arenaPasswordHash || null,
+      arenaPasswordSalt: match.arenaPasswordSalt || null,
+      arenaLog: Array.isArray(match.arenaLog) ? match.arenaLog.slice(-FIGHTER_ARENA_LOG_MAX) : [],
+      arenaBattles: match.arenaBattles || 0,
+      arenaLogBattleNo: match.arenaLogBattleNo || 0,
+      arenaStreaks: match.arenaStreaks && typeof match.arenaStreaks === "object" ? match.arenaStreaks : {},
+      coop: !!match.coop,
+      firstTo: match.firstTo ?? 0,
+      handicaps: Array.isArray(match.handicaps) ? [...match.handicaps] : [],
+      underdogBoost: !!match.underdogBoost,
+      timeBattle: match.timeBattle ?? match.state?.timeBattle ?? false,
+      setWins: Array.isArray(match.setWins) ? [...match.setWins] : null,
+      cpuSlots: Array.isArray(match.cpuSlots) ? match.cpuSlots.map((v) => !!v) : [],
+      kickedUserIds: match.kickedUserIds instanceof Set ? [...match.kickedUserIds] : [],
+      pendingArenaRules: match._pendingArenaRules && typeof match._pendingArenaRules === "object" ? { ...match._pendingArenaRules } : null,
+      qpMode: match.qpMode === "time" ? "time" : "stock",
+      stageOrderIdx: match.stageOrderIdx || 0,
+      stageTurnIdx: match.stageTurnIdx || 0,
       state: stateJson,
     };
   }
@@ -33950,6 +34187,54 @@ app.prepare().then(() => {
       // N-FFA-ONLINE: 復元する配列は保存時の人数 (data.players.length) で作る。
       // 旧 1v1 スナップショットは 2 要素のため、従来通り。
       const nRestore = Array.isArray(data.players) ? data.players.length : 2;
+      // O-NEW170: アリーナ属性等の復元 (旧スナップショットは未定義のため
+      // 既定値に寄せる)。観戦者・待機列・観戦待ちは socketId を持たず
+      // disconnectedAt から切断猶予 (30秒) の間に再接続で差し替える。
+      const restoreNow = Date.now();
+      const restoreName = (v) => (typeof v === "string" && v ? v.slice(0, 64) : "参加者");
+      const restoreSpectators = (Array.isArray(data.spectators) ? data.spectators : [])
+        .filter((sp) => sp && typeof sp.userId === "string" && sp.userId)
+        .slice(0, 8)
+        .map((sp) => ({ socketId: null, userId: sp.userId, name: restoreName(sp.name), joinedAt: sp.joinedAt || restoreNow, disconnectedAt: restoreNow }));
+      const restorePending = (Array.isArray(data.pendingSpectators) ? data.pendingSpectators : [])
+        .filter((sp) => sp && typeof sp.userId === "string" && sp.userId)
+        .slice(0, 8)
+        .map((sp) => ({ socketId: null, userId: sp.userId, name: restoreName(sp.name), joinedAt: sp.joinedAt || restoreNow, disconnectedAt: restoreNow }));
+      const restoreQueue = (Array.isArray(data.waitingQueue) ? data.waitingQueue : [])
+        .filter((q) => q && typeof q.userId === "string" && q.userId)
+        .slice(0, FIGHTER_ARENA_QUEUE_MAX)
+        .map((q) => ({
+          userId: q.userId, socketId: null, name: restoreName(q.name),
+          charId: typeof q.charId === "string" && Object.hasOwn(FIGHTER_CHARACTERS, q.charId) ? q.charId : "mario",
+          stageId: typeof q.stageId === "string" && fighterGetStage(q.stageId).id === q.stageId ? q.stageId : null,
+          color: typeof q.color === "number" ? Math.max(0, Math.min(7, Math.floor(q.color))) : 0,
+          joinedAt: q.joinedAt || restoreNow,
+          ...(q.ctl ? { ctl: fighterSanitizeCtl(q.ctl) } : {}),
+          disconnectedAt: restoreNow,
+        }));
+      const restoreStreaks = {};
+      if (data.arenaStreaks && typeof data.arenaStreaks === "object" && !Array.isArray(data.arenaStreaks)) {
+        for (const [uid, v] of Object.entries(data.arenaStreaks).slice(0, 64)) {
+          if (!v || typeof v !== "object") continue;
+          restoreStreaks[uid] = {
+            name: restoreName(v.name),
+            streak: typeof v.streak === "number" ? Math.floor(v.streak) : 0,
+            wins: typeof v.wins === "number" ? Math.max(0, Math.floor(v.wins)) : 0,
+            losses: typeof v.losses === "number" ? Math.max(0, Math.floor(v.losses)) : 0,
+            games: typeof v.games === "number" ? Math.max(0, Math.floor(v.games)) : 0,
+          };
+        }
+      }
+      const restorePendingRules = (() => {
+        const p = data.pendingArenaRules;
+        if (!p || typeof p !== "object" || Array.isArray(p)) return null;
+        const out = {};
+        if (typeof p.teamMode === "boolean") out.teamMode = p.teamMode;
+        if (typeof p.firstTo === "number") out.firstTo = p.firstTo;
+        if (typeof p.rotation === "string") out.rotation = p.rotation;
+        if (typeof p.maxSpectators === "number") out.maxSpectators = p.maxSpectators;
+        return Object.keys(out).length > 0 ? out : null;
+      })();
       const match = {
         id: code,
         status: data.status === "over" ? "over" : "paused",
@@ -34011,6 +34296,46 @@ app.prepare().then(() => {
         maxIdleMs: Array.isArray(data.maxIdleMs) ? data.maxIdleMs : Array.from({ length: nRestore }, () => 0),
         rematchRequests: Array.isArray(data.rematchRequests) ? data.rematchRequests : [null, null],
         endInfo: data.endInfo || null,
+        // O-NEW170: アリーナ属性・協力・セット戦等の復元。
+        arena: !!data.arena,
+        hostUserId: typeof data.hostUserId === "string" ? data.hostUserId : null,
+        maxPlayers: [2, 3, 4, 5, 6, 7, 8].includes(Math.floor(data.maxPlayers ?? 0)) ? Math.floor(data.maxPlayers) : nRestore,
+        maxSpectators: typeof data.maxSpectators === "number" ? Math.max(0, Math.min(8, Math.floor(data.maxSpectators))) : 8,
+        spectators: restoreSpectators,
+        waitingQueue: restoreQueue,
+        pendingSpectators: restorePending,
+        rotation: fighterSanitizeArenaRotation(data.rotation, !!data.teamMode, data.maxPlayers),
+        arenaType: fighterSanitizeArenaType(data.arenaType),
+        arenaVisibility: fighterSanitizeArenaVisibility(data.arenaVisibility, data.isPublic),
+        isPublic: !!data.isPublic,
+        arenaPasswordHash: typeof data.arenaPasswordHash === "string" && /^[0-9a-f]{64}$/.test(data.arenaPasswordHash) ? data.arenaPasswordHash : null,
+        arenaPasswordSalt: typeof data.arenaPasswordSalt === "string" && /^[0-9a-f]{16}$/.test(data.arenaPasswordSalt) ? data.arenaPasswordSalt : null,
+        arenaLog: (Array.isArray(data.arenaLog) ? data.arenaLog : []).slice(-FIGHTER_ARENA_LOG_MAX)
+          .filter((e) => e && typeof e === "object")
+          .map((e) => ({
+            at: typeof e.at === "number" ? e.at : restoreNow,
+            kind: typeof e.kind === "string" ? e.kind.slice(0, 32) : "info",
+            text: typeof e.text === "string" ? e.text.slice(0, 200) : "",
+            ...(typeof e.name === "string" && e.name ? { name: e.name.slice(0, 64) } : {}),
+          })),
+        arenaBattles: typeof data.arenaBattles === "number" ? Math.max(0, Math.floor(data.arenaBattles)) : 0,
+        arenaLogBattleNo: typeof data.arenaLogBattleNo === "number" ? Math.max(0, Math.floor(data.arenaLogBattleNo)) : 0,
+        arenaStreaks: restoreStreaks,
+        coop: !!data.coop || (Array.isArray(data.players) && data.players.some((pp, i) => pp && data.players.some((qq, j) => j > i && qq && qq.userId === pp.userId))),
+        firstTo: [0, 2, 3, 5].includes(Math.floor(data.firstTo ?? 0)) ? Math.floor(data.firstTo) : 0,
+        handicaps: (Array.isArray(data.handicaps) ? data.handicaps : []).slice(0, 8)
+          .map((h) => (typeof h === "number" ? Math.max(0, Math.min(300, Math.floor(h))) : 0)),
+        underdogBoost: !!data.underdogBoost,
+        timeBattle: data.timeBattle ?? data.state?.timeBattle ?? false,
+        setWins: Array.isArray(data.setWins) ? data.setWins.slice(0, 8).map((v) => (typeof v === "number" ? Math.max(0, Math.floor(v)) : 0)) : null,
+        cpuSlots: Array.from({ length: nRestore }, (_, i) => !!(Array.isArray(data.cpuSlots) && data.cpuSlots[i])),
+        cpuTakeoverTimers: Array.from({ length: nRestore }, () => null),
+        kickedUserIds: new Set((Array.isArray(data.kickedUserIds) ? data.kickedUserIds : [])
+          .filter((v) => typeof v === "string" && v).slice(0, 64)),
+        _pendingArenaRules: restorePendingRules,
+        qpMode: data.qpMode === "time" ? "time" : "stock",
+        stageOrderIdx: typeof data.stageOrderIdx === "number" ? Math.max(0, Math.floor(data.stageOrderIdx)) : 0,
+        stageTurnIdx: typeof data.stageTurnIdx === "number" ? Math.max(0, Math.floor(data.stageTurnIdx)) : 0,
         persisting: false,
         lastPersistAt: Date.now(),
       };
@@ -36941,9 +37266,14 @@ app.prepare().then(() => {
           }
         }
         // N-2306-NEW4: 待機列の先頭を空きスロットへ入れる。
+        // O-NEW173: 協力の待機中切断でも相方スロット分まで昇格させる
+        // (明示退出 O-NEW167 と同型。従来は相方が空いたままだった)。
         fighterArenaPromoteQueueToSlot(match, slot);
+        if (coopSlot >= 0) fighterArenaPromoteQueueToSlot(match, coopSlot);
         fighterEmitLobby(match);
       }
+      // O-NEW175: 待機中の離脱でメンバーでなくなったらボイスも外す。
+      fighterArenaVoiceRemoveSocket(match, socket.id, reason === "disconnect");
       return;
     }
     if (match.status !== "fighting" && match.status !== "paused") {
@@ -36953,6 +37283,9 @@ app.prepare().then(() => {
       if (match.status === "over") {
         io.to("fighter:" + match.id).emit("fighter:opponent-left", { matchId: match.id });
       }
+      // O-NEW175: 明示退出・切断ではボイス在籍も外す (スロット自体は
+      // 終了済み試合に残るためメンバー判定では外れない)。
+      if (reason === "leave" || reason === "disconnect") fighterArenaVoiceRemoveSocket(match, socket.id, true);
       return;
     }
     // N-READY-LEAVE-1: レディアップ待機中 (readyDeadline が残っている間) の
@@ -37010,7 +37343,11 @@ app.prepare().then(() => {
       match.lastActive = Date.now();
       try { io.to("fighter:" + match.id).emit("fighter:ready-done", { matchId: match.id }); } catch { /* noop */ }
       // N-2306-NEW4: 待機列の先頭を空きスロットへ入れる。
+      // O-NEW173: レディアップ辞退でも協力の相方スロット分まで昇格させる。
       fighterArenaPromoteQueueToSlot(match, slot);
+      if (coopSlot >= 0) fighterArenaPromoteQueueToSlot(match, coopSlot);
+      // O-NEW175: 辞退でメンバーでなくなったらボイスも外す。
+      fighterArenaVoiceRemoveSocket(match, socket.id, false);
       fighterEmitLobby(match);
       return;
     }
@@ -37023,6 +37360,8 @@ app.prepare().then(() => {
         match.disconnectStartedAt[slot] = Date.now();
         if (coopSlot >= 0) match.disconnectStartedAt[coopSlot] = Date.now();
       }
+      // O-NEW175: 対戦中の明示退出でもボイス在籍を外す。
+      fighterArenaVoiceRemoveSocket(match, socket.id, true);
       // N-FFA-ONLINE: 抜けた側を脱落扱いにし、残り人数で続行・決着を決める
       // (1v1 では従来通り相手の勝ち)。
       fighterAfterFighterGone(match, slot, "opponent-left");
@@ -37044,6 +37383,9 @@ app.prepare().then(() => {
         return;
       }
     }
+    // O-NEW175: 切断したソケットのボイス在籍は残さない (再接続時は
+    // クライアントが入り直す。切断ハンドラ側の掃除と二重でも無害)。
+    fighterArenaVoiceRemoveSocket(match, socket.id, true);
     if (match.disconnectTimers[slot]) clearTimeout(match.disconnectTimers[slot]);
     // P0-H: 切断が起きた時刻を残す (recordFighterResults が切断した側を
     // 判別するのに使う。N-GRACE10-EXEMPT: 10秒免除は撤廃したため時刻の
@@ -37258,9 +37600,17 @@ app.prepare().then(() => {
       // N-2306-NEW8: CPU 交代タイマーも片付ける。
       if (match.cpuTakeoverTimers && match.cpuTakeoverTimers[s]) { clearTimeout(match.cpuTakeoverTimers[s]); match.cpuTakeoverTimers[s] = null; }
     }
+    // O-NEW168: 協力リマッチでも fighterBeginMatch と同じくソケットごとに
+    // 1通だけ送り、coop/coopSlot を載せる。従来は全スロットへ送って
+    // coop が無く、2通目で mySlot が相方に上書きされ相方が操作不能だった。
+    match.coop = match.players.some((p, i) => p && match.players.some((q, j) => j > i && q && q.userId === p.userId));
+    const rematchEmittedSockets = new Set();
     for (let s = 0; s < n; s++) {
       const p = match.players[s];
       if (!p || !p.socketId) continue;
+      if (match.coop && rematchEmittedSockets.has(p.socketId)) continue;
+      rematchEmittedSockets.add(p.socketId);
+      const coopSlot = match.coop ? match.players.findIndex((q, qi) => qi !== s && q && q.socketId === p.socketId) + 1 : 0;
       const opponents = [];
       for (let j = 0; j < n; j++) {
         if (j === s) continue;
@@ -37277,6 +37627,7 @@ app.prepare().then(() => {
         teamMode: !!match.teamMode, teamAttack: !!match.teamAttack, teams: Array.isArray(match.teams) ? [...match.teams] : null,
         launchRate: match.launchRate ?? match.state?.launchRate ?? 1, hazardsOn: match.hazardsOn ?? match.state?.hazardsOn ?? true,
         stageMode: fighterSanitizeStageMode(match.stageMode), pausing: match.pausing !== false,
+        ...(match.coop && coopSlot > 0 ? { coop: true, coopSlot } : {}),
       });
     }
     // 2026-11-27: リマッチも VS画面を経るためカウントダウン同期のゲートを付ける
@@ -37294,6 +37645,32 @@ app.prepare().then(() => {
   setInterval(() => {
     const now = Date.now();
     for (const match of [...fighterMatches.values()]) {
+      // O-NEW172/170: 切断猶予を過ぎた待機列・観戦者・観戦待ちを外す
+      // (復元直後の登録も disconnectedAt から同じ猶予で数える)。
+      {
+        let graceChanged = false;
+        const expired = (e) => e && e.disconnectedAt && now - e.disconnectedAt >= FIGHTER_ARENA_QUEUE_GRACE_MS
+          && !(e.socketId && io.sockets.sockets.get(e.socketId));
+        if (Array.isArray(match.waitingQueue) && match.waitingQueue.some(expired)) {
+          match.waitingQueue = match.waitingQueue.filter((q) => !expired(q));
+          graceChanged = true;
+        }
+        if (Array.isArray(match.spectators) && match.spectators.some(expired)) {
+          match.spectators = match.spectators.filter((sp) => !expired(sp));
+          graceChanged = true;
+        }
+        if (Array.isArray(match.pendingSpectators) && match.pendingSpectators.some(expired)) {
+          match.pendingSpectators = match.pendingSpectators.filter((sp) => !expired(sp));
+          graceChanged = true;
+        }
+        if (graceChanged) {
+          fighterEmitArenaUpdate(match);
+          // 猶予切れで先頭が空いたら待機中の空きスロットへ昇格させる。
+          if (match.status === "waiting") {
+            match.players.forEach((pp, i) => { if (!pp) fighterArenaPromoteQueueToSlot(match, i); });
+          }
+        }
+      }
       const idleMs = now - match.lastActive;
       // R-P1-6: 終了後の試合はリマッチ待ちのため 180 秒保持する
       // (FIGHTER_REMATCH_TTL_MS。旧 60 秒では結果画面で考える間に消えた)。
@@ -39123,11 +39500,9 @@ setInterval(() => {
         // N-QP-TEAM: スロットごとのチーム (-1 = チームなし)。作成者は赤 (0) が
         // 既定で、UI で青 (1) も選べる。参加者は fighter:join で選ぶ。
         // O-NEW116: 検証を全て通ったので、ここで現在の所属を離脱する。
-        const prev = fighterMatchOf(socket);
-        if (prev) fighterLeaveMatch(socket, prev, "leave");
-        const prevSpec = fighterSpectateOf(socket);
-        if (prevSpec) fighterRemoveSpectator(prevSpec, socket, "leave");
-        fighterQuickplayRemove(userId);
+        // O-NEW169: 作成確定時に他所属 (他アリーナ待機列・観戦待ち含む)
+        // を全て解除する (従来は待機列・観戦待ちが残り昇格で奪われた)。
+        fighterClearOtherAffiliations(socket, null, {});
         const teams = Array.from({ length: maxPlayers }, () => -1);
         teams[0] = teamMode ? (payload?.team === 1 ? 1 : 0) : -1;
         // O-COOP-2: 協力のとき作成者の相方 (スロット2) も同じチームにする。
@@ -39217,6 +39592,9 @@ setInterval(() => {
         const name = socket.data.displayName || "プレイヤー2";
         const existingSlot = match.players.findIndex((p) => p && p.userId === userId);
         if (existingSlot >= 0) {
+          // O-NEW169: 復帰時も他所属を解除する (別アリーナ観戦の残りで
+          // 自分の試合の入力が全破棄される状態を残さない)。
+          fighterClearOtherAffiliations(socket, match, { clearSpectateInKeep: true });
           // 切断からの復帰 (同じユーザー)。
           const p = match.players[existingSlot];
           if (match.disconnectTimers[existingSlot]) { clearTimeout(match.disconnectTimers[existingSlot]); match.disconnectTimers[existingSlot] = null; }
@@ -39374,11 +39752,9 @@ setInterval(() => {
         }
         // O-NEW116: 全検証を通ったので、ここで現在の所属を離脱する
         // (同一試合の場合は離脱を省略する。観戦解除も確定後に行う)。
-        const prev = fighterMatchOf(socket);
-        if (prev && prev !== match) fighterLeaveMatch(socket, prev, "leave");
-        fighterQuickplayRemove(userId);
-        const curSpec = fighterSpectateOf(socket);
-        if (curSpec) fighterRemoveSpectator(curSpec, socket, "leave");
+        // O-NEW169: 参加確定時に他所属を全て解除する (他アリーナの
+        // 待機列・観戦待ち含む。同一アリーナの観戦はリング入りで外す)。
+        fighterClearOtherAffiliations(socket, match, { clearSpectateInKeep: true });
         // O-NEW109: 参加者自身の操作設定をスロットに保持する。
         const joinCtl = fighterSanitizeCtl(payload);
         match.players[emptySlot] = { userId, socketId: socket.id, name, slot: emptySlot + 1, rttMs: [], ctl: joinCtl };
@@ -39654,17 +40030,18 @@ setInterval(() => {
         const coopRating = coopCharId ? (await fighterGetRatingRow(userId, coopCharId)).rating : null;
         // O-QOFF: ルールおまかせのときは相手のルールを採用する
         // (下記 fighterStartQuickplayMatch。ruleAny は上で判定済み)。
-        // O-NEW116: RTT 等の検証を通ったので、待機中の自作ルームを抜ける。
-        if (prev) fighterLeaveMatch(socket, prev, "leave");
-        // O-NEW161: 観戦・待機列・観戦待ちの所属も解除する (残ると入力が
-        // 観戦者扱いで全て捨てられ、昇格で試合が上書きされる)。
-        const curSpecQp = fighterSpectateOf(socket);
-        if (curSpecQp) fighterRemoveSpectator(curSpecQp, socket, "leave");
-        for (const m of fighterMatches.values()) {
-          if (Array.isArray(m.waitingQueue)) m.waitingQueue = m.waitingQueue.filter((q) => q.userId !== userId);
-          if (Array.isArray(m.pendingSpectators)) m.pendingSpectators = m.pendingSpectators.filter((q) => q.userId !== userId);
+        // O-NEW174: await (ペナルティゲート・RTT・レート取得) の間に
+        // 待機部屋が開始していたら、開始直後の試合を不戦敗で抜けず
+        // in-match で返す (fighter:join の O-NEW163 再確認と同型)。
+        const curPrev = fighterMatchOf(socket) || prev;
+        const otherFighting = fighterOtherPlayerMatch(socket, null);
+        if ((curPrev && (curPrev.status === "fighting" || curPrev.status === "paused"))
+          || (otherFighting && (otherFighting.status === "fighting" || otherFighting.status === "paused"))) {
+          return reply({ ok: false, error: "in-match", ...warningPart });
         }
-        if (socket.data.fighterSpectateId) socket.data.fighterSpectateId = null;
+        // O-NEW116/161/169: RTT 等の検証を通ったので、待機中の自作
+        // ルーム・観戦・待機列・観戦待ちの所属を全て解除する。
+        fighterClearOtherAffiliations(socket, null, {});
         // O-NEW109: 操作設定はルールではなく自分の設定のため、ruleAny
         // (おまかせ) のときも受け取る。
         const entry = { userId, socketId: socket.id, charId, stocks, timeLimit, qpMode, staminaHp, rating, elite, stageWishes, stageForm, ruleAny, playerCount, fsMeterOn, itemsOn, teamMode, launchRate, hazardsOn, handicaps, underdogBoost, coopCharId, coopRating, region, blockedIds, joinedAt: Date.now(), rttMs: rtt, lastPingAt: Date.now(), color: fighterColorOf(payload), ctl: fighterSanitizeCtl(payload) };
@@ -39778,7 +40155,7 @@ setInterval(() => {
         // N-2207-TAUNTDIR: ビットパックの値を入力組み立てでも使うため、ブロックスコープ外で持つ。
         let b = 0;
         if (payload && typeof payload.bits === "number" && Number.isFinite(payload.bits)) {
-          b = Math.floor(payload.bits) & 0xfff;
+          b = Math.floor(payload.bits) & 0xffcfff;
           raw = {
             left: !!(b & 1), right: !!(b & 2), jump: !!(b & 4), attack: !!(b & 8),
             down: !!(b & 16), shield: !!(b & 32), up: !!(b & 64), special: !!(b & 128),
@@ -39803,6 +40180,9 @@ setInterval(() => {
           up: !!raw.up, special: !!raw.special, grab: !!raw.grab, taunt: !match.quickplay && !!raw.taunt,
           // N-2207-TAUNTDIR: ビット 10-11 (上=1024・下=2048)。旧クライアントは送らないため side。
           tauntDir: (b & 1024) ? "up" : (b & 2048) ? "down" : (raw.tauntDir === "up" ? "up" : raw.tauntDir === "down" ? "down" : "side"),
+          // DI/LSIアナログ量: bit14=stickX有無+15-18量子化、bit19=stickY有無+20-23量子化
+          stickX: (b & 16384) ? (((b >> 15) & 15) - 7) / 7 : (typeof raw.stickX === "number" ? Math.max(-1, Math.min(1, raw.stickX)) : undefined),
+          stickY: (b & 524288) ? (((b >> 20) & 15) - 7) / 7 : (typeof raw.stickY === "number" ? Math.max(-1, Math.min(1, raw.stickY)) : undefined),
         };
         // O-GRIEF: 放置検出用の入力履歴。非空の入力が来たら最終入力時刻を
         // 更新し、空入力が続く時間を最大放置時間として記録する。
@@ -39847,12 +40227,14 @@ setInterval(() => {
         if (match.coop && payload && typeof payload.bits2 === "number" && Number.isFinite(payload.bits2)) {
           const coopSlot = match.players.findIndex((p, idx) => idx !== slot && p && p.userId === socket.data.userId);
           if (coopSlot >= 0 && match.players[coopSlot] && match.players[coopSlot].socketId === socket.id) {
-            const b2 = Math.floor(payload.bits2) & 0xfff;
+            const b2 = Math.floor(payload.bits2) & 0xffcfff;
             const input2 = {
               left: !!(b2 & 1), right: !!(b2 & 2), jump: !!(b2 & 4), attack: !!(b2 & 8),
               down: !!(b2 & 16), shield: !!(b2 & 32), up: !!(b2 & 64), special: !!(b2 & 128),
               grab: !!(b2 & 256), taunt: !match.quickplay && !!(b2 & 512),
               tauntDir: (b2 & 1024) ? "up" : (b2 & 2048) ? "down" : "side",
+              stickX: (b2 & 16384) ? (((b2 >> 15) & 15) - 7) / 7 : undefined,
+              stickY: (b2 & 524288) ? (((b2 >> 20) & 15) - 7) / 7 : undefined,
             };
             match.inputs[coopSlot] = input2;
           }
@@ -39990,9 +40372,10 @@ setInterval(() => {
         if (typeof inp[k] !== "boolean") return false;
       }
       if (inp.tauntDir !== undefined && inp.tauntDir !== "up" && inp.tauntDir !== "side" && inp.tauntDir !== "down") return false;
+      if (inp.stickX !== undefined && (typeof inp.stickX !== "number" || !Number.isFinite(inp.stickX) || inp.stickX < -1 || inp.stickX > 1)) return false;
       if (inp.stickY !== undefined && (typeof inp.stickY !== "number" || !Number.isFinite(inp.stickY) || inp.stickY < -1 || inp.stickY > 1)) return false;
       for (const k of Object.keys(inp)) {
-        if (!FIGHTER_REPLAY_INPUT_BOOL_KEYS.includes(k) && k !== "tauntDir" && k !== "stickY") return false;
+        if (!FIGHTER_REPLAY_INPUT_BOOL_KEYS.includes(k) && k !== "tauntDir" && k !== "stickY" && k !== "stickX") return false;
       }
       return true;
     }
@@ -40606,6 +40989,12 @@ setInterval(() => {
         if (specMatch) fighterRemoveSpectator(specMatch, socket, "leave");
         const match = fighterMatchOf(socket);
         if (match) fighterLeaveMatch(socket, match, "leave");
+        // O-NEW169/175: ロビーへ戻る明示退出では待機列・観戦待ちの所属と
+        // ボイス在籍も残さない (残ると昇格で所属を奪われ、キック後も
+        // シグナリングを続けられる)。
+        fighterClearOtherAffiliations(socket, null, {});
+        if (specMatch) fighterArenaVoiceRemoveUser(specMatch, socket.data.userId, true);
+        if (match) fighterArenaVoiceRemoveUser(match, socket.data.userId, true);
         // P1-1: キュー待機中なら抜ける (ロビーに戻るボタン用)。
         fighterQuickplayRemove(socket.data.userId);
         reply({ ok: true });
@@ -40632,11 +41021,22 @@ setInterval(() => {
         // (記録は match.kickedUserIds。レート制限の後・パスワード照合より前)。
         if (match.kickedUserIds instanceof Set && match.kickedUserIds.has(userId)) return reply({ ok: false, error: "kicked" });
         if (match.players.some((p) => p && p.userId === userId)) return reply({ ok: false, error: "is-player" });
+        // O-NEW169: 他試合で対戦中なら観戦に入れない (入ると
+        // fighterSpectateId が立ち、自分の試合の入力が全て捨てられる)。
+        const otherMatchSpec = fighterOtherPlayerMatch(socket, match);
+        if (otherMatchSpec && (otherMatchSpec.status === "fighting" || otherMatchSpec.status === "paused")) {
+          return reply({ ok: false, error: "in-match" });
+        }
         const list = fighterSpectatorList(match);
         const existing = list.find((s) => s.userId === userId);
         if (existing) {
+          // O-NEW169: 再参加時も他所属を解除する (同一アリーナの
+          // 待機列は維持)。O-NEW172: 待機列の順番も継続する。
+          fighterClearOtherAffiliations(socket, match, { keepQueueInKeep: true, keepPendingInKeep: true });
+          fighterArenaRebindQueue(match, socket);
           // 再接続時の再参加: ソケットを差し替えて観戦を継続する。
           existing.socketId = socket.id;
+          delete existing.disconnectedAt;
           socket.data.fighterSpectateId = match.id;
           socket.join("fighter-spec:" + match.id);
           io.to(socket.id).emit("fighter:spec-state", fighterBuildSpecSnapshot(match));
@@ -40647,7 +41047,10 @@ setInterval(() => {
         const pendingSelf = Array.isArray(match.pendingSpectators)
           ? match.pendingSpectators.find((sp) => sp.userId === userId) : null;
         if (pendingSelf) {
+          fighterClearOtherAffiliations(socket, match, { keepQueueInKeep: true, keepPendingInKeep: true });
+          fighterArenaRebindQueue(match, socket);
           pendingSelf.socketId = socket.id;
+          delete pendingSelf.disconnectedAt;
           socket.data.fighterSpectateId = match.id;
           socket.join("fighter-spec:" + match.id);
           match.lastActive = Date.now();
@@ -40687,8 +41090,15 @@ setInterval(() => {
           const hostId = match.hostUserId || (match.players[0] ? match.players[0].userId : null);
           if (hostId && hostId !== userId && (await fighterIsBlocked(userId, hostId))) return reply({ ok: false, error: "blocked" });
         }
-        const prevSpec = fighterSpectateOf(socket);
-        if (prevSpec && prevSpec !== match) fighterRemoveSpectator(prevSpec, socket, "leave");
+        // O-NEW169: await 中に他試合が開始していたら観戦に入れない。
+        // 確定時に他所属 (QP・他アリーナ待機列等) を全て解除する。
+        // 同一アリーナの待機列は観戦と併存できるため維持する。
+        const otherMatchSpecCommit = fighterOtherPlayerMatch(socket, match);
+        if (otherMatchSpecCommit && (otherMatchSpecCommit.status === "fighting" || otherMatchSpecCommit.status === "paused")) {
+          return reply({ ok: false, error: "in-match" });
+        }
+        fighterClearOtherAffiliations(socket, match, { keepQueueInKeep: true, keepPendingInKeep: true });
+        fighterArenaRebindQueue(match, socket);
         const name = socket.data.displayName || "観戦者";
         // N-2306-NEW7: 試合中の入室は次の試合まで観戦できない (本家通り)。
         // 待機列 (pendingSpectators) に入れ、試合開始時に昇格させる。
@@ -40777,6 +41187,9 @@ setInterval(() => {
             specList.splice(specIdx, 1);
             fighterEmitArenaUpdate(match);
           }
+          // O-NEW175: キックされた観戦者のボイス在籍も外す (待機列等に
+          // 残っていてもキックの意図通り音声を止める)。
+          fighterArenaVoiceRemoveUser(match, targetUserId, true);
           return reply({ ok: true, kicked: "spectator" });
         }
         // N-2306-NEW1/7: 待機列・観戦待ちにいる場合はそこから外す。
@@ -40788,6 +41201,8 @@ setInterval(() => {
             if (qSocket) { try { io.to(qm.socketId).emit("fighter:kicked", { matchId: match.id, reason: "kicked" }); } catch { /* noop */ } }
             match.waitingQueue.splice(qi, 1);
             fighterEmitArenaUpdate(match);
+            // O-NEW175: キックされた待機者のボイス在籍も外す。
+            fighterArenaVoiceRemoveUser(match, targetUserId, true);
             return reply({ ok: true, kicked: "queue" });
           }
         }
@@ -40803,6 +41218,8 @@ setInterval(() => {
               match.pendingSpectators.splice(pi, 1);
               fighterEmitArenaUpdate(match);
             }
+            // O-NEW175: キックされた観戦待ちのボイス在籍も外す。
+            fighterArenaVoiceRemoveUser(match, targetUserId, true);
             return reply({ ok: true, kicked: "spectator" });
           }
         }
@@ -40833,6 +41250,8 @@ setInterval(() => {
           // ここで遅延初期化し、参加側は instanceof Set でガードする。
           if (!(match.kickedUserIds instanceof Set)) match.kickedUserIds = new Set();
           match.kickedUserIds.add(targetUserId);
+          // O-NEW175: 試合中キックでもボイス在籍を外す (再入場禁止と対)。
+          fighterArenaVoiceRemoveUser(match, targetUserId, true);
           fighterArenaKickReturnToLobby(match, slot);
           fighterArenaLogPush(match, "kick", `${kickedName} をキックしたため試合を中断しアリーナに戻りました`, socket.data.displayName || "ホスト");
           fighterEmitToArenaMembers(match, "fighter:arena-match-voided", { matchId: match.id, kickedUserId: targetUserId, kickedName });
@@ -40841,6 +41260,8 @@ setInterval(() => {
           return reply({ ok: true, kicked: "player", matchVoided: true });
         }
         fighterLeaveMatch(targetSocket, match, "leave");
+        // O-NEW175: キックされたプレイヤーのボイス在籍も外す。
+        fighterArenaVoiceRemoveUser(match, targetUserId, true);
         if (fighterMatches.has(match.id)) fighterEmitArenaUpdate(match);
         return reply({ ok: true, kicked: "player" });
       } catch { return reply({ ok: false, error: "failed" }); }
@@ -41045,16 +41466,19 @@ setInterval(() => {
         if (typeof payload?.maxPlayers === "number") return reply({ ok: false, error: "cannot-change-players" });
         // O-NEW165: 試合中の teamMode/firstTo/rotation/maxSpectators 変更は
         // 進行中の決着判定へ漏らさず、保留して次の試合から適用する。
+        // O-NEW171: 保留分もゲート (arenaType) を通ってから確定する。
+        // 従来は検証前に書き込んでいたため、ゲート失敗でエラー返却しても
+        // 保留分だけ残って次試合に無言適用されていた。
         let deferredRules = false;
+        let deferredPending = null;
         if (match.status === "fighting" || match.status === "paused") {
-          const pending = { ...(match._pendingArenaRules || {}) };
+          const pending = {};
           let hasPending = false;
           for (const k of ["teamMode", "firstTo", "rotation", "maxSpectators"]) {
             if (payload && k in payload) { pending[k] = payload[k]; hasPending = true; }
           }
           if (hasPending) {
-            match._pendingArenaRules = pending;
-            deferredRules = true;
+            deferredPending = pending;
             payload = { ...payload };
             for (const k of ["teamMode", "firstTo", "rotation", "maxSpectators"]) delete payload[k];
           }
@@ -41075,6 +41499,26 @@ setInterval(() => {
             }
             nextArenaType = v;
           }
+        }
+        // O-NEW171: ゲートを通ったので保留分を確定し、表示用の変更文も作る。
+        const deferredChanges = [];
+        if (deferredPending) {
+          match._pendingArenaRules = { ...(match._pendingArenaRules || {}), ...deferredPending };
+          deferredRules = true;
+          const pv = fighterPendingArenaRulesPayload(match) || {};
+          if (typeof pv.teamMode === "boolean" && (pv.teamMode && match.players.length === 4) !== !!match.teamMode) {
+            deferredChanges.push(`チーム戦 ${match.teamMode ? "ON" : "OFF"}→${pv.teamMode && match.players.length === 4 ? "ON" : "OFF"}`);
+          }
+          if (typeof pv.firstTo === "number" && pv.firstTo !== (match.firstTo ?? 0)) {
+            deferredChanges.push(`先に${pv.firstTo === 0 ? "なし" : pv.firstTo + "勝"}`);
+          }
+          if (typeof pv.rotation === "string" && pv.rotation !== match.rotation) {
+            deferredChanges.push(`ローテーション ${match.rotation}→${pv.rotation}`);
+          }
+          if (typeof pv.maxSpectators === "number" && pv.maxSpectators !== match.maxSpectators) {
+            deferredChanges.push(`観戦者上限 ${match.maxSpectators}→${pv.maxSpectators}`);
+          }
+          if (deferredChanges.length === 0) deferredChanges.push("保留中のルール");
         }
         const changes = [];
         if (typeof payload?.stocks === "number") {
@@ -41189,13 +41633,18 @@ setInterval(() => {
         if (typeof payload?.hazardsOn === "boolean") {
           if (payload.hazardsOn !== (match.hazardsOn !== false)) { changes.push(`ハザード ${payload.hazardsOn ? "ON" : "OFF"}`); match.hazardsOn = payload.hazardsOn; }
         }
-        if (changes.length === 0) return reply({ ok: true, changed: deferredRules, deferred: deferredRules, ...fighterArenaInfoPayload(match) });
+        if (changes.length === 0 && !deferredRules) return reply({ ok: true, changed: false, deferred: false, ...fighterArenaInfoPayload(match) });
         // 待機中は試合状態も作り直す (ストック・制限時間の変更を反映)。
         if (match.status === "waiting") fighterArenaRebuildState(match);
-        const text = `ルール変更: ${changes.join("、")}`;
+        // O-NEW171: 保留のみの変更もログ・配信する (従来は無言で次試合に
+        // 変わっていた。本家はルール変更をアリーナログ＋バナー表示)。
+        const textParts = [];
+        if (changes.length > 0) textParts.push(`ルール変更: ${changes.join("、")}`);
+        if (deferredRules) textParts.push(`ルール変更（次の試合から）: ${deferredChanges.join("、")}`);
+        const text = textParts.join(" / ");
         fighterArenaLogPush(match, "rules", text, socket.data.displayName || "ホスト");
         match.lastActive = Date.now();
-        fighterEmitToArenaMembers(match, "fighter:arena-rules-changed", { matchId: match.id, rules: { stocks: match.stocks, timeLimit: match.timeLimit, timeBattle: !!match.timeBattle, stageMode: fighterSanitizeStageMode(match.stageMode), maxPlayers: match.players.length, maxSpectators: match.maxSpectators, rotation: match.rotation, arenaType: match.arenaType, teamMode: !!match.teamMode, teamAttack: !!match.teamAttack, bgm: fighterSanitizeArenaBgm(match.bgm), voiceEnabled: !!match.voiceEnabled, firstTo: match.firstTo ?? 0, handicaps: match.handicaps ?? [], underdogBoost: !!match.underdogBoost, staminaHp: match.staminaHp ?? match.state?.staminaHp ?? 0, fsMeterOn: !!match.fsMeterOn, launchRate: match.launchRate ?? match.state?.launchRate ?? 1, hazardsOn: match.hazardsOn ?? match.state?.hazardsOn ?? true }, byName: socket.data.displayName || "ホスト", text });
+        fighterEmitToArenaMembers(match, "fighter:arena-rules-changed", { matchId: match.id, rules: { stocks: match.stocks, timeLimit: match.timeLimit, timeBattle: !!match.timeBattle, stageMode: fighterSanitizeStageMode(match.stageMode), maxPlayers: match.players.length, maxSpectators: match.maxSpectators, rotation: match.rotation, arenaType: match.arenaType, teamMode: !!match.teamMode, teamAttack: !!match.teamAttack, bgm: fighterSanitizeArenaBgm(match.bgm), voiceEnabled: !!match.voiceEnabled, firstTo: match.firstTo ?? 0, handicaps: match.handicaps ?? [], underdogBoost: !!match.underdogBoost, staminaHp: match.staminaHp ?? match.state?.staminaHp ?? 0, fsMeterOn: !!match.fsMeterOn, launchRate: match.launchRate ?? match.state?.launchRate ?? 1, hazardsOn: match.hazardsOn ?? match.state?.hazardsOn ?? true }, pendingRules: fighterPendingArenaRulesPayload(match), deferred: deferredRules, byName: socket.data.displayName || "ホスト", text });
         fighterEmitArenaUpdate(match);
         fighterEmitLobby(match);
         return reply({ ok: true, changed: true, deferred: deferredRules, ...fighterArenaInfoPayload(match) });
@@ -41335,8 +41784,18 @@ setInterval(() => {
         // (記録は match.kickedUserIds。レート制限の後・タイプ/公開範囲ゲートより前)。
         if (match.kickedUserIds instanceof Set && match.kickedUserIds.has(userId)) return reply({ ok: false, error: "kicked" });
         if (match.players.some((p) => p && p.userId === userId)) return reply({ ok: false, error: "in-match" });
+        // O-NEW169: 他試合で対戦中なら待機列にも入れない (昇格で
+        // 進行中の所属が上書きされるため)。
+        const otherMatchQueue = fighterOtherPlayerMatch(socket, match);
+        if (otherMatchQueue && (otherMatchQueue.status === "fighting" || otherMatchQueue.status === "paused")) {
+          return reply({ ok: false, error: "in-match" });
+        }
         if (!Array.isArray(match.waitingQueue)) match.waitingQueue = [];
         if (match.waitingQueue.some((q) => q.userId === userId)) {
+          // O-NEW169/172: 再送 (再接続含む) でも他所属を解除し、
+          // 待機列エントリの socketId を差し替えて順番を継続する。
+          fighterClearOtherAffiliations(socket, match, { keepQueueInKeep: true, keepPendingInKeep: true });
+          fighterArenaRebindQueue(match, socket);
           // O-NEW109: 再送時に操作設定を更新する (設定変更後の再送用)。
           // O-NEW71: 待機列でのキャラ変更も再送で受ける (順番は維持。本家は
           // 待機エリアで優先キャラを変更できる。リング残留中の変更は未対応)。
@@ -41386,6 +41845,13 @@ setInterval(() => {
           return reply({ ok: true, action: "join-ring" });
         }
         if (match.waitingQueue.length >= FIGHTER_ARENA_QUEUE_MAX) return reply({ ok: false, error: "queue-full" });
+        // O-NEW169: await 中に他試合が開始していたら待機列に入れない。
+        // 確定時に他所属を全て解除する (同一アリーナの観戦は維持)。
+        const otherMatchQueueCommit = fighterOtherPlayerMatch(socket, match);
+        if (otherMatchQueueCommit && (otherMatchQueueCommit.status === "fighting" || otherMatchQueueCommit.status === "paused")) {
+          return reply({ ok: false, error: "in-match" });
+        }
+        fighterClearOtherAffiliations(socket, match, { keepQueueInKeep: true, keepPendingInKeep: true });
         const charId = typeof payload?.charId === "string" && Object.hasOwn(FIGHTER_CHARACTERS, payload.charId) ? payload.charId : "mario";
         const name = socket.data.displayName || "参加者";
         // O-NEW119: ステージ希望 (choice のときの自分の希望) とカラーを
@@ -41420,6 +41886,9 @@ setInterval(() => {
         match.waitingQueue.splice(idx, 1);
         match.lastActive = Date.now();
         fighterEmitArenaUpdate(match);
+        // O-NEW175: 待機列離脱でメンバーでなくなったらボイスも外す
+        // (観戦中なら fighterArenaVoiceRemoveSocket が残す)。
+        fighterArenaVoiceRemoveSocket(match, socket.id, false);
         return reply({ ok: true });
       } catch { return reply({ ok: false, error: "failed" }); }
     });
@@ -41430,6 +41899,24 @@ setInterval(() => {
     // (対戦者・観戦者・待機列・観戦待ち) のみで、voiceEnabled が OFF の
     // アリーナでは参加できない。アリーナに参加していないソケットからの
     // 要求は拒否する。
+    // 入力処理 #13: arena 音声 ID の正規化。長さ検査を正規化 (trim/
+    // toUpperCase) より先に行う normalizeMatchCodeId を使う (従来は
+    // 最大約5MBの文字列をコピーしてから照合していた)。無効コード
+    // (長すぎる・存在しない) の経路には緩いレート制限 (30回/分) を
+    // 掛け、signal/state の無制限な照合連打を止める。正規の
+    // シグナリング・ミュート送信は数えない。
+    const fighterArenaVoiceCode = (payload) => {
+      const raw = typeof payload?.arenaId === "string" ? payload.arenaId
+        : (typeof payload?.matchId === "string" ? payload.matchId
+        : (typeof payload?.code === "string" ? payload.code
+        : (typeof payload === "string" ? payload : "")));
+      return normalizeMatchCodeId(raw);
+    };
+    const fighterArenaVoiceInvalidCode = (socket, reply) => {
+      if (invalidAttemptLimitExceeded(socket, "fighter:arena-voice")) return reply({ ok: false, error: "rate-limited" });
+      recordInvalidAttempt(socket, "fighter:arena-voice");
+      return reply({ ok: false, error: "not-found" });
+    };
     socket.on("fighter:arena-voice-join", (payload, acknowledge) => {
       const reply = typeof acknowledge === "function" ? acknowledge : () => {};
       try {
@@ -41437,8 +41924,8 @@ setInterval(() => {
         // 2026-12-08 連続スイープ 0141 #10: 出入りの連打でルーム全員への
         // ピア一覧配信が洪水になるのを防ぐ (10回/分)。
         if (gameRateLimited("fighter:arena-voice-join:" + socket.data.userId, 10, 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
-        const code = (typeof payload?.arenaId === "string" ? payload.arenaId : (typeof payload?.matchId === "string" ? payload.matchId : (typeof payload?.code === "string" ? payload.code : (typeof payload === "string" ? payload : "")))).trim().toUpperCase();
-        const match = fighterMatches.get(code);
+        const code = fighterArenaVoiceCode(payload);
+        const match = code ? fighterMatches.get(code) : null;
         if (!match) return reply({ ok: false, error: "not-found" });
         if (!match.arena) return reply({ ok: false, error: "not-arena" });
         if (!fighterArenaIsMember(match, socket)) return reply({ ok: false, error: "not-in-arena" });
@@ -41456,8 +41943,8 @@ setInterval(() => {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
         // 2026-12-08 連続スイープ 0141 #10: join と同じく 10回/分で制限する。
         if (gameRateLimited("fighter:arena-voice-leave:" + socket.data.userId, 10, 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
-        const code = (typeof payload?.arenaId === "string" ? payload.arenaId : (typeof payload?.matchId === "string" ? payload.matchId : (typeof payload?.code === "string" ? payload.code : (typeof payload === "string" ? payload : "")))).trim().toUpperCase();
-        const match = fighterMatches.get(code);
+        const code = fighterArenaVoiceCode(payload);
+        const match = code ? fighterMatches.get(code) : null;
         if (!match) return reply({ ok: false, error: "not-found" });
         const room = fighterArenaVoiceRooms.get(match.id);
         if (room && room.has(socket.id)) {
@@ -41476,9 +41963,9 @@ setInterval(() => {
       const reply = typeof acknowledge === "function" ? acknowledge : () => {};
       try {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
-        const code = (typeof payload?.arenaId === "string" ? payload.arenaId : (typeof payload?.matchId === "string" ? payload.matchId : (typeof payload?.code === "string" ? payload.code : (typeof payload === "string" ? payload : "")))).trim().toUpperCase();
-        const match = fighterMatches.get(code);
-        if (!match) return reply({ ok: false, error: "not-found" });
+        const code = fighterArenaVoiceCode(payload);
+        const match = code ? fighterMatches.get(code) : null;
+        if (!match) return fighterArenaVoiceInvalidCode(socket, reply);
         const room = fighterArenaVoiceRooms.get(match.id);
         const to = typeof payload?.to === "string" ? payload.to : "";
         if (!room || !room.has(socket.id) || !to || !room.has(to)) return reply({ ok: false, error: "not-in-voice" });
@@ -41494,9 +41981,9 @@ setInterval(() => {
       const reply = typeof acknowledge === "function" ? acknowledge : () => {};
       try {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
-        const code = (typeof payload?.arenaId === "string" ? payload.arenaId : (typeof payload?.matchId === "string" ? payload.matchId : (typeof payload?.code === "string" ? payload.code : (typeof payload === "string" ? payload : "")))).trim().toUpperCase();
-        const match = fighterMatches.get(code);
-        if (!match) return reply({ ok: false, error: "not-found" });
+        const code = fighterArenaVoiceCode(payload);
+        const match = code ? fighterMatches.get(code) : null;
+        if (!match) return fighterArenaVoiceInvalidCode(socket, reply);
         const room = fighterArenaVoiceRooms.get(match.id);
         if (!room || !room.has(socket.id)) return reply({ ok: false, error: "not-in-voice" });
         if (typeof payload?.muted !== "boolean") return reply({ ok: false, error: "failed" });
