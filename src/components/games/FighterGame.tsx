@@ -13675,6 +13675,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
   }, [cpuLevelNum]);
   useEffect(() => {
     pausedRef.current = paused;
+    if (paused) edgeRef.current.clear();
   }, [paused]);
   useEffect(() => {
     phaseRef.current = phase;
@@ -13886,7 +13887,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
       // 選択画面等での押下が試合開始時に誤爆しないよう fight 限定)。
       // keyup では消さない (オンラインと同じく、離すまでの短タップも
       // 次の読み取りで 1 回だけ拾うため)。
-      if (!e.repeat && phaseRef.current === "fight") edgeRef.current.add(e.code);
+      if (!e.repeat && phaseRef.current === "fight" && !pausedRef.current) edgeRef.current.add(e.code);
     };
     const up = (e: KeyboardEvent) => keysRef.current.delete(e.code);
     const blur = () => { keysRef.current.clear(); edgeRef.current.clear(); };
@@ -15076,25 +15077,29 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
           applyStageMusic(next.current);
           playSfx("confirm");
         }
-        const inputs = readInputs();
-        // S-2911-NEW297: シェアストックは本家通り脱落した本人が攻撃+必殺
-        // (A+B) 同時押しで発動する (SmashWiki「Share stock」: Brawl 以降)。
-        // 人間スロットは P1 (cpu/two/ffa) と P2 (two/ffa)。CPU スロットは
-        // 本家通り自動では使わず、ポーズメニューのボタンで手動発動できる。
-        // 押しっぱなしのまま脱落した場合は発動しない (エッジ検出)。
-        if (m.teamMode && !m.over) {
-          const humanSlots = modeRef.current === "two" || modeRef.current === "ffa" ? [0, 1] : [0];
-          for (const i of humanSlots) {
-            const inp = inputs[i];
-            const f = m.fighters[i];
-            const ab = !!inp && !!inp.attack && !!inp.special;
-            if (ab && !shareStockPrevRef.current[i] && f && f.stocks === 0 && f.eliminated && !demoRef.current) {
-              shareStock(m, f.id);
+        stepMatch(m, dt, () => {
+          // 物理ティックが走るまで短タップを消費しない (高 Hz・スロー時)。
+          const inputs = readInputs();
+          // S-2911-NEW297: シェアストックは本家通り脱落した本人が攻撃+必殺
+          // (A+B) 同時押しで発動する (SmashWiki「Share stock」: Brawl 以降)。
+          // 人間スロットは P1 (cpu/two/ffa) と P2 (two/ffa)。CPU スロットは
+          // 本家通り自動では使わず、ポーズメニューのボタンで手動発動できる。
+          // 押しっぱなしのまま脱落した場合は発動しない (エッジ検出)。
+          // デモ対戦では発動しない (パッチで落ちたガードを復元)。
+          if (m.teamMode && !demoRef.current) {
+            const humanSlots = modeRef.current === "two" || modeRef.current === "ffa" ? [0, 1] : [0];
+            for (const i of humanSlots) {
+              const inp = inputs[i];
+              const f = m.fighters[i];
+              const ab = !!inp && !!inp.attack && !!inp.special;
+              if (ab && !shareStockPrevRef.current[i] && f && f.stocks === 0 && f.eliminated && !demoRef.current) {
+                shareStock(m, f.id);
+              }
+              shareStockPrevRef.current[i] = ab;
             }
-            shareStockPrevRef.current[i] = ab;
           }
-        }
-        stepMatch(m, dt, inputs);
+          return inputs;
+        });
         const ev = drainEvents(m);
         // サウンド配線: ヒット・KO・シールドブレイク・受け身・状態変化の音。
         handleMatchSfx(m, ev, sfxPrevRef.current);

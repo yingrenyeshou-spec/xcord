@@ -25486,9 +25486,10 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
 /**
  * 実時間を固定ステップに分割して進める。
  * @param dtMs 前フレームからの経過ミリ秒 (タブ復帰時などの巨大な値は丸める)
+ * @param inputSource 入力配列、または最初のティック直前に一度だけ呼ぶ入力取得関数
  * @returns 実行したステップ数
  */
-export function stepMatch(state: MatchState, dtMs: number, inputs: FighterInput[], maxSteps = 6): number {
+export function stepMatch(state: MatchState, dtMs: number, inputSource: FighterInput[] | (() => FighterInput[]), maxSteps = 6): number {
   if (state.over) return 0;
   if (state.slowmoT > 0) state.slowmoT = Math.max(0, state.slowmoT - dtMs / 1000);
   // S-2911-NEW212: いろいろ乱闘の速度 (slow=0.5・fast=1.5) を dt 換算に
@@ -25511,6 +25512,12 @@ export function stepMatch(state: MatchState, dtMs: number, inputs: FighterInput[
   // タブ復帰時の暴走防止)。
   const cap = Math.min(24, Math.max(maxSteps, Math.ceil(clamped / STEP)));
   let remaining = (state.stepRemainder ?? 0) + clamped;
+  if (remaining < STEP || cap <= 0) {
+    state.stepRemainder = remaining;
+    return 0;
+  }
+  // 0 ティックの描画フレームで短いキー入力を消費しない。
+  const inputs = typeof inputSource === "function" ? inputSource() : inputSource;
   let steps = 0;
   while (remaining >= STEP && steps < cap) {
     tickOnce(state, inputs);
