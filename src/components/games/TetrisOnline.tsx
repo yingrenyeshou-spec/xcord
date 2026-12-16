@@ -554,7 +554,7 @@ export default function TetrisOnline({
     // opponentId は送らない (2026-12-15): サーバーは相補記録が無いと 400 で
     // 弾くため、先に送った側・相手が送らない場合は永久に記録されなかった。
     // ゲスト相手の試合も勝敗として記録する (2026-12-15)。
-    // 戦闘力の増減はサーバー側で確定し、量産対策の倍率・上限も
+    // 戦闘力の増減はサーバー側で確定し、量産対策の倍率も
     // サーバーが掛けるため、ここは通常どおり報告する。
     reportGameResult("tetris", state.result.win ? "win" : "lose");
     if (state.result.myScore > 0) updateScoreRecord("tetris:score", state.result.myScore);
@@ -1023,11 +1023,6 @@ export default function TetrisOnline({
                       {(ratingDelta.gainMultiplier ?? 1) < 1 && (
                         <span className="text-[11px] font-bold text-white/55">
                           新規ゲスト相手のため、勝ち分の増加は抑えめです
-                        </span>
-                      )}
-                      {(ratingDelta.dailyCapReduction ?? 0) > 0 && (
-                        <span className="text-[11px] font-bold text-white/55">
-                          今日のゲスト戦ゲイン上限に達したため、増加はここまでです
                         </span>
                       )}
                       {(ratingDelta.provisionalLeft ?? 0) > 0 && (

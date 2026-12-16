@@ -37803,8 +37803,9 @@ const TETRIS_RATING_INITIAL = 1500;
 const TETRIS_RATING_MIN = 100;
 const TETRIS_RATING_MAX = 4000;
 const TETRIS_PROVISIONAL_GAMES = 10; // 認定戦 (K が大きい)
-const TETRIS_GUEST_DAILY_GAIN_CAP = 96; // ゲスト本人の1日ゲイン上限
-const TETRIS_LOGGED_GUEST_DAILY_GAIN_CAP = 48; // ログイン済みがゲスト戦で得る1日上限
+// ゲスト戦の1日ゲイン上限は撤廃 (2026-12-16 ユーザー指示)。
+// 勝てば上限なく戦闘力が上がる。同一相手減衰・新規ゲスト相手の
+// 獲得減・8秒未満/無操作KO無効などの上限以外の対策は維持。
 const TETRIS_RANK_BANDS = [
   [2500, "レジェンド"], [2300, "グランドマスター"], [2100, "マスター"],
   [1900, "ダイヤ"], [1700, "プラチナ"], [1500, "ゴールド"],
@@ -37975,9 +37976,6 @@ function tetrisPickPair(queue, now) {
   }
   return null;
 }
-function tetrisJstDateKey(now = Date.now()) {
-  return new Date(now + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
-}
 function tetrisRatingShape(row, isGuest) {
   return {
     rating: row.rating,
@@ -37987,8 +37985,6 @@ function tetrisRatingShape(row, isGuest) {
     streak: row.streak,
     bestStreak: row.bestStreak,
     isGuest: isGuest === true,
-    dailyGainDate: isGuest ? row.dailyGainDate : row.guestGainDate,
-    dailyGainToday: isGuest ? row.dailyGainToday : row.guestGainToday,
   };
 }
 async function tetrisGetRating(userId, options = {}) {
@@ -37996,7 +37992,7 @@ async function tetrisGetRating(userId, options = {}) {
   const fallback = {
     rating: TETRIS_RATING_INITIAL, wins: 0, losses: 0,
     peak: TETRIS_RATING_INITIAL, streak: 0, bestStreak: 0,
-    isGuest, dailyGainDate: null, dailyGainToday: 0,
+    isGuest,
   };
   try {
     if (isGuest) {
@@ -38294,26 +38290,12 @@ async function tetrisApplyRating(match, winnerUserId, loserUserId, reason) {
   }
   if (!d.voidMatch) tetrisPairRecord(winnerUserId, loserUserId, Date.now());
 
-  // サブ垢対策4: ゲストが絡む試合の勝者ゲインには1日上限を付ける。
-  // ログイン済みは+48、ゲスト本人は+96まで。負けの下がりは上限なし。
-  const dateKey = tetrisJstDateKey(match.finishedAt || Date.now());
-  const dailyCap = guestInvolved
-    ? (w.isGuest ? TETRIS_GUEST_DAILY_GAIN_CAP : TETRIS_LOGGED_GUEST_DAILY_GAIN_CAP)
-    : null;
-  const dailyGainBefore = w.dailyGainDate === dateKey ? Math.max(0, w.dailyGainToday || 0) : 0;
-  const uncappedWinnerDelta = d.winnerDelta;
-  const cappedWinnerDelta = d.voidMatch || dailyCap === null
-    ? uncappedWinnerDelta
-    : Math.min(uncappedWinnerDelta, Math.max(0, dailyCap - dailyGainBefore));
-  const dailyCapReduction = Math.max(0, uncappedWinnerDelta - cappedWinnerDelta);
-  d = { ...d, winnerDelta: cappedWinnerDelta };
+  // ゲスト戦の1日ゲイン上限は撤廃済み (2026-12-16)。勝者ゲインは
+  // そのまま全額反映する。
 
   const clamp = (v) => Math.min(TETRIS_RATING_MAX, Math.max(TETRIS_RATING_MIN, v));
   const wAfter = clamp(w.rating + d.winnerDelta);
   const lAfter = clamp(l.rating + d.loserDelta);
-  const actualWinnerDelta = Math.max(0, wAfter - w.rating);
-  const winnerDailyGainAfter = dailyGainBefore + (d.voidMatch ? 0 : actualWinnerDelta);
-  const loserDailyGainAfter = l.dailyGainDate === dateKey ? Math.max(0, l.dailyGainToday || 0) : 0;
   const wStreak = d.voidMatch ? w.streak : (w.streak > 0 ? w.streak + 1 : 1);
   const lStreak = d.voidMatch ? l.streak : (l.streak < 0 ? l.streak - 1 : -1);
 
@@ -38323,7 +38305,6 @@ async function tetrisApplyRating(match, winnerUserId, loserUserId, reason) {
       const losses = isWinner ? 0 : 1;
       const peak = Math.max(row.peak, after);
       const bestStreak = Math.max(row.bestStreak, streak);
-      const dailyGainToday = isWinner ? winnerDailyGainAfter : loserDailyGainAfter;
       if (row.isGuest) {
         const displayName = sanitizeGuestName(
           player && player.name,
@@ -38342,8 +38323,6 @@ async function tetrisApplyRating(match, winnerUserId, loserUserId, reason) {
             peak: Math.max(TETRIS_RATING_INITIAL, after),
             streak,
             bestStreak: Math.max(0, streak),
-            dailyGainDate: dateKey,
-            dailyGainToday,
             lastIpHash: player.ipHash && player.ipHash !== "unknown" ? player.ipHash : null,
           },
           update: {
@@ -38355,8 +38334,6 @@ async function tetrisApplyRating(match, winnerUserId, loserUserId, reason) {
             peak,
             streak,
             bestStreak,
-            dailyGainDate: dateKey,
-            dailyGainToday,
             ...(player.ipHash && player.ipHash !== "unknown"
               ? { lastIpHash: player.ipHash } : {}),
           },
@@ -38372,7 +38349,6 @@ async function tetrisApplyRating(match, winnerUserId, loserUserId, reason) {
           peak: Math.max(TETRIS_RATING_INITIAL, after),
           streak,
           bestStreak: Math.max(0, streak),
-          ...(guestInvolved ? { guestGainDate: dateKey, guestGainToday: dailyGainToday } : {}),
         },
         update: {
           rating: after,
@@ -38381,7 +38357,6 @@ async function tetrisApplyRating(match, winnerUserId, loserUserId, reason) {
           peak,
           streak,
           bestStreak,
-          ...(guestInvolved ? { guestGainDate: dateKey, guestGainToday: dailyGainToday } : {}),
         },
       });
     };
@@ -38408,10 +38383,6 @@ async function tetrisApplyRating(match, winnerUserId, loserUserId, reason) {
     returnBonus: isWinner ? d.returnBonus : 0,
     lossCushion: isWinner ? 0 : d.lossCushion,
     gainMultiplier: isWinner ? winnerGainMult : 1,
-    dailyCapReduction: isWinner ? dailyCapReduction : 0,
-    dailyGainLeft: isWinner && dailyCap !== null
-      ? Math.max(0, dailyCap - winnerDailyGainAfter)
-      : null,
     provisionalLeft: Math.max(0, TETRIS_PROVISIONAL_GAMES - (wins + losses)),
     wins,
     losses,

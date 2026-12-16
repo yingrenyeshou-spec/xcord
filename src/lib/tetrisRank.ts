@@ -120,9 +120,6 @@ export type TetrisRatingDelta = {
   isGuest?: boolean;
   /** 新規ゲスト・同一IP対策で勝者ゲインに掛かった倍率 (1=通常)。 */
   gainMultiplier?: number;
-  /** 1日上限で削られた分と、今日あと得られる分。 */
-  dailyCapReduction?: number;
-  dailyGainLeft?: number | null;
   /** 相手側の増減 (結果画面で双方分を出す)。 */
   opponentName?: string;
   opponentIsGuest?: boolean;
