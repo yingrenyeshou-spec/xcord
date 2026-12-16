@@ -616,13 +616,31 @@ function Bdr() {
   );
 }
 
+// 反応の絵文字。自作絵文字 (RealMoji) があれば自撮り写真の丸、無ければ標準の絵文字。
+function MojiFace({ emoji, imageUrl, size = 28 }: { emoji: string; imageUrl?: string | null; size?: number }) {
+  if (imageUrl && isLogMediaUrl(imageUrl)) {
+    return (
+      <span className="relative inline-block shrink-0" style={{ width: size, height: size }}>
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src={imageUrl} alt="" className="h-full w-full rounded-full object-cover" />
+        <span className="absolute -bottom-1 -right-1 text-[0.55em] leading-none" style={{ fontSize: size * 0.5 }}>{emoji}</span>
+      </span>
+    );
+  }
+  return <span className="inline-block text-center leading-none" style={{ width: size, fontSize: size * 0.8 }}>{emoji}</span>;
+}
+
 function BdrReactions({ post, onChanged }: { post: any; onChanged?: () => void }) {
   const [counts, setCounts] = useState<Record<string, number>>(post.reactions ?? {});
   const [mine, setMine] = useState<string | null>(post.myReaction ?? null);
+  const [reactors, setReactors] = useState<any[]>(post.reactors ?? []);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [making, setMaking] = useState<string | null>(null);
+  const { data: mojiData, mutate: mutateMojis } = useSWR<{ realmojis: Record<string, string> }>(open || making ? "/api/bdr/realmoji" : null, fetcher);
+  const myMojis = mojiData?.realmojis ?? {};
   // サーバー側の値 (30秒ごとの再取得) に追従する。
-  useEffect(() => { setCounts(post.reactions ?? {}); setMine(post.myReaction ?? null); }, [post.reactions, post.myReaction]);
+  useEffect(() => { setCounts(post.reactions ?? {}); setMine(post.myReaction ?? null); setReactors(post.reactors ?? []); }, [post.reactions, post.myReaction, post.reactors]);
   const react = async (emoji: string) => {
     if (busy) return;
     const next = mine === emoji ? null : emoji;
@@ -634,29 +652,172 @@ function BdrReactions({ post, onChanged }: { post: any; onChanged?: () => void }
     setCounts(c); setMine(next); setOpen(false); setBusy(true);
     try {
       const j = await fetcherPost(`/api/bdr/${post.id}/react`, { emoji: next });
-      setCounts(j.reactions ?? {}); setMine(j.myReaction ?? null);
+      setCounts(j.reactions ?? {}); setMine(j.myReaction ?? null); setReactors(j.reactors ?? []);
       onChanged?.();
     } catch { setCounts(prevCounts); setMine(prevMine); }
     finally { setBusy(false); }
   };
   const shown = Object.entries(counts).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]);
   return (
-    <div className="flex flex-wrap items-center gap-1.5 px-1 pt-2">
-      {shown.map(([emoji, n]) => (
-        <button key={emoji} type="button" onClick={() => react(emoji)} aria-pressed={mine === emoji}
-          className={`rounded-full border px-2.5 py-1 text-sm font-bold ${mine === emoji ? "border-transparent bg-accent text-white" : "border-app"}`}>
-          {emoji} <span className="text-xs">{n}</span>
-        </button>
-      ))}
-      <button type="button" onClick={() => setOpen((v) => !v)} aria-label="リアクションする" aria-expanded={open}
-        className="rounded-full border border-app px-2.5 py-1 text-sm text-muted">＋</button>
+    <div className="px-1 pt-2">
+      <div className="flex flex-wrap items-center gap-1.5">
+        {shown.map(([emoji, n]) => (
+          <button key={emoji} type="button" onClick={() => react(emoji)} aria-pressed={mine === emoji}
+            className={`rounded-full border px-2.5 py-1 text-sm font-bold ${mine === emoji ? "border-transparent bg-accent text-white" : "border-app"}`}>
+            {emoji} <span className="text-xs">{n}</span>
+          </button>
+        ))}
+        <button type="button" onClick={() => setOpen((v) => !v)} aria-label="リアクションする" aria-expanded={open}
+          className="rounded-full border border-app px-2.5 py-1 text-sm text-muted">＋</button>
+      </div>
       {open && (
-        <span className="flex gap-1 rounded-full border border-app bg-secondary px-2 py-0.5">
-          {BDR_REACTION_EMOJIS.map((e) => (
-            <button key={e} type="button" onClick={() => react(e)} className="rounded-full px-1 text-xl transition-transform active:scale-125">{e}</button>
-          ))}
-        </span>
+        <div className="mt-2 rounded-2xl border border-app bg-secondary p-2">
+          <div className="flex flex-wrap gap-1">
+            {BDR_REACTION_EMOJIS.map((e) => (
+              <button key={e} type="button" onClick={() => react(e)} aria-label={`${e}で反応`}
+                className="rounded-full p-1 transition-transform active:scale-125">
+                <MojiFace emoji={e} imageUrl={myMojis[e]} size={34} />
+              </button>
+            ))}
+          </div>
+          <div className="mt-1 flex flex-wrap items-center gap-1 border-t border-app pt-2 text-xs text-muted">
+            <span>自分の絵文字を作る:</span>
+            {BDR_REACTION_EMOJIS.map((e) => (
+              <button key={e} type="button" onClick={() => setMaking(e)} aria-label={`${e}を自撮りで作る`}
+                className="rounded-full border border-app px-2 py-0.5 text-sm">{myMojis[e] ? "✎" : "＋"}{e}</button>
+            ))}
+          </div>
+        </div>
       )}
+      {reactors.length > 0 && (
+        <div className="mt-2 flex flex-wrap gap-2" aria-label="反応した人">
+          {reactors.map((r, k) => (
+            <span key={k} title={r.name} className="inline-flex items-center gap-1 text-xs text-muted">
+              <MojiFace emoji={r.emoji} imageUrl={r.imageUrl} size={30} />
+              <span className="max-w-[5rem] truncate">{r.name}</span>
+            </span>
+          ))}
+        </div>
+      )}
+      {making && (
+        <RealmojiMaker
+          emoji={making}
+          onClose={() => setMaking(null)}
+          onSaved={async () => { setMaking(null); await mutateMojis(); }}
+        />
+      )}
+    </div>
+  );
+}
+
+/* 自撮りで自分だけの絵文字 (RealMoji) を作る。正方形に切り抜いた丸で登録する。 */
+function RealmojiMaker({ emoji, onClose, onSaved }: { emoji: string; onClose: () => void; onSaved: () => void | Promise<void> }) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const [camReady, setCamReady] = useState(false);
+  const [camErr, setCamErr] = useState("");
+  const [blob, setBlob] = useState<Blob | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState("");
+  const previewUrl = useMemo(() => (blob ? URL.createObjectURL(blob) : null), [blob]);
+  useEffect(() => () => { if (previewUrl) URL.revokeObjectURL(previewUrl); }, [previewUrl]);
+
+  const stopStream = useCallback(() => {
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current = null;
+    setCamReady(false);
+  }, []);
+  const openCam = useCallback(async () => {
+    stopStream(); setCamErr("");
+    if (!navigator.mediaDevices?.getUserMedia) { setCamErr("このブラウザではカメラが使えないよ。写真を選んでね"); return; }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "user" }, width: { ideal: 720 }, height: { ideal: 720 } } });
+      streamRef.current = stream;
+      const v = videoRef.current;
+      if (v) { v.srcObject = stream; await v.play().catch(() => {}); setCamReady(!!v.videoWidth); }
+    } catch (e: any) {
+      setCamErr(e?.name === "NotAllowedError" ? "カメラの許可が下りてないよ。写真を選んでも作れるよ" : "カメラを起動できなかったよ。写真を選んでね");
+    }
+  }, [stopStream]);
+  useEffect(() => { void openCam(); return stopStream; }, [openCam, stopStream]);
+
+  // 中央の正方形を 320px に切り抜く (自撮りの顔が丸に収まる)。
+  const cropSquare = async (source: CanvasImageSource, w: number, h: number, mirror: boolean): Promise<Blob | null> => {
+    const side = Math.min(w, h);
+    const canvas = document.createElement("canvas");
+    canvas.width = 320; canvas.height = 320;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    // 鏡像で見ていた通りの向きに保存する (絵文字は「見たままの自分」)。
+    if (mirror) { ctx.translate(320, 0); ctx.scale(-1, 1); }
+    ctx.drawImage(source, (w - side) / 2, (h - side) / 2, side, side, 0, 0, 320, 320);
+    return new Promise((res) => canvas.toBlob(res, "image/jpeg", 0.85));
+  };
+  const shoot = async () => {
+    const v = videoRef.current;
+    if (!v || !v.videoWidth) { setCamErr("カメラがまだ起動してないよ"); return; }
+    const out = await cropSquare(v, v.videoWidth, v.videoHeight, true);
+    if (!out) { setCamErr("撮影に失敗したよ。もう一度押してね"); return; }
+    setBlob(out); stopStream();
+  };
+  const pick = async (f: File | undefined) => {
+    if (!f) return;
+    try {
+      const bmp = await createImageBitmap(f);
+      const out = await cropSquare(bmp, bmp.width, bmp.height, false);
+      bmp.close?.();
+      if (!out) throw new Error("x");
+      setBlob(out); stopStream();
+    } catch { setErr("この写真は使えないよ。JPEGかPNGを選んでね"); }
+  };
+  const save = async () => {
+    if (!blob || saving) return;
+    setSaving(true); setErr("");
+    try {
+      const url = await uploadMedia(blob, `realmoji-${Date.now()}.jpg`);
+      await fetcherPost("/api/bdr/realmoji", { emoji, url }, 2);
+      await onSaved();
+    } catch (e: any) { setErr(e?.message || "保存に失敗しました。もう一度押してね"); }
+    finally { setSaving(false); }
+  };
+
+  return (
+    <div className="fixed inset-0 z-[60] flex flex-col bg-black text-white" role="dialog" aria-label="自分の絵文字を作る">
+      <div className="flex items-center p-3">
+        <button type="button" onClick={() => { stopStream(); onClose(); }} className="rounded-full bg-white/15 px-3 py-1.5 text-sm font-bold">閉じる</button>
+        <span className="ml-3 text-sm font-bold">{emoji} を自撮りで作る</span>
+      </div>
+      <div className="relative flex flex-1 items-center justify-center">
+        <div className="relative aspect-square w-[min(80vw,360px)] overflow-hidden rounded-full border-4 border-white bg-neutral-900">
+          {previewUrl
+            // eslint-disable-next-line @next/next/no-img-element
+            ? <img src={previewUrl} alt="" className="h-full w-full object-cover" />
+            : <video ref={videoRef} className="h-full w-full object-cover" style={{ transform: "scaleX(-1)" }} autoPlay muted playsInline onPlaying={() => setCamReady(true)} />}
+          {!previewUrl && !camReady && !camErr && <span className="absolute inset-0 flex items-center justify-center text-sm font-bold">カメラ起動中…</span>}
+        </div>
+        <span className="absolute bottom-[12%] right-[10%] text-5xl drop-shadow">{emoji}</span>
+      </div>
+      {(camErr || err) && <p className="px-4 pb-1 text-center text-sm font-bold text-red-400">{err || camErr}</p>}
+      <div className="flex items-center justify-center gap-2 p-4">
+        {previewUrl ? (
+          <>
+            <button type="button" className="rounded-full bg-white/15 px-4 py-2.5 text-sm font-bold" disabled={saving}
+              onClick={() => { setBlob(null); setErr(""); void openCam(); }}>撮り直す</button>
+            <button type="button" className="rounded-full bg-white px-6 py-2.5 text-sm font-black text-black disabled:opacity-50" disabled={saving} onClick={save}>
+              {saving ? "保存中…" : "この絵文字にする"}
+            </button>
+          </>
+        ) : (
+          <>
+            <label className="cursor-pointer rounded-full bg-white/15 px-4 py-2.5 text-sm font-bold">
+              写真を選ぶ
+              <input type="file" accept="image/*" className="hidden" onChange={(e) => { void pick(e.target.files?.[0]); e.target.value = ""; }} />
+            </label>
+            <button type="button" onClick={shoot} disabled={!camReady} aria-label="撮る"
+              className="h-16 w-16 rounded-full border-[5px] border-white bg-white/90 active:scale-95 disabled:opacity-40" />
+          </>
+        )}
+      </div>
     </div>
   );
 }

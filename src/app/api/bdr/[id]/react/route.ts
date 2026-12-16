@@ -52,14 +52,26 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   if (emoji === null) {
     await prisma.bdrReaction.deleteMany({ where: { postId: id, userId: meId } });
   } else {
+    // 自分の自作絵文字 (RealMoji) があれば、その写真を反応に付ける。
+    const mojis = await prisma.bdrRealmoji.findUnique({
+      where: { userId_emoji: { userId: meId, emoji } },
+      select: { imageUrl: true },
+    });
+    const imageUrl = mojis?.imageUrl ?? null;
     await prisma.bdrReaction.upsert({
       where: { postId_userId: { postId: id, userId: meId } },
-      create: { postId: id, userId: meId, emoji },
-      update: { emoji },
+      create: { postId: id, userId: meId, emoji, imageUrl },
+      update: { emoji, imageUrl },
     });
   }
-  const rows = await prisma.bdrReaction.groupBy({ by: ["emoji"], where: { postId: id }, _count: { _all: true } });
+  const rows = await prisma.bdrReaction.findMany({
+    where: { postId: id },
+    select: { userId: true, emoji: true, imageUrl: true, user: { select: { displayName: true } } },
+    orderBy: { createdAt: "asc" },
+    take: 200,
+  });
   const counts: Record<string, number> = {};
-  for (const r of rows) counts[r.emoji] = r._count._all;
-  return NextResponse.json({ reactions: counts, myReaction: emoji });
+  for (const r of rows) counts[r.emoji] = (counts[r.emoji] ?? 0) + 1;
+  const reactors = rows.slice(0, 30).map((r) => ({ emoji: r.emoji, imageUrl: r.imageUrl, name: r.user.displayName }));
+  return NextResponse.json({ reactions: counts, myReaction: emoji, reactors });
 }
