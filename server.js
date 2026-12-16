@@ -30963,9 +30963,10 @@ app.prepare().then(() => {
   /**
    * 実時間を固定ステップに分割して進める。
    * @param dtMs 前フレームからの経過ミリ秒 (タブ復帰時などの巨大な値は丸める)
+   * @param inputSource 入力配列、または最初のティック直前に一度だけ呼ぶ入力取得関数
    * @returns 実行したステップ数
    */
-  function fighterStepMatch(state, dtMs, inputs, maxSteps = 6) {
+  function fighterStepMatch(state, dtMs, inputSource, maxSteps = 6) {
       if (state.over)
           return 0;
       if (state.slowmoT > 0)
@@ -30990,6 +30991,12 @@ app.prepare().then(() => {
       // タブ復帰時の暴走防止)。
       const cap = Math.min(24, Math.max(maxSteps, Math.ceil(clamped / FIGHTER_STEP)));
       let remaining = (state.stepRemainder ?? 0) + clamped;
+      if (remaining < FIGHTER_STEP || cap <= 0) {
+          state.stepRemainder = remaining;
+          return 0;
+      }
+      // 0 ティックの描画フレームで短いキー入力を消費しない。
+      const inputs = typeof inputSource === "function" ? inputSource() : inputSource;
       let steps = 0;
       while (remaining >= FIGHTER_STEP && steps < cap) {
           fighterTickOnce(state, inputs);
