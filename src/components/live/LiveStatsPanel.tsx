@@ -38,7 +38,7 @@ export default function LiveStatsPanel({ roomRef, hostId }: { roomRef: RefObject
       const kbps = Math.max(0, Math.round(((bytes - last.bytes) * 8) / (now - last.at)));
       setStats({ source, kbps, fps: Math.round(fps), dropped: source === "obs" ? dropped : null, lost, limit });
     };
-    const timer = window.setInterval(() => void read(), 2000);
+    const timer = window.setInterval(() => { if (!document.hidden) void read(); }, 5000);
     return () => { alive = false; window.clearInterval(timer); };
   }, [roomRef, hostId]);
 

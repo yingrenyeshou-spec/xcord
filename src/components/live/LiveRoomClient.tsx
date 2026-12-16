@@ -69,7 +69,6 @@ function cameraCapture() {
 const CAMERA_PUBLISH = {
   simulcast: true,
   videoCodec: "h264" as const,
-  backupCodec: { codec: "vp8" as const },
   videoEncoding: { maxBitrate: 4_500_000, maxFramerate: 30, priority: "high" as const },
   videoSimulcastLayers: [
     new VideoPreset(640, 360, 600_000, 30),
@@ -85,7 +84,6 @@ const SCREEN_CAPTURE = {
 const SCREEN_PUBLISH = {
   simulcast: true,
   videoCodec: "h264" as const,
-  backupCodec: { codec: "vp8" as const },
   screenShareEncoding: { maxBitrate: 8_000_000, maxFramerate: 60, priority: "high" as const },
   screenShareSimulcastLayers: [
     new VideoPreset(640, 360, 800_000, 30),
@@ -186,8 +184,10 @@ const CaptionOverlay = memo(function CaptionOverlay({ captionsOn, captionSize, o
 const CAPTION_STATUS_LABEL: Record<string, { text: string; cls: string }> = {
   starting: { text: "字幕: 起動中…", cls: "bg-amber-500/20 text-amber-500" },
   listening: { text: "字幕: 聞き取り中", cls: "bg-emerald-500/20 text-emerald-500" },
-  restarting: { text: "字幕: 再接続中…", cls: "bg-amber-500/20 text-amber-500" },
+  restarting: { text: "字幕: 再開中…", cls: "bg-amber-500/20 text-amber-500" },
   blocked: { text: "字幕: マイク許可が必要", cls: "bg-rose-500/20 text-rose-500" },
+  network: { text: "字幕: 認識サーバーに接続できません", cls: "bg-rose-500/20 text-rose-500" },
+  idle: { text: "字幕: 未開始", cls: "bg-amber-500/20 text-amber-500" },
 };
 function CaptionStatusChip({ status }: { status: string }) {
   const info = CAPTION_STATUS_LABEL[status];
@@ -232,8 +232,10 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   const callPubRef = useRef<{ track?: unknown } | null>(null);
   const callPublishingRef = useRef(false);
   const canBroadcast = isHost || isCoHost;
-  const [captionStatus, setCaptionStatus] = useState<"off" | "starting" | "listening" | "restarting" | "blocked">("off");
+  const [captionStatus, setCaptionStatus] = useState<"off" | "starting" | "listening" | "restarting" | "blocked" | "network" | "idle">("off");
   const captionAutoStartedRef = useRef(false);
+  const captionIntentRef = useRef(false);
+  const reconnectBannerTimerRef = useRef<number | null>(null);
   const toggleCaptionsRef = useRef<() => Promise<void>>(async () => undefined);
   const speakerTextRef = useRef<Map<string, { final: string; interim: string }>>(new Map());
   const speakerSeqRef = useRef<Map<string, number>>(new Map());
@@ -278,6 +280,10 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   const lastCaptionFinalRef = useRef("");
   const lastCaptionInterimRef = useRef("");
   const captionSeqRef = useRef(0);
+  const captionSessionRef = useRef(Math.random().toString(36).slice(2));
+  const speakerSessionRef = useRef(new Map<string, string>());
+  const captionNetworkErrorsRef = useRef(0);
+  const autoJoinAttemptedRef = useRef(false);
   const lastInterimSentRef = useRef(0);
   const recognitionRestartRef = useRef<{ timer: number | null; failures: number; startedAt: number }>({ timer: null, failures: 0, startedAt: 0 });
   const [quality, setQuality] = useState<LiveQualityId>("auto");
@@ -387,6 +393,14 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   // 配信者・共同配信者は接続したら字幕を自動で開始する（従来は毎回ボタンを押さないと
   // 字幕が一切出ず、「字幕がない」と見えていた）。字幕既定OFFの配信では自動開始しない。
   const captionsDefaultOn = stream?.captionsDefault !== false;
+  // OBS配信中、配信者がページを開いただけで字幕が始まるよう自動接続する
+  // （カメラ・マイクはpublishしない監視接続）。未接続のままでは字幕が一切出なかった。
+  useEffect(() => {
+    if (!isHost || connected || busy || autoJoinAttemptedRef.current) return;
+    if (!stream || (stream.status !== "live" && stream.status !== "starting")) return;
+    autoJoinAttemptedRef.current = true;
+    void joinRef.current("obs");
+  }, [isHost, connected, busy, stream]);
   useEffect(() => {
     if (!connected || !canBroadcast || !captionsDefaultOn || captionAutoStartedRef.current) return;
     if (!((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition)) return;
@@ -555,8 +569,11 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     return () => window.clearTimeout(timer);
   }, [stream]);
 
-  const applyQualityToPublication = useCallback((pub: RemoteTrackPublication, selected: LiveQualityId, identity = "") => {
+  const applyQualityToPublication = useCallback((pub: RemoteTrackPublication, selected: LiveQualityId, identity = "", isTopTrack = true) => {
     try {
+      // 全映像が画面いっぱいに重なる表示なので、最前面以外は受信自体を止める。
+      // 見えていない映像のデコード（最大19Mbps級）が重さと遅延の原因だった。
+      if (!isTopTrack && !(isHostRef.current && identity.endsWith(":obs"))) { pub.setEnabled(false); return; }
       // 配信者本人のタブは、OBSと同じPCで自分の1080p60映像をデコードしてしまい、
       // 配信が進むほどPCが重くなる原因になる。既定ではOBS映像の受信を止め、
       // モニターONのときだけ 360p/30fps の軽い映像を受ける。
@@ -564,6 +581,14 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
         if (!hostMonitorRef.current) { pub.setEnabled(false); return; }
         pub.setEnabled(true);
         pub.setVideoDimensions({ width: 640, height: 360 });
+        pub.setVideoFPS(30);
+        return;
+      }
+      if (isHostRef.current && !identity.endsWith(":obs")) {
+        // 配信者タブでは共同配信者の映像を軽量に保つ（OBS+ゲームと同じPCのため）
+        pub.setEnabled(true);
+        pub.setVideoDimensions({ width: 640, height: 360 });
+        pub.setVideoFPS(30);
         return;
       }
       if (selected === "audio") {
@@ -591,7 +616,14 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   }, []);
 
   const applyQualityToAll = useCallback((selected: LiveQualityId) => {
-    remoteVideoPubsRef.current.forEach(({ pub, identity }) => applyQualityToPublication(pub, selected, identity));
+    const entries = [...remoteVideoPubsRef.current.values()];
+    const zOf = (pub: RemoteTrackPublication, identity: string) =>
+      identity.endsWith(":obs") ? 10 : pub.source === Track.Source.ScreenShare ? 30 : pub.source === Track.Source.Camera ? 20 : 15;
+    const visible = entries.filter(({ pub }) => !pub.isMuted);
+    const topZ = visible.length ? Math.max(...visible.map(({ pub, identity }) => zOf(pub, identity))) : -1;
+    let topSid = "";
+    for (const { pub, identity } of visible) if (zOf(pub, identity) === topZ) { topSid = pub.trackSid; break; }
+    entries.forEach(({ pub, identity }) => applyQualityToPublication(pub, selected, identity, pub.trackSid === topSid));
   }, [applyQualityToPublication]);
 
   const refreshRemoteVideoInfo = useCallback(() => {
@@ -605,8 +637,8 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     if (pub.kind !== Track.Kind.Video) return;
     remoteVideoPubsRef.current.set(pub.trackSid, { pub, identity });
     refreshRemoteVideoInfo();
-    applyQualityToPublication(pub, qualityRef.current, identity);
-  }, [applyQualityToPublication, refreshRemoteVideoInfo]);
+    applyQualityToAll(qualityRef.current);
+  }, [applyQualityToAll, refreshRemoteVideoInfo]);
 
   useEffect(() => {
     qualityRef.current = quality;
@@ -658,7 +690,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
       } catch { /* 統計が取れない環境では表示しない */ }
     };
     void update();
-    const timer = window.setInterval(() => { if (!document.hidden) void update(); }, 2000);
+    const timer = window.setInterval(() => { if (!document.hidden) void update(); }, 5000);
     return () => { alive = false; window.clearInterval(timer); };
   }, [connected, quality, hasRemoteVideo]);
 
@@ -918,13 +950,12 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
       videoRef.current?.querySelectorAll("video, audio").forEach(el => el.remove());
       const room = new Room({
         // 端末のDPRに合わせて必要な解像度を要求し、回線が厳しい場合は適応的に下げる。
-        adaptiveStream: { pixelDensity: window.devicePixelRatio || 1, pauseVideoInBackground: true },
+        adaptiveStream: { pixelDensity: Math.min(1.25, window.devicePixelRatio || 1), pauseVideoInBackground: true },
         dynacast: true,
         videoCaptureDefaults: CAMERA_CAPTURE,
         publishDefaults: {
           simulcast: true,
           videoCodec: "h264",
-          backupCodec: { codec: "vp8" },
           audioPreset: AudioPresets.musicHighQuality,
         },
       });
@@ -935,11 +966,22 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
         removeTrackElements(() => true);
         setHasRemoteVideo(false);
       };
-      room.on(RoomEvent.Reconnecting, () => { if (roomRef.current === room) setConnState("reconnecting"); });
-      room.on(RoomEvent.SignalReconnecting, () => { if (roomRef.current === room) setConnState("reconnecting"); });
+      // 一瞬の信号再接続で「再接続中」が出て消える誤表示を防ぐ（1.5秒続いたら出す）
+      const showReconnecting = () => {
+        if (roomRef.current !== room || reconnectBannerTimerRef.current) return;
+        reconnectBannerTimerRef.current = window.setTimeout(() => {
+          reconnectBannerTimerRef.current = null;
+          if (roomRef.current === room && room.state !== "connected") setConnState("reconnecting");
+        }, 1500);
+      };
+      room.on(RoomEvent.Reconnecting, showReconnecting);
+      room.on(RoomEvent.SignalReconnecting, showReconnecting);
       room.on(RoomEvent.Reconnected, () => {
         if (roomRef.current !== room) return;
+        if (reconnectBannerTimerRef.current) { window.clearTimeout(reconnectBannerTimerRef.current); reconnectBannerTimerRef.current = null; }
         setConnState("ok"); setConnNotice(null);
+        // 字幕を使っていたら再接続後も続ける（認識が止まっていたら再開）
+        if (captionIntentRef.current && !recognitionRef.current) void toggleCaptionsRef.current();
         rejoinAttemptRef.current = 0; setRejoinAttempt(0);
         // 戻った直後にチャットと配信状態を取り直す (切れていた間の取りこぼし対策)
         void load().then((st) => { if (st.status === "live") return loadChat(); }).catch(() => {});
@@ -970,6 +1012,11 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
         refreshObsPresent(room);
       });
       room.on(RoomEvent.TrackSubscribed, (track, publication, participant) => {
+        // 配信者タブで自分のOBS音声（遅延音）を受信・再生しない。回り込みと負荷防止。
+        if (isHostRef.current && participant.identity.endsWith(":obs") && track.kind === "audio") {
+          publication.setSubscribed(false);
+          return;
+        }
         // LiveKit receiverのジッターバッファを短く保ち、音声・映像の遅延を抑える。
         setLivePlayoutDelay(track);
         registerRemotePublication(publication, participant.identity);
@@ -993,6 +1040,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
       // unmuteで戻す。デバイス切断等でmuteされた場合も同じ経路。
       room.on(RoomEvent.TrackMuted, (publication, participant) => {
         setTrackElementMuted(publication.trackSid, true);
+        applyQualityToAll(qualityRef.current);
         if (participant.isLocal) {
           if (publication.source === Track.Source.Camera) setCameraOn(false);
           if (publication.source === Track.Source.ScreenShare) setScreenShareOn(false);
@@ -1001,6 +1049,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
       });
       room.on(RoomEvent.TrackUnmuted, (publication, participant) => {
         setTrackElementMuted(publication.trackSid, false);
+        applyQualityToAll(qualityRef.current);
         if (participant.isLocal) {
           if (publication.source === Track.Source.Camera) setCameraOn(true);
           if (publication.source === Track.Source.ScreenShare) setScreenShareOn(true);
@@ -1035,6 +1084,12 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
             if (!speakerOrderRef.current.includes(speakerId)) return;
             // 順序が入れ替わった古い字幕は捨てる（seq は話者ごとに独立）
             const seq = typeof event.seq === "number" ? event.seq : 0;
+            // 配信者がリロードするとseqが0に戻る。セッションが変わったら破棄判定をリセット
+            const session = typeof event.session === "string" ? event.session : "";
+            if (session && speakerSessionRef.current.get(speakerId) !== session) {
+              speakerSessionRef.current.set(speakerId, session);
+              speakerSeqRef.current.delete(speakerId);
+            }
             const lastSeq = speakerSeqRef.current.get(speakerId) ?? 0;
             if (seq && seq < lastSeq) return;
             if (seq) speakerSeqRef.current.set(speakerId, seq);
@@ -1175,11 +1230,12 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
 
   function publishCaption(finalText: string, interimText: string, reliable: boolean) {
     const seq = ++captionSeqRef.current;
-    const payload = new TextEncoder().encode(JSON.stringify({ type: "caption", final: finalText, interim: interimText, seq }));
+    const payload = new TextEncoder().encode(JSON.stringify({ type: "caption", final: finalText, interim: interimText, seq, session: captionSessionRef.current }));
     void roomRef.current?.localParticipant.publishData(payload, { reliable, topic: "xcord-live-caption" }).catch(() => undefined);
   }
 
   function stopCaptions() {
+    captionIntentRef.current = false;
     const restart = recognitionRestartRef.current;
     if (restart.timer) window.clearTimeout(restart.timer);
     restart.timer = null; restart.failures = 0; restart.startedAt = 0;
@@ -1199,7 +1255,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     if (!roomRef.current) await join("obs");
     if (!roomRef.current) { setError("字幕を送るための接続ができませんでした。先に配信へ接続してください。"); return; }
     const rec = new Ctor();
-    rec.lang = "ja-JP"; rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 5;
+    rec.lang = "ja-JP"; rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 2;
     const selfId = () => captionSpeakerKey(roomRef.current?.localParticipant.identity ?? "");
     const selfName = () => roomRef.current?.localParticipant.name || "";
     setCaptionStatus("starting");
@@ -1235,6 +1291,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     }
     rec.onresult = (ev: any) => {
       recognitionRestartRef.current.failures = 0;
+      captionNetworkErrorsRef.current = 0;
       setCaptionStatus("listening");
       let finalRaw = ""; let interimRaw = ""; let confidence: number | undefined;
       let finalCount = 0;
@@ -1279,6 +1336,9 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
         setError("マイク許可がないため字幕を出せません。ブラウザのマイク許可を確認してください。字幕はOSの既定マイクを使います。");
         stopCaptions();
         setCaptionStatus("blocked");
+      } else if (ev.error === "network") {
+        captionNetworkErrorsRef.current += 1;
+        if (captionNetworkErrorsRef.current >= 3) setCaptionStatus("network");
       } else if (ev.error === "audio-capture") {
         setError("字幕用マイクが見つかりません。OSの既定マイクを確認してください。再接続を試みます。");
       }
@@ -1301,7 +1361,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
           try { rec.start(); }
           catch (e) {
             // 既に開始済みなら何もしない。それ以外は onend が来ないので自前で再試行する。
-            if ((e as { name?: string })?.name === "InvalidStateError") return;
+            if ((e as { name?: string })?.name === "InvalidStateError") { setCaptionStatus("listening"); return; }
             if (retry < 8) attempt(retry + 1);
             else { setCaptionStatus("blocked"); setError("字幕の音声認識を再開できませんでした。「リアルタイム字幕」をもう一度押してください。"); }
           }
@@ -1310,7 +1370,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
       attempt(0);
     };
     recognitionRef.current = rec;
-    try { rec.start(); setCaptioning(true); setError(""); } catch { setError("字幕を開始できませんでした。"); recognitionRef.current = null; setCaptionStatus("off"); }
+    try { rec.start(); captionIntentRef.current = true; setCaptioning(true); setError(""); } catch { setError("字幕を開始できませんでした。"); recognitionRef.current = null; setCaptionStatus("off"); }
   }
 
   toggleCaptionsRef.current = toggleCaptions;
@@ -1882,7 +1942,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
             {CAPTION_SIZES.map(s => <button key={s.id} aria-pressed={captionSize === s.id} onClick={() => { setCaptionSize(s.id); window.localStorage.setItem("xcord-live-caption-size", s.id); }} className={`rounded-lg border-2 px-2.5 py-2 text-sm font-bold ${captionSize === s.id ? "border-rose-600 bg-rose-600 text-white" : "border-[color-mix(in_srgb,var(--text-primary)_28%,transparent)] bg-[var(--bg-secondary)] text-[var(--text-primary)]"}`}>{s.label}</button>)}
           </span>}
           {isHost && stream.status !== "ended" && stream.status !== "scheduled" && !connected && <button onClick={() => void toggleCaptions()} aria-pressed={captioning} className={btnClass}><Captions size={16}/>{captioning ? "字幕を止める" : "リアルタイム字幕（OBSでも可）"}</button>}
-          {canBroadcast && captionStatus !== "off" && <CaptionStatusChip status={captionStatus} />}
+          {canBroadcast && <CaptionStatusChip status={captioning ? captionStatus : captionStatus === "off" ? "idle" : captionStatus} />}
           {captioning && <span role="status" className="inline-flex items-center rounded-lg border border-[color-mix(in_srgb,var(--text-primary)_18%,transparent)] bg-[var(--bg-secondary)] px-2.5 py-2 text-xs font-bold text-[color-mix(in_srgb,var(--text-primary)_78%,transparent)]">認識補助語彙 {captionHintCount}件</span>}
           {connected && isHost && <>
             <button onClick={() => setCallMixOn(v => !v)} aria-pressed={callMixOn} disabled={!voiceCall.joined && !callMixOn} title={voiceCall.joined ? "通話相手の声を配信に流す" : "先にxcordの通話に参加してください"} className={`${btnClass} disabled:opacity-50`}><PhoneCall size={16}/>通話音声を配信に{callMixActive ? "入れている" : callMixOn ? "（通話待ち）" : voiceCall.joined ? "入れる" : "（通話に参加すると使える）"}</button>

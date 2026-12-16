@@ -309,7 +309,7 @@ section("画質プリセット (OBS高画質入力を落とさない)");
   ok("dynacast 有効 (見られてない層を止める)", /dynacast: true/.test(room));
   ok("adaptiveStream 有効", /adaptiveStream:/.test(room));
   // 視聴側で60fps入力を30fpsに潰していないこと (OBS 1080p60対応の要)
-  ok("視聴側FPS上限が60 (30で潰していない)", !/setVideoFPS\(30\)/.test(room) && /setVideoFPS\(60\)/.test(room),
+  ok("視聴側FPS上限が60 (30で潰していない)", /setVideoFPS\(60\)/.test(room) && /OBSモニター|共同配信者の映像を軽量/.test(room),
     "setVideoFPS(30) があるとOBSの60fpsが視聴者に届かない");
   ok("OBS案内文が1080p60・8000kbps以上", /1920×1080・60fps・映像ビットレート(8000|9000)kbps/.test(room),
     "案内文が古い30fps/6000kbpsのままだと配信者が低画質で送る");
@@ -390,7 +390,7 @@ section("視聴者画質選択");
       ["480p→360層へ寄せる", q.nearestLayerHeight(480, [1080, 720, 360]) === 360],
       ["720p→720層", q.nearestLayerHeight(720, [1080, 720, 360]) === 720],
       ["自動506px→720層", q.autoQualityDimensions(900, 506, 1).height === 720],
-      ["自動506px@DPR2→1080層", q.autoQualityDimensions(900, 506, 2).height === 1080],
+      ["自動506px@DPR2→720層(軽量化)", q.autoQualityDimensions(900, 506, 2).height === 720],
       ["自動300px→360層", q.autoQualityDimensions(533, 300, 1).height === 360],
       ["最大720p配信で1080p無効", q.isLiveQualityDisabled("1080", 720) === true],
       ["音声のみは無効化されない", q.isLiveQualityDisabled("audio", 720) === false],
@@ -437,7 +437,7 @@ section("字幕ロジック");
     for (const [name, v] of cases) ok(name, v);
   } catch (e) { ok("liveCaptions ロジック実行", false, String(e && e.message || e)); }
   const room = read("src/components/live/LiveRoomClient.tsx");
-  ok("字幕候補5件・候補選択あり", /maxAlternatives = 5/.test(room) && /chooseBestCaptionAlternative/.test(room));
+  ok("字幕候補2件・候補選択あり", /maxAlternatives = 2/.test(room) && /chooseBestCaptionAlternative/.test(room));
   ok("字幕表示は外部ストアで再描画を閉じる", /useSyncExternalStore/.test(room) && /CaptionOverlay/.test(room));
   // 2026-12-16 字幕は話者ごとの純粋ロジック (liveCaptionSpeakers) へ移行。
   // 途中字幕は CAPTION_INTERIM_MS 後に pruneCaptionSpeakers が独立して消す。

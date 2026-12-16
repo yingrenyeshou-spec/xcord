@@ -52,11 +52,11 @@ export function autoQualityDimensions(
   containerHeight: number,
   devicePixelRatio = 1,
 ): { width: number; height: number } {
-  const dpr = Math.min(2, Math.max(1, devicePixelRatio || 1));
+  const dpr = Math.min(1.25, Math.max(1, devicePixelRatio || 1));
   const desiredHeight = Math.min(1080, Math.max(180, (containerHeight || 720) * dpr));
   // simulcast層（360/720/1080）へ切り上げる。表示高さそのままを要求すると
   // 例えば506px表示で720層が選ばれず360層に張り付いて画質が悪く見えた。
-  const height = desiredHeight <= 380 ? 360 : desiredHeight <= 760 ? 720 : 1080;
+  const height = desiredHeight <= 450 ? 360 : desiredHeight <= 900 ? 720 : 1080;
   const width = Math.round((height * 16) / 9);
   return { width, height };
 }
