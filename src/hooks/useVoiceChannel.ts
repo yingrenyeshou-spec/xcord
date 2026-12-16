@@ -696,6 +696,25 @@ export function useVoiceChannel(options?: { deafened?: boolean; blockedUserIds?:
     }
   }, [restartIceForPeer]);
 
+  // ネットワーク復帰 (online) で未接続の PC をすぐ ICE 再開する。
+  // 長い圏外の間に再試行回数 (上限2回) を使い切ると、復帰しても
+  // 通話が二度と戻らなかった。回数と待機をリセットして再開する。
+  useEffect(() => {
+    const onOnline = () => {
+      const channelId = channelIdRef.current;
+      if (!channelId) return;
+      pcsRef.current.forEach((pc, socketId) => {
+        if (pc.connectionState === "connected" || pc.connectionState === "closed" || pc.connectionState === "new") return;
+        iceRestartAttemptsRef.current.delete(socketId);
+        iceRestartInFlightRef.current.delete(socketId);
+        clearIceRecoveryTimer(socketId);
+        handleIceFailure(pc, socketId, channelId);
+      });
+    };
+    window.addEventListener("online", onOnline);
+    return () => window.removeEventListener("online", onOnline);
+  }, [handleIceFailure]);
+
   const createPC = useCallback((targetSocketId: string, channelId: string, stream: MediaStream, userId: string) => {
     const pc = new RTCPeerConnection({ iceServers: getIceServers() });
     // 2026-12-14 連続スイープ 2141 #2: ステージ聴衆はローカルトラックを

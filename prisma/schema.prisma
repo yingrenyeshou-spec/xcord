@@ -195,6 +195,8 @@ model User {
   logRoomMembers  LogRoomMember[]
   logClips        LogClip[]
   bdrPosts        BdrPost[]
+  bdrReactions    BdrReaction[]
+  bdrRealmojis    BdrRealmoji[]
   wikiPages       WikiPage[]     @relation("WikiAuthor")
   wikiPagesEdited WikiPage[]     @relation("WikiLastEditor")
   wikiRevisions   WikiRevision[] @relation("WikiRevisionEditor")
@@ -2234,9 +2236,40 @@ model BdrPost {
   dayKey    String // JST "YYYY-MM-DD"
   isLate    Boolean  @default(false)
   createdAt DateTime @default(now())
+  reactions BdrReaction[]
 
   @@unique([authorId, dayKey])
   @@index([dayKey, createdAt])
+}
+
+// BeReal 風投稿へのリアクション (絵文字1人1つ)。2026-12-16。
+model BdrReaction {
+  id        String   @id @default(cuid())
+  postId    String
+  post      BdrPost  @relation(fields: [postId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  emoji     String   @db.VarChar(16)
+  // 反応した時点の「自分の絵文字 (RealMoji)」写真。無ければ通常の絵文字。
+  imageUrl  String?
+  createdAt DateTime @default(now())
+
+  @@unique([postId, userId])
+  @@index([userId])
+}
+
+// 自分で作る絵文字 (BeReal の RealMoji): 自撮りを標準の絵文字に割り当てる。
+// 1人1絵文字につき1枚 (作り直すと差し替え)。
+model BdrRealmoji {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  emoji     String   @db.VarChar(16)
+  imageUrl  String
+  updatedAt DateTime @updatedAt
+  createdAt DateTime @default(now())
+
+  @@unique([userId, emoji])
 }
 
 

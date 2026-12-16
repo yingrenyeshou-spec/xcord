@@ -61,6 +61,10 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
   });
   if (!revision) return NextResponse.json({ error: "版が見つかりません" }, { status: 404 });
 
+  if (revision.content === page.content) {
+    return NextResponse.json({ error: "現在の内容と同じ版です" }, { status: 400 });
+  }
+
   const charsAdded = revision.content.length - page.content.length;
   const editSummary = `${revertDateFormat.format(revision.createdAt)}の版へ差し戻し`;
 
@@ -76,6 +80,12 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
           charsAdded,
         },
       });
+      // 同時に別の保存が入っていたら上書きせず 409 にする。
+      const res = await tx.wikiPage.updateMany({
+        where: { id: page.id, updatedAt: page.updatedAt },
+        data: { content: revision.content, summary: revision.summary, updatedById: meId },
+      });
+      if (res.count === 0) throw new Error("WIKI_CONFLICT");
       return tx.wikiPage.update({
         where: { id: page.id },
         data: {
@@ -101,6 +111,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
       lastEditor: updated.lastEditor,
     });
   } catch (err) {
+    if (err instanceof Error && err.message === "WIKI_CONFLICT") {
+      return NextResponse.json({ error: "他の人がこの記事を更新しました。最新の内容を確認してからやり直してください" }, { status: 409 });
+    }
     return prismaErrorResponse(err, "POST /api/wiki/[slug]/revert");
   }
 }

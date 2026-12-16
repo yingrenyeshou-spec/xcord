@@ -99,16 +99,22 @@ export async function GET(req: Request) {
     : viewer.userId
       ? { OR: [{ status: "published" }, { createdById: viewer.userId }] }
       : { status: "published" };
-  const searchWhere = q
-    ? {
-        OR: [
-          { title: { contains: q, mode: "insensitive" as const } },
-          { slug: { contains: q, mode: "insensitive" as const } },
-          { summary: { contains: q, mode: "insensitive" as const } },
-          { content: { contains: q, mode: "insensitive" as const } },
-        ],
-      }
-    : {};
+  // 空白 (全角含む) 区切りの複数語は AND 検索。各語は title / slug /
+  // summary / content のどれかに部分一致すればよい (最大5語)。
+  const terms = [...new Set(q.split(/[\s\u3000]+/).filter(Boolean))].slice(0, 5);
+  const searchWhere =
+    terms.length > 0
+      ? {
+          AND: terms.map((t) => ({
+            OR: [
+              { title: { contains: t, mode: "insensitive" as const } },
+              { slug: { contains: t, mode: "insensitive" as const } },
+              { summary: { contains: t, mode: "insensitive" as const } },
+              { content: { contains: t, mode: "insensitive" as const } },
+            ],
+          })),
+        }
+      : {};
   // カテゴリ絞り込みは本文中の指定そのものへの部分一致 (大文字小文字は
   // 区別する。抽出側も Category: の綴りと名前をそのまま扱うため)。
   const categoryWhere = category
@@ -159,8 +165,14 @@ export async function GET(req: Request) {
       }
       AND p."deletedAt" IS NULL
       ${
-        q
-          ? Prisma.sql`AND (p."title" ILIKE ${`%${escapeLike(q)}%`} ESCAPE '\' OR p."slug" ILIKE ${`%${escapeLike(q)}%`} ESCAPE '\' OR p."summary" ILIKE ${`%${escapeLike(q)}%`} ESCAPE '\' OR p."content" ILIKE ${`%${escapeLike(q)}%`} ESCAPE '\')`
+        terms.length > 0
+          ? Prisma.sql`AND ${Prisma.join(
+              terms.map((t) => {
+                const pat = `%${escapeLike(t)}%`;
+                return Prisma.sql`(p."title" ILIKE ${pat} ESCAPE '\' OR p."slug" ILIKE ${pat} ESCAPE '\' OR p."summary" ILIKE ${pat} ESCAPE '\' OR p."content" ILIKE ${pat} ESCAPE '\')`;
+              }),
+              " AND ",
+            )}`
           : Prisma.empty
       }
       ${

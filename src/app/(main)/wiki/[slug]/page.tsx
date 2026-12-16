@@ -2,7 +2,7 @@
 // レイアウトはヒカマーWiki風: 上部にWiki内検索+タブ、左に目次サイドバー(lg以上)、
 // 本文は広く取り、{{infobox}} は本文内の float-right のまま右に回り込む。
 "use client";
-import { Suspense, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import useSWR from "swr";
@@ -76,6 +76,47 @@ function WikiArticlePageInner() {
   const topEditors: WikiTopEditor[] = Array.isArray(editorsData?.editors)
     ? editorsData.editors
     : [];
+  const { data: backlinksData } = useSWR<{ pages: { slug: string; title: string }[] }>(
+    slug && data ? `/api/wiki/${encodeURIComponent(slug)}/backlinks` : null,
+    wikiFetcher,
+  );
+  const backlinks = Array.isArray(backlinksData?.pages) ? backlinksData.pages : [];
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+
+  // 赤リンク: 本文中の /wiki/xxx リンクのうち存在しない記事を赤く表示し、
+  // クリックで新規作成画面へ送る。失敗しても本文表示は止めない。
+  useEffect(() => {
+    const root = bodyRef.current;
+    if (!root || !data) return;
+    const anchors = [...root.querySelectorAll<HTMLAnchorElement>('a[href^="/wiki/"]')];
+    const bySlug = new Map<string, HTMLAnchorElement[]>();
+    for (const a of anchors) {
+      const m = /^\/wiki\/([a-z0-9-]+)\/?$/i.exec(a.getAttribute("href") ?? "");
+      if (!m) continue;
+      const key = m[1].toLowerCase();
+      if (["new", "editors"].includes(key)) continue;
+      bySlug.set(key, [...(bySlug.get(key) ?? []), a]);
+    }
+    if (bySlug.size === 0) return;
+    const ctrl = new AbortController();
+    const slugs = [...bySlug.keys()].slice(0, 50);
+    fetch(`/api/wiki/exists?slugs=${encodeURIComponent(slugs.join(","))}`, { signal: ctrl.signal })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((res) => {
+        const missing: unknown = res?.missing;
+        if (!Array.isArray(missing)) return;
+        for (const key of missing) {
+          for (const a of bySlug.get(String(key)) ?? []) {
+            a.setAttribute("href", `/wiki/new?title=${encodeURIComponent(a.textContent || String(key))}&slug=${encodeURIComponent(String(key))}`);
+            a.setAttribute("title", "この記事はまだありません (クリックで作成)");
+            a.style.color = "var(--error, #dc2626)";
+          }
+        }
+      })
+      .catch(() => {});
+    return () => ctrl.abort();
+  }, [data]);
+
   const justPublished = searchParams.get("published") === "1";
   const headings = data ? extractMarkdownHeadings(data.content) : [];
   const hasToc = headings.length > 1;
@@ -478,13 +519,30 @@ function WikiArticlePageInner() {
                   {renderTocList()}
                 </details>
               )}
-              <div className="flow-root min-w-0 text-[15px] leading-relaxed break-words lg:text-base">
+              <div ref={bodyRef} className="flow-root min-w-0 text-[15px] leading-relaxed break-words lg:text-base">
                 {renderAiMarkdown(data.content)}
               </div>
             </div>
           </div>
 
           {renderCategories()}
+          {backlinks.length > 0 && (
+            <section aria-label="この記事へのリンク" className="mt-4 border-t border-app pt-4">
+              <h2 className="flex items-center gap-1.5 text-sm font-bold">
+                <List size={14} />
+                リンク元の記事
+              </h2>
+              <ul className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
+                {backlinks.map((b) => (
+                  <li key={b.slug}>
+                    <Link href={`/wiki/${encodeURIComponent(b.slug)}`} className="text-sm text-accent hover:underline">
+                      {b.title}
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
           {/* モバイルはサイドバー分を記事の下に。目次は本文上の折りたたみと重複させない */}
           <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:hidden">
             {renderSideBlocks(false)}

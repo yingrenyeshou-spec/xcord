@@ -40,8 +40,35 @@ async function blockedIds(meId: string): Promise<Set<string>> {
   return new Set(blocks.map((b) => (b.blockerId === meId ? b.blockedId : b.blockerId)));
 }
 
-function shape(p: any, meId: string, promptAt: Date) {
+type ReactionInfo = {
+  counts: Record<string, number>;
+  mine: string | null;
+  reactors: { emoji: string; imageUrl: string | null; name: string }[];
+};
+
+async function loadReactions(postIds: string[], meId: string): Promise<Map<string, ReactionInfo>> {
+  const out = new Map<string, ReactionInfo>();
+  if (!postIds.length) return out;
+  const rows = await prisma.bdrReaction.findMany({
+    where: { postId: { in: postIds } },
+    select: { postId: true, userId: true, emoji: true, imageUrl: true, user: { select: { displayName: true } } },
+    orderBy: { createdAt: "asc" },
+    take: 3000,
+  });
+  for (const r of rows) {
+    const info = out.get(r.postId) ?? { counts: {}, mine: null, reactors: [] };
+    info.counts[r.emoji] = (info.counts[r.emoji] ?? 0) + 1;
+    if (info.reactors.length < 30) info.reactors.push({ emoji: r.emoji, imageUrl: r.imageUrl, name: r.user.displayName });
+    if (r.userId === meId) info.mine = r.emoji;
+    out.set(r.postId, info);
+  }
+  return out;
+}
+
+function shape(p: any, meId: string, promptAt: Date, reactions?: Map<string, ReactionInfo>) {
+  const rx = reactions?.get(p.id);
   return {
+    reactions: rx?.counts ?? {}, myReaction: rx?.mine ?? null, reactors: rx?.reactors ?? [],
     id: p.id, frontUrl: p.frontUrl, backUrl: p.backUrl, caption: p.caption,
     isLate: p.isLate, onTime: bdrOnTime(promptAt, new Date(p.createdAt)),
     scene: bdrSceneLabel(new Date(p.createdAt)),
@@ -85,15 +112,20 @@ export async function GET() {
       })
     : [];
 
+  // リアクションは自分が投稿済みで写真が見える投稿にだけ付ける。
+  const reactionMap = mine
+    ? await loadReactions([mine.id, ...friendPosts.map((p) => p.id)], meId).catch(() => new Map<string, ReactionInfo>())
+    : undefined;
+
   return NextResponse.json({
     dayKey,
     promptAt,
     prompted: now >= promptAt,
     // 合図はきっかけ。過ぎていても、まだでも、いつでも撮れる。
     canPost: true,
-    mine: mine ? shape(mine, meId, promptAt) : null,
+    mine: mine ? shape(mine, meId, promptAt, reactionMap) : null,
     // 投稿済みなら写真まで。未投稿なら名前・時刻・シーンだけ (写真URLは渡さない)。
-    friends: mine ? friendPosts.map((p) => shape(p, meId, promptAt)) : [],
+    friends: mine ? friendPosts.map((p) => shape(p, meId, promptAt, reactionMap)) : [],
     teasers: mine
       ? []
       : friendPosts.map((p) => ({

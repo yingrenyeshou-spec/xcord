@@ -7177,3 +7177,9 @@ main > *{ animation:xcPageIn .32s var(--motion-spring) both; }
 @keyframes fgPickIn { from { opacity: 0; transform: translateX(-18px) scale(.9); } to { opacity: 1; transform: none; } }
 @keyframes fgBreathe { 50% { transform: scale(.99, 1.025); } }
 @media (prefers-reduced-motion: reduce) { .fg-pick-in { animation: none; } }
+
+/* 今ログ: 録画/再生の進捗バー (幅 0→100%) */
+@keyframes clipbar {
+  from { width: 0; }
+  to { width: 100%; }
+}
