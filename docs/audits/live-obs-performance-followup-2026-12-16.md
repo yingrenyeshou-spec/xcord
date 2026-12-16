@@ -10,6 +10,7 @@
 - Separate the live list and OBS dock elapsed-time clocks from their parent components so timer ticks do not rerender the full list or chat dock.
 - Pause live-list refreshes and OBS-dock polling while the document is hidden.
 - Use the real device-pixel ratio for automatic live quality sizing rather than forcing 2x on every display.
+- Reduce the local speaking-ring microphone analyser from a per-frame loop to a 20Hz timer and suspend its sampling while the document is hidden.
 - Add regression coverage for these behaviors.
 
 ## Explicit limitations / remaining architecture work
