@@ -94,7 +94,17 @@ Archive states include `waiting`, `starting`, `recording`, `processing`, `ready`
 
 The current player requests the archive from Xcord's own API URL. That is useful for restricted networks because the browser does not need to access YouTube or an object-storage hostname directly. It is **not** a guarantee that every school network will allow Xcord; the school's filtering policy still decides that.
 
-There is also an infrastructure limit to fix before broad usage: the current API streams the entire video through the Render web service. Render's Hobby workspace includes 5 GB of outbound bandwidth per month; traffic above the allowance can suspend Free services if no payment method is attached. Therefore, a larger bucket alone does not make large-scale playback free. The next scale step is an edge media proxy / CDN on the Xcord domain so video bytes do not pass through the Render app server.
+The default Next.js API route still supports direct same-origin proxy playback, but that sends every video byte through Render. Render's Hobby workspace includes 5 GB of outbound bandwidth per month; traffic above the allowance can suspend Free services if no payment method is attached. A larger bucket alone does not solve this.
+
+This PR also adds an optional Cloudflare Worker edge path:
+
+1. Attach the Xcord custom domain to Cloudflare DNS with proxying enabled.
+2. Set the Worker route to `xcord.example.com/api/live/rooms/*/archive`.
+3. Set Worker secrets `XCORD_ORIGIN_URL` (the direct Render service URL, not the public custom domain) and `LIVE_ARCHIVE_EDGE_SECRET`.
+4. Set the same `LIVE_ARCHIVE_EDGE_SECRET` in Render. The new `/archive/sign` endpoint accepts requests only from a caller that knows this secret and also has a valid Xcord session with permission to view that archive.
+5. Deploy `workers/live-archive-edge`. The Worker forwards the session cookie to Render for authorization, obtains a 60-second signed object URL, fetches the requested byte range from storage, and streams the bytes back from the Xcord URL.
+
+With this route active, the browser still uses only the Xcord archive URL, while the large MP4 response bypasses Render. The object bucket remains private and signed URLs are never sent to the browser. A custom domain managed by Cloudflare is required; the default `onrender.com` hostname cannot be routed through this Worker.
 
 Do not solve this by extracting MP4s from YouTube. YouTube's API policies prohibit API clients from downloading, importing, backing up, caching, or storing copies of YouTube audiovisual content without prior written approval. The supported YouTube approach is to use the official embedded player; that will not work in a school network that blocks YouTube. YouTube can be an optional external destination, not the source of Xcord's own media files.
 
