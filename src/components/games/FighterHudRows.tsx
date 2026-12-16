@@ -84,35 +84,31 @@ function SteveToolIcon({ tier, size = 12 }: { tier: string; size?: number }) {
 }
 
 export function SteveHudRow({ data, align }: { data: SteveHud; align?: "left" | "right" }) {
-  const mats: { key: keyof SteveHud["mats"]; label: string }[] = [
-    { key: "dirt", label: "土" },
-    { key: "wood", label: "木" },
-    { key: "stone", label: "石" },
-    { key: "iron", label: "鉄" },
-    { key: "gold", label: "金" },
-    { key: "diamond", label: "ダ" },
-    { key: "redstone", label: "赤" },
+  // V-2911-NEW309: 本家にない文字ラベル (「土36」等) は付けない。アイコン＋個数のみ。
+  const mats: { key: keyof SteveHud["mats"] }[] = [
+    { key: "dirt" },
+    { key: "wood" },
+    { key: "stone" },
+    { key: "iron" },
+    { key: "gold" },
+    { key: "diamond" },
+    { key: "redstone" },
   ];
-  const tierLabel: Record<string, string> = { wood: "木", stone: "石", iron: "鉄", gold: "金", diamond: "ダ", fist: "素手" };
   const dur = data.durability == null ? null : Math.max(0, Math.round(data.durability));
   return (
     <div className={`mt-1 flex flex-wrap items-center gap-1 ${align === "right" ? "justify-end" : ""}`}>
       {mats.map((mm) => (
         <span key={mm.key} className="inline-flex items-center gap-0.5 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none text-white/90">
           <SteveMatIcon mat={mm.key} size={12} />
-          {mm.label}{data.mats[mm.key]}
+          {data.mats[mm.key]}
         </span>
       ))}
       <span className="inline-flex items-center gap-1 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
         <SteveToolIcon tier={data.tier} size={12} />
-        {tierLabel[data.tier] ?? "木"}
-        {dur == null ? "・—" : (
-          <>
-            <span className="inline-block h-1.5 w-8 overflow-hidden rounded bg-white/20">
-              <span className="block h-full rounded" style={{ width: `${dur}%`, background: dur > 50 ? "#4ade80" : dur > 25 ? "#facc15" : "#ef4444" }} />
-            </span>
-            {dur}
-          </>
+        {dur == null ? null : (
+          <span className="inline-block h-1.5 w-8 overflow-hidden rounded bg-white/20">
+            <span className="block h-full rounded" style={{ width: `${dur}%`, background: dur > 50 ? "#4ade80" : dur > 25 ? "#facc15" : "#ef4444" }} />
+          </span>
         )}
       </span>
     </div>
@@ -147,9 +143,9 @@ export function WingHudRow({ data, align }: { data: WingHud; align?: "left" | "r
       : 0;
   return (
     <div className={`mt-1 flex items-center gap-1 ${align === "right" ? "justify-end" : ""}`}>
+      {/* V-2911-NEW309: 「片翼80%」等の文字ラベルなし。アイコン＋バーのみ。 */}
       <span className="inline-flex items-center gap-1 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
         <span className={data.winged ? "text-violet-300" : "text-white/70"}>✦</span>
-        {data.winged ? `片翼 ${Math.round(data.points)}` : `片翼 ${Math.round(data.activationPct)}%`}
       </span>
       <span className="h-2 w-16 overflow-hidden rounded-full bg-black/30">
         <span className="block h-full rounded-full bg-violet-400 transition-all" style={{ width: `${pct}%` }} />
@@ -182,9 +178,9 @@ export function RobHudRow({ data, align }: { data: RobHud; align?: "left" | "rig
   return (
     <div className={`mt-1 flex flex-col gap-1 ${align === "right" ? "items-end" : "items-start"}`}>
       <div className="flex items-center gap-1">
+        {/* V-2911-NEW309: 「燃料100%」等の文字ラベルなし。アイコン＋バーのみ。 */}
         <span className="inline-flex items-center gap-1 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
-          <span className="text-sky-300">燃</span>
-          燃料 {Math.round(data.fuel * 100)}%
+          <span className="text-sky-300">▲</span>
         </span>
         <span className="h-2 w-16 overflow-hidden rounded-full bg-black/30">
           <span className="block h-full rounded-full bg-sky-400 transition-all" style={{ width: `${Math.round(data.fuel * 100)}%` }} />
@@ -193,15 +189,17 @@ export function RobHudRow({ data, align }: { data: RobHud; align?: "left" | "rig
       <div className="flex items-center gap-1">
         <span className="inline-flex items-center gap-1 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
           <span className={data.beamStage === 2 ? "text-yellow-300" : data.beamStage === 1 ? "text-cyan-300" : "text-white/70"}>●</span>
-          {data.beamStage === 2 ? "スーパービーム" : data.beamStage === 1 ? "ロボビーム" : "ビーム未チャージ"}
         </span>
         {data.gyroCharge > 0 ? (
           <span className="inline-flex items-center gap-1 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
-            ジャイロ {Math.round(data.gyroCharge * 100)}%
+            <span className="text-white/80">◎</span>
+            <span className="inline-block h-1.5 w-8 overflow-hidden rounded bg-white/20">
+              <span className="block h-full rounded bg-white/80" style={{ width: `${Math.round(data.gyroCharge * 100)}%` }} />
+            </span>
           </span>
         ) : data.heldGyro ? (
           <span className="inline-flex items-center gap-1 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
-            ジャイロ所持
+            <span className="text-yellow-300">◎</span>
           </span>
         ) : null}
       </div>
@@ -232,9 +230,10 @@ export function MacHudRow({ data, align }: { data: MacHud; align?: "left" | "rig
   return (
     <div className={`mt-1 flex flex-col gap-1 ${align === "right" ? "items-end" : "items-start"}`}>
       <div className="flex items-center gap-1">
+        {/* V-2911-NEW309: 数値・「MAX」等の文字ラベルなし。アイコン＋バーのみ
+            (満タンはアイコンとバーの赤で分かる)。 */}
         <span className="inline-flex items-center gap-1 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
           <span className={data.max ? "text-red-400" : "text-green-300"}>KO</span>
-          {data.max ? "MAX" : `KO ${Math.round(data.gauge)}%`}
         </span>
         <span className="h-2 w-16 overflow-hidden rounded-full bg-black/30">
           <span className={`block h-full rounded-full transition-all ${data.max ? "bg-red-500" : "bg-green-400"}`} style={{ width: `${Math.round(data.gauge)}%` }} />
@@ -243,7 +242,7 @@ export function MacHudRow({ data, align }: { data: MacHud; align?: "left" | "rig
       {data.charging ? (
         <div className="flex items-center gap-1">
           <span className="inline-flex items-center gap-1 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
-            ため {Math.round(data.chargeFrac * 100)}%
+            <span className="text-yellow-300">◆</span>
           </span>
           <span className="h-2 w-16 overflow-hidden rounded-full bg-black/30">
             <span className="block h-full rounded-full bg-yellow-400 transition-all" style={{ width: `${Math.round(data.chargeFrac * 100)}%` }} />
@@ -275,21 +274,16 @@ export function JokerHudRow({ data, align }: { data: JokerHud; align?: "left" | 
   return (
     <div className={`mt-1 flex flex-col gap-1 ${align === "right" ? "items-end" : "items-start"}`}>
       <div className="flex items-center gap-1">
+        {/* V-2911-NEW309: 「反逆80%」「アルセーヌ」等の文字ラベルなし。アイコン＋バーのみ。 */}
         <span className="inline-flex items-center gap-1 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
-          <span className={data.arsene ? "text-purple-300" : "text-red-300"}>反逆</span>
-          {data.arsene ? "アルセーヌ" : `反逆 ${Math.round(data.gauge)}%`}
+          <span className={data.arsene ? "text-purple-300" : "text-red-300"}>✦</span>
         </span>
         <span className="h-2 w-16 overflow-hidden rounded-full bg-black/30">
           <span className={`block h-full rounded-full transition-all ${data.arsene ? "bg-purple-500" : "bg-red-400"}`} style={{ width: `${Math.round(data.gauge)}%` }} />
         </span>
       </div>
-      {data.arsene ? (
-        <div className="flex items-center gap-1">
-          <span className="inline-flex items-center gap-1 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
-            残り {Math.ceil(data.arseneT / 60)}秒
-          </span>
-        </div>
-      ) : null}
+      {/* V-2911-NEW309: 「残り○秒」の文字表示は本家にないため出さない
+          (召喚中はバーの色で分かる)。 */}
     </div>
   );
 }

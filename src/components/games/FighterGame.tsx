@@ -232,7 +232,7 @@ function cargoGrabberOf(f: MatchState["fighters"][number], other?: MatchState["f
 
 /** DK のつかみ運びで背負われた側を描く。DK の肩の位置に横たえ、頭を DK の
     向いている方向へ向ける (描画だけ。位置・判定はエンジンが決める)。 */
-function drawCargoVictim(ctx: Ctx, f: MatchState["fighters"][number], g: MatchState["fighters"][number], t: number, playerColor: string) {
+function drawCargoVictim(ctx: Ctx, f: MatchState["fighters"][number], g: MatchState["fighters"][number], t: number, extra?: Parameters<typeof drawCharacter>[9]) {
   const gx = g.x + g.w / 2;
   const gy = g.y + g.h * 0.15; // 肩の高さ
   const limp: FighterAnim = {
@@ -247,17 +247,11 @@ function drawCargoVictim(ctx: Ctx, f: MatchState["fighters"][number], g: MatchSt
   ctx.shadowColor = "rgba(0,0,0,0.65)";
   ctx.shadowBlur = 14;
   ctx.shadowOffsetY = 5;
-  drawCharacter(ctx, f.charId, 0, 0, f.h, f.facing, t, "idle", limp);
+  // V-2911-NEW302: カラー・フレーム絵も通常描画と同じ extra で出す。
+  drawCharacter(ctx, f.charId, 0, 0, f.h, f.facing, t, "idle", limp, extra);
   ctx.restore();
-  // 背負われている目印: 肩の位置に小さなリング
-  ctx.save();
-  ctx.globalAlpha = 0.9;
-  ctx.lineWidth = 2.5;
-  ctx.strokeStyle = playerColor;
-  ctx.beginPath();
-  ctx.ellipse(gx, gy, f.w * 0.62, f.h * 0.5, 0, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.restore();
+  // V-2911-NEW302: 本家にない楕円リングは出さない。マーカー・影・状態表示は
+  // 呼び出し側 (drawFighter) が通常描画と同じ部品で描く。
 }
 
 /** フットストゥールの跳ね返り時間 (秒)。engine が f.footstoolT に入れる
@@ -328,10 +322,16 @@ function commandGrabberOf(f: MatchState["fighters"][number], other?: MatchState[
   return other;
 }
 
+/** V-2911-NEW302: 運搬被害者の描画相手 (掴み手) を人数によらず引く。
+    旧呼び出しは fighters[1-i] 固定で 3 人以上では掴み手が引けなかった。 */
+function grabberOtherOf(f: MatchState["fighters"][number], fighters: MatchState["fighters"], fallback?: MatchState["fighters"][number]): MatchState["fighters"][number] | undefined {
+  return fighters.find((o) => o.id === f.grabbedBy) ?? fighters.find((o) => commandGrabOf(o)?.target === f.id) ?? fallback;
+}
+
 /** コマンド投げで掴まれた側を描く。投げ手の頭上に持ち上げて描く
     (フライングスラムの持ち上げ・ダークダイブの運び・ヘブンズドア)。
     カーゴと同じく描画だけ。位置・判定はエンジンが決める。 */
-function drawCommandGrabVictim(ctx: Ctx, f: MatchState["fighters"][number], g: MatchState["fighters"][number], t: number, playerColor: string) {
+function drawCommandGrabVictim(ctx: Ctx, f: MatchState["fighters"][number], g: MatchState["fighters"][number], t: number, extra?: Parameters<typeof drawCharacter>[9]) {
   const gx = g.x + g.w / 2;
   const gy = g.y - f.h * 0.35; // 頭上
   const limp: FighterAnim = {
@@ -346,17 +346,11 @@ function drawCommandGrabVictim(ctx: Ctx, f: MatchState["fighters"][number], g: M
   ctx.shadowColor = "rgba(0,0,0,0.65)";
   ctx.shadowBlur = 14;
   ctx.shadowOffsetY = 5;
-  drawCharacter(ctx, f.charId, 0, 0, f.h, f.facing, t, "idle", limp);
+  // V-2911-NEW302: カラー・フレーム絵も通常描画と同じ extra で出す。
+  drawCharacter(ctx, f.charId, 0, 0, f.h, f.facing, t, "idle", limp, extra);
   ctx.restore();
-  // 掴まれている目印: 頭上の位置に小さなリング
-  ctx.save();
-  ctx.globalAlpha = 0.9;
-  ctx.lineWidth = 2.5;
-  ctx.strokeStyle = playerColor;
-  ctx.beginPath();
-  ctx.ellipse(gx, gy, f.w * 0.62, f.h * 0.5, 0, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.restore();
+  // V-2911-NEW302: 本家にない楕円リングは出さない。マーカー・影・状態表示は
+  // 呼び出し側 (drawFighter) が通常描画と同じ部品で描く。
 }
 
 /** カズヤの怒り (レイジ) 中かどうか。engine が f.rage に true を入れる
@@ -375,14 +369,13 @@ function eyeGlowFor(f: MatchState["fighters"][number]): boolean {
 }
 
 /** V-H21: メーター裏判定。HUD はキャンバス下のため、画面下端 120px 以内を
-    「メーター裏」とみなす近似。チップは左右半分ずつなので、画面 x がその
-    チップの半分に入っているキャラを対象にする (どちらのファイターでもよい)。
-    カメラの合成ズーム (KO ズーム等) は含まない近似。 */
-function fighterBehindMeter(f: MatchState["fighters"][number], cam: { x: number; y: number; scale: number }, half: "left" | "right"): boolean {
+    「メーター裏」とみなす近似。lo/hi はそのチップが占める画面幅の割合
+    [lo, hi) (V-2911-NEW306: 旧は左右半分固定で 3〜4 人戦では違うチップが
+    薄くなった)。カメラの合成ズーム (KO ズーム等) は含まない近似。 */
+function fighterBehindMeter(f: MatchState["fighters"][number], cam: { x: number; y: number; scale: number }, lo: number, hi: number): boolean {
   const sx = (f.x + f.w / 2 - cam.x) * cam.scale + STAGE_W / 2;
   const sy = (f.y + f.h - cam.y) * cam.scale + STAGE_H / 2;
-  const inHalf = half === "left" ? sx < STAGE_W / 2 : sx >= STAGE_W / 2;
-  return inHalf && sy > STAGE_H - 120;
+  return sx >= STAGE_W * lo && sx < STAGE_W * hi && sy > STAGE_H - 120;
 }
 
 /** V-1706-NEW10: ダメージメーターの小数点 (本家 Damage meter: 一度でもダメージを
@@ -2105,7 +2098,10 @@ function drawArrowItems(ctx: Ctx, m: MatchState) {
     // V-2911-NEW299: 撃った向き・刺さった角度を保持する (左向きの矢が右向きに落ちない)。
     const arrowAngle = typeof item.angle === "number" ? item.angle
       : (item.vx !== 0 || item.vy !== 0) ? Math.atan2(item.vy, item.vx) : 0;
-    ctx.rotate(Math.max(-1.2, Math.min(1.2, arrowAngle)));
+    // V-2911-NEW301: 傾きクランプは最寄りの水平 (右 0 / 左 ±π) からの偏差に掛ける。
+    // 旧は角度そのものを ±1.2 に潰すため左向き (≈±π) が右下/右上向きに化けた。
+    const arrowBase = Math.abs(arrowAngle) > Math.PI / 2 ? Math.sign(arrowAngle) * Math.PI : 0;
+    ctx.rotate(arrowBase + Math.max(-1.2, Math.min(1.2, arrowAngle - arrowBase)));
     ctx.strokeStyle = "#dfe6f3";
     ctx.lineWidth = 3;
     ctx.beginPath();
@@ -6204,7 +6200,7 @@ type StageBackdropInfo = {
   stageForm?: string | null;
   fightTime?: number;
   timeLeft?: number | null;
-  ranks?: [number, number] | null;
+  ranks?: number[] | null;
   transformDisabled?: boolean;
   /** ドリーランドの風向き (エンジンの state.windDir。G-STAGE-NEW2)。 */
   windDir?: number;
@@ -6215,17 +6211,24 @@ type StageBackdropInfo = {
 // 1オブジェクトを使い回してアロケーション (オブジェクト + ranks 配列) を
 // 除去する。呼び出し元はどちらも同期的に読み取るだけ (drawStageBackdrop /
 // updateBackground→drawLayer は同期呼出) なので、使い回しても値は変わらない。
-const BACKDROP_RANKS_12: [number, number] = [1, 2];
-const BACKDROP_RANKS_21: [number, number] = [2, 1];
+const backdropRanksReuse: number[] = [];
 const backdropInfoReuse: StageBackdropInfo = {};
 function buildStageBackdropInfo(m: MatchState, stageForm: string | null): StageBackdropInfo {
-  const a = m.fighters[0];
-  const b = m.fighters[1];
-  const aFirst = a.stocks !== b.stocks ? a.stocks > b.stocks : a.kos >= b.kos;
   backdropInfoReuse.stageForm = stageForm;
   backdropInfoReuse.fightTime = m.fightTime;
   backdropInfoReuse.timeLeft = m.timeLimit > 0 ? Math.max(0, m.timeLimit - m.fightTime) : null;
-  backdropInfoReuse.ranks = aFirst ? BACKDROP_RANKS_12 : BACKDROP_RANKS_21;
+  // V-2911-NEW308: 全員分の順位 (ストック数→KO数。同点は同順位)。
+  // 旧は P1/P2 の 2 人分だけだった。配列は使い回してアロケーションしない。
+  backdropRanksReuse.length = m.fighters.length;
+  for (let i = 0; i < m.fighters.length; i++) {
+    const f = m.fighters[i];
+    let rank = 1;
+    for (const o of m.fighters) {
+      if (o.stocks > f.stocks || (o.stocks === f.stocks && o.kos > f.kos)) rank++;
+    }
+    backdropRanksReuse[i] = rank;
+  }
+  backdropInfoReuse.ranks = backdropRanksReuse;
   backdropInfoReuse.transformDisabled = m.transformDisabled;
   backdropInfoReuse.windDir = m.windDir;
   backdropInfoReuse.balloons = m.balloons;
@@ -7973,12 +7976,18 @@ function drawStageBackdrop(ctx: CanvasRenderingContext2D, stageId: string, t: nu
       ctx.restore();
     }
     // V-1706-15: 順位と残り時間 (本家: ジャンボトロンは順位と残り時間も表示する)。
-    if (!warnTr && info?.ranks && info?.timeLeft != null) {
-      ctx.font = "900 16px system-ui, sans-serif";
+    if (!warnTr && info?.ranks && info.ranks.length > 0 && info?.timeLeft != null) {
       const tl = info.timeLeft;
       const mm = Math.floor(tl / 60);
       const ss = String(Math.floor(tl % 60)).padStart(2, "0");
-      ctx.fillText(`1位 P${info.ranks[0] === 1 ? 1 : 2} ・ 残り ${mm}:${ss}`, sx, sy + 52);
+      if (info.ranks.length <= 2) {
+        ctx.font = "900 16px system-ui, sans-serif";
+        ctx.fillText(`1位 P${info.ranks.indexOf(1) + 1} ・ 残り ${mm}:${ss}`, sx, sy + 52);
+      } else {
+        // V-2911-NEW308: 3〜4 人戦は全員分の順位を出す (画面幅に収めるため小さめ)。
+        ctx.font = "900 13px system-ui, sans-serif";
+        ctx.fillText(`${info.ranks.map((r, i) => `${r}位P${i + 1}`).join(" ")} ・ ${mm}:${ss}`, sx, sy + 52);
+      }
     }
     ctx.restore();
     // ポケモンスタジアム2の変形背景 (196Z3 6-7 P1。本家: 変形ごとに背景が変わる。
@@ -8091,9 +8100,10 @@ function drawStageBackdrop(ctx: CanvasRenderingContext2D, stageId: string, t: nu
       ctx.arc(catX - 3, catY - 1, 1.2, 0, Math.PI * 2);
       ctx.arc(catX + 3, catY - 1, 1.2, 0, Math.PI * 2);
       ctx.fill();
-      // 主足場の上の雪。
+      // 主足場の上の雪。V-2911-NEW307: 主足場 (x136 w1008) そのものなので
+      // 視差を掛けない (f=1)。旧 f=0.4 ではカメラ移動で足場からずれた。
       ctx.fillStyle = "rgba(245,250,255,0.9)";
-      ctx.fillRect(px(136, 0.4), 548, 1008, 12);
+      ctx.fillRect(px(136, 1), 548, 1008, 12);
       // 横足場の下のつらら。
       ctx.fillStyle = "rgba(200,230,255,0.9)";
       for (let ic = 0; ic < 6; ic++) {
@@ -8151,7 +8161,9 @@ function drawStageBackdrop(ctx: CanvasRenderingContext2D, stageId: string, t: nu
       // コンベア (主足場の両端。外向きに流れる。矢印が t で動く)。
       ctx.save();
       for (const side of [0, 1]) {
-        const bx0 = side === 0 ? px(136, 0.4) : px(884, 0.4);
+        // V-2911-NEW307: コンベア帯は主足場両端 260px (136〜396 / 884〜1144) の
+        // 実際の流れる範囲と一致させるため視差なし (f=1)。
+        const bx0 = side === 0 ? px(136, 1) : px(884, 1);
         ctx.fillStyle = "rgba(40,44,60,0.95)";
         ctx.fillRect(bx0, 546, 260, 14);
         ctx.fillStyle = "rgba(255,220,80,0.95)";
@@ -10800,14 +10812,29 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
   // つかみ運び (DK カーゴ): 背負われた側は DK の肩に横たえて描く (専用パス)。
   const cargoGrabber = cargoGrabberOf(f, other);
   if (cargoGrabber) {
-    drawCargoVictim(ctx, f, cargoGrabber, t, playerColor);
+    // V-2911-NEW302: 運搬被害者も通常描画と同じ影・状態表示・マーカーを出す
+    // (旧は専用描画だけで全部消え、本家にない楕円リングが出ていた)。
+    drawFighterShadow(ctx, f, platforms, fighterGroundShadowAlpha(stageId ?? "battlefield", stageId === "village" ? villageTimeBandCached() : null));
+    const cargoCx = cargoGrabber.x + cargoGrabber.w / 2;
+    const cargoCy = cargoGrabber.y + cargoGrabber.h * 0.15;
+    drawFighterConditionBack(ctx, f, cargoCx, cargoCy, t);
+    drawCargoVictim(ctx, f, cargoGrabber, t, charExtra);
+    drawFighterConditionFront(ctx, f, cargoCx, cargoCy, t, f.facing, false);
+    drawFighterOverlays(ctx, f, t, playerColor, computeFighterAnim(f, t).stars, isFirst, hideMarker, staminaHp);
     return;
   }
   // コマンド投げの運び (フライングスラム / ダークダイブ / ヘブンズドア):
   // 掴まれた側は投げ手の頭上に持ち上げて描く (専用パス)。
   const cmdGrabber = commandGrabberOf(f, other);
   if (cmdGrabber) {
-    drawCommandGrabVictim(ctx, f, cmdGrabber, t, playerColor);
+    // V-2911-NEW302: コマンド投げ被害者もカーゴと同じく影・状態表示・マーカーを出す。
+    drawFighterShadow(ctx, f, platforms, fighterGroundShadowAlpha(stageId ?? "battlefield", stageId === "village" ? villageTimeBandCached() : null));
+    const cmdCx = cmdGrabber.x + cmdGrabber.w / 2;
+    const cmdCy = cmdGrabber.y - f.h * 0.35;
+    drawFighterConditionBack(ctx, f, cmdCx, cmdCy, t);
+    drawCommandGrabVictim(ctx, f, cmdGrabber, t, charExtra);
+    drawFighterConditionFront(ctx, f, cmdCx, cmdCy, t, f.facing, false);
+    drawFighterOverlays(ctx, f, t, playerColor, computeFighterAnim(f, t).stars, isFirst, hideMarker, staminaHp);
     return;
   }
   // 無敵の点滅 (本家: 無敵中はキャラが点滅する。旧は半透明 (alpha 0.2–0.7) に
@@ -10818,8 +10845,12 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
   if (f.invuln > 0 && f.grabbing == null && !f.throwAnim) drawInvulnSparkles(ctx, f, f.x + f.w / 2, f.y + f.h / 2, t);
   if (f.invuln > 0 && f.grabbing == null && !f.throwAnim && Math.floor(t * 10) % 2 === 1) {
     // V-2911-NEW300: 点滅で消えるのは体だけ。影・マーカー・シールドは残す。
+    // V-2911-NEW303: 状態表示 (片翼・アルセーヌ・レイジ等) と気絶星も残す
+    // (旧は condition back/front 未描画・stars=0 固定で一緒に消えていた)。
     drawFighterShadow(ctx, f, platforms, fighterGroundShadowAlpha(stageId ?? "battlefield", stageId === "village" ? villageTimeBandCached() : null));
-    drawFighterOverlays(ctx, f, t, playerColor, 0, isFirst, hideMarker, staminaHp);
+    drawFighterConditionBack(ctx, f, f.x + f.w / 2, f.y + f.h / 2, t);
+    drawFighterConditionFront(ctx, f, f.x + f.w / 2, f.y + f.h / 2, t, f.facing, false);
+    drawFighterOverlays(ctx, f, t, playerColor, computeFighterAnim(f, t).stars, isFirst, hideMarker, staminaHp);
     return;
   }
   ctx.save();
@@ -13254,11 +13285,11 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
     return {
       // O-HP: 体力制の残り HP (hp) とルールの staminaHp。% 制では hp = 0・staminaHp = 0。
       // V-H25/V-H26/V-H21: レイジ・目の発光・メーター裏判定を HUD に載せる。
-      p1: { name: m.fighters[0].name, damage: m.fighters[0].damage, hp: m.fighters[0].hp ?? 0, stocks: m.fighters[0].stocks, charId: m.fighters[0].charId, steve: steveHudData(m.fighters[0]), wing: wingHudData(m.fighters[0]), rob: robHudData(m.fighters[0]), mac: macHudData(m.fighters[0]), joker: jokerHudData(m.fighters[0]), rage: isRaging(m.fighters[0]), eyeGlow: eyeGlowFor(m.fighters[0]), parryGlint: m.fighters[0].parryFlash > 0, nearHud: fighterBehindMeter(m.fighters[0], camRef.current, "left") || fighterBehindMeter(m.fighters[1], camRef.current, "left"), fsMeter: m.fighters[0].fsMeter ?? 0, fsTriggerT: m.fighters[0].fsTriggerT ?? 0, fsStandby: m.fighters[0].fsStandby ?? false, team: m.fighters[0].team ?? -1, isCpu: m.fighters[0].isCpu ?? false, everDamaged: m.fighters[0].everDamaged ?? false, totalHeal: m.fighters[0].totalHeal ?? 0, peakDamage: m.fighters[0].peakDamage ?? 0, maxLaunchDist: m.fighters[0].maxLaunchDist ?? 0, longestNoAttack: m.fighters[0].longestNoAttack ?? 0, lastAttackAt: m.fighters[0].lastAttackAt ?? 0 },
-      p2: { name: m.fighters[1].name, damage: m.fighters[1].damage, hp: m.fighters[1].hp ?? 0, stocks: m.fighters[1].stocks, charId: m.fighters[1].charId, steve: steveHudData(m.fighters[1]), wing: wingHudData(m.fighters[1]), rob: robHudData(m.fighters[1]), mac: macHudData(m.fighters[1]), joker: jokerHudData(m.fighters[1]), rage: isRaging(m.fighters[1]), eyeGlow: eyeGlowFor(m.fighters[1]), parryGlint: m.fighters[1].parryFlash > 0, nearHud: fighterBehindMeter(m.fighters[0], camRef.current, "right") || fighterBehindMeter(m.fighters[1], camRef.current, "right"), fsMeter: m.fighters[1].fsMeter ?? 0, fsTriggerT: m.fighters[1].fsTriggerT ?? 0, fsStandby: m.fighters[1].fsStandby ?? false, team: m.fighters[1].team ?? -1, isCpu: m.fighters[1].isCpu ?? false, everDamaged: m.fighters[1].everDamaged ?? false, totalHeal: m.fighters[1].totalHeal ?? 0, peakDamage: m.fighters[1].peakDamage ?? 0, maxLaunchDist: m.fighters[1].maxLaunchDist ?? 0, longestNoAttack: m.fighters[1].longestNoAttack ?? 0, lastAttackAt: m.fighters[1].lastAttackAt ?? 0 },
+      p1: { name: m.fighters[0].name, damage: m.fighters[0].damage, hp: m.fighters[0].hp ?? 0, stocks: m.fighters[0].stocks, charId: m.fighters[0].charId, steve: steveHudData(m.fighters[0]), wing: wingHudData(m.fighters[0]), rob: robHudData(m.fighters[0]), mac: macHudData(m.fighters[0]), joker: jokerHudData(m.fighters[0]), rage: isRaging(m.fighters[0]), eyeGlow: eyeGlowFor(m.fighters[0]), parryGlint: m.fighters[0].parryFlash > 0, nearHud: m.fighters.some((o) => fighterBehindMeter(o, camRef.current, 0, 1 / m.fighters.length)), fsMeter: m.fighters[0].fsMeter ?? 0, fsTriggerT: m.fighters[0].fsTriggerT ?? 0, fsStandby: m.fighters[0].fsStandby ?? false, team: m.fighters[0].team ?? -1, isCpu: m.fighters[0].isCpu ?? false, everDamaged: m.fighters[0].everDamaged ?? false, totalHeal: m.fighters[0].totalHeal ?? 0, peakDamage: m.fighters[0].peakDamage ?? 0, maxLaunchDist: m.fighters[0].maxLaunchDist ?? 0, longestNoAttack: m.fighters[0].longestNoAttack ?? 0, lastAttackAt: m.fighters[0].lastAttackAt ?? 0 },
+      p2: { name: m.fighters[1].name, damage: m.fighters[1].damage, hp: m.fighters[1].hp ?? 0, stocks: m.fighters[1].stocks, charId: m.fighters[1].charId, steve: steveHudData(m.fighters[1]), wing: wingHudData(m.fighters[1]), rob: robHudData(m.fighters[1]), mac: macHudData(m.fighters[1]), joker: jokerHudData(m.fighters[1]), rage: isRaging(m.fighters[1]), eyeGlow: eyeGlowFor(m.fighters[1]), parryGlint: m.fighters[1].parryFlash > 0, nearHud: m.fighters.some((o) => fighterBehindMeter(o, camRef.current, 1 / m.fighters.length, 2 / m.fighters.length)), fsMeter: m.fighters[1].fsMeter ?? 0, fsTriggerT: m.fighters[1].fsTriggerT ?? 0, fsStandby: m.fighters[1].fsStandby ?? false, team: m.fighters[1].team ?? -1, isCpu: m.fighters[1].isCpu ?? false, everDamaged: m.fighters[1].everDamaged ?? false, totalHeal: m.fighters[1].totalHeal ?? 0, peakDamage: m.fighters[1].peakDamage ?? 0, maxLaunchDist: m.fighters[1].maxLaunchDist ?? 0, longestNoAttack: m.fighters[1].longestNoAttack ?? 0, lastAttackAt: m.fighters[1].lastAttackAt ?? 0 },
       // S-NEW24: 3〜4人乱闘の HUD 用に全員分も載せる (p1/p2 は従来の互換用)。
-      // nearHud は偶数番が左メーター・奇数番が右メーターの裏にいるかで見る。
-      players: m.fighters.map((f, i) => ({ name: f.name, damage: f.damage, hp: f.hp ?? 0, stocks: f.stocks, preSuddenDeathStocks: f.preSuddenDeathStocks ?? 0, kos: f.kos, dealt: f.dealt, points: f.kos - (m.sds?.[i] ?? 0), charId: f.charId, steve: steveHudData(f), wing: wingHudData(f), rob: robHudData(f), mac: macHudData(f), joker: jokerHudData(f), rage: isRaging(f), eyeGlow: eyeGlowFor(f), parryGlint: f.parryFlash > 0, nearHud: m.fighters.some((o) => fighterBehindMeter(o, camRef.current, i % 2 === 0 ? "left" : "right")), fsMeter: f.fsMeter ?? 0, fsTriggerT: f.fsTriggerT ?? 0, fsStandby: f.fsStandby ?? false, team: f.team ?? -1, isCpu: f.isCpu ?? false, everDamaged: f.everDamaged ?? false, totalHeal: f.totalHeal ?? 0, peakDamage: f.peakDamage ?? 0, maxLaunchDist: f.maxLaunchDist ?? 0, longestNoAttack: f.longestNoAttack ?? 0, lastAttackAt: f.lastAttackAt ?? 0 })),
+      // nearHud はチップ i が占める画面幅 [i/n, (i+1)/n) の裏に誰かいるかで見る (NEW306)。
+      players: m.fighters.map((f, i) => ({ name: f.name, damage: f.damage, hp: f.hp ?? 0, stocks: f.stocks, preSuddenDeathStocks: f.preSuddenDeathStocks ?? 0, kos: f.kos, dealt: f.dealt, points: f.kos - (m.sds?.[i] ?? 0), charId: f.charId, steve: steveHudData(f), wing: wingHudData(f), rob: robHudData(f), mac: macHudData(f), joker: jokerHudData(f), rage: isRaging(f), eyeGlow: eyeGlowFor(f), parryGlint: f.parryFlash > 0, nearHud: m.fighters.some((o) => fighterBehindMeter(o, camRef.current, i / m.fighters.length, (i + 1) / m.fighters.length)), fsMeter: f.fsMeter ?? 0, fsTriggerT: f.fsTriggerT ?? 0, fsStandby: f.fsStandby ?? false, team: f.team ?? -1, isCpu: f.isCpu ?? false, everDamaged: f.everDamaged ?? false, totalHeal: f.totalHeal ?? 0, peakDamage: f.peakDamage ?? 0, maxLaunchDist: f.maxLaunchDist ?? 0, longestNoAttack: f.longestNoAttack ?? 0, lastAttackAt: f.lastAttackAt ?? 0 })),
       staminaHp: m.staminaHp ?? 0,
       fsMeterOn: m.fsMeterOn ?? false,
       // S-2511-NEW3 (1106): チーム戦か (HUD のチームバッジ表示に使う)。
@@ -14438,10 +14469,10 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
         if (teammateTranslucentRef.current && isTeammateLocal) {
           ctx.save();
           ctx.globalAlpha = 0.5;
-          drawFighter(ctx, dy !== 0 ? { ...f, y: f.y + dy } : f, m.time, fighterDisplayColor(PLAYER_COLORS, i, f.isCpu, f.team, m.teamMode), m.fighters[1 - i], m.platforms, colFilterRef.current[i], f.id === firstId, f.id === shockedId, m.stageId, screenKoActive, m.staminaHp ?? 0);
+          drawFighter(ctx, dy !== 0 ? { ...f, y: f.y + dy } : f, m.time, fighterDisplayColor(PLAYER_COLORS, i, f.isCpu, f.team, m.teamMode), grabberOtherOf(f, m.fighters, m.fighters[1 - i]), m.platforms, colFilterRef.current[i], f.id === firstId, f.id === shockedId, m.stageId, screenKoActive, m.staminaHp ?? 0);
           ctx.restore();
         } else {
-          drawFighter(ctx, dy !== 0 ? { ...f, y: f.y + dy } : f, m.time, fighterDisplayColor(PLAYER_COLORS, i, f.isCpu, f.team, m.teamMode), m.fighters[1 - i], m.platforms, colFilterRef.current[i], f.id === firstId, f.id === shockedId, m.stageId, screenKoActive, m.staminaHp ?? 0);
+          drawFighter(ctx, dy !== 0 ? { ...f, y: f.y + dy } : f, m.time, fighterDisplayColor(PLAYER_COLORS, i, f.isCpu, f.team, m.teamMode), grabberOtherOf(f, m.fighters, m.fighters[1 - i]), m.platforms, colFilterRef.current[i], f.id === firstId, f.id === shockedId, m.stageId, screenKoActive, m.staminaHp ?? 0);
         }
         }
       }
@@ -14454,8 +14485,14 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
         drawFighterOverlays(ctx, f, m.time, fighterDisplayColor(PLAYER_COLORS, i, f.isCpu, f.team, m.teamMode), anim3d.stars, f.id === firstId, screenKoActive, m.staminaHp ?? 0);
         // 剣の軌跡だけ (drawAttackOverlay は現在軌跡のみを描く。体は 3D 側にあるため二重描画なし)。
         drawAttackOverlay(ctx, f, anim3d, f.x + f.w / 2, f.y + f.h / 2, f.facing, m.time);
-        // V-2911-NEW243: 状態マーカーは 3D 表示時も 2D で重ねる。
-        drawFighterConditionMarkers(ctx, f, f.x + f.w / 2, f.y + f.h / 2, m.time, f.facing);
+        // V-2911-NEW304: 片翼・アルセーヌ・切りふだ待機オーラ (back) とレイジ等
+        // (front、状態マーカー NEW243 を含む) も 3D 表示時に重ねる。back は本来
+        // 体の後ろだが 3D 本体描画後の合成では前に来るため、薄くして本体を隠さない。
+        ctx.save();
+        ctx.globalAlpha = 0.6;
+        drawFighterConditionBack(ctx, f, f.x + f.w / 2, f.y + f.h / 2, m.time);
+        ctx.restore();
+        drawFighterConditionFront(ctx, f, f.x + f.w / 2, f.y + f.h / 2, m.time, f.facing, false);
       }
       if (m.bobOmb) drawBobOmb(ctx, m.bobOmb, m.time);
 
