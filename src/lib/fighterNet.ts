@@ -11,6 +11,7 @@ import { getIceServers } from "@/lib/iceServers";
 import { callAudioConstraints, getUserMediaWithSavedMicFallback } from "@/lib/callDevices";
 import type { CustomSmashOptions, FighterInput, MatchState } from "@/lib/fighterEngine";
 import type { CharacterId } from "@/lib/fighterCharacters";
+import { restoreSparseState } from "@/lib/fighterSparse";
 // オンライン軽量化 (2026-12-15): 補間バッファ + 回線計測 (fighterPredict/fighterPerf)。
 import { SnapshotBuffer, type SnapshotSample } from "@/lib/fighterPredict";
 import {
@@ -973,6 +974,8 @@ export type FighterResyncInfo = {
   detail?: string;
   state?: MatchState;
   tick?: number;
+  /** 1 = state は疎化済み (fighterSparse.ts で復元してから適用する) */
+  sparse?: number;
 };
 
 export type FighterEndInfo = {
@@ -1859,14 +1862,64 @@ function stopInputLoop() {
   if (inputTimer) { clearTimeout(inputTimer); inputTimer = null; }
 }
 
+// 疎化スナップショット (2026-12-17): サーバーは fighter:sparse-capable を
+// 送ったソケットにだけ、初期値と等しいファイターフィールドを省いた状態を
+// 送る (sparse: 1)。復元には createFighter が要るが、fighterEngine を
+// 静的 import すると RealtimeConnector 経由で全ページのバンドルに入るため
+// 動的 import する (対戦画面では既に読み込み済みのため実質即時)。
+// 読み込み前に届いた疎化スナップショットは最新1枚だけ保持して後で適用する。
+type SparseCreateFighter = Parameters<typeof restoreSparseState>[1];
+let sparseCreateFighter: SparseCreateFighter | null = null;
+let sparseRestoreLoading = false;
+let pendingSparseApply: (() => void) | null = null;
+
+function ensureSparseRestore(apply: () => void) {
+  if (sparseCreateFighter) { apply(); return; }
+  pendingSparseApply = apply;
+  if (sparseRestoreLoading) return;
+  sparseRestoreLoading = true;
+  import("@/lib/fighterEngine")
+    .then((mod) => {
+      sparseCreateFighter = mod.createFighter as SparseCreateFighter;
+      const pending = pendingSparseApply;
+      pendingSparseApply = null;
+      if (pending) pending();
+    })
+    .catch(() => {
+      // 読み込み失敗時は疎化状態を適用できない。次回スナップショットで再試行する。
+      sparseRestoreLoading = false;
+      pendingSparseApply = null;
+    });
+}
+
+/** 疎化されていれば復元してから、そうでなければそのまま apply(state) する。 */
+function withRestoredState(state: MatchState, sparse: unknown, apply: (state: MatchState) => void) {
+  if (!sparse) { apply(state); return; }
+  if (sparseCreateFighter) { apply(restoreSparseState(state, sparseCreateFighter)); return; }
+  ensureSparseRestore(() => {
+    if (sparseCreateFighter) apply(restoreSparseState(state, sparseCreateFighter));
+  });
+}
+
 function bindListeners() {
   if (listenersBound) return;
   listenersBound = true;
   const socket = getSocket();
+  // 疎化スナップショット対応を宣言する (再接続のたびに送り直す)。
+  const declareSparseCapable = () => { try { socket.emit("fighter:sparse-capable"); } catch { /* noop */ } };
+  socket.on("connect", declareSparseCapable);
+  if (socket.connected) declareSparseCapable();
   // P0-C: スナップショットは { state, tick, at } で届く (tick/at が無い
   // 古いサーバーとも動く。その場合は tick=-1 で estTick は 0 のまま)。
-  socket.on("fighter:state", (payload: { matchId: string; state: MatchState; tick?: number; at?: number }) => {
+  socket.on("fighter:state", (payload: { matchId: string; state: MatchState; tick?: number; at?: number; sparse?: number }) => {
     if (!payload || payload.matchId !== matchId) return;
+    withRestoredState(payload.state, payload.sparse, (restored) => {
+      applyFighterStatePayload(payload.matchId, restored, payload.tick);
+    });
+  });
+  function applyFighterStatePayload(payloadMatchId: string, state: MatchState, tick?: number) {
+    const payload = { matchId: payloadMatchId, state, tick };
+    if (payload.matchId !== matchId) return;
     // LOAD-C: 壊れたスナップショット (state 無し・fighters が配列でない) は
     // 捨てて直前の正常な状態を保つ。従来はそのまま画面へ渡り、描画・HUD
     // 処理が毎スナップショット例外を投げて試合が固まる経路があった。
@@ -1897,7 +1950,7 @@ function bindListeners() {
     }
     perfRecordSnapshot(nowMs);
     safeCall(stateCb, { state: payload.state, tick: snapTick, at: nowMs });
-  });
+  }
   // P0-B: サーバー主導の RTT 計測。サーバーが 2 秒ごとに fighter:ping を送り、
   // ack が返るまでの時間を RTT とする。ここでは即 ack を返すだけ。
   socket.on("fighter:ping", (_payload: { t: number }, ack: (res: Record<string, never>) => void) => {
@@ -1985,13 +2038,16 @@ function bindListeners() {
   socket.on("fighter:resync", (info: FighterResyncInfo) => {
     if (!info || info.matchId !== matchId) return;
     if (info.state && Array.isArray(info.state.fighters) && typeof info.tick === "number" && Number.isFinite(info.tick)) {
-      latestState = info.state;
-      snapTick = info.tick;
-      snapAtLocal = performance.now();
-      lastSentTick = info.tick;
-      lastAckTick = info.tick;
-      lastAckHash = fighterStateChecksum(info.state, info.tick);
-      safeCall(stateCb, { state: info.state, tick: info.tick, at: performance.now() });
+      withRestoredState(info.state, info.sparse, (restored) => {
+        if (info.matchId !== matchId) return;
+        latestState = restored;
+        snapTick = info.tick as number;
+        snapAtLocal = performance.now();
+        lastSentTick = info.tick as number;
+        lastAckTick = info.tick as number;
+        lastAckHash = fighterStateChecksum(restored, info.tick as number);
+        safeCall(stateCb, { state: restored, tick: info.tick as number, at: performance.now() });
+      });
       // RT-P1-8: 再同期のスナップショットも届いた扱いにし、同期切れを解消する。
       // (C班追補: fighter:state と同じく tick 付きのときだけ。tick 無しで
       // 解消すると estimateTick の初回途絶判定と往復して乱発するため)。
