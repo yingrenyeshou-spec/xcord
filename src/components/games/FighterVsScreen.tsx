@@ -185,8 +185,7 @@ function VsPortrait({ charId, colorIndex }: { charId: CharacterId | null; colorI
 const VsPlayerPanel = memo(function VsPlayerPanel({ player, ready }: { player: FighterVsPlayer; ready: boolean | null }) {
   const color = fighterVsSlotColor(player.slot);
   const charName = player.charId != null ? getCharacter(player.charId).name : "???";
-  // V-2911-NEW234: ローカル VS画面と同じ英字全大文字を主表示にする。
-  const charNameEn = player.charId != null ? getCharacter(player.charId).nameEn.toUpperCase() : "???";
+  // V-2911-NEW318: キャラ名は1表記 (日本語名)。
   return (
     <div
       className="overflow-hidden rounded-2xl border bg-slate-900/80"
@@ -210,10 +209,9 @@ const VsPlayerPanel = memo(function VsPlayerPanel({ player, ready }: { player: F
         <div className="flex items-center justify-center gap-1.5">
           <SeriesBadge series={player.charId != null ? CHAR_SERIES[player.charId] : ""} size={24} />
           <div className="fg-font truncate text-lg font-black italic leading-none text-white drop-shadow-[0_2px_0_rgba(0,0,0,0.8)] sm:text-2xl">
-            {charNameEn}
+            {charName}
           </div>
         </div>
-        <div className="mt-1 truncate text-sm font-bold text-white/75">{charName}</div>
         {player.name ? (
           <div className="truncate text-sm font-bold text-white/85">{player.name}</div>
         ) : null}

@@ -22,11 +22,8 @@ import {
 } from "@/lib/fighterCharacters";
 /** 裏技 S1/S2（Team C）：虹パレット／無傷の勝者。表示のみ。エンジン不変。 */
 import {
-  FIGHTER_SECRET_HINT,
   FIGHTER_SECRET_TAP_COUNT,
-  FIGHTER_SECRET_TITLE,
   SECRET_PALETTE,
-  isPerfectWin,
   isRainbowPaletteUnlocked,
   nextSecretTap,
   unlockRainbowPalette,
@@ -4407,8 +4404,9 @@ function VersusScreen({ versus, done, onSkip }: { versus: VersusInfo; loaded: nu
                 <VersusPortrait charId={p.charId} filter={p.filter} flip={flip} done={done} />
                 {/* シリーズシンボル (NEW29。本家は名前の上にシリーズシンボル)。 */}
                 <div className="mt-1 flex justify-center"><SeriesBadge series={CHAR_SERIES[p.charId]} size={24} /></div>
-                <div className="fg-font mt-1 text-center text-2xl font-black italic leading-none text-white drop-shadow-[0_2px_0_rgba(0,0,0,0.8)] md:text-3xl" style={{ textShadow: "0 0 18px rgba(0,0,0,0.9)" }}>{p.nameEn.toUpperCase()}</div>
-                <div className="mt-1 text-center text-xs font-bold text-white/75">{p.tag ? `${p.tag} / ` : ""}{p.name}</div>
+                {/* V-2911-NEW318: キャラ名は1表記 (日本語名)。タグがあれば下に小さく。 */}
+                <div className="fg-font mt-1 text-center text-2xl font-black italic leading-none text-white drop-shadow-[0_2px_0_rgba(0,0,0,0.8)] md:text-3xl" style={{ textShadow: "0 0 18px rgba(0,0,0,0.9)" }}>{p.name}</div>
+                {p.tag ? <div className="mt-1 text-center text-xs font-bold text-white/75">{p.tag}</div> : null}
               </div>
             );
           })}
@@ -4454,15 +4452,7 @@ function currentTrackLabel(): string | null {
   } catch { return null; }
 }
 
-// V-2106-11: アピールの定型文 (本家: 試合開始時と結果画面で定型文が出る)。
-// xcord 独自の文言 (本家の文言の直写しではない)。試合ごとに回転する。
-const TAUNT_MESSAGES_START = [
-  "よろしくお願いします!",
-  "いくぞ!",
-  "負けないぞ!",
-  "楽しもう!",
-];
-// V-0106-NEW8: 結果画面の勝者セリフ (旧 TAUNT_MESSAGES_RESULT) は本家にないため削除。
+// V-2911-NEW317: ローカル自動定型文は削除 (定型文はオンラインで入力したときだけ)。
 
 // ---- ファイターのサウンド配線 (fighterSounds / fighterCharSounds) ----
 // 同じ kind は 30ms 以内の重複を間引く (多段ヒットの同フレーム重複・両者の同時発火防止)。
@@ -8883,8 +8873,11 @@ function detectDarkDiveBurst(
   }
 }
 
-function drawKoKindOverlay(ctx: CanvasRenderingContext2D, m: MatchState, scale: number, cx: number, cy: number, colors: string[]) {
-  for (const f of m.fighters) {
+function drawKoKindOverlay(ctx: CanvasRenderingContext2D, m: MatchState, scale: number, cx: number, cy: number, colors: string[], filters: string[] = []) {
+  for (let fi = 0; fi < m.fighters.length; fi++) {
+    const f = m.fighters[fi]!;
+    // V-2911-NEW314: スター/画面KOの本体にも選択カラーを反映する。
+    const koExtra = { colorFilter: gradeFilterCached(f.charId, m.stageId, filters[fi] || undefined, m.stageId === "village" ? villageTimeBandCached() : null) };
     if (!f.koKind || f.respawn <= 0) continue;
     const sx = Math.max(50, Math.min(STAGE_W - 50, (f.koX - cx) * scale + STAGE_W / 2));
     const sy = Math.max(50, Math.min(STAGE_H - 50, (f.koY - cy) * scale + STAGE_H / 2));
@@ -8913,7 +8906,7 @@ function drawKoKindOverlay(ctx: CanvasRenderingContext2D, m: MatchState, scale: 
         ctx.scale(koScale * Math.max(0.3, Math.abs(koFlip)) * (koFlip < 0 ? -1 : 1), koScale);
       }
       drawFighterConditionBack(ctx, f, 0, 0, m.time);
-      drawCharacter(ctx, f.charId, 0, 0, f.h, f.facing, m.time, "idle", computeFighterAnim(f, m.time));
+      drawCharacter(ctx, f.charId, 0, 0, f.h, f.facing, m.time, "idle", computeFighterAnim(f, m.time), koExtra);
       drawFighterConditionFront(ctx, f, 0, 0, m.time, f.facing, false);
       ctx.restore();
       ctx.save();
@@ -8989,11 +8982,11 @@ function drawKoKindOverlay(ctx: CanvasRenderingContext2D, m: MatchState, scale: 
         else ctx.scale(0.66, 1);
         if (backFirst) {
           drawFighterConditionFront(ctx, f, 0, 0, m.time, koFacing, false);
-          drawCharacter(ctx, f.charId, 0, 0, f.h, koFacing, m.time, "idle", computeFighterAnim(f, m.time));
+          drawCharacter(ctx, f.charId, 0, 0, f.h, koFacing, m.time, "idle", computeFighterAnim(f, m.time), koExtra);
           drawFighterConditionBack(ctx, { ...f, facing: koFacing }, 0, 0, m.time);
         } else {
           drawFighterConditionBack(ctx, f, 0, 0, m.time);
-          drawCharacter(ctx, f.charId, 0, 0, f.h, f.facing, m.time, "idle", computeFighterAnim(f, m.time));
+          drawCharacter(ctx, f.charId, 0, 0, f.h, f.facing, m.time, "idle", computeFighterAnim(f, m.time), koExtra);
           drawFighterConditionFront(ctx, f, 0, 0, m.time, f.facing, false);
         }
         if (flatHeadOnly) ctx.restore(); // V-2911-NEW197: 頭部クリップ用 save の対応。
@@ -9202,26 +9195,7 @@ function drawRadar(ctx: CanvasRenderingContext2D, m: MatchState, scale: number, 
   ctx.restore();
 }
 
-// 画面外アイテムの簡易マーカー (CAMERA §33 / C19): 王冠・ボブ-omb が画面外にあるとき、
-// 画面端に矢印だけを出す (ルーペの円は出さない)。
-function drawOffscreenItemMarker(ctx: CanvasRenderingContext2D, x: number, y: number, color: string, scale: number, camX: number, camY: number) {
-  const sx = (x - camX) * scale + STAGE_W / 2;
-  const sy = (y - camY) * scale + STAGE_H / 2;
-  const M = 16;
-  if (sx >= -M && sx <= STAGE_W + M && sy >= -M && sy <= STAGE_H + M) return;
-  const lx = Math.max(24, Math.min(STAGE_W - 24, sx));
-  const ly = Math.max(24, Math.min(STAGE_H - 24, sy));
-  const ang = Math.atan2(sy - ly, sx - lx);
-  ctx.save();
-  ctx.fillStyle = color;
-  ctx.beginPath();
-  ctx.moveTo(lx + Math.cos(ang) * 14, ly + Math.sin(ang) * 14);
-  ctx.lineTo(lx + Math.cos(ang + 2.5) * 10, ly + Math.sin(ang + 2.5) * 10);
-  ctx.lineTo(lx + Math.cos(ang - 2.5) * 10, ly + Math.sin(ang - 2.5) * 10);
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
-}
+// V-2911-NEW313: 画面外アイテム矢印マーカーは本家にないため削除。
 
 // 急降下中の星の軌跡 (青紫の4点星が体の後ろに流れる)。
 function drawFastFallStars(ctx: CanvasRenderingContext2D, f: MatchState["fighters"][number], t: number) {
@@ -13169,7 +13143,6 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
   // V-T3d: 勝利ポーズ選択 (十字キー上・右・左で 3 種から選ぶ。表示は肖像の構図違いのみ)。
   const [victoryPoseIdx, setVictoryPoseIdx] = useState(0);
   // V-2106-11: アピール定型文の回転番号 (試合ごとに +1)。
-  const tauntMsgIdxRef = useRef(0);
   // V-T1c: 通算 KO 数 (セレクト画面の KO スター用)。
   const [koStars, setKoStars] = useState<Record<string, number>>(() => loadKoStars());
   // 196L: リザルト確定値のスナップショット (試合終了時点の KOs/Falls/SDs/与ダメ/被ダメを凍結。
@@ -13528,7 +13501,6 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
     resetDetailStats(m.fighters.length); // V-T3b: 詳細スタッツを初期化 (S-NEW24: 人数分)。
     camRef.current = { scale: 1.2, x: STAGE_W / 2, y: 340 };
     setHud(snapshot(matchRef.current));
-    tauntMsgIdxRef.current += 1; // V-2106-11: 試合ごとにアピール定型文 (試合開始時) を回転。
     // VS画面 (Team A 2026-11-27): 試合は VS画面から始める。試合開始時の
     // fire-and-forget プリロードは待ち付きローダー (fighterFrameLoader) へ置き換え、
     // ここでは呼ばない (選択中の useEffect の早期プリロードは残してある)。
@@ -14432,6 +14404,30 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
         did3d = render3dFrame(m, cx - sh.x / scale, cy - sh.y / scale, scale);
       }
       if (!did3d) drawStage(ctx, m.stageId, m.time, m.platforms, cx, cy, m.transformForm, m.acidY, buildStageBackdropInfo(m, stageFormRef.current));
+      // V-2911-NEW310: スペシャル/フィニッシュズームの放射バーストは背景の
+      // 差し替え (本家 Special Zoom)。不透明グラデーションのため、ファイター
+      // 描画の後だと撃墜の瞬間が色面で覆われる。ステージ直後・ファイター前に
+      // 画面固定で描く。3D 表示時は本体が下の GL キャンバスにあるため、
+      // 覆わないよう半透明に抑える。
+      {
+        const szB = m.specialZoom;
+        const fzB = m.finishZoom;
+        if ((szB && szB.t > 0) || (fzB && fzB.t > 0)) {
+          ctx.save();
+          ctx.setTransform(quality.scale, 0, 0, quality.scale, 0, 0);
+          if (szB && szB.t > 0) {
+            const bx = (szB.x - cx) * scale + STAGE_W / 2;
+            const by = (szB.y - cy) * scale + STAGE_H / 2;
+            drawZoomBurst(ctx, bx, by, STAGE_W, STAGE_H, Math.min(1, szB.t / 0.35) * (did3d ? 0.55 : 1), "blue");
+          }
+          if (fzB && fzB.t > 0) {
+            const bx = (fzB.x - cx) * scale + STAGE_W / 2;
+            const by = (fzB.y - cy) * scale + STAGE_H / 2;
+            drawZoomBurst(ctx, bx, by, STAGE_W, STAGE_H, Math.min(1, fzB.t / 0.5) * (did3d ? 0.55 : 1), "red");
+          }
+          ctx.restore();
+        }
+      }
       // スペシャルズーム / フィニッシュズーム / 下ブラスト KO シネマティックの立ち上がり
       // (C2・C9・DOWN-KO-CINE): 青・赤・白の火花とローカルのスロー。
       // エンジンが slowmoT を立てている技 (ファルコンパンチ・決着 KO) は UI のスローを重ねない
@@ -14781,7 +14777,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
       ctx.restore();
       // KO スプラッシュ (画面固定。CAMERA §33 / C10) と KO 種別オーバーレイ (Star / Screen)。
       drawKoSplashScreen(scale, cx, cy);
-      drawKoKindOverlay(ctx, m, scale, cx, cy, m.fighters.map((f, i) => koColorFor(f.team, i, m.teamMode, f.isCpu))); // V-2911-NEW249
+      drawKoKindOverlay(ctx, m, scale, cx, cy, m.fighters.map((f, i) => koColorFor(f.team, i, m.teamMode, f.isCpu)), m.fighters.map((f, i) => colFilterRef.current[i] ?? "")); // V-2911-NEW249/314
       // 復帰台 (V-RP1。画面固定): platformT > 0 の間、キャラの足元に金色の台を描く。
       // ラストストック (stocks 0) ではエンジンが platformT を立てないため出ない。
       for (const f of m.fighters) {
@@ -14793,29 +14789,13 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
         const sy = (fy - cy) * scale + STAGE_H / 2;
         drawRevivalPlatform(ctx, sx, sy, 120 * scale, f.platformT / 5.0, fighterDisplayColor(PLAYER_COLORS, f.id - 1, f.isCpu, f.team, m.teamMode));
       }
-      // スペシャルズーム青背景 / フィニッシュズーム赤背景 (C2・C9。画面固定)。
-      // 本家 (SmashWiki "Special Zoom" + 実機スクリーンショット): 着弾点を中心と
-      // した放射状のバースト (中心は黄白の稲妻、縁は深い赤/青)。旧実装の色ベタ
-      // 塗り (青 alpha 0.12 / 赤 alpha 0.15) では本家の激しさが出ないため
-      // drawZoomBurst (fighterRenderer3d.ts) に置き換えた。
-      if (szOn && sz) {
-        const sx = (sz.x - cx) * scale + STAGE_W / 2;
-        const sy = (sz.y - cy) * scale + STAGE_H / 2;
-        drawZoomBurst(ctx, sx, sy, STAGE_W, STAGE_H, Math.min(1, sz.t / 0.35), "blue");
-      }
-      if (fzOn && fz) {
-        const fx = (fz.x - cx) * scale + STAGE_W / 2;
-        const fy = (fz.y - cy) * scale + STAGE_H / 2;
-        drawZoomBurst(ctx, fx, fy, STAGE_W, STAGE_H, Math.min(1, fz.t / 0.5), "red");
-      }
-
       // 画面外ルーペ (画面外のファイター。画面固定。CAMERA §33 / C3・C4)。
       const loupeBlast = getStageCached(m.stageId).blast;
       for (let li = 0; li < m.fighters.length; li++) {
         const lf = m.fighters[li];
         drawOffscreenLoupe(ctx, lf, fighterDisplayColor(PLAYER_COLORS, li, lf.isCpu, lf.team, m.teamMode), m.time, scale, cx, cy, loupeBlast, m.blastLineScale ?? m.blastScale, m.staminaHp);
       }
-      // レーダー (CAMERA §33 / C3) と画面外アイテムマーカー (CAMERA §33 / C19)。
+      // レーダー (CAMERA §33 / C3)。V-2911-NEW313: 画面外アイテム矢印は本家にないため出さない。
       // 2026-12-14 描画・重さ改善班: map の配列+クロージャ確保を避け再利用
       // 配列に詰める (drawRadar は同期的に読むだけで保持しない)。
       RADAR_COLORS_SCRATCH.length = m.fighters.length;
@@ -14824,11 +14804,6 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
         RADAR_COLORS_SCRATCH[i] = fighterDisplayColor(PLAYER_COLORS, i, f.isCpu, f.team, m.teamMode);
       }
       drawRadar(ctx, m, scale, cx, cy, RADAR_COLORS_SCRATCH, radarSizeRef.current);
-      for (const c of m.crownItems ?? []) drawOffscreenItemMarker(ctx, c.x, c.y, "#ffd60a", scale, cx, cy);
-      for (const g of m.gyroItems ?? []) drawOffscreenItemMarker(ctx, g.x, g.y, "#c8ccd4", scale, cx, cy);
-      for (const b of m.bombItems ?? []) drawOffscreenItemMarker(ctx, b.x, b.y, "#141226", scale, cx, cy);
-      for (const a of m.arrowItems ?? []) drawOffscreenItemMarker(ctx, a.x, a.y, "#dfe6f3", scale, cx, cy);
-      if (m.bobOmb) drawOffscreenItemMarker(ctx, m.bobOmb.x, m.bobOmb.y, "#222222", scale, cx, cy);
 
       // パリィの暗転 (V-P1): パリィ中は画面全体が暗くなる (白フラッシュではない)。
       const parryT = Math.max(m.fighters[0]?.parryFlash ?? 0, m.fighters[1]?.parryFlash ?? 0);
@@ -14871,17 +14846,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
           ctx.fillText(track, 28, 38);
           ctx.restore();
         }
-        // V-2106-11: アピールの定型文 (試合開始時。P1 は左下・P2 は右下。
-        // 3〜4人乱闘では P1・P2 のみ表示)。
-        const ti = tauntMsgIdxRef.current;
-        ctx.save();
-        ctx.font = "700 20px system-ui, sans-serif";
-        ctx.fillStyle = "rgba(255,255,255,0.9)";
-        ctx.textAlign = "left";
-        ctx.fillText(TAUNT_MESSAGES_START[ti % TAUNT_MESSAGES_START.length], 24, STAGE_H - 24);
-        ctx.textAlign = "right";
-        ctx.fillText(TAUNT_MESSAGES_START[(ti + 1) % TAUNT_MESSAGES_START.length], STAGE_W - 24, STAGE_H - 24);
-        ctx.restore();
+        // V-2911-NEW317: 定型文は入力したときだけ (本家)。ローカルの自動表示は出さない。
       }
       // サドンデス開始バナー (V-2911-NEW213: 本家 SmashWiki「Sudden Death」。
       // "Sudden Death" の文字が画面に出てアナウンスが入った後、"GO!" が出る。
@@ -16516,11 +16481,12 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                   </>
                 )}
               </div>
-              {/* 裏技 S1 のヒント（回数は書かない）。解禁時はメッセージを出す。 */}
-              <div className="mt-2 flex flex-wrap items-center gap-2 text-sm">
-                <span className="text-white/75">{FIGHTER_SECRET_HINT}</span>
-                {secretMsg && <span className="font-black text-amber-300">{secretMsg}</span>}
-              </div>
+              {/* V-2911-NEW316: 裏技ヒント文は常時表示しない。解禁時のみ知らせる。 */}
+              {secretMsg && (
+                <div className="mt-2 flex flex-wrap items-center gap-2 text-sm">
+                  <span className="font-black text-amber-300">{secretMsg}</span>
+                </div>
+              )}
               {/* D-03 (2026-11-26 UI監査): 狭幅では3列・480px以上で4列・sm以上で5列。360px幅で5列だと1セル約53pxに対し顔64pxがはみ出すため。 */}
               <div className="grid grid-cols-3 gap-2 min-[480px]:grid-cols-4 sm:grid-cols-5">
                 {/* S-2911-NEW215: 使用済みキャラはグリッドから消える (本家は非表示)。 */}
@@ -17085,10 +17051,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                       ? `${getCharacter(hud.players[(hud.winner ?? 1) - 1].charId).name} WINS!`
                       : `P${hud.winner} (${getCharacter(hud.players[(hud.winner ?? 1) - 1].charId).name}) WINS!`}
                 </div>
-                {/* 裏技 S2 (Team C)：勝者が一度もダメージを受けずに勝利したら隠し称号を出す（表示のみ）。 */}
-                {hud.winner !== 0 && isPerfectWin(hud.players[(hud.winner ?? 1) - 1]?.everDamaged) && (
-                  <div className="fg-fade-up text-amber-300 font-black text-lg">{FIGHTER_SECRET_TITLE}</div>
-                )}
+                {/* V-2911-NEW315: 無傷勝利の称号は本家にないため出さない。 */}
                   </>
                 )}
                 <div className="text-xs font-bold text-white/60">Enter で次へ</div>
@@ -17654,20 +17617,21 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
               {/* NEW262: メーター煙は肖像版 (V-2911-NEW216) に一本化。チップ全体版は削除。 */}
               <div className="flex items-center justify-between gap-2">
                 <span className={`fg-font font-bold truncate ${hudCompact ? "text-xs" : "text-sm"}${s.data.rage ? " fg-rage-blink" : ""}`}>
-                  {s.label} ・ {dispName}
+                  {/* V-2911-NEW320: 名前バーはタグ/キャラ名のみ (「あなた・」等なし)。 */}
+                  {dispName}
                   {/* S-2511-NEW3 (1106) / S-2511-NEW10 (1906): チーム戦のとき
                       チームバッジを表示する (4 色)。 */}
                   {/* S-2911-NEW215: 勝ち星はダメージ表示にも出す (本家)。 */}
                   {smashdown && (
-                    <span className={`ml-1 rounded-full px-1.5 py-0.5 text-[10px] font-black ${smashdownAdvantage(i) ? "bg-yellow-400 text-slate-900" : "bg-white/15 text-white"}`}>★{smashdownWins[i] ?? 0}{smashdownAdvantage(i) ? " Advantage" : ""}</span>
+                    <span className={`ml-1 rounded-full px-1.5 py-0.5 text-[10px] font-black ${smashdownAdvantage(i) ? "bg-yellow-400 text-slate-900" : "bg-white/15 text-white"}`}>★{smashdownWins[i] ?? 0}""</span>
                   )}
                   {hud.teamMode && (s.data.team ?? -1) >= 0 && (
-                    <span className={`ml-1 rounded-full px-1.5 py-0.5 text-[10px] font-bold ${TEAM_BADGE[s.data.team ?? 0]?.bg ?? "bg-slate-500"} ${TEAM_BADGE[s.data.team ?? 0]?.text ?? "text-white"}`}>{TEAM_BADGE[s.data.team ?? 0]?.label ?? ""}</span>
+                    <span className={`ml-1 rounded-full px-1.5 py-0.5 text-[10px] font-bold ${TEAM_BADGE[s.data.team ?? 0]?.bg ?? "bg-slate-500"} ${TEAM_BADGE[s.data.team ?? 0]?.text ?? "text-white"}`}>●</span>
                   )}
                 </span>
                 {mode !== "training" && (hud.timeBattle ? (
                   // S-2911-NEW125: タイム戦はストックの代わりにポイント (KO数 − 自滅数) を出す。
-                  <span className="fg-font text-sm font-black text-white">ポイント {(s.data.points ?? 0) > 0 ? `+${s.data.points}` : `${s.data.points ?? 0}`}</span>
+                  <span className="fg-font text-sm font-black text-white">{(s.data.points ?? 0) > 0 ? `+${s.data.points}` : `${s.data.points ?? 0}`}</span>
                 ) : (
                 <span className="flex items-center gap-0.5">
                   {s.data.stocks > 5 ? (

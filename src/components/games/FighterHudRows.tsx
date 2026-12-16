@@ -271,19 +271,25 @@ export function jokerHudData(f: MatchState["fighters"][number]): JokerHud | null
 }
 
 export function JokerHudRow({ data, align }: { data: JokerHud; align?: "left" | "right" }) {
+  // V-2911-NEW312: 召喚中はゲージがシアン化して残り時間で減る (本家)。
+  // エンジンは召喚中 rebelGauge=100 固定・arseneT は 1800F から減るため、
+  // バー幅は arseneT/1800 を使う (解除で 0 へ急落しない)。
+  const pct = data.arsene
+    ? Math.max(0, Math.min(100, (data.arseneT / 1800) * 100))
+    : Math.max(0, Math.min(100, data.gauge));
   return (
     <div className={`mt-1 flex flex-col gap-1 ${align === "right" ? "items-end" : "items-start"}`}>
       <div className="flex items-center gap-1">
         {/* V-2911-NEW309: 「反逆80%」「アルセーヌ」等の文字ラベルなし。アイコン＋バーのみ。 */}
         <span className="inline-flex items-center gap-1 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
-          <span className={data.arsene ? "text-purple-300" : "text-red-300"}>✦</span>
+          <span className={data.arsene ? "text-cyan-300" : "text-red-300"}>✦</span>
         </span>
         <span className="h-2 w-16 overflow-hidden rounded-full bg-black/30">
-          <span className={`block h-full rounded-full transition-all ${data.arsene ? "bg-purple-500" : "bg-red-400"}`} style={{ width: `${Math.round(data.gauge)}%` }} />
+          <span className={`block h-full rounded-full transition-all ${data.arsene ? "bg-cyan-400" : "bg-red-400"}`} style={{ width: `${Math.round(pct)}%` }} />
         </span>
       </div>
       {/* V-2911-NEW309: 「残り○秒」の文字表示は本家にないため出さない
-          (召喚中はバーの色で分かる)。 */}
+          (召喚中はシアンのゲージの減りで分かる)。 */}
     </div>
   );
 }

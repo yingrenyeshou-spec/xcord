@@ -264,9 +264,6 @@ export default function FighterTitleScreen({ onSelect, onBack }: FighterTitleScr
 
           <div className="relative z-10 flex items-end justify-between px-4 pt-5 sm:px-6">
             <Logo small />
-            <span className="pb-1 text-[11px] font-black tracking-[0.25em] text-neutral-500" aria-hidden="true">
-              20 FIGHTERS
-            </span>
           </div>
 
           <div className="relative z-10 grid flex-1 grid-cols-1 gap-3 px-4 py-5 sm:grid-cols-5 sm:grid-rows-2 sm:px-6">
@@ -286,14 +283,12 @@ export default function FighterTitleScreen({ onSelect, onBack }: FighterTitleScr
                   <span className="ft-tile-inner">
                     <FighterTileChar charId={m.charId} />
                     <span className="relative z-10 block text-left">
-                      <span className="block text-[11px] font-black tracking-[0.35em] text-white/85">{m.en}</span>
                       <span
                         className={`block font-black italic leading-tight text-white ${i === 0 ? "text-5xl sm:text-6xl" : "text-3xl sm:text-4xl"}`}
                         style={{ textShadow: "0 3px 0 rgba(0,0,0,0.25)" }}
                       >
                         {m.title}
                       </span>
-                      <span className="mt-1 block text-sm font-bold text-white/90">{m.sub}</span>
                     </span>
                     <span className="ft-tile-shine" aria-hidden="true" />
                   </span>

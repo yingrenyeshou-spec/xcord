@@ -38,6 +38,7 @@ import {
 import { getFighterFrameLoadState, loadFighterFramesForChars, registerFighterFrameSink, registerFighterFrameManifestSink, type FighterFrameManifestSeed } from "@/lib/fighterFrameLoader";
 import { FighterVsGate } from "@/lib/fighterVsGate";
 import { FighterVsScreen, preloadFighterVsPortrait, type FighterVsLoadProgress, type FighterVsPlayer } from "./FighterVsScreen";
+import { steveHudData, wingHudData, robHudData, macHudData, jokerHudData, SteveHudRow, WingHudRow, RobHudRow, MacHudRow, JokerHudRow, type SteveHud, type WingHud, type RobHud, type MacHud, type JokerHud } from "./FighterHudRows";
 import { advanceInputReplay, createInputReplayPlayer, createReplayCamera, isValidInputReplayData, normalizeInputReplayData, panReplayCamera, resetReplayCamera, seekInputReplay, zoomReplayCamera, REPLAY_CAMERA_PAN_STEP, REPLAY_CAMERA_ZOOM_STEP, type InputReplayData, type InputReplayFrame, type InputReplayPlayer, type ReplayCamera } from "@/lib/fighterInputReplay";
 import { loadFighterKeyConfig } from "@/lib/fighterKeyConfig";
 import { applyCStickDir, applyKeyboardCStickInput, clonePadMapping, DEFAULT_PAD_MAPPING, firstPad, firstPressedPadButton, loadPadMapping, PAD_ACTIONS, PAD_BUTTON_NAMES, readPadInput, rumbleGamepad, savePadMapping, type CStickState, type PadAction, type PadMapping } from "@/lib/gamepad";
@@ -4596,8 +4597,11 @@ function detectDarkDiveBurst(
   }
 }
 
-function drawKoKindOverlay(ctx: CanvasRenderingContext2D, m: MatchState, scale: number, cx: number, cy: number, colors: string[]) {
-  for (const f of m.fighters) {
+function drawKoKindOverlay(ctx: CanvasRenderingContext2D, m: MatchState, scale: number, cx: number, cy: number, colors: string[], filters: string[] = []) {
+  for (let fi = 0; fi < m.fighters.length; fi++) {
+    const f = m.fighters[fi]!;
+    // V-2911-NEW314: スター/画面KOの本体にも選択カラーを反映する。
+    const koExtra = { colorFilter: gradeFilterCached(f.charId, m.stageId, filters[fi] || undefined, m.stageId === "village" ? villageTimeBandCached() : null) };
     if (!f.koKind || f.respawn <= 0) continue;
     const sx = Math.max(50, Math.min(STAGE_W - 50, (f.koX - cx) * scale + STAGE_W / 2));
     const sy = Math.max(50, Math.min(STAGE_H - 50, (f.koY - cy) * scale + STAGE_H / 2));
@@ -4626,7 +4630,7 @@ function drawKoKindOverlay(ctx: CanvasRenderingContext2D, m: MatchState, scale: 
         ctx.scale(koScale * Math.max(0.3, Math.abs(koFlip)) * (koFlip < 0 ? -1 : 1), koScale);
       }
       drawFighterConditionBack(ctx, f, 0, 0, m.time);
-      drawCharacter(ctx, f.charId, 0, 0, f.h, f.facing, m.time, "idle", computeFighterAnim(f, m.time));
+      drawCharacter(ctx, f.charId, 0, 0, f.h, f.facing, m.time, "idle", computeFighterAnim(f, m.time), koExtra);
       drawFighterConditionFront(ctx, f, 0, 0, m.time, f.facing, false);
       ctx.restore();
       ctx.save();
@@ -4702,11 +4706,11 @@ function drawKoKindOverlay(ctx: CanvasRenderingContext2D, m: MatchState, scale: 
         else ctx.scale(0.66, 1);
         if (backFirst) {
           drawFighterConditionFront(ctx, f, 0, 0, m.time, koFacing, false);
-          drawCharacter(ctx, f.charId, 0, 0, f.h, koFacing, m.time, "idle", computeFighterAnim(f, m.time));
+          drawCharacter(ctx, f.charId, 0, 0, f.h, koFacing, m.time, "idle", computeFighterAnim(f, m.time), koExtra);
           drawFighterConditionBack(ctx, { ...f, facing: koFacing }, 0, 0, m.time);
         } else {
           drawFighterConditionBack(ctx, f, 0, 0, m.time);
-          drawCharacter(ctx, f.charId, 0, 0, f.h, f.facing, m.time, "idle", computeFighterAnim(f, m.time));
+          drawCharacter(ctx, f.charId, 0, 0, f.h, f.facing, m.time, "idle", computeFighterAnim(f, m.time), koExtra);
           drawFighterConditionFront(ctx, f, 0, 0, m.time, f.facing, false);
         }
         if (flatHeadOnly) ctx.restore(); // V-2911-NEW197: 頭部クリップ用 save の対応。
@@ -4915,26 +4919,7 @@ function drawRadar(ctx: CanvasRenderingContext2D, m: MatchState, scale: number, 
   ctx.restore();
 }
 
-// 画面外アイテムの簡易マーカー (CAMERA §33 / C19): 王冠・ボブ-omb が画面外にあるとき、
-// 画面端に矢印だけを出す (ルーペの円は出さない)。
-function drawOffscreenItemMarker(ctx: CanvasRenderingContext2D, x: number, y: number, color: string, scale: number, camX: number, camY: number) {
-  const sx = (x - camX) * scale + STAGE_W / 2;
-  const sy = (y - camY) * scale + STAGE_H / 2;
-  const M = 16;
-  if (sx >= -M && sx <= STAGE_W + M && sy >= -M && sy <= STAGE_H + M) return;
-  const lx = Math.max(24, Math.min(STAGE_W - 24, sx));
-  const ly = Math.max(24, Math.min(STAGE_H - 24, sy));
-  const ang = Math.atan2(sy - ly, sx - lx);
-  ctx.save();
-  ctx.fillStyle = color;
-  ctx.beginPath();
-  ctx.moveTo(lx + Math.cos(ang) * 14, ly + Math.sin(ang) * 14);
-  ctx.lineTo(lx + Math.cos(ang + 2.5) * 10, ly + Math.sin(ang + 2.5) * 10);
-  ctx.lineTo(lx + Math.cos(ang - 2.5) * 10, ly + Math.sin(ang - 2.5) * 10);
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
-}
+// V-2911-NEW313: 画面外アイテム矢印マーカーは本家にないため削除。
 
 // 急降下中の星の軌跡 (青紫の4点星が体の後ろに流れる)。
 function drawFastFallStars(ctx: CanvasRenderingContext2D, f: MatchState["fighters"][number], t: number) {
@@ -6496,277 +6481,8 @@ function drawStateOverlay(
 }
 
 
-// ---- スティーブの HUD (素材数 + ツール段階。両ファイルで同一) ----
-type SteveHud = {
-  mats: { dirt: number; wood: number; stone: number; iron: number; gold: number; diamond: number; redstone: number };
-  tier: string;
-  durability: number | null;
-};
+// V-2911-NEW311: キャラ別HUDは FighterHudRows.tsx の共有部品を使う (旧コピー削除)。
 
-function steveHudData(f: MatchState["fighters"][number]): SteveHud | null {
-  const anyF = f as unknown as {
-    steveMats?: Partial<SteveHud["mats"]> | null;
-    steveTool?: { tier?: string; durability?: number } | null;
-  };
-  if (f.charId !== "steve" && !anyF.steveMats) return null;
-  const m = anyF.steveMats;
-  // エンジン未実装時は本家の開始時所持を表示 (土 36・木 18・鉄 3・レッドストーン 2。仕様書 §0)。
-  const mats: SteveHud["mats"] = m
-    ? { dirt: m.dirt ?? 0, wood: m.wood ?? 0, stone: m.stone ?? 0, iron: m.iron ?? 0, gold: m.gold ?? 0, diamond: m.diamond ?? 0, redstone: m.redstone ?? 0 }
-    : { dirt: 36, wood: 18, stone: 0, iron: 3, gold: 0, diamond: 0, redstone: 2 };
-  const tool = anyF.steveTool;
-  return { mats, tier: tool?.tier ?? "wood", durability: tool?.durability ?? null };
-}
-
-// スティーブの素材アイコン (マイクラ風の絵。SVG で描く。drawSteveMatIcon と同じ見た目)。
-function SteveMatIcon({ mat, size = 12 }: { mat: string; size?: number }) {
-  const s = size;
-  if (mat === "iron" || mat === "gold") {
-    const c = mat === "iron" ? "#c8ccd0" : "#ffd60a";
-    const o = mat === "iron" ? "#6b7178" : "#b8860b";
-    return (
-      <svg width={s} height={s} viewBox="0 0 16 16" aria-hidden="true">
-        <polygon points="4.5,2 11.5,2 14,14 2,14" fill={c} stroke={o} strokeWidth="1.5" />
-        <rect x="5" y="4" width="6" height="2.5" fill="#ffffff" opacity="0.45" />
-      </svg>
-    );
-  }
-  if (mat === "diamond") {
-    return (
-      <svg width={s} height={s} viewBox="0 0 16 16" aria-hidden="true">
-        <polygon points="8,1 15,8 8,15 1,8" fill="#5deee6" stroke="#2aa7a0" strokeWidth="1.5" />
-        <polygon points="8,1 12,8 8,8" fill="#ffffff" opacity="0.7" />
-      </svg>
-    );
-  }
-  const base = mat === "dirt" ? "#8a5f3c" : mat === "wood" ? "#c9a86f" : mat === "stone" ? "#9a9a9a" : "#a02020";
-  const dark = mat === "dirt" ? "#6b4a2a" : mat === "wood" ? "#8b5a2b" : mat === "stone" ? "#6b6b6b" : "#ff2222";
-  const light = mat === "dirt" ? "#a07840" : mat === "wood" ? "#e8d5a8" : mat === "stone" ? "#c8c8c8" : "#ff6a5e";
-  return (
-    <svg width={s} height={s} viewBox="0 0 16 16" aria-hidden="true">
-      <rect x="1" y="1" width="14" height="14" fill={base} stroke={dark} strokeWidth="1.5" />
-      {mat === "wood" ? (
-        <>
-          <line x1="1" y1="5.5" x2="15" y2="5.5" stroke={dark} strokeWidth="1.5" />
-          <line x1="1" y1="10.5" x2="15" y2="10.5" stroke={dark} strokeWidth="1.5" />
-        </>
-      ) : (
-        <>
-          <rect x="3" y="3.5" width="3.5" height="3.5" fill={dark} />
-          <rect x="10" y="9" width="3.5" height="3.5" fill={dark} />
-          <rect x="10.5" y="3" width="3" height="3" fill={light} />
-          <rect x="3.5" y="10" width="3" height="3" fill={light} />
-        </>
-      )}
-    </svg>
-  );
-}
-
-// スティーブのツール (剣) アイコン。tier の色で描く。
-function SteveToolIcon({ tier, size = 12 }: { tier: string; size?: number }) {
-  const head = tier === "wood" ? "#c98f4e" : tier === "stone" ? "#9a9a9a" : tier === "iron" ? "#e8e8e8" : tier === "gold" ? "#ffd60a" : tier === "diamond" ? "#5deee6" : "#d8b58a";
-  const handle = tier === "wood" ? "#8b5a2b" : tier === "stone" ? "#6b4a2a" : tier === "iron" ? "#7a6a55" : tier === "gold" ? "#8b5a2b" : tier === "diamond" ? "#7a5a3a" : "#8b5a2b";
-  return (
-    <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
-      <rect x="7" y="1" width="2.5" height="8" fill={head} />
-      <rect x="4" y="9" width="8" height="2" fill={handle} />
-      <rect x="7" y="11" width="2.5" height="4" fill={handle} />
-    </svg>
-  );
-}
-
-function SteveHudRow({ data, align }: { data: SteveHud; align?: "left" | "right" }) {
-  const mats: { key: keyof SteveHud["mats"]; label: string }[] = [
-    { key: "dirt", label: "土" },
-    { key: "wood", label: "木" },
-    { key: "stone", label: "石" },
-    { key: "iron", label: "鉄" },
-    { key: "gold", label: "金" },
-    { key: "diamond", label: "ダ" },
-    { key: "redstone", label: "赤" },
-  ];
-  const tierLabel: Record<string, string> = { wood: "木", stone: "石", iron: "鉄", gold: "金", diamond: "ダ", fist: "素手" };
-  const dur = data.durability == null ? null : Math.max(0, Math.round(data.durability));
-  return (
-    <div className={`mt-1 flex flex-wrap items-center gap-1 ${align === "right" ? "justify-end" : ""}`}>
-      {mats.map((mm) => (
-        <span key={mm.key} className="inline-flex items-center gap-0.5 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none text-white/90">
-          <SteveMatIcon mat={mm.key} size={12} />
-          {mm.label}{data.mats[mm.key]}
-        </span>
-      ))}
-      <span className="inline-flex items-center gap-1 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
-        <SteveToolIcon tier={data.tier} size={12} />
-        {tierLabel[data.tier] ?? "木"}
-        {dur == null ? "・—" : (
-          <>
-            <span className="inline-block h-1.5 w-8 overflow-hidden rounded bg-white/20">
-              <span className="block h-full rounded" style={{ width: `${dur}%`, background: dur > 50 ? "#4ade80" : dur > 25 ? "#facc15" : "#ef4444" }} />
-            </span>
-            {dur}
-          </>
-        )}
-      </span>
-    </div>
-  );
-}
-
-
-// ---- セフィロスの片翼の天使 HUD (本家): 発動中は残りポイント、
-// 未発動は発動%までの進み具合を表示する (Steve HUD と同型)。
-type WingHud = {
-  winged: boolean;
-  activationPct: number;
-  points: number;
-  damage: number;
-};
-
-function wingHudData(f: MatchState["fighters"][number]): WingHud | null {
-  if (f.charId !== "sephiroth") return null;
-  return {
-    winged: f.winged,
-    activationPct: f.wingedActivationPct,
-    points: f.wingPoints,
-    damage: f.damage,
-  };
-}
-
-function WingHudRow({ data, align }: { data: WingHud; align?: "left" | "right" }) {
-  const pct = data.winged
-    ? Math.max(0, Math.min(100, (data.points / 110) * 100))
-    : data.activationPct > 0
-      ? Math.max(0, Math.min(100, (data.damage / data.activationPct) * 100))
-      : 0;
-  return (
-    <div className={`mt-1 flex items-center gap-1 ${align === "right" ? "justify-end" : ""}`}>
-      <span className="inline-flex items-center gap-1 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
-        <span className={data.winged ? "text-violet-300" : "text-white/70"}>✦</span>
-        {data.winged ? `片翼 ${Math.round(data.points)}` : `片翼 ${Math.round(data.activationPct)}%`}
-      </span>
-      <span className="h-2 w-16 overflow-hidden rounded-full bg-black/30">
-        <span className="block h-full rounded-full bg-violet-400 transition-all" style={{ width: `${pct}%` }} />
-      </span>
-    </div>
-  );
-}
-// ---- R.O.B. の燃料・ビーム・ジャイロ HUD (本家): ロボバーナーの燃料ゲージ、
-// ロボビームの強化段階 (未チャージ / ロボビーム / スーパー)、ジャイロのため量と
-// 所持を表示する (Wing HUD と同型)。
-type RobHud = {
-  fuel: number;
-  beamStage: 0 | 1 | 2;
-  gyroCharge: number;
-  heldGyro: boolean;
-};
-
-function robHudData(f: MatchState["fighters"][number]): RobHud | null {
-  if (f.charId !== "rob") return null;
-  const beamF = f.robBeamT * 60;
-  return {
-    fuel: f.robFuel,
-    beamStage: beamF >= 860 ? 2 : beamF >= 160 ? 1 : 0,
-    gyroCharge: Math.min(1, Math.max(0, f.gyroChargeF / 92)),
-    heldGyro: f.heldGyroOf != null,
-  };
-}
-
-function RobHudRow({ data, align }: { data: RobHud; align?: "left" | "right" }) {
-  return (
-    <div className={`mt-1 flex flex-col gap-1 ${align === "right" ? "items-end" : "items-start"}`}>
-      <div className="flex items-center gap-1">
-        <span className="inline-flex items-center gap-1 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
-          <span className="text-sky-300">燃</span>
-          燃料 {Math.round(data.fuel * 100)}%
-        </span>
-        <span className="h-2 w-16 overflow-hidden rounded-full bg-black/30">
-          <span className="block h-full rounded-full bg-sky-400 transition-all" style={{ width: `${Math.round(data.fuel * 100)}%` }} />
-        </span>
-      </div>
-      <div className="flex items-center gap-1">
-        <span className="inline-flex items-center gap-1 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
-          <span className={data.beamStage === 2 ? "text-yellow-300" : data.beamStage === 1 ? "text-cyan-300" : "text-white/70"}>●</span>
-          {data.beamStage === 2 ? "スーパービーム" : data.beamStage === 1 ? "ロボビーム" : "ビーム未チャージ"}
-        </span>
-        {data.gyroCharge > 0 ? (
-          <span className="inline-flex items-center gap-1 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
-            ジャイロ {Math.round(data.gyroCharge * 100)}%
-          </span>
-        ) : data.heldGyro ? (
-          <span className="inline-flex items-center gap-1 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
-            ジャイロ所持
-          </span>
-        ) : null}
-      </div>
-    </div>
-  );
-}
-
-// ---- リトル・マックの KOゲージ HUD (本家 Power Meter): ゲージ 0-100 と
-// MAX 状態、ストレートラッシュのため量を表示する (Wing HUD と同型)。
-type MacHud = {
-  gauge: number;
-  max: boolean;
-  charging: boolean;
-  chargeFrac: number;
-};
-
-function macHudData(f: MatchState["fighters"][number]): MacHud | null {
-  if (f.charId !== "littlemac") return null;
-  return {
-    gauge: f.koGauge,
-    max: f.koGauge >= 100,
-    charging: f.macLungeCharging,
-    chargeFrac: Math.min(1, Math.max(0, f.macLungeChargeF / 119)),
-  };
-}
-
-function MacHudRow({ data, align }: { data: MacHud; align?: "left" | "right" }) {
-  return (
-    <div className={`mt-1 flex flex-col gap-1 ${align === "right" ? "items-end" : "items-start"}`}>
-      <div className="flex items-center gap-1">
-        <span className="inline-flex items-center gap-1 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
-          <span className={data.max ? "text-red-400" : "text-green-300"}>KO</span>
-          {data.max ? "MAX" : `KO ${Math.round(data.gauge)}%`}
-        </span>
-        <span className="h-2 w-16 overflow-hidden rounded-full bg-black/30">
-          <span className={`block h-full rounded-full transition-all ${data.max ? "bg-red-500" : "bg-green-400"}`} style={{ width: `${Math.round(data.gauge)}%` }} />
-        </span>
-      </div>
-      {data.charging ? (
-        <div className="flex items-center gap-1">
-          <span className="inline-flex items-center gap-1 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
-            ため {Math.round(data.chargeFrac * 100)}%
-          </span>
-          <span className="h-2 w-16 overflow-hidden rounded-full bg-black/30">
-            <span className="block h-full rounded-full bg-yellow-400 transition-all" style={{ width: `${Math.round(data.chargeFrac * 100)}%` }} />
-          </span>
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-// ---- ジョーカーの反逆ゲージ HUD (本家): ゲージ 0-100 とアルセーヌ召喚中・
-// 残り時間を表示する (Mac HUD と同型)。
-type JokerHud = {
-  gauge: number;
-  arsene: boolean;
-  arseneT: number; // 残りフレーム
-};
-
-function jokerHudData(f: MatchState["fighters"][number]): JokerHud | null {
-  if (f.charId !== "joker") return null;
-  return {
-    gauge: f.rebelGauge,
-    arsene: f.arsene,
-    arseneT: f.arseneT,
-  };
-}
-
-// S-2511-NEW10 (1906): チーム色 4 色 (本家 SmashWiki「Team Battle」:
-// 赤・青・緑の 3 チーム、8人乱闘では黄も選択可で計 4 色)。HUD のチーム
-// バッジ (3 か所) とチーム選択 UI で共通して使う。V-2911-NEW194:
-// 体のアウトライン表示は drawFighterOverlays 側。
 const TEAM_BADGE: Array<{ label: string; bg: string; text: string }> = [
   { label: "赤", bg: "bg-red-700", text: "text-white" },
   { label: "青", bg: "bg-blue-700", text: "text-white" },
@@ -6886,29 +6602,6 @@ type FighterHud = {
   suddenDeath: boolean;
   lastKoDamage: number; lastKoSlot: number; ko: { loser: number; by: number | null; seq: number; age: number } | null;
 };
-
-function JokerHudRow({ data, align }: { data: JokerHud; align?: "left" | "right" }) {
-  return (
-    <div className={`mt-1 flex flex-col gap-1 ${align === "right" ? "items-end" : "items-start"}`}>
-      <div className="flex items-center gap-1">
-        <span className="inline-flex items-center gap-1 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
-          <span className={data.arsene ? "text-purple-300" : "text-red-300"}>反逆</span>
-          {data.arsene ? "アルセーヌ" : `反逆 ${Math.round(data.gauge)}%`}
-        </span>
-        <span className="h-2 w-16 overflow-hidden rounded-full bg-black/30">
-          <span className={`block h-full rounded-full transition-all ${data.arsene ? "bg-purple-500" : "bg-red-400"}`} style={{ width: `${Math.round(data.gauge)}%` }} />
-        </span>
-      </div>
-      {data.arsene ? (
-        <div className="flex items-center gap-1">
-          <span className="inline-flex items-center gap-1 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
-            残り {Math.ceil(data.arseneT / 60)}秒
-          </span>
-        </div>
-      ) : null}
-    </div>
-  );
-}
 
 // ---- ファイターの公式レンダー画像 ----
 // public/fighter-renders/<file>.png.b64 (512px 透過 PNG を base64 化したテキスト。
@@ -16494,6 +16187,30 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
         did3d = render3dFrame(m, cx - sh.x / scale, cy - sh.y / scale, scale);
       }
       if (!did3d) drawStage(ctx, m.stageId, m.time, m.platforms, cx, cy, m.transformForm, m.acidY, buildStageBackdropInfo(m, stageFormRef.current));
+      // V-2911-NEW310: スペシャル/フィニッシュズームの放射バーストは背景の
+      // 差し替え (本家 Special Zoom)。不透明グラデーションのため、ファイター
+      // 描画の後だと撃墜の瞬間が色面で覆われる。ステージ直後・ファイター前に
+      // 画面固定で描く。3D 表示時は本体が下の GL キャンバスにあるため、
+      // 覆わないよう半透明に抑える。
+      {
+        const szB = m.specialZoom;
+        const fzB = m.finishZoom;
+        if ((szB && szB.t > 0) || (fzB && fzB.t > 0)) {
+          ctx.save();
+          ctx.setTransform(quality.scale, 0, 0, quality.scale, 0, 0);
+          if (szB && szB.t > 0) {
+            const bx = (szB.x - cx) * scale + STAGE_W / 2;
+            const by = (szB.y - cy) * scale + STAGE_H / 2;
+            drawZoomBurst(ctx, bx, by, STAGE_W, STAGE_H, Math.min(1, szB.t / 0.35) * (did3d ? 0.55 : 1), "blue");
+          }
+          if (fzB && fzB.t > 0) {
+            const bx = (fzB.x - cx) * scale + STAGE_W / 2;
+            const by = (fzB.y - cy) * scale + STAGE_H / 2;
+            drawZoomBurst(ctx, bx, by, STAGE_W, STAGE_H, Math.min(1, fzB.t / 0.5) * (did3d ? 0.55 : 1), "red");
+          }
+          ctx.restore();
+        }
+      }
       // スペシャルズーム / フィニッシュズーム / 下ブラスト KO シネマティックの立ち上がり
       // (C2・C9・DOWN-KO-CINE): 青・赤・白の火花だけ出す
       // (オンラインにスローは入れない。パリィスローだけクライアント側で再現する)。
@@ -16962,7 +16679,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
       ctx.restore();
       // KO スプラッシュ (画面固定。CAMERA §33 / C10) と KO 種別オーバーレイ (Star / Screen)。
       drawKoSplashScreen(scale, cx, cy);
-      drawKoKindOverlay(ctx, m, scale, cx, cy, m.fighters.map((f, i) => koColorFor(f.team, i, m.teamMode, f.isCpu))); // V-2911-NEW249
+      drawKoKindOverlay(ctx, m, scale, cx, cy, m.fighters.map((f, i) => koColorFor(f.team, i, m.teamMode, f.isCpu)), m.fighters.map((f, i) => colorFilterFor(f.charId, i === mySlotRef.current - 1 ? myColorRef.current : oppColorRef.current))); // V-2911-NEW249/314
       // 復帰台 (V-RP1。画面固定): platformT > 0 の間、キャラの足元に金色の台を描く。
       // ラストストック (stocks 0) ではエンジンが platformT を立てないため出ない。
       for (const f of m.fighters) {
@@ -16974,34 +16691,14 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
         const sy = (fy - cy) * scale + STAGE_H / 2;
         drawRevivalPlatform(ctx, sx, sy, 120 * scale, f.platformT / 5.0, fighterDisplayColor(COLORS, f.id - 1, f.isCpu, f.team, m.teamMode));
       }
-      // スペシャルズーム青背景 / フィニッシュズーム赤背景 (C2・C9。画面固定)。
-      // 本家 (SmashWiki "Special Zoom" + 実機スクリーンショット): 着弾点を中心と
-      // した放射状のバースト (中心は黄白の稲妻、縁は深い赤/青)。旧実装の色ベタ
-      // 塗り (青 alpha 0.12 / 赤 alpha 0.15) では本家の激しさが出ないため
-      // drawZoomBurst (fighterRenderer3d.ts) に置き換えた。
-      if (szOn && sz) {
-        const sx = (sz.x - cx) * scale + STAGE_W / 2;
-        const sy = (sz.y - cy) * scale + STAGE_H / 2;
-        drawZoomBurst(ctx, sx, sy, STAGE_W, STAGE_H, Math.min(1, sz.t / 0.35), "blue");
-      }
-      if (fzOn && fz) {
-        const fx = (fz.x - cx) * scale + STAGE_W / 2;
-        const fy = (fz.y - cy) * scale + STAGE_H / 2;
-        drawZoomBurst(ctx, fx, fy, STAGE_W, STAGE_H, Math.min(1, fz.t / 0.5), "red");
-      }
       // 画面外ルーペ (画面外のファイター。画面固定。CAMERA §33 / C3・C4)。
       const loupeBlast = getStageCached(m.stageId).blast;
       for (let li = 0; li < m.fighters.length; li++) {
         const lf = m.fighters[li];
         drawOffscreenLoupe(ctx, lf, fighterDisplayColor(COLORS, li, lf.isCpu, lf.team, m.teamMode), m.time, scale, cx, cy, loupeBlast, m.blastLineScale ?? m.blastScale, m.staminaHp);
       }
-      // レーダー (CAMERA §33 / C3) と画面外アイテムマーカー (CAMERA §33 / C19)。
+      // レーダー (CAMERA §33 / C3)。V-2911-NEW313: 画面外アイテム矢印は本家にないため出さない。
       drawRadar(ctx, m, scale, cx, cy, m.fighters.map((f, i) => fighterDisplayColor(COLORS, i, f.isCpu, f.team, m.teamMode)), radarSizeRef.current);
-      for (const c of m.crownItems ?? []) drawOffscreenItemMarker(ctx, c.x, c.y, "#ffd60a", scale, cx, cy);
-      for (const g of m.gyroItems ?? []) drawOffscreenItemMarker(ctx, g.x, g.y, "#c8ccd4", scale, cx, cy);
-      for (const b of m.bombItems ?? []) drawOffscreenItemMarker(ctx, b.x, b.y, "#141226", scale, cx, cy);
-      for (const a of m.arrowItems ?? []) drawOffscreenItemMarker(ctx, a.x, a.y, "#dfe6f3", scale, cx, cy);
-      if (m.bobOmb) drawOffscreenItemMarker(ctx, m.bobOmb.x, m.bobOmb.y, "#222222", scale, cx, cy);
       // パリィの暗転 (V-P1): パリィ中は画面全体が暗くなる (白フラッシュではない)。
       const parryT = Math.max(m.fighters[0]?.parryFlash ?? 0, m.fighters[1]?.parryFlash ?? 0);
       if (parryT > 0) {
@@ -21825,7 +21522,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                 </div>
                 {hud?.timeBattle ? (
                   // S-2911-NEW154: タイム戦はストックの代わりにポイント (KO数 − 自滅数) を出す (ローカルと同じ)。
-                  <span className="fg-font text-sm font-black text-white">ポイント {(hud.p1.points ?? 0) > 0 ? `+${hud.p1.points}` : `${hud.p1.points ?? 0}`}</span>
+                  <span className="fg-font text-sm font-black text-white">{(hud.p1.points ?? 0) > 0 ? `+${hud.p1.points}` : `${hud.p1.points ?? 0}`}</span>
                 ) : (
                 <span className="flex items-center gap-0.5">
                   {(hud?.p1.stocks ?? 0) > 5 ? (
@@ -21974,7 +21671,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
               <div className="flex items-center justify-between gap-2">
                 {hud?.timeBattle ? (
                   // S-2911-NEW154: タイム戦はストックの代わりにポイント (KO数 − 自滅数) を出す (ローカルと同じ)。
-                  <span className="fg-font text-sm font-black text-white">ポイント {(hud.p2.points ?? 0) > 0 ? `+${hud.p2.points}` : `${hud.p2.points ?? 0}`}</span>
+                  <span className="fg-font text-sm font-black text-white">{(hud.p2.points ?? 0) > 0 ? `+${hud.p2.points}` : `${hud.p2.points ?? 0}`}</span>
                 ) : (
                 <span className="flex items-center gap-0.5">
                   {(hud?.p2.stocks ?? 0) > 5 ? (
