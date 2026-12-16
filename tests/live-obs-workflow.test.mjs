@@ -37,7 +37,7 @@ test("OBS dock does not poll or scroll while the browser document is hidden", ()
 
 test("voice speaking meter uses a low-frequency timer instead of a per-frame loop", () => {
   const source = read("../src/hooks/useVoiceActivity.ts");
-  assert.match(source, /setInterval\\(tick, 50\\)/);
-  assert.doesNotMatch(source, /requestAnimationFrame\\(tick\\)/);
-  assert.match(source, /if \\(document\\.hidden\\)/);
+  assert.match(source, /setInterval\(tick, 50\)/);
+  assert.doesNotMatch(source, /requestAnimationFrame\(tick\)/);
+  assert.match(source, /if \(document\.hidden\)/);
 });
