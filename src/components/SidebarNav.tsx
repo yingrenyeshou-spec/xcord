@@ -3,7 +3,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
 import { useSession } from "next-auth/react";
 import Link from "next/link";
-import { Home, Users, Bell, Mail, Settings, Compass, User, Hash, Bookmark, Plus, Sparkles, Feather, CalendarClock, List, Gamepad2, Music, Trophy, BookOpen, Camera, Search, MoreHorizontal, Radio, Download } from "lucide-react";
+import { Home, Users, Bell, Mail, Settings, Compass, User, Hash, Bookmark, Plus, Sparkles, Feather, CalendarClock, List, Gamepad2, Music, Trophy, BookOpen, Camera, Search, MoreHorizontal, Radio, Download, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import useSWR from "swr";
 import AccountSwitcher from "./AccountSwitcher";
 import { LogoMark } from "./Logo";
@@ -40,6 +40,15 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
   // SSR では localStorage を読まないよう、クライアント側で読んで state に入れる。
   // 初回レンダー時は lastServerId=null のため先頭サーバーへのリンクになり、
   // effect 後に最後に開いたサーバーへのリンクへ切り替わる。
+  const [collapsed, setCollapsed] = useState(false);
+  useEffect(() => {
+    try { setCollapsed(localStorage.getItem("xcord:sidebar:collapsed") === "true"); } catch { /* storage is optional */ }
+  }, []);
+  const toggleSidebar = () => setCollapsed((previous) => {
+    const next = !previous;
+    try { localStorage.setItem("xcord:sidebar:collapsed", String(next)); } catch { /* storage is optional */ }
+    return next;
+  });
   const [lastServerId, setLastServerId] = useState<string | null>(null);
   useEffect(() => {
     try {
@@ -81,7 +90,7 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
 
   return (
     <>
-      <aside className={`hidden md:flex flex-col ${isX ? "w-[72px] xl:w-[280px]" : "w-60"} sidebar-shell`}>
+      <aside data-collapsed={collapsed} className={`hidden md:flex flex-col ${isX ? "w-[72px] xl:w-[280px]" : "w-60"} sidebar-shell`}>
         {/* ブランドロゴ */}
         <div className={`sidebar-brand flex items-center ${isX ? "justify-center xl:justify-start px-4 py-3 xl:px-5" : "px-5 py-4"} gap-3`}>
           <LogoMark size={isX ? 36 : 34} rounded="rounded-full" className="shrink-0" />
@@ -89,6 +98,11 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
             {isDiscord ? "メッセージ" : "Xcord"}
           </span>
         </div>
+
+        <button type="button" className="sidebar-collapse-toggle" onClick={toggleSidebar} aria-label={collapsed ? "サイドバーを展開" : "サイドバーを折りたたむ"} aria-expanded={!collapsed} title={collapsed ? "サイドバーを展開" : "サイドバーを折りたたむ"}>
+          {collapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
+          <span>折りたたむ</span>
+        </button>
 
         {/* ナビゲーション */}
         <nav aria-label="メインナビゲーション" className={`flex-1 overflow-y-auto ${isX ? "px-2 py-2" : "px-3 py-2"} space-y-0.5`}>
@@ -204,9 +218,9 @@ function NavItem({ href, onClick, icon, label, active, badge = 0, compact = fals
         <span className="absolute left-0 top-2 bottom-2 w-[3px] rounded-full accent-bg animate-scale-in" aria-hidden="true" />
       )}
       <span className={`transition-transform ${active ? "scale-105" : ""}`} aria-hidden="true">{icon}</span>
-      <span className={`flex-1 ${compact ? "hidden xl:inline" : ""}`}>{label}</span>
+      <span className={`sidebar-nav-label flex-1 ${compact ? "hidden xl:inline" : ""}`}>{label}</span>
       {badge > 0 && (
-        <span aria-hidden="true" className={`bg-red-500 text-white text-[11px] font-bold px-1.5 py-0.5 rounded-full min-w-[18px] text-center ${compact ? "hidden xl:inline-block" : ""}`}>
+        <span aria-hidden="true" className={`sidebar-nav-count bg-red-500 text-white text-[11px] font-bold px-1.5 py-0.5 rounded-full min-w-[18px] text-center ${compact ? "hidden xl:inline-block" : ""}`}>
           {badge > 99 ? "99+" : badge}
         </span>
       )}
@@ -237,8 +251,8 @@ function NavItem({ href, onClick, icon, label, active, badge = 0, compact = fals
       <button
         type="button"
         onClick={onClick}
-        aria-label={compact ? accessibleLabel : undefined}
-        title={compact ? label : undefined}
+        aria-label={accessibleLabel}
+        title={label}
         className={className}
       >
         {inner}
@@ -250,8 +264,8 @@ function NavItem({ href, onClick, icon, label, active, badge = 0, compact = fals
     <Link
       href={href!}
       aria-current={active ? "page" : undefined}
-      aria-label={compact ? accessibleLabel : undefined}
-      title={compact ? label : undefined}
+      aria-label={accessibleLabel}
+      title={label}
       className={className}
     >
       {inner}

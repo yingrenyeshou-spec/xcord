@@ -1932,6 +1932,13 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
             </div>
           </section>
         )}
+        {stream.status !== "ended" && stream.status !== "scheduled" && (
+          <div className="live-room-guide" role="status">
+            <span className={`live-room-guide-dot ${connected ? "is-connected" : ""}`} aria-hidden="true" />
+            <div><strong>{isHost ? (connected ? "配信コントロール" : "配信の準備") : isCoHost ? (connected ? "共同配信中" : "共同配信の準備") : (connected ? "視聴中" : "視聴の準備")}</strong>
+              <p>{isHost ? (connected ? "カメラ・マイク・画面共有の状態をここで操作できます。" : "マイクを確認し、カメラまたはOBSを選んで接続してください。") : isCoHost ? (connected ? "マイクや字幕は下のコントロールで操作できます。" : "共同配信者として参加し、マイクを確認してください。") : (connected ? "音が聞こえない場合は「音声を有効にする」を押してください。" : "「視聴する」を押すと配信に接続します。")}</p></div>
+          </div>
+        )}
         <div className="mt-5 flex flex-wrap gap-2">
           {!connected && stream.status !== "ended" && stream.status !== "scheduled" && (isHost || isCoHost || stream.status === "live") && <button disabled={busy} onClick={() => void join()} className={primaryBtnClass}>{busy ? "接続中…" : isHost ? "カメラとマイクを開始" : isCoHost ? "共同配信者として参加（マイク）" : "視聴する"}</button>}
           <button onClick={() => { issueShareLink(); }} className={btnClass}><Share2 size={16}/>配信リンクを発行</button>

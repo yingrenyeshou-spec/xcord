@@ -42,12 +42,12 @@ const strictFetcher = async (key: string | readonly unknown[]) => {
 };
 
 const THEMES = [
-  { id: "dark", name: "ダーク(既定)", color: "#313338" },
-  { id: "light", name: "ライト", color: "#FFFFFF" },
-  { id: "midnight", name: "ミッドナイト", color: "#000000" },
-  { id: "ocean", name: "オーシャン", color: "#0F1B2D" },
-  { id: "forest", name: "フォレスト", color: "#1A2820" },
-  { id: "rose", name: "ローズ", color: "#2D1B24" },
+  { id: "dark", name: "ダーク", desc: "落ち着いた定番", color: "#171b25", surface: "#262d3b", ink: "#f2f4ff" },
+  { id: "light", name: "ライト", desc: "明るくクリア", color: "#f1f3f8", surface: "#ffffff", ink: "#273042" },
+  { id: "midnight", name: "ミッドナイト", desc: "深い黒に集中", color: "#050507", surface: "#1b1b20", ink: "#f5f5f8" },
+  { id: "ocean", name: "オーシャン", desc: "静かな深海の青", color: "#0f1b2d", surface: "#1e3550", ink: "#ecf5ff" },
+  { id: "forest", name: "フォレスト", desc: "穏やかな緑", color: "#14231b", surface: "#294236", ink: "#effbf3" },
+  { id: "rose", name: "ローズ", desc: "柔らかな赤紫", color: "#291923", surface: "#492c3c", ink: "#fff1f7" },
 ];
 
 const UI_MODES = [
@@ -1636,12 +1636,15 @@ export default function SettingsPage() {
       {tab === "appearance" && (
         <div className="card space-y-4">
           <div>
-            <div className="font-bold mb-2">テーマ</div>
-            <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+            <div className="appearance-heading"><div><p>APPEARANCE</p><h2>自分らしい空間に。</h2><span>テーマを選ぶとすぐにプレビュー。変更は自動で保存されます。</span></div></div>
+            <div className="appearance-themes">
               {THEMES.map((t) => (
-                <button key={t.id} onClick={() => changeTheme(t.id)} aria-pressed={theme === t.id} className={`p-3 rounded-lg border-2 text-left transition-all press-scale ${theme === t.id ? "border-[var(--accent)] ring-2 ring-[var(--accent)] animate-scale-in" : "border-transparent hover:border-app"}`} style={{ background: t.color }}>
-                  <div className="w-full h-16 rounded mb-2" style={{ background: t.color, border: "1px solid rgba(255,255,255,0.1)" }} />
-                  <div className={`text-sm font-medium ${t.id === "light" ? "text-black" : "text-white"}`}>{t.name}{theme === t.id ? " ✓ 選択中" : ""}</div>
+                <button type="button" key={t.id} onClick={() => changeTheme(t.id)} aria-pressed={theme === t.id} className={`appearance-theme ${theme === t.id ? "is-selected" : ""}`}>
+                  <span className="appearance-preview" style={{ background: t.color, color: t.ink }} aria-hidden="true">
+                    <span className="appearance-preview-rail" style={{ background: t.surface }}><i /><i /><i /></span>
+                    <span className="appearance-preview-content"><i style={{ background: t.surface }} /><i style={{ background: t.surface }} /><b style={{ background: accentColor }} /></span>
+                  </span>
+                  <span className="appearance-theme-info"><span><strong>{t.name}</strong><small>{t.desc}</small></span><span className="appearance-check">{theme === t.id ? "✓" : ""}</span></span>
                 </button>
               ))}
             </div>

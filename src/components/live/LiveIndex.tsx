@@ -6,7 +6,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BadgeCheck, ChevronDown, Eye, Heart, MessageSquare, Radio, RefreshCw, Video } from "lucide-react";
+import { BadgeCheck, ChevronDown, Eye, Heart, MessageSquare, Radio, RefreshCw, Search, Video } from "lucide-react";
 import LiveSettingsForm, { type LiveSettingsValues } from "@/components/live/LiveSettingsForm";
 import { LIVE_CATEGORIES, formatLiveElapsed } from "@/lib/liveSettings";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
@@ -43,6 +43,8 @@ function LiveElapsed({ startedAt }: { startedAt: string }) {
 export default function LiveIndex() {
   const [streams, setStreams] = useState<Stream[]>([]);
   const [filter, setFilter] = useState<string>("すべて");
+  const [query, setQuery] = useState("");
+  const [sort, setSort] = useState<"viewers" | "newest">("viewers");
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
   // 作成フォームは折りたたみ式。見る側が先に配信一覧へ辿り着けるようにする。
@@ -78,10 +80,17 @@ export default function LiveIndex() {
   // 「配信中」は開始済みのものだけ数える (status が starting のものは自分の開始前ルーム)。
   const liveCount = useMemo(() => streams.filter((s) => s.status !== "starting" && s.status !== "scheduled").length, [streams]);
 
-  const visible = useMemo(
-    () => (filter === "すべて" ? streams : streams.filter((s) => s.category === filter)),
-    [streams, filter],
-  );
+  const visible = useMemo(() => {
+    const term = query.trim().toLocaleLowerCase();
+    return streams.filter((s) => (filter === "すべて" || s.category === filter) &&
+      (!term || [s.title, s.creator.username, s.creator.displayName || "", ...s.tags].some((value) => value.toLocaleLowerCase().includes(term))))
+      .sort((a, b) => {
+        const aLive = a.status !== "scheduled" && a.status !== "starting";
+        const bLive = b.status !== "scheduled" && b.status !== "starting";
+        if (aLive !== bLive) return aLive ? -1 : 1;
+        return sort === "viewers" ? b.viewerCount - a.viewerCount : (Date.parse(b.startedAt || b.scheduledAt || "") || 0) - (Date.parse(a.startedAt || a.scheduledAt || "") || 0);
+      });
+  }, [streams, filter, query, sort]);
 
   async function createStream(values: LiveSettingsValues) {
     setCreating(true); setError("");
@@ -98,7 +107,7 @@ export default function LiveIndex() {
   }
 
   return (
-    <main className="mx-auto w-full max-w-6xl px-4 py-8">
+    <main className="live-discovery mx-auto w-full max-w-6xl px-4 py-8">
       <header className="relative mb-8 overflow-hidden rounded-3xl bg-gradient-to-br from-rose-700 via-rose-900 to-neutral-950 px-6 py-8 text-white shadow-2xl shadow-rose-950/40 sm:px-8">
         <div className="pointer-events-none absolute -right-10 -top-16 h-56 w-56 rounded-full bg-rose-500/30 blur-3xl" />
         <div className="pointer-events-none absolute -bottom-20 left-1/3 h-48 w-48 rounded-full bg-indigo-500/25 blur-3xl" />
@@ -152,12 +161,13 @@ export default function LiveIndex() {
       <section id="live-create-panel" className={`${panelClass} mb-10 p-5 sm:p-6`}>
         <h2 className="mb-5 flex items-center gap-2.5 text-lg font-black text-[var(--text-primary)]">
           <span className="rounded-lg bg-rose-600 p-1.5 text-white"><Video size={18} /></span>
-          配信を始める
+          配信の準備
           <button type="button" onClick={() => setCreateOpen(false)} aria-label="作成フォームを閉じる"
             className="ml-auto rounded-lg p-1.5 text-[color-mix(in_srgb,var(--text-primary)_70%,transparent)] hover:bg-[color-mix(in_srgb,var(--text-primary)_10%,transparent)]">
             <ChevronDown size={18} />
           </button>
         </h2>
+        <p className="mb-5 text-sm leading-relaxed text-[var(--text-muted)]">タイトルや公開範囲を設定してルームを作成します。作成後にカメラ・マイクまたはOBSを選んで配信を始められます。</p>
         <label className="mb-3 block text-sm font-bold text-[var(--text-primary)]">
           配信予約（空欄ならすぐに配信ルームを作ります）
           <input type="datetime-local" className="input mt-1 w-full" value={scheduledAt} onChange={(e) => setScheduledAt(e.target.value)} />
@@ -175,9 +185,13 @@ export default function LiveIndex() {
       <section>
         <div className="mb-4 flex flex-wrap items-center gap-3">
           <h2 className="flex items-center gap-2 text-2xl font-black text-[var(--text-primary)]">
-            <Radio size={22} className="text-rose-500" />配信中
+            <Radio size={22} className="text-rose-500" />ライブを探す
             <span className="rounded-full bg-rose-600 px-2.5 py-0.5 text-sm font-extrabold text-white">{liveCount}</span>
           </h2>
+        </div>
+        <div className="live-discovery-tools mb-4">
+          <label className="live-search"><Search size={18} aria-hidden="true" /><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="配信・配信者・タグを検索" aria-label="配信・配信者・タグを検索" /></label>
+          <label className="live-sort"><span>並び順</span><select value={sort} onChange={(e) => setSort(e.target.value as "viewers" | "newest")}><option value="viewers">視聴者が多い順</option><option value="newest">新しい順</option></select></label>
         </div>
         <div className="mb-5 flex flex-wrap gap-1.5" role="tablist" aria-label="カテゴリで絞り込む">
           {["すべて", ...LIVE_CATEGORIES].map((c) => (
@@ -198,9 +212,9 @@ export default function LiveIndex() {
           <div className={`${panelClass} px-6 py-14 text-center`}>
             <Radio size={40} className="mx-auto mb-3 text-rose-500" />
             <p className="font-extrabold text-[var(--text-primary)]">
-              {streams.length === 0 ? "現在配信中のライブはありません" : `「${filter}」の配信はありません`}
+              {streams.length === 0 ? "現在表示できるライブはありません" : "条件に合う配信が見つかりませんでした"}
             </p>
-            <p className="mt-1 text-sm font-medium text-[color-mix(in_srgb,var(--text-primary)_65%,transparent)]"><button type="button" onClick={() => { setCreateOpen(true); window.scrollTo({ top: 0, behavior: "smooth" }); }} className="underline underline-offset-2 hover:text-rose-500">「配信を始める」から最初の配信を始めよう</button></p>
+            <p className="mt-1 text-sm font-medium text-[color-mix(in_srgb,var(--text-primary)_65%,transparent)]">{streams.length > 0 ? <button type="button" onClick={() => { setFilter("すべて"); setQuery(""); }} className="underline underline-offset-2 hover:text-rose-500">検索条件をクリア</button> : <button type="button" onClick={() => { setCreateOpen(true); window.scrollTo({ top: 0, behavior: "smooth" }); }} className="underline underline-offset-2 hover:text-rose-500">配信を準備する</button>}</p>
           </div>
         ) : (
           <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">

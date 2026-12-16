@@ -788,6 +788,26 @@ export default function MusicPage() {
           />
         )}
 
+        {!favView && !selectedPlaylist && !query.trim() && (
+          <section className="music-discover" aria-label="おすすめの音楽">
+            <div className="music-discover-heading">
+              <div><p>MADE FOR YOUR MOMENT</p><h2>次に聴きたい音を。</h2><span>再生履歴やお気に入りから、あなたに合う曲をセレクト。</span></div>
+              <div className="music-discover-actions">
+                <button type="button" onClick={() => setRecommendationSeed((s) => s + 1)}><Shuffle size={15} /> 入れ替える</button>
+                <button type="button" onClick={() => playSongs(recommendations.map((r) => r.song))} disabled={!recommendations.length}><Play size={15} fill="currentColor" /> まとめて再生</button>
+              </div>
+            </div>
+            {recommendations.length > 0 && <div className="music-discover-grid">
+              {recommendations.slice(0, 6).map(({ song, reason }) => (
+                <button type="button" key={song.id} className="music-discover-track" onClick={() => playSongs(recommendations.map((r) => r.song), song.id)} aria-label={`${song.title}を再生`}>
+                  <span className="music-discover-art" style={jacketStyle(song.id)}>{song.cover ? <CoverImage src={song.cover} alt="" className="absolute inset-0 h-full w-full object-cover" /> : song.title[0]}</span>
+                  <span className="music-discover-track-info"><strong>{song.title}</strong><small>{getMusicArtist(song.artist).name}</small><em>{reason}</em></span>
+                  <Play size={16} className="music-discover-track-play" fill="currentColor" />
+                </button>
+              ))}
+            </div>}
+          </section>
+        )}
         <ListenStreakStrip history={playHistory} />
 
         <div className="flex flex-col lg:flex-row gap-4">
