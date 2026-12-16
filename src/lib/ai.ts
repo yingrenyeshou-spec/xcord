@@ -24,6 +24,7 @@ import { logger } from "./logger";
 import { recordAiUsage, reserveAiUserCap, AiCapExceededError } from "./aiProviderRouter";
 import { readCappedBody, fetchWithDeadline } from "./safeRemoteImage";
 import { checkImageBytes } from "./uploadValidation";
+import { parseXaiUsageMetrics, type XaiUsageMetrics as ParsedXaiUsageMetrics } from "./xaiUsage";
 
 export type AiProvider =
   | "openrouter"
@@ -31,7 +32,8 @@ export type AiProvider =
   | "groq"
   | "aihorde"
   | "inferway"
-  | "kitani";
+  | "kitani"
+  | "xai";
 
 export const EXTERNAL_AI_PROVIDERS: AiProvider[] = ["aihorde", "inferway", "kitani"];
 export function isExternalAiProvider(provider: AiProvider): boolean {
@@ -128,6 +130,16 @@ export interface ChatModelOption {
 //  - groq-agent: groq/compound。モデル自身がWeb検索・コード実行を内蔵したエージェント特化モデル
 //  - gemini: 要約/翻訳と同じモデル(tool calling非対応)
 export const CHAT_MODEL_OPTIONS: ChatModelOption[] = [
+  {
+    id: "grok",
+    label: "Grok 4.7 (xAI)",
+    hint: "xAI Responses API。Web検索に対応し、API利用量・出典を表示します。",
+    provider: "xai",
+    apiModel: process.env.XAI_MODEL || "grok-4.7",
+    apiKeyEnv: ["XAI_API_KEYS", "XAI_API_KEY"],
+    requiresKey: true,
+    coding: true,
+  },
   {
     id: "auto",
     label: "おまかせ(無料・標準)",
@@ -292,6 +304,7 @@ async function fetchWithTimeout(
 let openRouterCursor = 0;
 let geminiCursor = 0;
 let groqCursor = 0;
+let xaiCursor = 0;
 
 interface Cursor {
   get: () => number;
@@ -341,12 +354,21 @@ async function callWithKeyFailover<T>(
 // P2-8: userId が渡された場合は、呼び出し前にユーザー単位の上限をチェックする。
 // 上限超過ならプロバイダを呼ばず AiCapExceededError を投げ、弾いた試行も
 // rateLimited=true のイベントとして記録する (管理画面で上限到達が見えるようにする)。
+export type AiUsageMetrics = {
+  inputTokens?: number;
+  outputTokens?: number;
+  totalTokens?: number;
+  sourceCount?: number;
+  serverToolCount?: number;
+};
+
 async function withUsageLogging<T>(
   provider: AiProvider,
   feature: string,
   modelHint: string | undefined,
   fn: () => Promise<T>,
-  userId?: string | null
+  userId?: string | null,
+  usageFromResult?: (result: T) => AiUsageMetrics
 ): Promise<T> {
   // 2026-12-13 連続スイープ 2341 #33: チェックだけでは並列送信で
   // 上限を突破できるため、呼び出し前に予約として数える。成功時は
@@ -363,7 +385,8 @@ async function withUsageLogging<T>(
   }
   try {
     const result = await fn();
-    await recordAiUsage({ provider, model: modelHint, feature, success: true, userId: userId ?? null });
+    const usage = usageFromResult?.(result) ?? {};
+    await recordAiUsage({ provider, model: modelHint, feature, success: true, userId: userId ?? null, ...usage });
     return result;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -422,7 +445,6 @@ export async function callOpenRouterVision(
         const data = await res.json();
         const content = data?.choices?.[0]?.message?.content;
         if (!content) throw new Error(`OpenRouter Visionから応答が得られませんでした (${model})`);
-        // 応答長の上限 (従来は無検証でそのまま応答+署名していた)。
         return String(content).trim().slice(0, 50000);
       } catch (err) {
         lastErr = err;
@@ -783,6 +805,152 @@ export async function callGemini(prompt: string, maxTokens = 500, feature = "cha
 }
 
 
+export type XaiToolSettings = { webSearch?: boolean };
+export type XaiUsageMetrics = AiUsageMetrics & ParsedXaiUsageMetrics;
+export type XaiSource = { url: string; title?: string };
+export type XaiToolStep = { tool: string; args: Record<string, unknown>; result: string };
+export type XaiChatResult = {
+  reply: string;
+  model: string;
+  responseId?: string;
+  serviceTier?: string;
+  usage: XaiUsageMetrics;
+  sources: XaiSource[];
+  steps: XaiToolStep[];
+};
+
+export async function callXaiResponses(
+  messages: ChatMessage[],
+  options: { tools?: XaiToolSettings; maxOutputTokens?: number; userId?: string | null; feature?: string } = {}
+): Promise<XaiChatResult> {
+  const apiKeys = parseList(process.env.XAI_API_KEYS || process.env.XAI_API_KEY);
+  if (!apiKeys.length) throw new ExternalAiError("Grokを使うにはサーバーにXAI_API_KEYまたはXAI_API_KEYSの設定が必要です。", 503);
+
+  const model = (process.env.XAI_MODEL || "grok-4.7").trim();
+  // xAI Responses API currently documents web_search and custom functions.
+  // This integration enables only the native web_search tool; X search and code execution
+  // are not advertised as supported Responses built-ins and must not be sent.
+  const tools: Array<{ type: string }> = [];
+  if (options.tools?.webSearch) tools.push({ type: "web_search" });
+
+  return withUsageLogging(
+    "xai",
+    options.feature || "studio-grok",
+    model,
+    async () => callWithKeyFailover<XaiChatResult>("xAI", apiKeys, {
+      get: () => xaiCursor,
+      set: (next) => { xaiCursor = next; },
+    }, async (apiKey) => {
+      const response = await fetchWithTimeout(
+        "https://api.x.ai/v1/responses",
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            model,
+            input: messages.map((message) => ({ role: message.role, content: message.content })),
+            max_output_tokens: Math.max(256, Math.min(12000, Math.floor(options.maxOutputTokens || 3000))),
+            tools,
+            tool_choice: "auto",
+            // Ask xAI to return the source list for supported native web search.
+            include: options.tools?.webSearch ? ["web_search_call.action.sources"] : [],
+            // Xcord supplies the full history itself; do not retain prompts server-side.
+            store: false,
+          }),
+        },
+        120_000,
+        4_000_000
+      );
+      if (!response.ok) {
+        const body = await response.text().catch(() => "");
+        if (response.status === 401 || response.status === 403) {
+          throw new ExternalAiError("xAI APIの認証に失敗しました。XAI_API_KEYを確認してください。", 503);
+        }
+        if (response.status === 429) {
+          throw new ExternalAiError("Grok APIの利用上限または混雑状態です。少し待って再試行してください。", 429);
+        }
+        if (response.status >= 500) {
+          throw new ExternalAiError("xAI側で一時的な障害が発生しました。別のモデルか時間をおいてお試しください。", 502);
+        }
+        throw new ExternalAiError(`Grok APIエラー（HTTP ${response.status}）：${body.slice(0, 240)}`, 502);
+      }
+
+      const data: any = await response.json().catch(() => null);
+      if (!data || typeof data !== "object") throw new ExternalAiError("Grok APIから不正な応答が返りました。", 502);
+      if (data.status === "incomplete") {
+        throw new ExternalAiError("Grokの回答が出力上限に達しました。質問を短くするか、もう一度お試しください。", 502);
+      }
+
+      const output = Array.isArray(data.output) ? data.output : [];
+      const reply = output
+        .filter((item: any) => item?.type === "message" && Array.isArray(item.content))
+        .flatMap((item: any) => item.content)
+        .filter((part: any) => part?.type === "output_text" && typeof part.text === "string")
+        .map((part: any) => part.text)
+        .join("\n")
+        .trim();
+      if (!reply) throw new ExternalAiError("Grokから空の回答が返りました。もう一度お試しください。", 502);
+
+      const sources: XaiSource[] = [];
+      const sourceSeen = new Set<string>();
+      const addSource = (rawUrl: unknown, title?: unknown) => {
+        if (typeof rawUrl !== "string") return;
+        try {
+          const parsed = new URL(rawUrl);
+          if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return;
+          if (sourceSeen.has(parsed.href)) return;
+          sourceSeen.add(parsed.href);
+          sources.push({
+            url: parsed.href,
+            title: typeof title === "string" ? title.slice(0, 180) : undefined,
+          });
+        } catch { /* invalid citation URL */ }
+      };
+      for (const item of output) {
+        for (const part of Array.isArray(item?.content) ? item.content : []) {
+          for (const annotation of Array.isArray(part?.annotations) ? part.annotations : []) {
+            const rawUrl = typeof annotation?.url === "string" ? annotation.url : annotation?.url_citation?.url;
+            addSource(rawUrl, annotation?.title ?? annotation?.url_citation?.title);
+          }
+        }
+        // Recent Responses API returns web citations on web_search_call.action.sources.
+        for (const source of Array.isArray(item?.action?.sources) ? item.action.sources : []) {
+          addSource(source?.url, source?.title);
+        }
+      }
+
+      const usage: XaiUsageMetrics = parseXaiUsageMetrics(data.usage, sources.length);
+
+      const steps: XaiToolStep[] = [];
+      if (options.tools?.webSearch && (usage.serverToolCount > 0 || usage.sourceCount > 0)) {
+        steps.push({
+          tool: "web_search",
+          args: {},
+          result: `Web検索ツールを実行しました。参照元 ${usage.sourceCount} 件・サーバーツール実行 ${usage.serverToolCount} 回`,
+        });
+      } else if (usage.serverToolCount > 0) {
+        steps.push({ tool: "server_tools", args: {}, result: `サーバーツールを${usage.serverToolCount}回実行` });
+      }
+
+      return {
+        reply,
+        model: typeof data.model === "string" ? data.model : model,
+        responseId: typeof data.id === "string" ? data.id : undefined,
+        serviceTier: typeof data.service_tier === "string" ? data.service_tier : undefined,
+        usage,
+        sources,
+        steps,
+      };
+    }),
+    options.userId,
+    (result) => result.usage
+  );
+}
+
+
 // ---- 外部・上位モデル (OpenAI互換) ----
 // RitOnchain/awesome-uncensored-ai-apis 由来。弱い/小さい/未検証モデルは載せず、
 // 実際にAPIで呼べる上位寄り (24B〜35B級) だけを CHAT_MODEL_OPTIONS に入れている。
@@ -849,9 +1017,6 @@ export async function callExternalChatModel(
   const timeoutMs = option.timeoutMs || 90000;
   return withUsageLogging(option.provider, feature, option.apiModel, async () => {
     let lastErr: unknown;
-    // 2026-12-16 連続スイープ 0941 #11: 全体デッドラインは timeoutMs
-    // 1回分。従来はキーごとに最大 timeoutMs 占有し、複数キーで
-    // キー数×最大180秒かかり得た。
     const deadlineAt = Date.now() + timeoutMs;
     for (const apiKey of keys) {
       const remainingMs = deadlineAt - Date.now();
@@ -877,8 +1042,6 @@ export async function callExternalChatModel(
         );
         if (!res.ok) {
           const text = await res.text().catch(() => "");
-          // 次キーを試すのは認証エラー (401/403) とレート制限 (429)
-          // のときだけ。404/5xx/接続失敗は別キーでも直らない (#11)。
           retryWithNextKey = res.status === 401 || res.status === 403 || res.status === 429;
           throw externalErrorMessage(label, res.status, text);
         }
