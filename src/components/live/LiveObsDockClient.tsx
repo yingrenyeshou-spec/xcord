@@ -96,6 +96,7 @@ export default function LiveObsDockClient({ streamId }: { streamId: string }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const pinnedRef = useRef(true);
   const pollCountRef = useRef(0);
+  const pollInFlightRef = useRef(false);
 
   useEffect(() => {
     const saved = Number(window.localStorage.getItem("xcord-live-dock-font-size"));
@@ -177,18 +178,23 @@ export default function LiveObsDockClient({ streamId }: { streamId: string }) {
   useEffect(() => {
     let alive = true;
     const run = async () => {
-      // OBSドックが非表示・バックグラウンドの間はAPIアクセスを止める。
-      if (document.hidden) return;
-      pollCountRef.current += 1;
-      // 削除されたコメントも反映できるよう、約30秒ごとに全体を合わせ直す。
-      const fullSync = pollCountRef.current === 1 || pollCountRef.current % 15 === 0;
+      // 非表示中・前回取得中はAPIアクセスを増やさない。
+      if (document.hidden || pollInFlightRef.current) return;
+      pollInFlightRef.current = true;
       try {
-        await load(fullSync);
-      } catch (e) {
-        if (alive) {
-          setLoading(false);
-          setError(e instanceof Error ? e.message : "チャットを取得できませんでした");
+        pollCountRef.current += 1;
+        // 削除されたコメントも反映できるよう、約30秒ごとに全体を合わせ直す。
+        const fullSync = pollCountRef.current === 1 || pollCountRef.current % 15 === 0;
+        try {
+          await load(fullSync);
+        } catch (e) {
+          if (alive) {
+            setLoading(false);
+            setError(e instanceof Error ? e.message : "チャットを取得できませんでした");
+          }
         }
+      } finally {
+        pollInFlightRef.current = false;
       }
     };
     void run();
