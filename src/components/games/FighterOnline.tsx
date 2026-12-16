@@ -4503,8 +4503,8 @@ function detectLedgeGrabDenied(
   const rightX = mainPlatform.x + mainPlatform.w;
   for (let i = 0; i < fighters.length; i++) {
     const f = fighters[i];
-    const limit = f.tether ? 3 : 6;
-    const grabs = f.tether ? f.tetherGrabs : f.ledgeGrabs;
+    const limit = 6;
+    const grabs = Math.max(f.ledgeGrabs, f.tether ? f.tetherGrabs * 2 : 0);
     const cx = f.x + f.w / 2;
     const reachX = f.tether ? 220 : f.w / 2 + 30;
     const reachY = f.tether ? 160 : 56;
@@ -5353,6 +5353,9 @@ function drawCannonball(ctx: Ctx, x: number, y: number, r: number) {
 /** 地面に落ちている王冠 (本家 Crownerang の落とし物) を描く。 */
 function drawCrownItems(ctx: Ctx, m: MatchState) {
   for (const item of m.crownItems) {
+    // S-2911-NEW266: 消滅前点滅 (本家: 放置アイテムは消える直前に点滅する)。
+    ctx.save();
+    if (item.life < 2 && Math.floor(m.time * 10) % 2 === 0) ctx.globalAlpha = 0.25;
     if (item.grounded) {
       ctx.fillStyle = "rgba(0,0,0,0.25)";
       ctx.beginPath();
@@ -5361,6 +5364,7 @@ function drawCrownItems(ctx: Ctx, m: MatchState) {
     }
     const bob = item.grounded ? 0 : Math.sin(m.time * 5) * 2;
     drawCrown(ctx, item.x, item.y + bob, 13);
+    ctx.restore();
   }
 }
 /** ジャイロのコマ (本家: 銀色の回転コマ。赤い中心とスポーク)。 */
@@ -5390,6 +5394,8 @@ function drawGyro(ctx: Ctx, x: number, y: number, r: number, rot: number) {
 /** 地面に落ちているジャイロ (発射したジャイロが消えたときの落とし物) を描く。 */
 function drawGyroItems(ctx: Ctx, m: MatchState) {
   for (const item of m.gyroItems ?? []) {
+    ctx.save();
+    if (item.life < 2 && Math.floor(m.time * 10) % 2 === 0) ctx.globalAlpha = 0.25;
     if (item.grounded) {
       ctx.fillStyle = "rgba(0,0,0,0.25)";
       ctx.beginPath();
@@ -5398,6 +5404,7 @@ function drawGyroItems(ctx: Ctx, m: MatchState) {
     }
     const bob = item.grounded ? 0 : Math.sin(m.time * 5) * 2;
     drawGyro(ctx, item.x, item.y + bob, 13, m.time * 14);
+    ctx.restore();
   }
 }
 
@@ -5433,6 +5440,8 @@ function drawBombItems(ctx: Ctx, m: MatchState) {
     アイテム化した矢。拾って投げられる)。 */
 function drawArrowItems(ctx: Ctx, m: MatchState) {
   for (const item of m.arrowItems ?? []) {
+    ctx.save();
+    if (item.life < 2 && Math.floor(m.time * 10) % 2 === 0) ctx.globalAlpha = 0.25;
     if (item.grounded) {
       ctx.fillStyle = "rgba(0,0,0,0.25)";
       ctx.beginPath();
@@ -5462,6 +5471,7 @@ function drawArrowItems(ctx: Ctx, m: MatchState) {
     ctx.lineTo(8, 6);
     ctx.closePath();
     ctx.fill();
+    ctx.restore();
     ctx.restore();
   }
 }
@@ -15871,12 +15881,9 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
     // platformT が 0 になっても (降りた直後) 降下アニメは最後まで再生し、描画位置が
     // エンジン位置へ滑らかに収束する (スナップ防止)。2D・3D 両方で同じ値を使う。
     // nowS は呼び出し側の時刻 (ローカルは tRef.current、オンラインは m.time)。
-    const platformDyFor = (f: MatchState["fighters"][number], nowS: number): number => {
-      const start = platformDescRef.current[f.id];
-      if (start == null) return 0;
-      const age = nowS - start;
-      if (age >= PLATFORM_DESCENT_S) return 0;
-      return platformDescentDy(age);
+    const platformDyFor = (_f: MatchState["fighters"][number], _nowS: number): number => {
+      // S-2911-NEW270: 降下はエンジン位置に反映済みのため描画オフセットなし。
+      return 0;
     };
 
     const render3dFrame = (m: MatchState, camX: number, camY: number, camScale: number): boolean => {

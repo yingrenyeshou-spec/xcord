@@ -72,9 +72,9 @@ export function TrainingSettingsSection(props: {
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-1.5">
         <span className="text-sm font-bold text-white">ダミーの行動</span>
-        {(["stand", "walk", "jump", "evade", "attack", "shield"] as TrainingCpuBehavior[]).map((b) => (
+        {(["stand", "walk", "jump", "evade", "attack", "neutralSpecial", "sideSmash", "human"] as TrainingCpuBehavior[]).map((b) => (
           <button key={b} type="button" aria-pressed={props.behavior === b} onClick={() => props.onBehavior(b)} className={`px-2.5 py-1 rounded-full font-bold ${props.behavior === b ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white"}`}>
-            {b === "stand" ? "止まる" : b === "walk" ? "歩く" : b === "jump" ? "ジャンプ" : b === "evade" ? "避ける" : b === "shield" ? "シールド" : "攻撃する"}
+            {b === "stand" ? "止まる" : b === "walk" ? "歩く" : b === "jump" ? "ジャンプ" : b === "evade" ? "避ける" : b === "neutralSpecial" ? "必殺ワザ" : b === "sideSmash" ? "横スマッシュ" : b === "human" ? "操作" : "攻撃する"}
           </button>
         ))}
       </div>
