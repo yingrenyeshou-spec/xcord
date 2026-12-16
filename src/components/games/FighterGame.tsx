@@ -12721,9 +12721,30 @@ function smashdownAssign(used: CharacterId[], current: CharacterId[], playerCoun
   }
   return [...chosen, ...current.slice(playerCount)];
 }
-function randomStageId(except?: string): string {
-  const pool = STAGES.filter((s) => s.id !== except);
-  return pool[Math.floor(Math.random() * pool.length)].id;
+// S-2911-NEW285: ランダムステージの対象集合 (有効なステージ id の一覧)。
+// localStorage に保存し、ルールセットにも含める。対象が空・不正なら全対象。
+const RANDOM_STAGE_POOL_KEY = "xcord-fighter-random-stages";
+function loadRandomStagePool(): string[] {
+  try {
+    const raw = localStorage.getItem(RANDOM_STAGE_POOL_KEY);
+    const parsed = raw ? (JSON.parse(raw) as unknown) : null;
+    if (Array.isArray(parsed)) {
+      const ids = STAGES.map((st) => st.id).filter((id) => parsed.includes(id));
+      if (ids.length > 0) return ids;
+    }
+  } catch { /* 保存失敗・不正値は全対象 */ }
+  return STAGES.map((st) => st.id);
+}
+function saveRandomStagePool(ids: string[]): void {
+  try { localStorage.setItem(RANDOM_STAGE_POOL_KEY, JSON.stringify(ids)); } catch { /* 保存失敗は無視 */ }
+}
+function randomStageId(except?: string, poolIds?: string[]): string {
+  // 対象集合で絞る。直前ステージは除くが、対象がそれ1件だけならそれを返す
+  // (抽選プールが空にならないようにする)。
+  const enabled = poolIds && poolIds.length > 0 ? STAGES.filter((st) => poolIds.includes(st.id)) : STAGES;
+  const pool = enabled.filter((st) => st.id !== except);
+  const list = pool.length > 0 ? pool : enabled;
+  return list[Math.floor(Math.random() * list.length)].id;
 }
 
 export type FighterGameProps = {
@@ -12937,7 +12958,29 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
   const padCstickRef = useRef<CStickState>({ dir: 0, since: 0, fired: false });
   const [cpuLevelNum, setCpuLevelNum] = useState(3); // V-0106-NEW12: 本家の既定は Lv3。
   const [cpuLevelMenuOpen, setCpuLevelMenuOpen] = useState(false);
-  const [stageId, setStageId] = useState(() => (demo ? randomStageId() : STAGES[0].id));
+  // S-2911-NEW281: スロット別 CPU レベル (null = 共通 cpuLevelNum を使う)。
+  const [cpuLevelBySlot, setCpuLevelBySlot] = useState<(number | null)[]>([null, null, null, null]);
+  const cpuLevelBySlotRef = useRef<(number | null)[]>([null, null, null, null]);
+  useEffect(() => { cpuLevelBySlotRef.current = cpuLevelBySlot; }, [cpuLevelBySlot]);
+  // S-2911-NEW282: 詳細ルール (既定は全てオン = 現行挙動。ローカルのみ)。
+  const [pauseEnabled, setPauseEnabled] = useState(true);
+  const pauseEnabledRef = useRef(true);
+  useEffect(() => { pauseEnabledRef.current = pauseEnabled; }, [pauseEnabled]);
+  const [scoreDisplay, setScoreDisplay] = useState(true);
+  const [damageDisplay, setDamageDisplay] = useState(true);
+  // S-2911-NEW285: ランダムステージの対象集合 (最低1件を保つ)。
+  const [randomStagePool, setRandomStagePool] = useState<string[]>(() => loadRandomStagePool());
+  const updateRandomStagePool = (ids: string[]) => {
+    const valid = STAGES.map((st) => st.id).filter((id) => ids.includes(id));
+    if (valid.length === 0) return;
+    setRandomStagePool(valid);
+    saveRandomStagePool(valid);
+  };
+  // S-2911-NEW284: 前試合の敗者スロット (0始まり。判定できない試合は null)。
+  const [lastLoserSlot, setLastLoserSlot] = useState<number | null>(null);
+  const loserPickArmedRef = useRef(false);
+  const [loserPickSlot, setLoserPickSlot] = useState<number | null>(null);
+  const [stageId, setStageId] = useState(() => (demo ? randomStageId(undefined, loadRandomStagePool()) : STAGES[0].id));
   const [stocks, setStocks] = useState(3);
   const [timeLimit, setTimeLimit] = useState(0); // 既定は無制限 (本家ローカル既定。R-1906-NEW9。7分はオンライン・クイックプレイの標準)
   // S-2911-NEW125: タイム戦 (本家 Time)。true のとき無限ストックで、
@@ -13169,6 +13212,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
   const toggleLocalPause = () => {
     if (phaseRef.current !== "fight") return;
     if (pausedRef.current) { setPaused(false); return; }
+    if (!pauseEnabledRef.current) return; // S-2911-NEW282: ポーズ不可ルール
     if (isPauseBlockingFinalSmashActive(matchRef.current)) return;
     setPaused(true);
   };
@@ -13357,8 +13401,12 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
       setStageTurn(1 - stageTurn);
       return { stageId: pick ?? stageId, form: stageForm };
     }
+    if (stageMode === "loser") {
+      // S-2911-NEW284: 敗者がステージ選択で選んだ stageId をそのまま使う。
+      return { stageId, form: stageForm };
+    }
     if (stageMode === "random" || stageMode === "random-bf" || stageMode === "random-omega" || stageMode === "random-bf-omega") {
-      const id = randomStageId(stageId);
+      const id = randomStageId(stageId, randomStagePool);
       const form: StageForm = stageMode === "random-bf" ? "battlefield" : stageMode === "random-omega" ? "omega" : stageMode === "random-bf-omega" ? (Math.random() < 0.5 ? "battlefield" : "omega") : "normal";
       return { stageId: id, form };
     }
@@ -13376,6 +13424,8 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
       setStageForm(effStageForm);
     }
     nextMatchRef.current = false;
+    loserPickArmedRef.current = false; // S-2911-NEW284
+    setLoserPickSlot(null);
     const p1 = getCharacter(selP1);
     const p2 = getCharacter(selP2);
     const mode = modeRef.current;
@@ -13529,7 +13579,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
     phaseRef.current = "versus";
     // V-0906-NEW7: ステージ曲を試合開始時に反映する (選んだ曲があれば流す)。
     applyStageMusic(effStageId);
-  }, [selP1, selP2, selP3, selP4, stageId, stocks, timeLimit, timeBattle, stageForm, tagP1, tagP2, tagP3, tagP4, colP1, colP2, staminaHp, playerCount, trainingBehavior, trainingDamage, trainingP1Damage, trainingFixed, fsMeterOn, itemsOn, teamMode, teamAttack, teamOf, launchRate, hazardsOn, ctlSettings, handicaps, underdogBoost, stageMode, stageTurn, superSudden, superSuddenShrink, superSuddenBobombs, customSmash, customBalanceOn, customBalance]);
+  }, [selP1, selP2, selP3, selP4, stageId, stocks, timeLimit, timeBattle, stageForm, tagP1, tagP2, tagP3, tagP4, colP1, colP2, staminaHp, playerCount, trainingBehavior, trainingDamage, trainingP1Damage, trainingFixed, fsMeterOn, itemsOn, teamMode, teamAttack, teamOf, launchRate, hazardsOn, ctlSettings, handicaps, underdogBoost, stageMode, stageTurn, superSudden, superSuddenShrink, superSuddenBobombs, customSmash, customBalanceOn, customBalance, randomStagePool]);
 
   useEffect(() => {
     modeRef.current = mode;
@@ -13888,10 +13938,11 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
         shield: has(cfg.p2.shield),
       });
       for (let i = 2; i < m.fighters.length; i++) {
-        out.push(cpuInputByLevel(m, m.fighters[i], cpuLevelRef.current, tRef.current));
+        // S-2911-NEW281: スロット個別レベル (未設定は共通値)。
+        out.push(cpuInputByLevel(m, m.fighters[i], cpuLevelBySlotRef.current[i] ?? cpuLevelRef.current, tRef.current));
       }
     } else {
-      out.push(cpuInputByLevel(m, m.fighters[1], cpuLevelRef.current, tRef.current));
+      out.push(cpuInputByLevel(m, m.fighters[1], cpuLevelBySlotRef.current[1] ?? cpuLevelRef.current, tRef.current));
     }
     return out;
   }, []);
@@ -14982,6 +15033,15 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
           if (!m.suddenDeath) playSfx("crowd-cheer");
           // R-1906-NEW7: セット戦の勝利数を数える (reportedRef で 1 試合 1 回だけ)。
           recordSetWin(m.winner ?? 0);
+          // S-2911-NEW284: 2人対戦で勝者が決まった試合だけ敗者を記録する
+          // (引き分け・3人以上・チーム戦・No Contest は判定なし = 通常選択)。
+          if (m.fighters.length === 2 && m.winner != null && m.winner >= 1 && !m.noContest) {
+            setLastLoserSlot(m.winner === 1 ? 1 : 0);
+            loserPickArmedRef.current = true;
+          } else {
+            setLastLoserSlot(null);
+            loserPickArmedRef.current = false;
+          }
           // S-2911-NEW215: スマッシュダウンの使用済み/勝ち星を記録する。
           recordSmashdownMatch(m);
           setPhase("result");
@@ -15016,7 +15076,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
           const humanWon = modeRef.current === "cpu" ? m.winner === 1 : false;
           if (modeRef.current === "cpu" && !noRecordMode) {
             reportGameResult("fighter", humanWon ? "win" : "lose", {
-              cpuHard: humanWon && cpuLevelRef.current >= 8,
+              cpuHard: humanWon && (cpuLevelBySlotRef.current[1] ?? cpuLevelRef.current) >= 8,
               record: { key: "fighter:best_damage", value: Math.round(m.fighters[0].dealt) },
             });
           }
@@ -15162,6 +15222,17 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
       }
       setSmashdownMsg(null);
     }
+    // S-2911-NEW284: 敗者が選ぶ方式では、結果画面からの連戦でまず
+    // ステージ選択へ進み、敗者が選んでから開始ボタンで次試合を始める。
+    if (stageMode === "loser" && loserPickArmedRef.current && lastLoserSlot != null && phaseRef.current === "result") {
+      loserPickArmedRef.current = false;
+      setLoserPickSlot(lastLoserSlot);
+      setSelStep("stage");
+      setPhase("select");
+      phaseRef.current = "select";
+      setPaused(false);
+      return;
+    }
     const wins = setWinsRef.current;
     const total = wins.reduce((a, b) => a + b, 0);
     const decided = firstTo > 0 && wins.some((w) => w >= firstTo);
@@ -15190,7 +15261,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
       const c1 = randomCharId();
       setSelP1(c1);
       setSelP2(randomCharId(c1));
-      setStageId(randomStageId());
+      setStageId(randomStageId(undefined, loadRandomStagePool()));
       demoRestartRef.current = true;
     }, 2500);
     return () => clearTimeout(t);
@@ -15773,7 +15844,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                 <span className="text-sm font-bold text-white">CPU Lv.</span>
                 <button
                   type="button"
-                  disabled={mode !== "cpu"}
+                  disabled={mode !== "cpu" && mode !== "ffa"}
                   onClick={() => setCpuLevelMenuOpen((v) => !v)}
                   className="rounded-lg bg-white px-2.5 py-1 text-base font-black ring-1 ring-white/40 disabled:opacity-40"
                   style={{ color: cpuLevelColor(cpuLevelNum) }}
@@ -15781,7 +15852,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                 >
                   Lv.{cpuLevelNum}
                 </button>
-                {cpuLevelMenuOpen && mode === "cpu" && (
+                {cpuLevelMenuOpen && (mode === "cpu" || mode === "ffa") && (
                   <>
                     <button type="button" aria-label="メニューを閉じる" onClick={() => setCpuLevelMenuOpen(false)} className="fixed inset-0 z-10 cursor-default" />
                     <div className="absolute left-16 top-full z-20 mt-1 flex max-h-56 flex-col overflow-y-auto overscroll-contain rounded-xl border border-white/20 bg-slate-900/95 p-1 shadow-xl">
@@ -15801,6 +15872,31 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                   </>
                 )}
               </div>
+              {/* S-2911-NEW281: CPU スロット別のレベル (未設定は共通値)。 */}
+              {(mode === "cpu" || (mode === "ffa" && playerCount >= 3)) && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(mode === "cpu" ? [1] : [2, 3].slice(0, Math.max(0, playerCount - 2))).map((slot) => (
+                    <label key={slot} className="flex items-center gap-1 text-sm font-bold text-white">
+                      {mode === "cpu" ? "CPU" : `P${slot + 1} CPU`}
+                      <select
+                        value={cpuLevelBySlot[slot] ?? ""}
+                        onChange={(e) => {
+                          const next = [...cpuLevelBySlot];
+                          next[slot] = e.target.value === "" ? null : parseInt(e.target.value, 10);
+                          setCpuLevelBySlot(next);
+                        }}
+                        className="rounded-full border border-white/25 bg-white/10 px-2 py-1.5 text-sm font-bold text-white outline-none"
+                        aria-label={`${mode === "cpu" ? "CPU" : `P${slot + 1} CPU`}のレベル`}
+                      >
+                        <option value="" className="text-slate-900">共通 Lv.{cpuLevelNum}</option>
+                        {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => (
+                          <option key={n} value={n} className="text-slate-900">Lv.{n}</option>
+                        ))}
+                      </select>
+                    </label>
+                  ))}
+                </div>
+              )}
               {/* S-2911-NEW223: 練習で効かないルール項目は無効表示にする
                   (値は保持し、他モードに戻ればそのまま使える。体力制・FS・
                   ふっとび率・ハザード・ハンデ・アンダードッグは練習でも効く
@@ -16014,6 +16110,33 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                   {hazardsOn ? "ハザード：オン" : "ハザード：オフ"}
                 </button>
                 <span className="text-sm leading-relaxed text-white/90">オフにするとポケモンスタジアム2の変形・ドリーランドの風・ブリンスタの酸が止まります。</span>
+              </div>
+              {/* S-2911-NEW282: 詳細ルールの表示・ポーズ可否 (既定オン)。 */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-sm font-bold text-white">ポーズ</span>
+                <button
+                  type="button"
+                  aria-pressed={pauseEnabled} onClick={() => setPauseEnabled((v) => !v)}
+                  className={`rounded-full px-3 py-1.5 text-sm font-bold transition active:scale-95 ${pauseEnabled ? "bg-amber-400 text-slate-900 ring-2 ring-white" : "bg-white/10 text-white hover:bg-white/20"}`}
+                >
+                  {pauseEnabled ? "ポーズ：オン" : "ポーズ：オフ"}
+                </button>
+                <span className="text-sm font-bold text-white">スコア表示</span>
+                <button
+                  type="button"
+                  aria-pressed={scoreDisplay} onClick={() => setScoreDisplay((v) => !v)}
+                  className={`rounded-full px-3 py-1.5 text-sm font-bold transition active:scale-95 ${scoreDisplay ? "bg-amber-400 text-slate-900 ring-2 ring-white" : "bg-white/10 text-white hover:bg-white/20"}`}
+                >
+                  {scoreDisplay ? "スコア：オン" : "スコア：オフ"}
+                </button>
+                <span className="text-sm font-bold text-white">ダメージ表示</span>
+                <button
+                  type="button"
+                  aria-pressed={damageDisplay} onClick={() => setDamageDisplay((v) => !v)}
+                  className={`rounded-full px-3 py-1.5 text-sm font-bold transition active:scale-95 ${damageDisplay ? "bg-amber-400 text-slate-900 ring-2 ring-white" : "bg-white/10 text-white hover:bg-white/20"}`}
+                >
+                  {damageDisplay ? "ダメージ：オン" : "ダメージ：オフ"}
+                </button>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-sm font-bold text-white">ダメージハンデ</span>
@@ -16236,7 +16359,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                     onClick={() => {
                       const name = rulesetName.trim();
                       if (!name) return;
-                      const rs: FighterRuleset = { name, mode, stocks, timeLimit, timeBattle, staminaHp, fsMeterOn, itemsOn, launchRate, hazardsOn, cpuLevelNum, playerCount, stageMode, firstTo, handicaps, underdogBoost, superSudden, superSuddenShrink, superSuddenBobombs, teamMode, teamAttack, teamOf, teammateTranslucent, stageForm, trainingBehavior, trainingCpuLevel, trainingDamage, trainingP1Damage, trainingFixed, trainingSpeed, showGrid, customSmash, customBalanceOn };
+                      const rs: FighterRuleset = { name, mode, stocks, timeLimit, timeBattle, staminaHp, fsMeterOn, itemsOn, launchRate, hazardsOn, cpuLevelNum, cpuLevelBySlot, pauseEnabled, scoreDisplay, damageDisplay, randomStageIds: randomStagePool, playerCount, stageMode, firstTo, handicaps, underdogBoost, superSudden, superSuddenShrink, superSuddenBobombs, teamMode, teamAttack, teamOf, teammateTranslucent, stageForm, trainingBehavior, trainingCpuLevel, trainingDamage, trainingP1Damage, trainingFixed, trainingSpeed, showGrid, customSmash, customBalanceOn };
                       const next = [...rulesets.filter((r) => r.name !== name), rs];
                       setRulesets(next);
                       saveFighterRulesets(next);
@@ -16260,6 +16383,12 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                             setStocks(r.stocks); setTimeLimit(r.timeLimit); if (typeof r.timeBattle === "boolean") setTimeBattle(r.timeBattle); setStaminaHp(r.staminaHp); setFsMeterOn(r.fsMeterOn); setLaunchRate(r.launchRate); setHazardsOn(r.hazardsOn);
                             if (typeof r.itemsOn === "boolean") setItemsOn(r.itemsOn);
                             if (typeof r.cpuLevelNum === "number") setCpuLevelNum(r.cpuLevelNum);
+                            // S-2911-NEW281/282/285: 旧保存データ (未定義) は現行状態を壊さない。
+                            if (Array.isArray(r.cpuLevelBySlot)) setCpuLevelBySlot([0, 1, 2, 3].map((i) => { const v = r.cpuLevelBySlot?.[i]; return typeof v === "number" && Number.isFinite(v) ? Math.max(1, Math.min(9, Math.floor(v))) : null; }));
+                            if (typeof r.pauseEnabled === "boolean") setPauseEnabled(r.pauseEnabled);
+                            if (typeof r.scoreDisplay === "boolean") setScoreDisplay(r.scoreDisplay);
+                            if (typeof r.damageDisplay === "boolean") setDamageDisplay(r.damageDisplay);
+                            if (Array.isArray(r.randomStageIds)) updateRandomStagePool(r.randomStageIds.filter((id): id is string => typeof id === "string"));
                             if (typeof r.playerCount === "number") setPlayerCount(r.playerCount);
                             if (r.stageMode) setStageMode(r.stageMode);
                             if (typeof r.firstTo === "number") setFirstTo(r.firstTo);
@@ -16285,7 +16414,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                             if (typeof r.trainingDamage === "number" && Number.isFinite(r.trainingDamage)) setTrainingDamage(Math.max(0, Math.min(999, Math.floor(r.trainingDamage))));
                             if (typeof r.trainingP1Damage === "number" && Number.isFinite(r.trainingP1Damage)) setTrainingP1Damage(Math.max(0, Math.min(999, Math.floor(r.trainingP1Damage))));
                             if (typeof r.trainingFixed === "boolean") setTrainingFixed(r.trainingFixed);
-                            if (typeof r.trainingSpeed === "number" && [0.25, 0.5, 1, 1.5, 2].includes(r.trainingSpeed)) setTrainingSpeed(r.trainingSpeed);
+                            if (typeof r.trainingSpeed === "number" && [0.25, 0.5, 2 / 3, 1, 1.5, 2].includes(r.trainingSpeed)) setTrainingSpeed(r.trainingSpeed);
                             if (typeof r.showGrid === "boolean") setShowGrid(r.showGrid);
                             // S-2911-NEW212: いろいろ乱闘 (旧保存データは未定義 = 全 off)。
                             // 未実装カテゴリとカメラ angled は UI に出さないため読込時に off へ倒す。
@@ -16630,7 +16759,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                 <div className="flex items-center overflow-hidden rounded-full ring-1 ring-white/20" role="group" aria-label="ランダム選択">
                   <button
                     type="button"
-                    onClick={() => { setStageForm("normal"); setStageId(randomStageId(stageId)); }}
+                    onClick={() => { setStageForm("normal"); setStageId(randomStageId(stageId, randomStagePool)); }}
                     title="ランダムなステージ (通常フォーム)"
                     className="inline-flex items-center gap-1 bg-white/10 px-2.5 py-1.5 text-sm font-bold text-white hover:bg-white/20 active:scale-95"
                   >
@@ -16638,7 +16767,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                   </button>
                   <button
                     type="button"
-                    onClick={() => { setStageForm(superSudden ? "normal" : "battlefield"); setStageId(randomStageId(stageId)); }}
+                    onClick={() => { setStageForm(superSudden ? "normal" : "battlefield"); setStageId(randomStageId(stageId, randomStagePool)); }}
                     title="ランダムなステージを戦場化で"
                     className="border-l border-white/20 bg-white/10 px-2.5 py-1.5 text-sm font-bold text-white hover:bg-white/20 active:scale-95"
                   >
@@ -16646,7 +16775,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                   </button>
                   <button
                     type="button"
-                    onClick={() => { setStageForm(superSudden ? "normal" : "omega"); setStageId(randomStageId(stageId)); }}
+                    onClick={() => { setStageForm(superSudden ? "normal" : "omega"); setStageId(randomStageId(stageId, randomStagePool)); }}
                     title="ランダムなステージをΩ化で"
                     className="border-l border-white/20 bg-white/10 px-2.5 py-1.5 text-sm font-bold text-white hover:bg-white/20 active:scale-95"
                   >
@@ -16660,6 +16789,31 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
               {stageMode === "in-order" && (
                 <div className="rounded-xl bg-white/5 px-3 py-1.5 text-sm font-bold text-white">順番に：次の試合はステージ一覧の次のステージになります。</div>
               )}
+              {stageMode === "loser" && loserPickSlot != null && (
+                <div className="rounded-xl bg-white/5 px-3 py-1.5 text-sm font-bold text-white">敗者が選ぶ：P{loserPickSlot + 1} の番です。</div>
+              )}
+              {/* S-2911-NEW285: ランダム抽選の対象 (戦場化/終点化でも同じ対象集合)。 */}
+              <details className="rounded-xl bg-white/5 px-3 py-1.5">
+                <summary className="cursor-pointer text-sm font-bold text-white">ランダム対象 {randomStagePool.length}/{STAGES.length}</summary>
+                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                  {STAGE_SELECT_ORDER.map((id) => {
+                    const st = getStageCached(id);
+                    const on = randomStagePool.includes(id);
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        aria-pressed={on}
+                        disabled={on && randomStagePool.length <= 1}
+                        onClick={() => updateRandomStagePool(on ? randomStagePool.filter((x) => x !== id) : [...randomStagePool, id])}
+                        className={`px-2.5 py-1 rounded-full text-sm font-bold disabled:opacity-40 ${on ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white/60"}`}
+                      >
+                        {st.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              </details>
               {/* ステージフォーム (P2-11): 通常／Ω化（終点化）／戦場化。足場だけ変わる。 */}
               <div className="flex items-center gap-2">
                 <span className="text-sm font-bold text-white/85">フォーム</span>
@@ -16841,7 +16995,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
             </span>
           </div>
           {phase === "fight" && (
-            <button type="button" onClick={() => toggleLocalPause()} className="game-chip rounded-full px-4 h-10 shrink-0 text-sm font-bold text-white hover:bg-white/20 active:scale-95">
+            <button type="button" disabled={!pauseEnabled && !paused} onClick={() => toggleLocalPause()} className="game-chip rounded-full px-4 h-10 shrink-0 text-sm font-bold text-white hover:bg-white/20 active:scale-95 disabled:opacity-40">
               {paused ? "再開" : "ポーズ"}
             </button>
           )}
@@ -16851,8 +17005,8 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
           {phase === "fight" && mode === "training" && (
             <div className="game-chip rounded-2xl px-3 py-1.5 flex items-center gap-1.5">
               <span className="text-xs font-bold text-white/85">速度</span>
-              {[0.25, 0.5, 1, 1.5, 2].map((v) => (
-                <button key={v} type="button" onClick={() => setTrainingSpeed(v)} className={`px-2.5 py-1 rounded-full text-sm font-bold ${trainingSpeed === v ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}>{v}倍</button>
+              {[0.25, 0.5, 2 / 3, 1, 1.5, 2].map((v) => (
+                <button key={v} type="button" onClick={() => setTrainingSpeed(v)} className={`px-2.5 py-1 rounded-full text-sm font-bold ${trainingSpeed === v ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}>{v === 2 / 3 ? "2/3倍" : `${v}倍`}</button>
               ))}
               <button type="button" onClick={() => setShowGrid((v) => !v)} className={`px-2.5 py-1 rounded-full text-sm font-bold ${showGrid ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}>グリッド {showGrid ? "ON" : "OFF"}</button>
               {paused && (
@@ -17622,7 +17776,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                   {/* S-2511-NEW3 (1106) / S-2511-NEW10 (1906): チーム戦のとき
                       チームバッジを表示する (4 色)。 */}
                   {/* S-2911-NEW215: 勝ち星はダメージ表示にも出す (本家)。 */}
-                  {smashdown && (
+                  {smashdown && scoreDisplay && (
                     <span className={`ml-1 rounded-full px-1.5 py-0.5 text-[10px] font-black ${smashdownAdvantage(i) ? "bg-yellow-400 text-slate-900" : "bg-white/15 text-white"}`}>★{smashdownWins[i] ?? 0}""</span>
                   )}
                   {hud.teamMode && (s.data.team ?? -1) >= 0 && (
@@ -17631,7 +17785,8 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                 </span>
                 {mode !== "training" && (hud.timeBattle ? (
                   // S-2911-NEW125: タイム戦はストックの代わりにポイント (KO数 − 自滅数) を出す。
-                  <span className="fg-font text-sm font-black text-white">{(s.data.points ?? 0) > 0 ? `+${s.data.points}` : `${s.data.points ?? 0}`}</span>
+                  // S-2911-NEW282: スコア表示オフではポイントを隠す。
+                  scoreDisplay ? <span className="fg-font text-sm font-black text-white">{(s.data.points ?? 0) > 0 ? `+${s.data.points}` : `${s.data.points ?? 0}`}</span> : null
                 ) : (
                 <span className="flex items-center gap-0.5">
                   {s.data.stocks > 5 ? (
@@ -17680,7 +17835,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                       「more than 120% damage, smoke will constantly come out of their damage meter」)。
                       頭上の湯気 (Rage頁の steam) とは別に肖像から出す。120% 境界は未確認 (SSBU頁は
                       more than 120%、Damage meter頁抜粋は 120% or above) のためしきい値は damage > 120。 */}
-                  {s.data.damage > 120 && (hud.staminaHp ?? 0) === 0 && [0, 1, 2].map((k) => (
+                  {damageDisplay && s.data.damage > 120 && (hud.staminaHp ?? 0) === 0 && [0, 1, 2].map((k) => (
                     <span
                       key={k}
                       className="fg-meter-smoke"
@@ -17697,6 +17852,8 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                 </span>
                 {/* O-HP: 体力制では残り HP (HP 123) を出す。色は受けたダメージで決める。 */}
                 {/* D-09: 狭幅では％表示を少し縮小する (text-4xl → 480px未満は text-3xl)。 */}
+                {/* S-2911-NEW282: ダメージ表示オフでは％/HPを隠す。 */}
+                {damageDisplay && (
                 <div className={`fg-font font-black tabular-nums leading-tight whitespace-nowrap fg-dmg-outline ${hudCompact ? "text-2xl min-[480px]:text-3xl" : "text-3xl min-[480px]:text-4xl"}`} style={{ color: damageColor((hud.staminaHp ?? 0) > 0 ? (hud.staminaHp ?? 0) - (s.data.hp ?? 0) : s.data.damage) }}>
                   <span key={`${(hud.staminaHp ?? 0) > 0 ? `hp${s.data.hp ?? 0}` : s.data.damage}-${hud.ko?.seq ?? 0}`} className={`fg-dmg-pop${koBurst ? " fg-ko-burst" : winnerFlame ? " fg-winner-flame" : ""}`}>
                     {/* V-1706-3: KOされた側の数字はバラバラに砕けて散る (本家: メーターが爆発するように砕ける)。 */}
@@ -17712,6 +17869,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                   </span>
                   {(hud.staminaHp ?? 0) > 0 ? null : <span className="text-sm font-bold opacity-70">%</span>}
                 </div>
+                )}
               </div>
               {/* V-2201-NEW2: FSメーター (本家: 必殺ワザゲージ。満タン＝待機中は電気でビリビリする)。
                   N-0906-I: 満タン時は本家の青い発光＋電撃の放射 (青白いバー＋青い稲妻＋青いグロー)。 */}
