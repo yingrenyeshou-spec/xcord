@@ -23,6 +23,7 @@ test("live list clock updates are isolated from the full stream list", () => {
   const source = read("../src/components/live/LiveIndex.tsx");
   assert.match(source, /function LiveElapsed\(/);
   assert.match(source, /<LiveElapsed startedAt=\{stream\.startedAt\} \/>/);
+  assert.match(source, /if \(refreshInFlightRef\.current\) return;/);
   assert.doesNotMatch(source, /setNow\(Date\.now\(\)\), 1000/);
 });
 
