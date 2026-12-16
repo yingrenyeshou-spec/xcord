@@ -54,7 +54,7 @@ const Leaderboard = dynamic(() => import("./Leaderboard"), { ssr: false, loading
 const Solitaire = dynamic(() => import("./Solitaire"), { ssr: false, loading: GameLoading });
 const Snake = dynamic(() => import("./Snake"), { ssr: false, loading: GameLoading });
 const MarioBros = dynamic(() => import("./MarioBros"), { ssr: false, loading: GameLoading });
-// 新規: スーパーマリオブラザーズ3風 (ゴールボックス・ルーレットカード)
+// 新規: マリオブラザーズ3風 (ゴールボックス・ルーレットカード)
 const MarioBros3 = dynamic(() => import("./MarioBros3"), { ssr: false, loading: GameLoading });
 // 新規: マリオ協力プレイのロビー (部屋作成・コード参加・?marioCoop= 自動参加)
 const MarioCoopLobby = dynamic(() => import("./MarioCoopLobby"), { ssr: false, loading: GameLoading });
@@ -87,26 +87,26 @@ const Breakout = dynamic(() => import("./Breakout"), { ssr: false, loading: Game
 type GameInfo = { id: GameKey; title: string; desc: string; players: string; solo: boolean; icon: LucideIcon; light?: boolean; tile: string };
 
 const GAMES: GameInfo[] = [
-  { id: "tictactoe", title: "三目並べ", desc: "3×3のマスに ○× を並べる、定番の対戦ゲーム", players: "CPU対戦(3段階)・2人対戦", solo: false, icon: Hash, tile: "bg-violet-500/20 text-violet-400" },
-  { id: "connectfour", title: "四目並べ", desc: "コマを落として4つ並べる、頭脳戦の対戦ゲーム", players: "CPU対戦(3段階)・2人対戦", solo: false, icon: CircleDot, tile: "bg-sky-500/20 text-sky-400" },
-  { id: "reversi", title: "リバーシ", desc: "石をひっくり返して陣地を奪う、奥深い対戦ゲーム", players: "CPU対戦(3段階)・2人対戦", solo: false, icon: RefreshCw, tile: "bg-emerald-500/20 text-emerald-400" },
-  { id: "game2048", title: "2048", desc: "数字を合体させて2048を目指す、ひとり用パズル", players: "ひとり用", solo: true, icon: LayoutGrid, tile: "bg-amber-500/20 text-amber-400" },
-  { id: "minesweeper", title: "マインスイーパー", desc: "地雷を避けて全部のマスを開く、定番の推理パズル", players: "ひとり用・3難易度", solo: true, icon: Bomb, tile: "bg-rose-500/20 text-rose-400" },
-  { id: "memory", title: "神経衰弱", desc: "同じ絵柄のペアを最短で見つける、記憶力ゲーム", players: "ひとり用・3難易度", solo: true, icon: Brain, tile: "bg-pink-500/20 text-pink-400" },
-  { id: "fighter", title: "スマッシュ対戦", desc: "ダメージを蓄積させてふっとばせ。ストック制の対戦アクション", players: "CPU対戦(3段階)・2人対戦", solo: false, icon: Swords, tile: "bg-red-500/20 text-red-400" },
-  { id: "clicker", title: "クリッカー", desc: "クリックで稼いで施設を増やす、放置もできる生産ゲーム", players: "ひとり用・自動保存", solo: true, icon: MousePointerClick, tile: "bg-yellow-500/20 text-yellow-300" },
-  { id: "solitaire", title: "ソリティア", desc: "カードを並び替えて4つの組札を完成させる、定番のひとり用カードゲーム", players: "ひとり用", solo: true, icon: Spade, tile: "bg-teal-500/20 text-teal-400" },
-  { id: "snake", title: "蛇ゲーム", desc: "エサを食べて長くなれ。壁と自分の体に気をつけて", players: "ひとり用・3段階の速さ", solo: true, icon: Worm, tile: "bg-lime-500/20 text-lime-400" },
-  { id: "mario", title: "マリオブラザーズ", desc: "走って跳んで敵を踏んで、旗を目指す横スクロールアクション", players: "ひとり用・3ステージ", solo: true, icon: Flag, tile: "bg-orange-500/20 text-orange-400" },
-  { id: "mario3", title: "スーパーマリオブラザーズ3風", desc: "ゴールは四角い箱！ルーレットでカードを当てて、3枚そろえてボーナス。タヌキマリオはしっぽ攻撃", players: "ひとり用・9ステージ", solo: true, icon: Flag, tile: "bg-amber-500/20 text-amber-400" },
-  { id: "rhythm", title: "リズムゲーム", desc: "ILLIT・aespa・H2H・IVE・NewJeansの原曲で叩く5レーンノーツゲーム", players: "ひとり用・4難易度", solo: true, icon: Music, tile: "bg-fuchsia-500/20 text-fuchsia-400" },
-  { id: "rhythm-versus", title: "リズム対戦", desc: "曲を出し合って2人で叩く対戦。10コンボで相手の盤面をすこし妨害できる", players: "2人対戦・4難易度", solo: false, icon: Swords, tile: "bg-fuchsia-500/20 text-fuchsia-300" },
-  { id: "fortnite", title: "フォートナイト", desc: "バスから降下して武器と建築で戦う、100人のバトルロイヤル。最後の1人を目指せ", players: "ひとり用・100人バトルロイヤル", solo: true, icon: Crosshair, tile: "bg-indigo-500/20 text-indigo-400" },
-  { id: "tabletennis", title: "卓球", desc: "スピンをかけて打ち合う、11点先取の卓球。CPU戦とオンライン対戦あり", players: "CPU対戦・オンライン対戦", solo: false, icon: Target, tile: "bg-green-500/20 text-green-400" },
-  { id: "tetris", title: "テトリス", desc: "ブロックをそろえて消す、定番の落ちものパズル", players: "ひとり用・オンライン対戦", solo: false, icon: Blocks, tile: "bg-cyan-500/20 text-cyan-400" },
-  { id: "gomoku", title: "五目並べ", desc: "縦・横・斜めに先に5つ並べたら勝ち。15×15の広い盤で、攻めと守りを読み合う", players: "CPU対戦(3段階)・2人対戦", solo: false, icon: Circle, tile: "bg-amber-500/20 text-amber-300" },
-  { id: "sudoku", title: "数独", desc: "1〜9を行・列・ブロックに1つずつ。メモとヒント付きで、解がひとつの問題だけ出題", players: "ひとり用・3難易度・途中保存", solo: true, icon: Grid3x3, tile: "bg-blue-500/20 text-blue-300" },
-  { id: "breakout", title: "ブロック崩し", desc: "パドルでボールを打ち返してブロックを全部壊す。アイテムとコンボで高得点を狙え", players: "ひとり用・全5ステージ", solo: true, icon: BrickWall, tile: "bg-pink-500/20 text-pink-300" },
+  { id: "tictactoe", title: "三目並べ", desc: "○×を3つ並べたら勝ち", players: "CPU対戦(3段階)・2人対戦", solo: false, icon: Hash, tile: "bg-violet-500/20 text-violet-400" },
+  { id: "connectfour", title: "四目並べ", desc: "コマを落として4つ並べる", players: "CPU対戦(3段階)・2人対戦", solo: false, icon: CircleDot, tile: "bg-sky-500/20 text-sky-400" },
+  { id: "reversi", title: "リバーシ", desc: "石を返して陣地を奪う", players: "CPU対戦(3段階)・2人対戦", solo: false, icon: RefreshCw, tile: "bg-emerald-500/20 text-emerald-400" },
+  { id: "game2048", title: "2048", desc: "数字を合わせて2048へ", players: "ひとり用", solo: true, icon: LayoutGrid, tile: "bg-amber-500/20 text-amber-400" },
+  { id: "minesweeper", title: "マインスイーパー", desc: "地雷を避けて全マスを開く", players: "ひとり用・3難易度", solo: true, icon: Bomb, tile: "bg-rose-500/20 text-rose-400" },
+  { id: "memory", title: "神経衰弱", desc: "同じ絵柄のペアを探す", players: "ひとり用・3難易度", solo: true, icon: Brain, tile: "bg-pink-500/20 text-pink-400" },
+  { id: "fighter", title: "スマッシュ対戦", desc: "ふっとばして勝つ対戦アクション", players: "CPU対戦(3段階)・2人対戦", solo: false, icon: Swords, tile: "bg-red-500/20 text-red-400" },
+  { id: "clicker", title: "クリッカー", desc: "稼いで、増やして、放置もできる", players: "ひとり用・自動保存", solo: true, icon: MousePointerClick, tile: "bg-yellow-500/20 text-yellow-300" },
+  { id: "solitaire", title: "ソリティア", desc: "4つの組札を完成させる", players: "ひとり用", solo: true, icon: Spade, tile: "bg-teal-500/20 text-teal-400" },
+  { id: "snake", title: "蛇ゲーム", desc: "食べて長く、壁に注意", players: "ひとり用・3段階の速さ", solo: true, icon: Worm, tile: "bg-lime-500/20 text-lime-400" },
+  { id: "mario", title: "マリオブラザーズ", desc: "走って跳んで、旗を目指す", players: "ひとり用・3ステージ", solo: true, icon: Flag, tile: "bg-orange-500/20 text-orange-400" },
+  { id: "mario3", title: "スーパーマリオブラザーズ3風", desc: "ゴールボックスとルーレットカード", players: "ひとり用・9ステージ", solo: true, icon: Flag, tile: "bg-amber-500/20 text-amber-400" },
+  { id: "rhythm", title: "リズムゲーム", desc: "原曲で叩く5レーンノーツ", players: "ひとり用・4難易度", solo: true, icon: Music, tile: "bg-fuchsia-500/20 text-fuchsia-400" },
+  { id: "rhythm-versus", title: "リズム対戦", desc: "曲を出し合う2人対戦", players: "2人対戦・4難易度", solo: false, icon: Swords, tile: "bg-fuchsia-500/20 text-fuchsia-300" },
+  { id: "fortnite", title: "フォートナイト", desc: "100人バトルロイヤル、最後の1人へ", players: "ひとり用・100人バトルロイヤル", solo: true, icon: Crosshair, tile: "bg-indigo-500/20 text-indigo-400" },
+  { id: "tabletennis", title: "卓球", desc: "スピンで打ち合う11点マッチ", players: "CPU対戦・オンライン対戦", solo: false, icon: Target, tile: "bg-green-500/20 text-green-400" },
+  { id: "tetris", title: "テトリス", desc: "そろえて消す落ちものパズル", players: "ひとり用・オンライン対戦", solo: false, icon: Blocks, tile: "bg-cyan-500/20 text-cyan-400" },
+  { id: "gomoku", title: "五目並べ", desc: "先に5つ並べたら勝ち", players: "CPU対戦(3段階)・2人対戦", solo: false, icon: Circle, tile: "bg-amber-500/20 text-amber-300" },
+  { id: "sudoku", title: "数独", desc: "メモとヒント付き、解はひとつ", players: "ひとり用・3難易度・途中保存", solo: true, icon: Grid3x3, tile: "bg-blue-500/20 text-blue-300" },
+  { id: "breakout", title: "ブロック崩し", desc: "打ち返して全部壊す", players: "ひとり用・全5ステージ", solo: true, icon: BrickWall, tile: "bg-pink-500/20 text-pink-300" },
 ];
 
 // カタログ (遊ぶタブ) 用の分類・色・旗艦カードの指定。
@@ -817,8 +817,72 @@ export default function GamesHub() {
   ];
 
   return (
-    <div className="space-y-4 xcord-games-hub">
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2" role="tablist">
+    <div className="space-y-3">
+      {tab === "play" && (
+        <section
+          aria-labelledby="games-hub-title"
+          className="relative overflow-hidden rounded-3xl text-white shadow-[0_24px_60px_-24px_rgba(30,16,80,0.85)] ring-1 ring-white/10"
+          style={{ background: "linear-gradient(118deg, #171233 0%, #2b1658 52%, #57153d 100%)" }}
+        >
+          <span aria-hidden="true" className="pointer-events-none absolute -right-24 -top-32 h-72 w-72 rounded-full opacity-35" style={{ background: "radial-gradient(closest-side, #d946ef, transparent)" }} />
+          <span aria-hidden="true" className="pointer-events-none absolute -bottom-40 left-1/3 h-72 w-72 rounded-full opacity-25" style={{ background: "radial-gradient(closest-side, #2563eb, transparent)" }} />
+          <div className="relative grid gap-5 p-5 sm:p-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] lg:items-center">
+            <div className="min-w-0">
+              <p className="flex items-center gap-2 text-[11px] font-black tracking-[0.28em] text-white/60">
+                <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-fuchsia-400" />
+                XCORD ARCADE
+              </p>
+              <h2 id="games-hub-title" className="mt-2 text-[28px] font-black leading-[1.15] tracking-tight sm:text-4xl">
+                今日は、どれで遊ぶ？
+              </h2>
+              <p className="mt-2 text-sm font-medium text-white/70">
+                {CATALOG_GAMES.length}タイトル。タップすればすぐ始まる。
+              </p>
+              {stats && lv && (
+                <button
+                  type="button"
+                  onClick={() => switchTab("ranking")}
+                  className="mt-4 inline-flex items-center gap-2 rounded-full bg-white/10 py-1.5 pl-3 pr-2.5 text-xs font-bold ring-1 ring-white/15 transition-[background-color,transform] duration-150 hover:bg-white/15 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
+                >
+                  Lv.{lv.level} {rankTitle(lv.level)}
+                  <span className="tabular-nums text-white/60">{lv.current} / {lv.next} XP</span>
+                  <Trophy size={13} className="text-amber-300" />
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-2 gap-2.5" aria-label="主要ゲーム">
+              {(["fighter", "fortnite", "tetris", "rhythm"] as GameKey[]).map((id) => {
+                const g = GAMES.find((x) => x.id === id)!;
+                const meta = GAME_META[id];
+                const Icon = g.icon;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => openGame(id)}
+                    aria-label={`${g.title}を遊ぶ`}
+                    className="group relative flex min-h-[92px] flex-col justify-between overflow-hidden rounded-2xl p-3.5 text-left ring-1 ring-white/20 transition-transform duration-150 hover:-translate-y-0.5 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                    style={{ background: `linear-gradient(135deg, ${meta.grad[0]}, ${meta.grad[1]})` }}
+                  >
+                    <span aria-hidden="true" className="pointer-events-none absolute inset-0 opacity-30" style={{ background: "radial-gradient(110% 90% at 88% 0%, rgba(255,255,255,0.65), transparent 55%)" }} />
+                    <span className="relative flex items-start justify-between">
+                      <Icon size={26} strokeWidth={1.9} />
+                      <span className="flex h-7 w-7 items-center justify-center rounded-full bg-white text-slate-900 opacity-0 transition-[opacity,transform] duration-150 group-hover:opacity-100 group-focus-visible:opacity-100 max-sm:opacity-100">
+                        <Play size={13} fill="currentColor" />
+                      </span>
+                    </span>
+                    <span className="relative mt-3">
+                      <span className="block truncate text-[15px] font-black leading-tight">{g.title}</span>
+                      <span className="mt-0.5 block truncate text-[11px] font-bold text-white/75">{g.players}</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+      )}
+      <div className="grid grid-cols-4 gap-1 rounded-2xl border border-app bg-white/[0.03] p-1" role="tablist" aria-label="ゲームハブ">
         {tabs.map((t) => (
           <button
             key={t.id}
@@ -826,8 +890,8 @@ export default function GamesHub() {
             role="tab"
             aria-selected={tab === t.id}
             onClick={() => switchTab(t.id)}
-            className={`py-2.5 rounded-xl text-sm font-bold inline-flex items-center justify-center gap-1.5 border transition-all duration-200 active:scale-[0.97] ${
-              tab === t.id ? "game-btn-primary border-transparent shadow-lg" : "border-app hover:border-accent hover:bg-accent/5"
+            className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-1 py-2.5 text-[13px] font-bold transition-[background-color,color,transform] duration-150 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent sm:text-sm ${
+              tab === t.id ? "bg-white text-slate-900 shadow" : "text-muted hover:bg-white/[0.06] hover:text-inherit"
             }`}
           >
             <t.icon size={15} /> {t.label}
@@ -836,7 +900,7 @@ export default function GamesHub() {
       </div>
 
       {tab === "play" && (
-        <div id="games-catalog" key="play" className="game-pop space-y-4">
+        <div id="games-catalog" key="play">
           <GameCatalog
             games={CATALOG_GAMES}
             stats={stats}
@@ -863,14 +927,14 @@ export default function GamesHub() {
       )}
 
       {tab === "ranking" && stats && lv && (
-        <div className="space-y-4 game-pop">
+        <div className="space-y-4">
           {/* Team F 【3】: レベル表示とデイリーチャレンジの重複を解消し、1本の細い行にまとめる。 */}
           <div className="flex items-center gap-2 flex-wrap rounded-xl border border-app bg-white/5 px-3 py-1.5">
             <span className="text-xs font-black whitespace-nowrap">
               Lv.{lv.level} <span className="font-medium text-muted">{rankTitle(lv.level)}</span>
             </span>
             <span className="h-1.5 w-24 sm:flex-1 rounded-full bg-black/20 overflow-hidden" role="progressbar" aria-valuenow={Math.round(lv.progress * 100)} aria-valuemin={0} aria-valuemax={100}>
-              <span className="block h-full rounded-full game-btn-primary transition-[width] duration-700 ease-out" style={{ width: `${Math.round(lv.progress * 100)}%` }} />
+              <span className="block h-full w-full origin-left rounded-full game-btn-primary transition-transform duration-500 ease-out" style={{ transform: `scaleX(${lv.progress})` }} />
             </span>
             <span className="text-[11px] text-muted tabular-nums whitespace-nowrap">
               合計 {stats.xp} XP ・ あと {lv.next - lv.current} XP
@@ -975,8 +1039,8 @@ export default function GamesHub() {
             </div>
             <div className="h-2 rounded-full bg-black/20 overflow-hidden">
               <div
-                className="h-full rounded-full bg-gradient-to-r from-amber-400 to-yellow-300 transition-[width] duration-700 ease-out"
-                style={{ width: `${Math.round((Object.keys(stats.achievements).length / ACHIEVEMENTS.length) * 100)}%` }}
+                className="h-full w-full origin-left rounded-full bg-gradient-to-r from-amber-400 to-yellow-300 transition-transform duration-500 ease-out"
+                style={{ transform: `scaleX(${Object.keys(stats.achievements).length / ACHIEVEMENTS.length})` }}
               />
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2">
@@ -1020,13 +1084,13 @@ export default function GamesHub() {
       )}
 
       {tab === "leaderboard" && (
-        <div className="game-pop space-y-2">
+        <div className="space-y-2">
           <Leaderboard />
         </div>
       )}
 
       {tab === "matome" && (
-        <div className="game-pop">
+        <div>
           <GameMatome />
         </div>
       )}

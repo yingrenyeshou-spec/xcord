@@ -164,15 +164,16 @@ function VsPortrait({ charId, colorIndex }: { charId: CharacterId | null; colorI
       ? (getCharacter(charId).palettes?.[((colorIndex % 8) + 8) % 8]?.filter ?? "")
       : "";
   return (
-    <div className="flex h-36 items-end justify-center overflow-hidden sm:h-52">
+    <div className="relative flex h-40 items-end justify-center overflow-hidden sm:h-60">
+      <span className="fv-portrait-shadow" aria-hidden="true" />
       {charId == null ? (
-        <span className="fg-font text-7xl font-black text-white/50 sm:text-8xl">?</span>
+        <span className="fg-font fv-portrait-in pb-4 text-8xl font-black italic text-white/50 sm:text-9xl">?</span>
       ) : src ? (
         // eslint-disable-next-line @next/next/no-img-element
         <img
           src={src}
           alt={getCharacter(charId).name}
-          className="max-h-full object-contain drop-shadow-[0_6px_12px_rgba(0,0,0,0.6)]"
+          className="fv-portrait-in relative max-h-full object-contain drop-shadow-[0_10px_16px_rgba(0,0,0,0.65)]"
           style={filter ? { filter } : undefined}
         />
       ) : (
@@ -182,39 +183,63 @@ function VsPortrait({ charId, colorIndex }: { charId: CharacterId | null; colorI
   );
 }
 
-const VsPlayerPanel = memo(function VsPlayerPanel({ player, ready }: { player: FighterVsPlayer; ready: boolean | null }) {
+const VsPlayerPanel = memo(function VsPlayerPanel({
+  player,
+  ready,
+  side,
+}: {
+  player: FighterVsPlayer;
+  ready: boolean | null;
+  /** 入場方向 (左から / 右から)。 */
+  side: "left" | "right";
+}) {
   const color = fighterVsSlotColor(player.slot);
   const charName = player.charId != null ? getCharacter(player.charId).name : "???";
   // V-2911-NEW318: キャラ名は1表記 (日本語名)。
   return (
-    <div
-      className="overflow-hidden rounded-2xl border bg-slate-900/80"
-      style={{ borderColor: `${color}66`, boxShadow: `0 0 24px ${color}22 inset` }}
-    >
+    <div className={`fv-panel ${side === "left" ? "fv-panel-left" : "fv-panel-right"}`}>
       <div
-        className="flex items-center justify-between px-3 py-1.5"
-        style={{ backgroundColor: color }}
+        className="fv-panel-inner overflow-hidden rounded-xl border-2 bg-neutral-950/90"
+        style={{
+          borderColor: color,
+          boxShadow: `0 18px 36px rgba(0,0,0,0.55), 0 0 28px ${color}33 inset`,
+          backgroundImage: `linear-gradient(${side === "left" ? "128deg" : "232deg"}, ${color}59 0%, rgba(10,10,12,0.92) 58%)`,
+        }}
       >
-        <span className="fg-font text-sm font-black tracking-wide text-white">P{player.slot}</span>
-        <span
-          className={`rounded-full px-2 py-0.5 text-xs font-black ${
-            ready ? "bg-white text-slate-900" : "bg-black/40 text-white"
-          }`}
-        >
-          {ready ? "✓" : "…"}
-        </span>
-      </div>
-      <VsPortrait charId={player.charId} colorIndex={player.colorIndex} />
-      <div className="border-t border-white/10 px-3 py-2 text-center">
-        <div className="flex items-center justify-center gap-1.5">
-          <SeriesBadge series={player.charId != null ? CHAR_SERIES[player.charId] : ""} size={24} />
-          <div className="fg-font truncate text-lg font-black italic leading-none text-white drop-shadow-[0_2px_0_rgba(0,0,0,0.8)] sm:text-2xl">
-            {charName}
+        <div className="fv-panel-content">
+          <div className="flex items-center justify-between px-3 pt-2.5">
+            <span
+              className="fg-font -skew-x-[16deg] px-2.5 py-0.5 text-sm font-black italic tracking-wide text-white"
+              style={{ backgroundColor: color, textShadow: "0 1px 0 rgba(0,0,0,0.35)" }}
+            >
+              P{player.slot}
+            </span>
+            <span
+              className={`-skew-x-[16deg] px-2.5 py-0.5 text-[11px] font-black tracking-[0.18em] transition-colors ${
+                ready ? "bg-white text-neutral-900" : "bg-black/50 text-white/60"
+              }`}
+            >
+              {ready ? "READY" : "…"}
+            </span>
+          </div>
+          <VsPortrait charId={player.charId} colorIndex={player.colorIndex} />
+          <div className="px-3 pb-3 pt-1 text-center">
+            <div className="flex items-center justify-center gap-2">
+              <SeriesBadge series={player.charId != null ? CHAR_SERIES[player.charId] : ""} size={26} />
+              <div className="fg-font truncate text-2xl font-black italic leading-none tracking-tight text-white drop-shadow-[0_3px_0_rgba(0,0,0,0.85)] sm:text-4xl">
+                {charName}
+              </div>
+            </div>
+            <span
+              className="mx-auto mt-2 block h-[5px] w-3/5 -skew-x-[32deg]"
+              style={{ backgroundColor: color }}
+              aria-hidden="true"
+            />
+            {player.name ? (
+              <div className="mt-1.5 truncate text-sm font-bold tracking-wide text-white/90">{player.name}</div>
+            ) : null}
           </div>
         </div>
-        {player.name ? (
-          <div className="truncate text-sm font-bold text-white/85">{player.name}</div>
-        ) : null}
       </div>
     </div>
   );
@@ -257,33 +282,63 @@ export function FighterVsScreen({
       clearInterval(rotate);
     };
   }, []);
+  const bothReady = myReady && oppReady === true;
   return (
-    <div className="relative overflow-hidden rounded-2xl border border-white/10 bg-gradient-to-b from-slate-950 via-slate-900 to-black px-3 py-6 sm:px-8 sm:py-8">
-      {stageName ? (
-        <div className="mb-4 text-center text-sm font-bold tracking-wide text-white/85 sm:text-base">
-          {stageName}
-        </div>
-      ) : null}
-      {two ? (
-        <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 sm:gap-6">
-          <VsPlayerPanel player={players[0] as FighterVsPlayer} ready={players[0]?.isMe ? myReady : oppReady} />
-          <div className="fg-font bg-gradient-to-b from-red-500 via-amber-400 to-red-500 bg-clip-text text-center text-5xl font-black italic text-transparent drop-shadow-[0_2px_0_rgba(0,0,0,0.8)] sm:text-7xl">
-            VS
+    <div className="fv-root relative overflow-hidden rounded-2xl border border-white/10 bg-neutral-950 px-3 py-6 sm:px-8 sm:py-8">
+      <style>{FV_CSS}</style>
+      {/* タイトル画面と同じ世界観: 白地ではなく黒地に赤スラッシュ + エンブレム透かし */}
+      <span className="fv-slash fv-slash-red" aria-hidden="true" />
+      <span className="fv-slash fv-slash-thin" aria-hidden="true" />
+      <span className="fv-emblem" aria-hidden="true">
+        <svg width="320" height="320" viewBox="0 0 100 100">
+          <defs>
+            <mask id="fv-emblem-mask">
+              <rect x="0" y="0" width="100" height="100" fill="#ffffff" />
+              <rect x="35" y="0" width="11" height="100" fill="#000000" />
+              <rect x="0" y="35" width="100" height="11" fill="#000000" />
+            </mask>
+          </defs>
+          <circle cx="50" cy="50" r="47" fill="#ffffff" mask="url(#fv-emblem-mask)" />
+        </svg>
+      </span>
+      <div className="relative">
+        {stageName ? (
+          <div className="mb-5 flex items-center justify-center gap-3">
+            <span className="h-[5px] w-10 -skew-x-[32deg] bg-red-600" aria-hidden="true" />
+            <span className="text-center text-base font-black italic tracking-[0.22em] text-white sm:text-lg">
+              {stageName}
+            </span>
+            <span className="h-[5px] w-10 -skew-x-[32deg] bg-red-600" aria-hidden="true" />
           </div>
-          <VsPlayerPanel player={players[1] as FighterVsPlayer} ready={players[1]?.isMe ? myReady : oppReady} />
-        </div>
-      ) : (
-        <div>
-          <div className="fg-font mb-4 bg-gradient-to-b from-red-500 via-amber-400 to-red-500 bg-clip-text text-center text-5xl font-black italic text-transparent sm:text-6xl">
-            VS
+        ) : null}
+        {two ? (
+          <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 sm:gap-5">
+            <VsPlayerPanel player={players[0] as FighterVsPlayer} ready={players[0]?.isMe ? myReady : oppReady} side="left" />
+            <div className="fv-vs fg-font bg-gradient-to-b from-red-500 via-amber-400 to-red-600 bg-clip-text text-center text-6xl font-black italic text-transparent sm:text-8xl">
+              VS
+            </div>
+            <VsPlayerPanel player={players[1] as FighterVsPlayer} ready={players[1]?.isMe ? myReady : oppReady} side="right" />
           </div>
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 sm:gap-4">
-            {players.map((p) => (
-              <VsPlayerPanel key={p.slot} player={p} ready={p.isMe ? myReady : oppReady} />
-            ))}
+        ) : (
+          <div>
+            <div className="fv-vs fg-font mb-4 bg-gradient-to-b from-red-500 via-amber-400 to-red-600 bg-clip-text text-center text-6xl font-black italic text-transparent sm:text-7xl">
+              VS
+            </div>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 sm:gap-4">
+              {players.map((p, i) => (
+                <VsPlayerPanel key={p.slot} player={p} ready={p.isMe ? myReady : oppReady} side={i % 2 === 0 ? "left" : "right"} />
+              ))}
+            </div>
           </div>
-        </div>
-      )}
+        )}
+        {bothReady ? (
+          <div className="fv-ready pointer-events-none absolute inset-x-0 bottom-6 flex justify-center" aria-hidden="true">
+            <span className="fg-font -skew-x-[10deg] bg-red-600 px-8 py-2 text-2xl font-black italic tracking-[0.14em] text-white shadow-[0_12px_28px_rgba(230,0,18,0.45)] sm:text-4xl">
+              Ready to fight!
+            </span>
+          </div>
+        ) : null}
+      </div>
       {/* V-2911-NEW207: 本家のVS画面には読み込み進捗の数字が出ないため、合計の
           数字・欠け数・プログレスバー・自分／相手の内訳の表示を消す。読み込み状態の
           判定自体 (呼び出し側の progress / myReady / oppReady による待機) は残す。
@@ -297,15 +352,18 @@ export function FighterVsScreen({
         />
       ) : null}
       {showTip ? (
-        <div className="mt-3 text-center text-sm font-bold text-white/70">
-          {FIGHTER_VS_TIPS[tipIndex]}
+        <div className="fv-tip relative mt-4 flex items-center justify-center gap-2.5 text-center">
+          <span className="-skew-x-[16deg] bg-red-600 px-2 py-0.5 text-[11px] font-black tracking-[0.24em] text-white">
+            TIPS
+          </span>
+          <span className="text-sm font-bold text-white/85">{FIGHTER_VS_TIPS[tipIndex]}</span>
         </div>
       ) : null}
-      <div className="mt-5 text-center">
+      <div className="relative mt-5 text-center">
         <button
           type="button"
           onClick={onLeave}
-          className="rounded-xl border border-white/20 px-4 py-2 text-sm font-bold text-white hover:bg-white/10"
+          className="-skew-x-[10deg] border-2 border-white/30 px-5 py-2 text-sm font-black italic tracking-wide text-white transition-colors hover:border-red-500 hover:bg-red-600/20 active:scale-95"
         >
           キャンセルする
         </button>
@@ -313,3 +371,55 @@ export function FighterVsScreen({
     </div>
   );
 }
+
+// VS画面専用 CSS (globals.css は触らない)。transform / opacity のみ動かす。
+const FV_CSS = `
+.fv-root { font-family: "Arial Black", "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Noto Sans JP", "Yu Gothic", sans-serif; }
+.fv-slash { position: absolute; pointer-events: none; transform: rotate(18deg); }
+.fv-slash-red { top: -30%; right: 12%; width: 17%; height: 170%; background: linear-gradient(180deg, rgba(230,0,18,0.85), rgba(150,0,10,0.55)); }
+.fv-slash-thin { top: -30%; right: calc(12% + 17% + 12px); width: 8px; height: 170%; background: rgba(255,255,255,0.75); }
+.fv-emblem { position: absolute; left: -70px; bottom: -90px; opacity: 0.07; pointer-events: none; animation: fv-emblem-spin 70s linear infinite; }
+@keyframes fv-emblem-spin { to { transform: rotate(360deg); } }
+.fv-panel { transform: skewX(-5deg); }
+.fv-panel-content { transform: skewX(5deg); }
+.fv-panel-left { animation: fv-panel-left 0.45s cubic-bezier(0.16, 1.25, 0.3, 1) both; }
+.fv-panel-right { animation: fv-panel-right 0.45s 0.07s cubic-bezier(0.16, 1.25, 0.3, 1) both; }
+@keyframes fv-panel-left {
+  from { opacity: 0; transform: skewX(-5deg) translateX(-72px); }
+  to { opacity: 1; transform: skewX(-5deg) translateX(0); }
+}
+@keyframes fv-panel-right {
+  from { opacity: 0; transform: skewX(-5deg) translateX(72px); }
+  to { opacity: 1; transform: skewX(-5deg) translateX(0); }
+}
+.fv-portrait-in { animation: fv-portrait-in 0.4s cubic-bezier(0.16, 1.3, 0.3, 1) both; transform-origin: 50% 100%; }
+@keyframes fv-portrait-in {
+  from { opacity: 0; transform: translateY(36px) scale(0.94); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.fv-portrait-shadow {
+  position: absolute; left: 16%; right: 16%; bottom: 4px; height: 30px; pointer-events: none;
+  background: radial-gradient(50% 100% at 50% 100%, rgba(0,0,0,0.65), transparent 70%);
+}
+.fv-vs {
+  letter-spacing: -0.04em;
+  filter: drop-shadow(0 4px 0 rgba(0,0,0,0.85)) drop-shadow(0 0 18px rgba(230,0,18,0.45));
+  animation: fv-vs-slam 0.5s 0.16s cubic-bezier(0.16, 1.45, 0.3, 1) both;
+}
+@keyframes fv-vs-slam {
+  from { opacity: 0; transform: scale(2.4) rotate(-8deg); }
+  60% { opacity: 1; transform: scale(0.92) rotate(1deg); }
+  to { opacity: 1; transform: scale(1) rotate(0deg); }
+}
+.fv-ready { animation: fv-ready-slam 0.42s cubic-bezier(0.16, 1.45, 0.3, 1) both; }
+@keyframes fv-ready-slam {
+  from { opacity: 0; transform: scale(1.9) translateY(10px); }
+  60% { opacity: 1; transform: scale(0.96) translateY(0); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+.fv-tip { animation: fv-tip-in 0.35s ease-out both; }
+@keyframes fv-tip-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+@media (prefers-reduced-motion: reduce) {
+  .fv-panel-left, .fv-panel-right, .fv-portrait-in, .fv-vs, .fv-ready, .fv-tip, .fv-emblem { animation: none; }
+}
+`;

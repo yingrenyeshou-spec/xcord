@@ -2222,20 +2222,36 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
     }
     return (
       <div className="mx-auto max-w-2xl">
-        <div className="mb-4 flex items-center gap-2">
-          <span className="grid h-10 w-10 place-items-center rounded-xl bg-fuchsia-500/20 text-fuchsia-400">
-            <Music size={22} />
-          </span>
-          <div>
-            <h2 className="text-lg font-black leading-tight">リズムゲーム</h2>
-            <p className="text-sm text-muted">原曲で叩く5レーンノーツゲーム</p>
+        {/* 入口の見出しだけ: 大きなタイトル + 5レーンの帯 + 曲数チップ
+            (他ゲームの入口と共通の言語。同期・判定・譜面には触らない)。 */}
+        <div className="relative mb-5 overflow-hidden rounded-3xl border border-fuchsia-400/25 bg-gradient-to-br from-fuchsia-500/20 via-violet-500/10 to-cyan-500/10 px-5 py-6 sm:px-7">
+          <div aria-hidden className="pointer-events-none absolute inset-y-0 right-5 hidden items-stretch gap-1.5 opacity-35 sm:flex">
+            {["bg-fuchsia-400", "bg-violet-400", "bg-cyan-400", "bg-violet-400", "bg-fuchsia-400"].map((c, i) => (
+              <span key={i} className={`w-2 rounded-full ${c}`} />
+            ))}
           </div>
-          <a
-            href={`/music/artist/${group}`}
-            className="ml-auto shrink-0 rounded-full border border-app bg-white/5 px-3 py-1.5 text-sm font-bold hover:bg-white/10"
-          >
-            アーティストページ →
-          </a>
+          <div className="relative flex flex-wrap items-end gap-x-4 gap-y-3">
+            <span className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-gradient-to-b from-fuchsia-400 to-violet-600 text-white shadow-lg shadow-fuchsia-500/30">
+              <Music size={26} />
+            </span>
+            <div className="min-w-0">
+              <h2 className="bg-gradient-to-r from-fuchsia-500 via-violet-500 to-cyan-500 bg-clip-text text-4xl font-black italic leading-none tracking-tight text-transparent drop-shadow-sm sm:text-5xl">
+                リズムゲーム
+              </h2>
+              <p className="mt-2 flex flex-wrap items-center gap-1.5 text-xs font-bold">
+                <span className="rounded-full bg-fuchsia-500/20 px-2.5 py-1 text-fuchsia-600 dark:text-fuchsia-300">
+                  全{RHYTHM_SONGS.length}曲
+                </span>
+                <span className="rounded-full bg-white/10 px-2.5 py-1 text-muted">5レーン</span>
+              </p>
+            </div>
+            <a
+              href={`/music/artist/${group}`}
+              className="ml-auto shrink-0 rounded-full border border-app bg-white/10 px-4 py-2 text-sm font-black transition hover:bg-white/20 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-fuchsia-400/50 active:scale-[0.98] motion-safe:hover:-translate-y-0.5"
+            >
+              アーティストページ →
+            </a>
+          </div>
         </div>
 
         {/* Bluetooth 自動検出のバナー (Team B)。Bluetooth らしい出力が
