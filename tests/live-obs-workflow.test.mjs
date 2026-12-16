@@ -15,6 +15,7 @@ test("OBS publish action starts the room and the configured browser caption flow
 test("auto live quality uses the actual device pixel ratio instead of forcing 2x", () => {
   const source = read("../src/components/live/LiveRoomClient.tsx");
   assert.match(source, /window\.devicePixelRatio \|\| 1/);
+  assert.match(source, /adaptiveStream:\s*\{\s*pixelDensity:\s*window\.devicePixelRatio \|\| 1/);
   assert.doesNotMatch(source, /clientHeight \|\| 720,\s*2,\s*\)\)/);
 });
 
