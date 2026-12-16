@@ -4813,31 +4813,28 @@ function drawRevivalPlatform(ctx: CanvasRenderingContext2D, sx: number, sy: numb
   const remain = Math.max(0, Math.min(1, p));
   const timerColor = remain > 0.4 ? "#ffe45c" : remain > 0.2 ? "#ff9a1a" : "#ff3b30";
   ctx.save();
-  // 台の下の柔らかい光 (ポート色)。
-  const glow = ctx.createRadialGradient(sx, sy + h, 0, sx, sy + h, w * 0.75);
-  glow.addColorStop(0, hexA(color, 0.35));
-  glow.addColorStop(1, hexA(color, 0));
-  ctx.fillStyle = glow;
-  ctx.beginPath();
-  ctx.arc(sx, sy + h, w * 0.75, 0, Math.PI * 2);
-  ctx.fill();
-  // 台の本体 (金色グラデーション)。
+  // V-2911-NEW328: ポート色グロー・残量ゲージ帯・脚は描かない。
+  // 台そのものの右側 (経過分) が黄→赤に変わって残り時間を読む (Smash 4 式)。
+  void color;
   const g = ctx.createLinearGradient(0, sy - h / 2, 0, sy + h / 2);
   g.addColorStop(0, "#fff3a0");
   g.addColorStop(0.45, "#ffd60a");
   g.addColorStop(1, "#c88a00");
   ctx.fillStyle = g;
   rr(ctx, sx - w / 2, sy - h / 2, w, h, h / 2);
+  if (remain < 1) {
+    ctx.save();
+    rr(ctx, sx - w / 2, sy - h / 2, w, h, h / 2);
+    ctx.clip();
+    ctx.fillStyle = timerColor;
+    ctx.globalAlpha = 0.85;
+    ctx.fillRect(sx - w / 2 + w * remain, sy - h / 2, w * (1 - remain), h);
+    ctx.restore();
+  }
   ctx.strokeStyle = "rgba(120,72,0,0.55)";
   ctx.lineWidth = 1.5;
+  rr(ctx, sx - w / 2, sy - h / 2, w, h, h / 2);
   ctx.stroke();
-  // 残り時間ゲージ (台の上面に黄→赤の帯。残量で幅が縮む)。
-  ctx.fillStyle = timerColor;
-  rr(ctx, sx - w / 2 + 3, sy - h / 2 + 2, Math.max(0, (w - 6) * remain), Math.max(2, h * 0.28), 2);
-  // 台の下部の支え (短い脚 2 本)。
-  ctx.fillStyle = "#a86e00";
-  ctx.fillRect(sx - w * 0.28, sy + h / 2 - 1, w * 0.07, h * 0.9);
-  ctx.fillRect(sx + w * 0.21, sy + h / 2 - 1, w * 0.07, h * 0.9);
   ctx.restore();
 }
 
@@ -4942,28 +4939,8 @@ function drawFastFallStars(ctx: CanvasRenderingContext2D, f: MatchState["fighter
 function drawSuddenDeathVignette(ctx: CanvasRenderingContext2D, suddenDeath: boolean, blastScale: number, over: boolean, t: number) {
   if (!suddenDeath || over) return;
   const shrink = Math.max(0, Math.min(1, 1 - blastScale));
-  const pulse = 1 + 0.06 * Math.sin(t * 3);
-  const band = shrink * 300 * pulse;
-  if (band > 1) {
-    // 4辺それぞれ: 矩形は画面内、グラデーションは外側が濃く内側が透明。
-    const edge = (x: number, y: number, w: number, h: number, gx0: number, gy0: number, gx1: number, gy1: number) => {
-      const g = ctx.createLinearGradient(gx0, gy0, gx1, gy1);
-      g.addColorStop(0, "rgba(0,0,0,0.62)");
-      g.addColorStop(1, "rgba(0,0,0,0)");
-      ctx.save();
-      ctx.fillStyle = g;
-      ctx.fillRect(x, y, w, h);
-      ctx.restore();
-    };
-    edge(0, 0, band, STAGE_H, 0, 0, band, 0);
-    edge(STAGE_W - band, 0, band, STAGE_H, STAGE_W, 0, STAGE_W - band, 0);
-    edge(0, 0, STAGE_W, band, 0, 0, 0, band);
-    edge(0, STAGE_H - band, STAGE_W, band, 0, STAGE_H, 0, STAGE_H - band);
-  }
+  // V-2911-NEW329: 画面端の暗転ヴィネットと赤枠は本家にないため描かない (炎のみ)。
   ctx.save();
-  ctx.strokeStyle = `rgba(255,46,99,${0.35 + 0.45 * shrink})`;
-  ctx.lineWidth = 14;
-  ctx.strokeRect(7, 7, STAGE_W - 14, STAGE_H - 14);
   // V-E31: サドンデスの炎 (下端に沿ってゆらめく炎の舌。ブラスト縮小と連動して強まる)。
   // ズームインはカメラ側に既にある (targetScale × (1 + (1 - blastScale) × 0.8)、最大 2.3 倍)。
   // V-2201-NEW8: 炎を四辺へ (本家 SmashWiki「Sudden Death」: 炎が隅から隅まで
@@ -10146,7 +10123,9 @@ function drawFighterShadow(ctx: CanvasRenderingContext2D, f: MatchState["fighter
     乱闘で首位のファイターが時々光る。ストック数→ダメージ% (低い方) →KO数で決め、
     タイなら首位なし。サドンデス・試合終了・カウントダウン中は光らない)。 */
 function firstPlaceFighterId(m: MatchState): number | null {
-  if (m.suddenDeath || m.over || m.countdown > 0) return null;
+  // V-2911-NEW323: 本家のリード表示はタイム制乱闘のもの (R-NEW1424)。
+  // ストック制・1v1 では出さない。
+  if (m.suddenDeath || m.over || m.countdown > 0 || !m.timeBattle || m.fighters.length < 3) return null;
   const alive = m.fighters.filter((f) => f.stocks > 0);
   if (alive.length < 2) return null;
   const sorted = [...alive].sort((a, b) => (b.stocks - a.stocks) || (a.damage - b.damage) || (b.kos - a.kos));
@@ -10175,12 +10154,7 @@ function drawFighterOverlays(ctx: Ctx, f: MatchState["fighters"][number], t: num
       ctx.beginPath();
       ctx.arc(cx, cy, f.h * 1.05, 0, Math.PI * 2);
       ctx.fill();
-      ctx.globalAlpha = 0.55 * ga;
-      ctx.strokeStyle = "#ffd60a";
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.ellipse(cx, cy, f.w * 0.68, f.h * 0.55, 0, 0, Math.PI * 2);
-      ctx.stroke();
+      // V-2911-NEW323: 金色楕円リングは本家にないため描かない (体の輝きのみ)。
       ctx.restore();
     }
   }
@@ -10343,25 +10317,7 @@ function drawFighterOverlays(ctx: Ctx, f: MatchState["fighters"][number], t: num
     ctx.fillText(pctLabel, cx, triY - 20);
     ctx.restore();
   }
-  // V-2106-6: DI の青い streak (本家: ふっとび方向に青い筋が出る)。
-  // ふっとび中 (hitstun > 0・空中) で速度が速いとき、速度の逆向きに青い筋を引く。
-  if (f.hitstun > 0 && !f.grounded && (Math.abs(f.vx) > 300 || Math.abs(f.vy) > 300)) {
-    const sp = Math.hypot(f.vx, f.vy);
-    const nx = f.vx / sp;
-    const ny = f.vy / sp;
-    const len = Math.min(90, sp * 0.12);
-    const fade = Math.min(1, f.hitstun / 0.3);
-    ctx.save();
-    ctx.globalAlpha = 0.7 * fade;
-    ctx.strokeStyle = "#38bdf8";
-    ctx.lineWidth = 5;
-    ctx.lineCap = "round";
-    ctx.beginPath();
-    ctx.moveTo(cx, cy);
-    ctx.lineTo(cx - nx * len, cy - ny * len);
-    ctx.stroke();
-    ctx.restore();
-  }
+  // V-2911-NEW322: DI の青筋は diFlashT 側の正規描画のみ (旧・速度条件の常時筋は削除)。
   // V-2106-6: SDI の白いスパイクアーク (本家: 入力方向に白いトゲ状の弧が出る)。
   // sdiDir は 8 方向 (0=右, 1=右上, 2=上, 3=左上, 4=左, 5=左下, 6=下, 7=右下)。
   // sdiTick >= 2 の入力だけを 0.35 秒表示する (ヒットストップ中の入力を拾う)。
@@ -11428,6 +11384,21 @@ function drawFighter(
       ctx.globalAlpha = 0.95 * (1 - ph);
       ctx.fillText("Z", cx + drawFacing * (18 + ph * 22), cy - f.h * 0.28 - ph * 44);
     }
+    // V-2911-NEW327: 顔から泡が浮かぶ (本家: マゼンタ点滅+泡+Z)。
+    ctx.strokeStyle = "#bae6fd";
+    ctx.lineWidth = 1.5;
+    for (let k = 0; k < 4; k++) {
+      const ph = (t * 0.45 + k / 4) % 1;
+      const bx = cx + drawFacing * (10 + ph * 16) + Math.sin(t * 3 + k * 1.7) * 3;
+      const by = cy - f.h * 0.22 - ph * 38;
+      ctx.globalAlpha = 0.75 * (1 - ph);
+      ctx.beginPath();
+      ctx.arc(bx, by, 2.5 + ph * 4.5, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.globalAlpha = 0.35 * (1 - ph);
+      ctx.fillStyle = "#e0f2fe";
+      ctx.fill();
+    }
     ctx.restore();
   }
   // DI インジケータ (GAME_FEEL §4: DI が効いた瞬間、最終ふっとばし角度に沿って青い光の筋を描く)。
@@ -11495,13 +11466,14 @@ function drawFighter(
   const charging = !!f.smashCharge || f.punchCharging || f.samusCharging;
   if (charging) {
     ctx.save();
-    // 最大ためは白く点滅 (本家のフルチャージの合図と同じ)。
-    ctx.globalAlpha = charge >= 1 ? 0.45 + 0.35 * Math.sin(t * 12) : 0.35 + charge * 0.45;
-    ctx.strokeStyle = "#ffffff";
-    ctx.lineWidth = 3 + charge * 3;
+    // V-2911-NEW326: 白い円の輪ではなく体そのものが白く点滅する (本家式)。
+    // ため量が増えるほど点滅が速く・濃くなり、最大ためは強く点滅する。
+    const blink = 0.5 + 0.5 * Math.sin(t * (10 + charge * 14));
+    ctx.globalAlpha = (charge >= 1 ? 0.28 + 0.30 * blink : 0.10 + charge * 0.22) * (0.35 + 0.65 * blink);
+    ctx.fillStyle = "#ffffff";
     ctx.beginPath();
-    ctx.arc(cx, cy, f.h * 0.68 + charge * 14 + Math.sin(t * 20) * 3, 0, Math.PI * 2);
-    ctx.stroke();
+    ctx.ellipse(cx, cy, f.w * 0.52, f.h * 0.52, 0, 0, Math.PI * 2);
+    ctx.fill();
     ctx.restore();
   }
 
@@ -21207,19 +21179,19 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                 {pauseInfo ? "再開" : "ポーズ"}
               </button>
             )}
-            <button type="button" onClick={() => setShowHelp(true)} aria-label="操作方法" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/10 text-base font-black text-white/85 hover:bg-white/20 active:scale-95">?</button>
+            {(phase !== "fight" || pauseInfo) && (<button type="button" onClick={() => setShowHelp(true)} aria-label="操作方法" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/10 text-base font-black text-white/85 hover:bg-white/20 active:scale-95">?</button>)}
             {/* V-2417-NEW1: ポーズボタン (本家の + ボタン相当。Esc / コントローラーの
                 Start ボタンでも同じ)。部屋のルールが OFF・相手の再接続待ちのときは使えない。 */}
             <FullscreenButton isFullscreen={isFullscreen} onToggle={toggleFullscreen} className="flex h-10 shrink-0 items-center gap-1 rounded-full bg-white/10 px-3 text-xs font-bold text-white/85 hover:bg-white/20 active:scale-95" />
-            <button type="button" onClick={() => setUse3d((v) => !v)} title="3D表示 (WebGL ビルボード) / 2D表示を切り替え" className="flex h-10 shrink-0 items-center rounded-full bg-white/10 px-3 text-xs font-bold text-white/85 hover:bg-white/20 active:scale-95">
+            {(phase !== "fight" || pauseInfo) && (<button type="button" onClick={() => setUse3d((v) => !v)} title="3D表示 (WebGL ビルボード) / 2D表示を切り替え" className="flex h-10 shrink-0 items-center rounded-full bg-white/10 px-3 text-xs font-bold text-white/85 hover:bg-white/20 active:scale-95">
               {use3d ? "3D" : "2D"}
-            </button>
-            <button type="button" onClick={() => setRadarSize((v) => (v === "large" ? "small" : v === "small" ? "off" : "large"))} title="レーダーのサイズ: 大 → 小 → OFF" className="flex h-10 shrink-0 items-center rounded-full bg-white/10 px-3 text-xs font-bold text-white/85 hover:bg-white/20 active:scale-95">
+            </button>)}
+            {(phase !== "fight" || pauseInfo) && (<button type="button" onClick={() => setRadarSize((v) => (v === "large" ? "small" : v === "small" ? "off" : "large"))} title="レーダーのサイズ: 大 → 小 → OFF" className="flex h-10 shrink-0 items-center rounded-full bg-white/10 px-3 text-xs font-bold text-white/85 hover:bg-white/20 active:scale-95">
               {radarSize === "large" ? "レーダー 大" : radarSize === "small" ? "レーダー 小" : "レーダー OFF"}
-            </button>
-            <button type="button" onClick={toggleFighterMute} aria-label={fighterMuted ? "サウンドをオンにする" : "サウンドをミュートする"} title={fighterMuted ? "サウンド ON にする" : "サウンドをミュート"} className="flex h-10 shrink-0 items-center rounded-full bg-white/10 px-3 text-xs font-bold text-white/85 hover:bg-white/20 active:scale-95">
+            </button>)}
+            {(phase !== "fight" || pauseInfo) && (<button type="button" onClick={toggleFighterMute} aria-label={fighterMuted ? "サウンドをオンにする" : "サウンドをミュートする"} title={fighterMuted ? "サウンド ON にする" : "サウンドをミュート"} className="flex h-10 shrink-0 items-center rounded-full bg-white/10 px-3 text-xs font-bold text-white/85 hover:bg-white/20 active:scale-95">
               {fighterMuted ? "🔇 ミュート中" : "🔊 サウンド"}
-            </button>
+            </button>)}
           </div>
           {/* P0-B: 回線状態 (対戦中のみ。数字は fighter:netstats から)。O-NEW196: delayFrames は120Hz tick単位のため、F表示は60fps換算で /2 する。 */}
           {phase === "fight" && net && netQ && myRtt !== null && (
@@ -21390,10 +21362,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
             {/* V-H24: ストック数ポップアップ (1v1・ストック制でストックを失った直後に残りストック数を表示。本家は "foowish" 効果音付きだが、専用音がないため表示のみ)。 */}
             {phase === "fight" && hud?.ko && hud.ko.age < 1.2 && !hud.timeBattle && (hud.staminaHp ?? 0) === 0 && ((hud.players[hud.ko.loser - 1]?.stocks ?? 0) >= 1) && (
               <div className="pointer-events-none absolute inset-x-0 top-1/3 z-10 flex justify-center">
-                <div key={hud.ko.seq} className="fg-stock-count-pop fg-font rounded-2xl bg-slate-900/80 px-5 py-2 text-center text-white ring-1 ring-white/20">
-                  <div className="text-xs font-bold text-white/70">{hud.players[hud.ko.loser - 1]?.name ?? ""} の残りストック</div>
-                  <div className="text-3xl font-black text-amber-300">{hud.players[hud.ko.loser - 1]?.stocks ?? 0}</div>
-                </div>
+                <div className="fg-stock-count-pop fg-font text-5xl font-black text-amber-300 drop-shadow-[0_2px_10px_rgba(0,0,0,0.85)]">{hud.players[hud.ko.loser - 1]?.stocks}</div>
               </div>
             )}
           </div>
@@ -21976,7 +21945,6 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                       {endReasonText && <p className="mt-1 text-sm text-white/70">{endReasonText}</p>}
                     </>
                   )}
-                  <p className="mt-1 text-xs font-bold text-white/60">Enter で次へ</p>
                 </>
               )}
               {resultStage === 1 && hud && (
