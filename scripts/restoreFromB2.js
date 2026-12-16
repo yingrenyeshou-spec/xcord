@@ -416,8 +416,29 @@ function isRowDataError(error) {
 }
 // 戻り値: "applied" | "duplicate" (ユニーク重複でスキップ) |
 //         "skipped" (行データ不正でスキップ) | false (主キー無し等で対象外)
+const tableColumnsCache = new Map();
+async function getTableColumns(table) {
+  if (!tableColumnsCache.has(table)) {
+    try {
+      const rows = await prisma.$queryRawUnsafe(
+        `SELECT column_name AS name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1`, table);
+      tableColumnsCache.set(table, new Set(rows.map(r => r.name)));
+    } catch {
+      tableColumnsCache.set(table, null);
+    }
+  }
+  return tableColumnsCache.get(table);
+}
 async function restoreRow(table, row, pk) {
   if (!pk.length || !row || typeof row !== "object") return false;
+  // スナップショット行に現行スキーマに無い列 (migration 未配布の列など) が
+  // 混ざると 42703 で表全体が失敗する (2026-12-16 Post.pinnedReplyAt)。
+  // 実在する列だけに絞って投入する。
+  const columns = await getTableColumns(table);
+  if (columns && columns.size) {
+    row = Object.fromEntries(Object.entries(row).filter(([k]) => columns.has(k)));
+    if (!pk.every(k => k in row)) return false;
+  }
   const tableSql = quoteIdent(table);
   const excluded = Object.keys(row).filter(k => !pk.includes(k)).map(k => `${quoteIdent(k)} = EXCLUDED.${quoteIdent(k)}`).join(", ");
   const conflictTarget = pk.map(quoteIdent).join(", ");
@@ -735,10 +756,55 @@ async function restoreSnapshots(latest, budget, onlyTables = null) {
         if (table === "Server") serverRowsForLinks = pack.rows.map(row => ({ ...row }));
         let skippedDuplicates = 0;
         let skippedRows = 0;
-        for (const row of pack.rows) {
-          const applied = await restoreRow(table, table === "Server" ? { ...row, welcomeChannelId: null, aiChannelId: null } : row, pk);
-          if (applied === "duplicate" || applied === false) skippedDuplicates++;
-          else if (applied === "skipped") skippedRows++;
+        // 自己参照FK (Post.parentId / quotePostId 等) は行順次第で親が未投入。
+        // 表全体を deferred にすると同じ行で永久に止まる (2026-12-16 Post)。
+        // 行単位でFK失敗を後回しにし、進展が無くなるまで複数パス回す。
+        let pendingRows = pack.rows.map(row => table === "Server" ? { ...row, welcomeChannelId: null, aiChannelId: null } : row);
+        let lastFkError = null;
+        for (let rowPass = 0; pendingRows.length; rowPass++) {
+          const deferredRows = [];
+          let progressed = 0;
+          for (const row of pendingRows) {
+            try {
+              const applied = await restoreRow(table, row, pk);
+              if (applied === "duplicate" || applied === false) skippedDuplicates++;
+              else if (applied === "skipped") skippedRows++;
+              progressed++;
+            } catch (error) {
+              if (isForeignKeyError(error)) { deferredRows.push(row); lastFkError = error; continue; }
+              throw error;
+            }
+          }
+          if (!deferredRows.length) { pendingRows = []; break; }
+          if (!progressed) {
+            // 親がスナップショットにもDBにも無い自己参照は、参照を外して
+            // 行自体は残す。それでも駄目なら表ごと deferred に回す。
+            let rescued = 0;
+            const stillDeferred = [];
+            for (const row of deferredRows) {
+              const nulled = { ...row };
+              let changed = false;
+              for (const key of ["parentId", "quotePostId"]) {
+                if (nulled[key]) { nulled[key] = null; changed = true; }
+              }
+              if (!changed) { stillDeferred.push(row); continue; }
+              try {
+                const applied = await restoreRow(table, nulled, pk);
+                if (applied === "duplicate" || applied === false) skippedDuplicates++;
+                else if (applied === "skipped") skippedRows++;
+                rescued++;
+              } catch (error) {
+                if (isForeignKeyError(error)) { stillDeferred.push(row); lastFkError = error; continue; }
+                throw error;
+              }
+            }
+            if (rescued) console.log(`[restore] snapshot ${table}: ${rescued} row(s) restored with dangling self-reference nulled`);
+            if (!stillDeferred.length) { pendingRows = []; break; }
+            if (!rescued) throw lastFkError;
+            pendingRows = stillDeferred;
+            continue;
+          }
+          pendingRows = deferredRows;
         }
         console.log(`[restore] snapshot restored: ${table} (${pack.rows.length} rows${skippedDuplicates ? `, ${skippedDuplicates} duplicate(s) skipped` : ""}${skippedRows ? `, ${skippedRows} invalid row(s) skipped` : ""})`);
         restoredTables++;
