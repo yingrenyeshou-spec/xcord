@@ -7,7 +7,7 @@ export type AttachmentKind = "image" | "video" | "audio" | "file";
 const IMAGE_EXT = /\.(jpe?g|png|gif|webp|avif|svg|bmp)(\?|#|$)/i;
 const VIDEO_EXT = /\.(mp4|webm|mov|m4v|ogv)(\?|#|$)/i;
 // 動画と重ならない音声拡張子 (.ogv は動画、.ogg は音声)。
-const AUDIO_EXT = /\.(mp3|m4a|ogg|oga|opus|wav|aac|flac)(\?|#|$)/i;
+const AUDIO_EXT = /\.(mp3|m4a|ogg|oga|opus|wav|aac|flac|aiff|aif)(\?|#|$)/i;
 // ボイスメッセージの目印。/api/upload はファイル名を {userId}-{ts}.{ext} に
 // 書き換えるため録音ファイルの名前は URL に残らず、.webm は動画
 // (video/webm) と区別がつかない。VoiceMessageRecorder が URL に付ける

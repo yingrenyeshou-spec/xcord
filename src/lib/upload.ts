@@ -138,7 +138,51 @@ async function fetchWithTimeout(url: string, options: RequestInit = {}, ms = UPL
   }
 }
 
+// 2026-12-17 ユーザー報告「mp3とかdmとかで送れない」: 音声・ファイルは
+// uploadRawFile 経由で一律30秒タイムアウトだった。数MBのmp3や
+// FLAC/WAVはRender無料プラン+ImageKit転送で30秒を超え、再試行も
+// 同じ30秒で切れて送れなかった。2MB超は動画と同じ5分にし、
+// XHRで進捗 (%) をトースト表示する。
+export const LARGE_FILE_UPLOAD_TIMEOUT_MS = VIDEO_UPLOAD_TIMEOUT_MS;
+const AUDIO_EXT_RE = /\.(mp3|m4a|ogg|oga|opus|wav|aac|flac|aiff|aif|webm|3gp)$/i;
+export function isAudioFile(file: { type?: string; name?: string }): boolean {
+  return (file.type || "").startsWith("audio/") || AUDIO_EXT_RE.test(file.name || "");
+}
+
+function uploadBlobWithProgress(blob: Blob, folder: string, fileName: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const form = new FormData();
+    form.append("file", blob, fileName);
+    form.append("folder", folder);
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/upload");
+    xhr.timeout = LARGE_FILE_UPLOAD_TIMEOUT_MS;
+    let lastShown = 0;
+    xhr.upload.onprogress = (e) => {
+      if (!e.lengthComputable || blob.size <= 2 * 1024 * 1024) return;
+      const pct = Math.floor((e.loaded / e.total) * 100);
+      const milestone = pct >= 100 ? 100 : Math.floor(pct / 25) * 25;
+      if (milestone > lastShown && milestone < 100) {
+        lastShown = milestone;
+        window.dispatchEvent(new CustomEvent("app:toast", {
+          detail: { text: `${fileName} アップロード中 ${milestone}%`, kind: "discord" },
+        }));
+      }
+    };
+    xhr.onload = () => {
+      let data: { url?: string; error?: string } = {};
+      try { data = JSON.parse(xhr.responseText || "{}"); } catch { /* 下で汎用エラー */ }
+      if (xhr.status >= 200 && xhr.status < 300 && data.url) resolve(data.url);
+      else reject(new Error(data.error || "アップロードに失敗しました"));
+    };
+    xhr.ontimeout = () => reject(new UploadTimeoutError(LARGE_FILE_UPLOAD_TIMEOUT_MS));
+    xhr.onerror = () => reject(new Error("アップロード中に通信が切れました。もう一度お試しください"));
+    xhr.send(form);
+  });
+}
+
 async function uploadBlob(blob: Blob, folder: string, fileName: string): Promise<string> {
+  if (blob.size > 2 * 1024 * 1024) return uploadBlobWithProgress(blob, folder, fileName);
   let lastError: unknown = null;
   for (let attempt = 0; attempt < UPLOAD_MAX_ATTEMPTS; attempt++) {
     const form = new FormData();
@@ -355,6 +399,10 @@ export async function uploadAttachments(
         succeededFiles.push(f);
         meta.push(toAttachmentMeta(uploaded.url, f, "video", check.probe, uploaded.posterUrl));
       } else {
+        if (f.size > 40 * 1024 * 1024) {
+          errors.push(`${f.name || "ファイル"} は大きすぎます(40MBまで)`);
+          continue;
+        }
         const url = await uploadRawFile(f, folder);
         urls.push(url);
         succeededFiles.push(f);

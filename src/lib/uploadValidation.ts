@@ -2,7 +2,7 @@ import { MAX_VIDEO_DIMENSION, MAX_VIDEO_PIXELS } from "./videoLimits";
 
 const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/gif", "image/webp", "image/avif", "image/heic", "image/heif", "image/bmp"]);
 const VIDEO_TYPES = new Set(["video/mp4", "video/webm", "video/quicktime", "video/x-matroska", "video/3gpp", "video/x-msvideo"]);
-const AUDIO_TYPES = new Set(["audio/mpeg", "audio/mp4", "audio/webm", "audio/ogg", "audio/opus", "audio/wav", "audio/aac", "audio/flac", "audio/3gpp"]);
+const AUDIO_TYPES = new Set(["audio/mpeg", "audio/mp4", "audio/webm", "audio/ogg", "audio/opus", "audio/wav", "audio/aac", "audio/flac", "audio/3gpp", "audio/aiff"]);
 const DOCUMENT_TYPES = new Set(["text/plain", "application/pdf", "application/zip"]);
 const DANGEROUS_EXTENSIONS = new Set(["js", "mjs", "cjs", "jsx", "ts", "tsx", "html", "htm", "svg", "exe", "bat", "cmd", "sh", "php", "jar"]);
 const EXTENSIONS_BY_MIME: Record<string, string[]> = {
@@ -29,6 +29,7 @@ const EXTENSIONS_BY_MIME: Record<string, string[]> = {
   "audio/flac": ["flac"],
   "audio/opus": ["opus"],
   "audio/3gpp": ["3gp"],
+  "audio/aiff": ["aiff", "aif"],
   "text/plain": ["txt"],
   "application/pdf": ["pdf"],
   "application/zip": ["zip"],
@@ -57,6 +58,8 @@ const MIME_ALIASES: Record<string, string> = {
   "audio/mp3": "audio/mpeg",
   "audio/x-mp3": "audio/mpeg",
   "audio/x-flac": "audio/flac",
+  "audio/x-aiff": "audio/aiff",
+  "audio/aif": "audio/aiff",
   "audio/3gp": "audio/3gpp",
   "audio/x-3gpp": "audio/3gpp",
   "application/x-zip-compressed": "application/zip",
@@ -130,13 +133,18 @@ async function matchesMagicBytes(file: File | Blob, mimeType: string): Promise<b
       // WebM は EBML ヘッダ (録音の音声 webm も同じコンテナ)。
       return head.length >= 4 && starts([0x1a, 0x45, 0xdf, 0xa3]);
     case "audio/mpeg":
-      // MP3: ID3 タグ付きか、MPEG Layer III フレーム同期。
-      // 0xFF 0xFB = MPEG1 L3、0xFF 0xF3 = MPEG2 L3、0xFF 0xF2 = MPEG2.5 L3。
-      // L1/L2 の同期 (0xFF 0xF9 / 0xFA) は mp3 として認めない。
+      // MP3: ID3 / APEv2 タグ付きか、MPEG Layer III フレーム同期。
+      // 2026-12-17 ユーザー報告「mp3とかdmとかで送れない」: 従来は
+      // 0xFFFB / 0xFFF3 / 0xFFF2 しか認めず、CRC無し (保護ビット=1) の
+      // 0xFFFA (MPEG1 L3) / 0xFFE3 (MPEG2.5 L3) 等、ID3の無い普通の
+      // mp3 が「中身と形式が一致しません」で弾かれていた。
+      // フレームヘッダ第2バイトは 111(同期) VV(版) LL(層) P(保護)。
+      // Layer III は LL=01。版・保護ビットは問わない。
       return (
         head.length >= 3 &&
         (ascii(0, 3) === "ID3" ||
-          (head[0] === 0xff && (head[1] === 0xfb || head[1] === 0xf3 || head[1] === 0xf2)))
+          (head.length >= 8 && ascii(0, 8) === "APETAGEX") ||
+          (head[0] === 0xff && (head[1] & 0xe6) === 0xe2))
       );
     case "application/pdf":
       return head.length >= 5 && ascii(0, 5) === "%PDF-";
@@ -151,13 +159,16 @@ async function matchesMagicBytes(file: File | Blob, mimeType: string): Promise<b
       // OggS キャプチャパターンが先頭 (.opus も Ogg コンテナ)。
       return head.length >= 4 && ascii(0, 4) === "OggS";
     case "audio/flac":
-      return head.length >= 4 && ascii(0, 4) === "fLaC";
+      // ID3タグを前置したFLACも実在する。
+      return head.length >= 4 && (ascii(0, 4) === "fLaC" || ascii(0, 3) === "ID3");
+    case "audio/aiff":
+      return head.length >= 12 && ascii(0, 4) === "FORM" && (ascii(8, 4) === "AIFF" || ascii(8, 4) === "AIFC");
     case "audio/aac":
       // ADTS 同期 (0xFFF) か ID3 タグ。
       return head.length >= 3 && (ascii(0, 3) === "ID3" || (head[0] === 0xff && (head[1] & 0xf6) === 0xf0));
     case "audio/wav":
-      // RIFF ヘッダ + offset 8 の WAVE フォームタイプ。
-      return head.length >= 12 && ascii(0, 4) === "RIFF" && ascii(8, 4) === "WAVE";
+      // RIFF / RF64 (4GB超用) / RIFX ヘッダ + offset 8 の WAVE。
+      return head.length >= 12 && ["RIFF", "RF64", "RIFX"].includes(ascii(0, 4)) && ascii(8, 4) === "WAVE";
     default:
       return true;
   }
