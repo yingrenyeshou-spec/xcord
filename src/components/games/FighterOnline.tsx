@@ -13286,7 +13286,7 @@ function netQuality(rttMs: number): { dots: string; color: string } {
 
 /** N-QP-WAITUI / N-BGM: クイックプレイ待機中のミニ表示 (本家 SmashWiki
  * 「Background Matchmaking」: 画面右上のタブに選択ファイターのストック
- * アイコンと進捗バー)。進捗はレート許容差 (allowedDiff 200→600) から計算する。
+ * アイコンと進捗バー)。進捗はレート許容差 (allowedDiff 150→600) から計算する。
  * compact=true のときはヘッダー用の小さな表示になる。 */
 
 // 2026-12-14 体感改善: 結果画面の victory / clap フレーム絵アニメ。
@@ -13392,7 +13392,8 @@ function ResultRatingDelta({ d }: { d: { before?: number; after?: number; delta?
 }
 
 function QpWaitMini({ qpStatus, charId, compact = false, myRating = null, myRank }: { qpStatus: FighterQuickplayStatus; charId: CharacterId; compact?: boolean; myRating?: number | null; myRank?: string }) {
-  const progress = Math.max(0, Math.min(1, (qpStatus.allowedDiff - 200) / 400));
+  // O-NEW187: server.js fighterQuickplayAllowedDiff は 150 開始・15秒ごとに +50・上限 600。
+  const progress = Math.max(0, Math.min(1, (qpStatus.allowedDiff - 150) / 450));
   // 自分の戦闘力/ランクと探している範囲。サーバー応答 (rating/rank/
   // searchMin/searchMax) があれば優先、無ければ自分の戦闘力 ± allowedDiff。
   const ownRating = typeof qpStatus.rating === "number" ? qpStatus.rating : myRating;
@@ -13423,7 +13424,7 @@ function QpWaitMini({ qpStatus, charId, compact = false, myRating = null, myRank
             戦闘力 {ownRating.toLocaleString()}
             <RankBadge rating={ownRating} serverRank={qpStatus.rank ?? myRank} />
             {rangeMin !== null && rangeMax !== null && (
-              <span className="font-bold text-white/70">探している範囲 {rangeMin.toLocaleString()}〜{rangeMax.toLocaleString()}</span>
+              <span className="font-bold text-white/70">探している範囲（目安） {rangeMin.toLocaleString()}〜{rangeMax.toLocaleString()}</span>
             )}
           </span>
         )}
@@ -17423,7 +17424,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
     setBusy(false);
     applyPenaltyAck(res);
     if (res.ok && res.queued) {
-      setQpStatus({ waitSec: 0, allowedDiff: res.allowedDiff ?? 200, elite: res.elite === true });
+      setQpStatus({ waitSec: 0, allowedDiff: res.allowedDiff ?? 150, elite: res.elite === true });
     }
   };
 
