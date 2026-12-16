@@ -1402,7 +1402,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
         <div className="mt-5 flex flex-wrap gap-2">
           {!connected && stream.status !== "ended" && (isHost || stream.status === "live") && <button disabled={busy} onClick={() => void join()} className={primaryBtnClass}>{busy ? "接続中…" : isHost ? "カメラとマイクを開始" : "視聴する"}</button>}
           <button onClick={() => { issueShareLink(); }} className={btnClass}><Share2 size={16}/>配信リンクを発行</button>
-          {!connected && stream.status !== "ended" && isHost && <button disabled={busy} onClick={() => void startObsWithCaptions()} className={primaryBtnClass}><Captions size={16}/>OBS配信＋字幕を開始</button>}
+          {!connected && stream.status !== "ended" && isHost && <button disabled={busy} onClick={() => void startObsWithCaptions()} className={primaryBtnClass}><Captions size={16}/>OBS接続＋字幕を開始</button>}
           {!connected && stream.status !== "ended" && isHost && <CallDeviceSettings micOnly micTest />}
           <button onClick={() => setCaptionsOn(v => !v)} aria-pressed={captionsOn} className={btnClass}>{captionsOn ? <Captions size={16}/> : <CaptionsOff size={16}/>}字幕表示{captionsOn ? "ON" : "OFF"}</button>
           {captionsOn && <span className="inline-flex items-center gap-1" role="group" aria-label="字幕の文字サイズ">
