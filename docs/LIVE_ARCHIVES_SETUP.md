@@ -59,7 +59,9 @@ Set these values in the production service environment (for example, Render):
 | `LIVE_ARCHIVE_S3_REGION` | provider-specific | S3 region (OCI region / `auto` for R2 / B2 region) |
 | `LIVE_ARCHIVE_S3_ENDPOINT` | provider-specific HTTPS endpoint | S3-compatible endpoint |
 
-The five variables are now declared in `render.yaml` with `sync: false`. After applying the Blueprint, enter their actual values in **Render Dashboard → Service → Environment**. The credentials must remain server-side and must never use a `NEXT_PUBLIC_*` prefix.
+The five storage variables are declared in `render.yaml` with `sync: false`. After applying the Blueprint, enter their actual values in **Render Dashboard → Service → Environment**. The credentials must remain server-side and must never use a `NEXT_PUBLIC_*` prefix.
+
+For the optional Cloudflare Worker delivery path, also set `LIVE_ARCHIVE_EDGE_SECRET` in Render. Use a long random value and enter the exact same value as the Worker secret. Leave it unset if you are not deploying the Worker.
 
 The LiveKit server settings are still required:
 
@@ -101,8 +103,15 @@ This PR also adds an optional Cloudflare Worker edge path:
 1. Attach the Xcord custom domain to Cloudflare DNS with proxying enabled.
 2. Set the Worker route to `xcord.example.com/api/live/rooms/*/archive`.
 3. Set Worker secrets `XCORD_ORIGIN_URL` (the direct Render service URL, not the public custom domain) and `LIVE_ARCHIVE_EDGE_SECRET`.
-4. Set the same `LIVE_ARCHIVE_EDGE_SECRET` in Render. The new `/archive/sign` endpoint accepts requests only from a caller that knows this secret and also has a valid Xcord session with permission to view that archive.
-5. Deploy `workers/live-archive-edge`. The Worker forwards the session cookie to Render for authorization, obtains a 60-second signed object URL, fetches the requested byte range from storage, and streams the bytes back from the Xcord URL.
+4. Set the same long random `LIVE_ARCHIVE_EDGE_SECRET` in Render and the Worker. The new `/archive/sign` endpoint accepts requests only from a caller that knows this secret and also has a valid Xcord session with permission to view that archive.
+5. Deploy the Worker:
+   ```bash
+   cd workers/live-archive-edge
+   npx wrangler secret put XCORD_ORIGIN_URL
+   npx wrangler secret put LIVE_ARCHIVE_EDGE_SECRET
+   npx wrangler deploy
+   ```
+   Enter the direct Render service URL (for example, `https://socialhub-web-xxxx.onrender.com`) for `XCORD_ORIGIN_URL`, not the public custom domain. The Worker forwards the session cookie to Render for authorization, obtains a 60-second signed object URL, fetches the requested byte range from storage, and streams the bytes back from the Xcord URL.
 
 With this route active, the browser still uses only the Xcord archive URL, while the large MP4 response bypasses Render. The object bucket remains private and signed URLs are never sent to the browser. A custom domain managed by Cloudflare is required; the default `onrender.com` hostname cannot be routed through this Worker.
 
