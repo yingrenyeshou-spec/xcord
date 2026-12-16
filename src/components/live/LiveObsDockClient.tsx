@@ -36,6 +36,22 @@ type DockStream = {
 
 const FONT_SIZES = [14, 16, 18] as const;
 
+// ドック全体を毎秒再描画しないよう、経過時間表示だけを分離する。
+function DockElapsed({ startedAt }: { startedAt: string }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const tick = () => setNow(Date.now());
+    const timer = window.setInterval(tick, 10_000);
+    const onVisibility = () => { if (!document.hidden) tick(); };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
+  return <span className="tabular-nums">{formatLiveElapsed(startedAt, now)}</span>;
+}
+
 function Avatar({ user, streamer = false, size = 28 }: { user: UserLite; streamer?: boolean; size?: number }) {
   if (user.avatarUrl && isAllowedPostImageUrl(user.avatarUrl, { requireImageExtension: true })) {
     return (
@@ -71,7 +87,6 @@ export default function LiveObsDockClient({ streamId }: { streamId: string }) {
   const [loading, setLoading] = useState(true);
   const [fontSize, setFontSize] = useState<number>(16);
   const [newCount, setNewCount] = useState(0);
-  const [now, setNow] = useState(() => Date.now());
 
   const tokenRef = useRef<string | null>(null);
   const lastMessageAtRef = useRef<string | null>(null);
@@ -85,8 +100,6 @@ export default function LiveObsDockClient({ streamId }: { streamId: string }) {
   useEffect(() => {
     const saved = Number(window.localStorage.getItem("xcord-live-dock-font-size"));
     if ((FONT_SIZES as readonly number[]).includes(saved)) setFontSize(saved);
-    const tick = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(tick);
   }, []);
 
   const scrollToBottom = useCallback(() => {
@@ -164,6 +177,8 @@ export default function LiveObsDockClient({ streamId }: { streamId: string }) {
   useEffect(() => {
     let alive = true;
     const run = async () => {
+      // OBSドックが非表示・バックグラウンドの間はAPIアクセスを止める。
+      if (document.hidden) return;
       pollCountRef.current += 1;
       // 削除されたコメントも反映できるよう、約30秒ごとに全体を合わせ直す。
       const fullSync = pollCountRef.current === 1 || pollCountRef.current % 15 === 0;
@@ -177,10 +192,13 @@ export default function LiveObsDockClient({ streamId }: { streamId: string }) {
       }
     };
     void run();
+    const onVisibility = () => { if (!document.hidden) void run(); };
+    document.addEventListener("visibilitychange", onVisibility);
     const timer = window.setInterval(() => void run(), 2000);
     return () => {
       alive = false;
       window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [load]);
 
@@ -259,7 +277,7 @@ export default function LiveObsDockClient({ streamId }: { streamId: string }) {
           <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-extrabold text-white/70">
             <span className="inline-flex items-center gap-1"><Eye size={12} className="text-rose-400" />{stream.viewerCount}人</span>
             {stream.startedAt && stream.status !== "ended" && (
-              <span className="tabular-nums">{formatLiveElapsed(stream.startedAt, now)}</span>
+              <span className="tabular-nums"><DockElapsed startedAt={stream.startedAt} /></span>
             )}
             <span className="inline-flex items-center gap-1"><Heart size={12} className="text-rose-400" />{stream.likeCount}</span>
             <span className="inline-flex items-center gap-1"><Users size={12} className="text-rose-400" />フォロワー{stream.followerCount}人</span>
