@@ -1,0 +1,12 @@
+name = "xcord-live-archive-edge"
+main = "src/index.js"
+compatibility_date = "2026-12-17"
+workers_dev = false
+
+# Add the route in the Cloudflare dashboard after attaching the Xcord custom
+# domain to a proxied Cloudflare DNS record:
+#   xcord.example.com/api/live/rooms/*/archive
+#
+# Set secrets with:
+#   npx wrangler secret put XCORD_ORIGIN_URL
+#   npx wrangler secret put LIVE_ARCHIVE_EDGE_SECRET
