@@ -1069,10 +1069,55 @@ function ledgeActionFor(f: MatchState["fighters"][number]): { kind: "roll" | "at
   return null;
 }
 
+/** 攻撃の「ため → 振り抜き → 戻り」。技の発生・持続・後隙の時間に合わせる (判定は変えない)。 */
+function addAttackMotion(a: FighterAnim, f: MatchState["fighters"][number]): void {
+  const atk = f.attack!;
+  const def = attackDefOf(f, atk.kind);
+  const t = atk.t;
+  let wind = 0;
+  let hit = 0;
+  if (t < def.startup) wind = def.startup > 0 ? t / def.startup : 0;
+  else if (t <= def.startup + def.active) hit = 1;
+  else hit = Math.max(0, 1 - (t - def.startup - def.active) / Math.max(0.01, def.recovery)) ** 2;
+  const power = atk.kind.endsWith("smash") ? 1.5 : atk.kind === "jab" ? 0.6 : 1;
+  const up = atk.kind.startsWith("u");
+  const down = atk.kind.startsWith("d") && atk.kind !== "dash";
+  const dir = atk.kind === "bair" ? -1 : 1;
+  const sx = 1 + power * (0.05 * wind + (up ? -0.05 : 0.08) * hit);
+  const sy = 1 + power * (-0.06 * wind + (up ? 0.1 : down ? -0.08 : -0.05) * hit);
+  if (!up && !down) a.lean += dir * power * (0.16 * hit - 0.13 * wind);
+  a.scaleX *= sx;
+  a.scaleY *= sy;
+  if (f.grounded) a.bobY -= 33 * (sy - 1); // 足元を地面に残す
+}
+
+/** 強い一撃のヒットストップ中だけ出す放射状の線。ヒットストップが長いほど太い。 */
+function drawImpactLines(ctx: CanvasRenderingContext2D, x: number, y: number, hitlag: number, t: number): void {
+  ctx.save();
+  ctx.strokeStyle = "rgba(255,255,255,0.85)";
+  ctx.lineCap = "round";
+  const width = Math.min(6, 2 + hitlag * 12);
+  for (let i = 0; i < 14; i++) {
+    const angle = (i / 14) * Math.PI * 2 + Math.floor(t * 30) * 0.21;
+    const inner = 55 + ((i * 37) % 23);
+    const outer = inner + 45 + ((i * 53) % 40);
+    ctx.lineWidth = i % 3 === 0 ? width : width / 2;
+    ctx.beginPath();
+    ctx.moveTo(x + Math.cos(angle) * inner, y + Math.sin(angle) * inner);
+    ctx.lineTo(x + Math.cos(angle) * outer, y + Math.sin(angle) * outer);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 /** 立ち絵の二次モーション。待機は足を地面に固定した呼吸、空中は速度に応じた伸び。
     足元は原点から +33 なので、縦に伸ばした分は bobY で戻す。 */
 function addSecondaryMotion(a: FighterAnim, f: MatchState["fighters"][number], t: number): void {
-  if (f.hitstun > 0 || f.shieldBreak > 0 || f.attack || f.dodge || f.shielding || f.respawn > 0) return;
+  if (f.respawn > 0 || f.shieldBreak > 0) return;
+  // ヒットストップ中はぎゅっと潰して衝撃を見せる。
+  if (f.hitlag > 0 && f.hitstun > 0) { a.scaleX *= 0.9; a.scaleY *= 1.07; a.lean -= 0.12; return; }
+  if (f.hitstun > 0 || f.dodge || f.shielding) return;
+  if (f.attack) { addAttackMotion(a, f); return; }
   if (f.grounded && Math.abs(f.vx) <= 30 && f.tauntT <= 0 && !f.smashCharge && f.jumpSquat <= 0) {
     const s = Math.sin(t * 2.6 + f.id * 1.7);
     a.bobY -= Math.sin(t * 2.5) * 5; // 絵全体が浮く上下動を打ち消す
@@ -10960,6 +11005,7 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
     : crouching ? "crouch"
     : "idle";
   // 動き: エンジンの状態からその瞬間のポーズを決める。
+  if (f.hitstun > 0 && f.hitlag > 0.12) drawImpactLines(ctx, cx, cy, f.hitlag, t);
   const anim = computeFighterAnim(f, t);
   addSecondaryMotion(anim, f, t);
   // タンブル回転 (360°スピン): 蓄積した回転角で往復の揺れを置き換える。

@@ -18,6 +18,11 @@ async function canViewLiveStreamByVisibility(
     select: { id: true },
   });
   if (blocked) return false;
+  const banned = await prisma.liveStreamBan.findFirst({
+    where: { creatorId: stream.creatorId, userId: viewerId, until: null },
+    select: { id: true },
+  });
+  if (banned) return false;
   if (stream.visibility === "followers" || stream.creator?.isPrivate) {
     const follow = await prisma.follow.findUnique({
       where: { followerId_followingId: { followerId: viewerId, followingId: stream.creatorId } },

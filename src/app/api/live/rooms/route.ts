@@ -25,23 +25,34 @@ export async function GET() {
     where: { status: "starting", createdAt: { lt: new Date(Date.now() - LIVE_STARTING_TTL_MS) } },
     data: { status: "ended", endedAt: new Date() },
   }).catch(() => undefined);
+  // 予約時刻を24時間過ぎた予約は終了扱いにして、予約枠を食い続けないようにする
+  await prisma.liveStream.updateMany({
+    where: { status: "scheduled", scheduledAt: { lt: new Date(Date.now() - 24 * 60 * 60_000) } },
+    data: { status: "ended", endedAt: new Date() },
+  }).catch(() => undefined);
   const rows = await prisma.liveStream.findMany({
     // 自分の開始前配信も出す（作成後に一覧へ戻っても迷子にならない）
-    where: { OR: [{ status: "live" }, { status: "starting", creatorId: viewerId }] },
-    orderBy: { startedAt: "desc" },
+    where: { OR: [
+      { status: "live" }, { status: "starting", creatorId: viewerId },
+      { status: "scheduled", scheduledAt: { gt: new Date(Date.now() - 24 * 60 * 60_000) } },
+    ] },
+    orderBy: [{ startedAt: { sort: "desc", nulls: "last" } }, { scheduledAt: "asc" }],
     take: 40,
     include: { creator: { select: creatorSelect }, _count: { select: { messages: true } } },
   });
   const ownerIds = [...new Set(rows.map((s) => s.creatorId).filter((id) => id !== viewerId))];
-  const [follows, blocks] = await Promise.all([
+  const [follows, blocks, bans] = await Promise.all([
     ownerIds.length ? prisma.follow.findMany({ where: { followerId: viewerId, followingId: { in: ownerIds } }, select: { followingId: true } }) : Promise.resolve([]),
     ownerIds.length ? prisma.block.findMany({
       where: { OR: [{ blockerId: viewerId, blockedId: { in: ownerIds } }, { blockerId: { in: ownerIds }, blockedId: viewerId }] },
       select: { blockerId: true, blockedId: true },
     }) : Promise.resolve([]),
+    ownerIds.length ? prisma.liveStreamBan.findMany({
+      where: { userId: viewerId, creatorId: { in: ownerIds }, until: null }, select: { creatorId: true },
+    }).catch(() => []) : Promise.resolve([]),
   ]);
   const followedIds = new Set(follows.map((f) => f.followingId));
-  const blockedIds = new Set(blocks.flatMap((b) => [b.blockerId, b.blockedId]));
+  const blockedIds = new Set([...blocks.flatMap((b) => [b.blockerId, b.blockedId]), ...bans.map((b) => b.creatorId)]);
   const visible = rows.filter((s) => {
     if (s.creatorId === viewerId) return true;
     if (blockedIds.has(s.creatorId)) return false;
@@ -52,7 +63,7 @@ export async function GET() {
     let viewerCount = 0;
     let status = s.status;
     let startedAt = s.startedAt;
-    if (service) {
+    if (service && s.status !== "scheduled") {
       try {
         const participants = await service.listParticipants(s.roomName);
         const identities = participants.map((p) => p.identity);
@@ -80,7 +91,7 @@ export async function GET() {
       id: s.id, title: s.title, description: s.description, visibility: s.visibility, status,
       category: s.category, thumbnailUrl: s.thumbnailUrl, tags: s.tags,
       chatEnabled: s.chatEnabled, likeCount: s.likeCount,
-      startedAt,
+      startedAt, scheduledAt: s.scheduledAt,
       creator: { id: s.creator.id, username: s.creator.username, displayName: s.creator.displayName, avatarUrl: s.creator.avatarUrl, isVerified: s.creator.isVerified },
       viewerCount, messageCount: s._count.messages,
     };
@@ -108,13 +119,23 @@ export async function POST(req: Request) {
   if (settings.thumbnailUrl && !isAllowedPostImageUrl(settings.thumbnailUrl, { requireImageExtension: true })) {
     return NextResponse.json({ error: "サムネイルはアップロードした画像だけ使えます" }, { status: 400 });
   }
+  let scheduledAt: Date | null = null;
+  if (body?.scheduledAt) {
+    scheduledAt = new Date(body.scheduledAt);
+    const ahead = scheduledAt.getTime() - Date.now();
+    if (!(ahead > 0 && ahead <= 30 * 24 * 60 * 60_000)) {
+      return NextResponse.json({ error: "予約日時は現在より後、30日以内で指定してください" }, { status: 400 });
+    }
+    const count = await prisma.liveStream.count({ where: { creatorId: session.user.id, status: "scheduled" } });
+    if (count >= 5) return NextResponse.json({ error: "予約は5件までです" }, { status: 409 });
+  }
   // 期限切れの開始前配信が新規作成を塞がないよう先に片付ける
   await prisma.liveStream.updateMany({
     where: { creatorId: session.user.id, status: "starting", createdAt: { lt: new Date(Date.now() - LIVE_STARTING_TTL_MS) } },
     data: { status: "ended", endedAt: new Date() },
   }).catch(() => undefined);
   const active = await prisma.liveStream.findFirst({ where: { creatorId: session.user.id, status: { in: ["starting", "live"] } }, select: { id: true } });
-  if (active) return NextResponse.json({ error: "配信中のルームがあります。先に終了してください" }, { status: 409 });
+  if (active && !scheduledAt) return NextResponse.json({ error: "配信中のルームがあります。先に終了してください" }, { status: 409 });
   try {
     const stream = await prisma.liveStream.create({
       data: {
@@ -124,7 +145,7 @@ export async function POST(req: Request) {
         chatEnabled: settings.chatEnabled, captionsDefault: settings.captionsDefault,
         archiveEnabled: settings.archiveEnabled,
         archiveStatus: settings.archiveEnabled ? "waiting" : "disabled",
-        status: "starting", creatorId: session.user.id,
+        status: scheduledAt ? "scheduled" : "starting", scheduledAt, creatorId: session.user.id,
       },
       select: { id: true },
     });

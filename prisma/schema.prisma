@@ -2316,6 +2316,8 @@ model LiveStream {
   archiveError String? @db.VarChar(500)
   messages    LiveStreamMessage[]
   likes       LiveStreamLike[]
+  scheduledAt DateTime?
+  pinnedMessageId String?
   createdAt   DateTime @default(now())
   startedAt   DateTime?
   endedAt     DateTime?
@@ -2347,4 +2349,14 @@ model LiveStreamLike {
 
   @@unique([streamId, userId])
   @@index([userId, createdAt])
+}
+
+// 配信者ごとのコメント停止 (until あり) と BAN (until なし)。
+model LiveStreamBan {
+  id        String    @id @default(cuid())
+  creatorId String
+  userId    String
+  until     DateTime?
+  createdAt DateTime  @default(now())
+  @@unique([creatorId, userId])
 }

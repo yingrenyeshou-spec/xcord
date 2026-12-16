@@ -18,6 +18,7 @@ export async function POST(_req: Request, context: Ctx) {
   const stream = await prisma.liveStream.findUnique({ where: { id }, include: { creator: { select: { isPrivate: true } } } });
   if (!stream || stream.status === "ended") return NextResponse.json({ error: "配信が見つかりません" }, { status: 404 });
   const isHost = stream.creatorId === session.user.id;
+  if (stream.status === "scheduled") return NextResponse.json({ error: "配信はまだ始まっていません" }, { status: 409 });
   if (!isHost && (stream.status !== "live" || !(await canViewLiveStream(stream, session.user.id)))) {
     return NextResponse.json({ error: "この配信を視聴する権限がありません" }, { status: 404 });
   }

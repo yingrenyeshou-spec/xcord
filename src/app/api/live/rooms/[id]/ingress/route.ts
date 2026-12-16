@@ -49,6 +49,7 @@ export async function POST(req: Request, context: Ctx) {
       });
       if (!stream) return NextResponse.json({ error: "配信が見つかりません" }, { status: 404 });
       if (stream.creatorId !== session.user.id) return NextResponse.json({ error: "配信者のみ操作できます" }, { status: 403 });
+      if (stream.status === "scheduled") return NextResponse.json({ error: "先に配信準備を始めてください" }, { status: 409 });
       if (stream.status === "ended") return NextResponse.json({ error: "終了済みの配信です" }, { status: 409 });
 
       const latestIngressStream = stream.ingressId

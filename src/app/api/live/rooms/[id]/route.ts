@@ -97,6 +97,11 @@ export async function GET(_req: Request, context: Ctx) {
     isFollowingCreator: Boolean(following), followerCount, messageCount, related,
     status: stream.status, creatorId: stream.creatorId,
     creator: { id: stream.creator.id, username: stream.creator.username, displayName: stream.creator.displayName, avatarUrl: stream.creator.avatarUrl, isVerified: stream.creator.isVerified },
+    scheduledAt: stream.scheduledAt,
+    pinnedMessage: stream.pinnedMessageId ? await prisma.liveStreamMessage.findFirst({
+      where: { id: stream.pinnedMessageId, streamId: id },
+      select: { id: true, content: true, user: { select: { username: true, displayName: true } } },
+    }) : null,
     createdAt: stream.createdAt, startedAt: stream.startedAt, viewerCount, isHost: stream.creatorId === session.user.id,
     archiveEnabled: stream.archiveEnabled, archiveStatus: stream.archiveStatus, archiveError: stream.archiveError,
     archiveReadyAt: stream.archiveReadyAt,
@@ -125,7 +130,7 @@ export async function PATCH(req: Request, context: Ctx) {
     const parsed = parseLiveSettings(body.settings);
     if (parsed.ok === false) return NextResponse.json({ error: parsed.error }, { status: 400 });
     const settings = parsed.value;
-    if (stream.status !== "starting" && settings.archiveEnabled !== stream.archiveEnabled) {
+    if (stream.status !== "starting" && stream.status !== "scheduled" && settings.archiveEnabled !== stream.archiveEnabled) {
       return NextResponse.json({ error: "アーカイブ設定は配信開始前のみ変更できます" }, { status: 409 });
     }
     if (settings.thumbnailUrl && !isAllowedPostImageUrl(settings.thumbnailUrl, { requireImageExtension: true })) {
@@ -139,7 +144,7 @@ export async function PATCH(req: Request, context: Ctx) {
         thumbnailUrl: settings.thumbnailUrl, tags: settings.tags,
         chatEnabled: settings.chatEnabled, captionsDefault: settings.captionsDefault,
         // Metadata edits during LIVE must not reset an active Egress recording to "waiting".
-        ...(stream.status === "starting"
+        ...(stream.status === "starting" || stream.status === "scheduled"
           ? {
               archiveEnabled: settings.archiveEnabled,
               archiveStatus: settings.archiveEnabled ? "waiting" : "disabled",
@@ -167,7 +172,27 @@ export async function PATCH(req: Request, context: Ctx) {
       .catch((err) => console.error("[live.slowmode.broadcast] failed", err));
     return NextResponse.json(updated, { headers: { "Cache-Control": "no-store" } });
   }
+  if (body?.status === "starting") {
+    if (stream.status !== "scheduled") return NextResponse.json({ error: "予約中の配信ではありません" }, { status: 409 });
+    const active = await prisma.liveStream.findFirst({ where: { creatorId: stream.creatorId, status: { in: ["starting", "live"] } }, select: { id: true } });
+    if (active) return NextResponse.json({ error: "配信中のルームがあります。先に終了してください" }, { status: 409 });
+    // 開始前の期限は createdAt から数えるので、ここで起点を今にする。
+    // 予約中のものだけを原子的に遷移させる（終了済みの復活・並行開始の500防止）。
+    try {
+      const moved = await prisma.liveStream.updateMany({
+        where: { id, status: "scheduled" }, data: { status: "starting", createdAt: new Date() },
+      });
+      if (moved.count === 0) return NextResponse.json({ error: "予約中の配信ではありません" }, { status: 409 });
+    } catch (error) {
+      if (typeof error === "object" && error !== null && "code" in error && error.code === "P2002") {
+        return NextResponse.json({ error: "配信中のルームがあります。先に終了してください" }, { status: 409 });
+      }
+      throw error;
+    }
+    return NextResponse.json({ id, status: "starting" });
+  }
   if (body?.status === "live") {
+    if (stream.status === "scheduled") return NextResponse.json({ error: "先に配信準備を始めてください" }, { status: 409 });
     if (stream.status === "ended") return NextResponse.json({ error: "終了済みの配信は再開できません" }, { status: 409 });
     const updated = await prisma.liveStream.update({
       where: { id },

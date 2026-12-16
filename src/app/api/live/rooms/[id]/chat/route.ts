@@ -4,7 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { canViewLiveStream } from "@/lib/liveStreamAccess";
-import { broadcastLiveChat } from "@/lib/liveKitServer";
+import { broadcastLiveChat, broadcastLiveEvent } from "@/lib/liveKitServer";
 import { isDuplicateChat, slowModeWaitSeconds } from "@/lib/liveChatRules";
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -40,6 +40,13 @@ export async function POST(req: Request, context: Ctx) {
   const { id } = await context.params;
   const stream = await accessibleStream(id, session.user.id);
   if (!stream) return NextResponse.json({ error: "配信が見つかりません" }, { status: 404 });
+  if (stream.creatorId !== session.user.id) {
+    const timeout = await prisma.liveStreamBan.findFirst({
+      where: { creatorId: stream.creatorId, userId: session.user.id, until: { gt: new Date() } },
+      select: { until: true },
+    });
+    if (timeout) return NextResponse.json({ error: "配信者によりコメントが一時停止されています" }, { status: 403 });
+  }
   let body: any;
   try { body = await req.json(); } catch { return NextResponse.json({ error: "入力が不正です" }, { status: 400 }); }
   if (!stream.chatEnabled && stream.creatorId !== session.user.id) {
@@ -86,6 +93,10 @@ export async function DELETE(req: Request, context: Ctx) {
   if (!message || message.streamId !== id) return NextResponse.json({ error: "コメントが見つかりません" }, { status: 404 });
   if (message.userId !== session.user.id && stream.creatorId !== session.user.id) return NextResponse.json({ error: "削除する権限がありません" }, { status: 403 });
   await prisma.liveStreamMessage.delete({ where: { id: messageId } });
+  if (stream.pinnedMessageId === messageId) {
+    await prisma.liveStream.update({ where: { id }, data: { pinnedMessageId: null } });
+    void broadcastLiveEvent(stream.roomName, { type: "pin", message: null }).catch(() => undefined);
+  }
   void broadcastLiveChat(stream.roomName, { id: messageId, deleted: true }).catch((err) => console.error("[live.chat.delete.broadcast] failed", err));
   return NextResponse.json({ ok: true });
 }

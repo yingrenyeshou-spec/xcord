@@ -12,7 +12,7 @@ import { LIVE_CATEGORIES, formatLiveElapsed } from "@/lib/liveSettings";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 
 type Stream = {
-  id: string; title: string; description: string | null; startedAt: string | null; status?: string;
+  id: string; title: string; description: string | null; startedAt: string | null; status?: string; scheduledAt?: string | null;
   category: string; thumbnailUrl: string | null; tags: string[];
   chatEnabled: boolean; likeCount: number;
   viewerCount: number; messageCount: number;
@@ -47,6 +47,7 @@ export default function LiveIndex() {
   const [creating, setCreating] = useState(false);
   // 作成フォームは折りたたみ式。見る側が先に配信一覧へ辿り着けるようにする。
   const [createOpen, setCreateOpen] = useState(false);
+  const [scheduledAt, setScheduledAt] = useState("");
   const [error, setError] = useState("");
   const [missingEnv, setMissingEnv] = useState<string[]>([]);
   const refreshInFlightRef = useRef(false);
@@ -75,7 +76,7 @@ export default function LiveIndex() {
   }, [refresh]);
 
   // 「配信中」は開始済みのものだけ数える (status が starting のものは自分の開始前ルーム)。
-  const liveCount = useMemo(() => streams.filter((s) => s.status !== "starting").length, [streams]);
+  const liveCount = useMemo(() => streams.filter((s) => s.status !== "starting" && s.status !== "scheduled").length, [streams]);
 
   const visible = useMemo(
     () => (filter === "すべて" ? streams : streams.filter((s) => s.category === filter)),
@@ -87,7 +88,7 @@ export default function LiveIndex() {
     try {
       const response = await fetch("/api/live/rooms", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(values),
+        body: JSON.stringify({ ...values, scheduledAt: scheduledAt ? new Date(scheduledAt).toISOString() : undefined }),
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "配信を開始できませんでした");
@@ -153,9 +154,13 @@ export default function LiveIndex() {
             <ChevronDown size={18} />
           </button>
         </h2>
+        <label className="mb-3 block text-sm font-bold text-[var(--text-primary)]">
+          配信予約（空欄ならすぐに配信ルームを作ります）
+          <input type="datetime-local" className="input mt-1 w-full" value={scheduledAt} onChange={(e) => setScheduledAt(e.target.value)} />
+        </label>
         <LiveSettingsForm
           initial={{ title: "", description: "", category: "雑談", thumbnailUrl: null, tags: [], visibility: "public", chatEnabled: true, captionsDefault: true, archiveEnabled: true }}
-          submitLabel="配信ルームを作成"
+          submitLabel={scheduledAt ? "配信を予約する" : "配信ルームを作成"}
           busy={creating}
           onSubmit={(v) => void createStream(v)}
         />
@@ -207,7 +212,11 @@ export default function LiveIndex() {
                       <Radio size={44} className="text-rose-400" />
                     </div>
                   )}
-                  {stream.status === "starting" ? (
+                  {stream.status === "scheduled" ? (
+                  <span className="absolute left-2.5 top-2.5 rounded-md bg-indigo-600 px-2 py-0.5 text-xs font-black text-white shadow-lg">
+                    予約 {stream.scheduledAt ? new Date(stream.scheduledAt).toLocaleString([], { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : ""}
+                  </span>
+                ) : stream.status === "starting" ? (
                     <span className="absolute left-2.5 top-2.5 inline-flex items-center gap-1.5 rounded-md bg-amber-500 px-2 py-0.5 text-xs font-black tracking-wider text-black shadow-lg">
                       開始前・あなたの配信
                     </span>

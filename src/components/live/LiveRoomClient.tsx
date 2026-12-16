@@ -4,6 +4,8 @@ import Link from "next/link";
 import { FormEvent, memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AudioPresets, DisconnectReason, Room, RoomEvent, Track, VideoPreset, type RemoteTrackPublication, type RemoteVideoTrack } from "livekit-client";
 import { ArrowLeft, BadgeCheck, Bell, BellOff, Camera, CameraOff, Captions, CaptionsOff, Check, Copy, Eye, Activity, Gauge, Heart, Maximize2, Minimize2, Mic, MicOff, PictureInPicture2, Radio, Volume2, VolumeX, WifiOff, RefreshCw, Send, Settings2, Share2, UserCheck, UserPlus, Users, Monitor, X } from "lucide-react";
+import LiveStatsPanel from "./LiveStatsPanel";
+import LiveModerationList from "./LiveModerationList";
 import LiveSettingsForm, { type LiveSettingsValues } from "@/components/live/LiveSettingsForm";
 import LiveObsDockPanel from "@/components/live/LiveObsDockPanel";
 import { formatLiveElapsed, liveNameColor } from "@/lib/liveSettings";
@@ -35,6 +37,8 @@ type Stream = {
   chatEnabled?: boolean; chatSlowModeSec?: number; captionsDefault?: boolean; likeCount?: number; likedByMe?: boolean;
   isFollowingCreator?: boolean; followerCount?: number; messageCount?: number;
   startedAt?: string | null; related?: RelatedStream[]; sharePath?: string;
+  scheduledAt?: string | null;
+  pinnedMessage?: { id: string; content: string; user: { username: string; displayName: string | null } } | null;
   archiveEnabled?: boolean; archiveStatus?: string; archiveError?: string | null; archiveReadyAt?: string | null;
   creator: { id: string; username: string; displayName: string | null; avatarUrl?: string | null; isVerified?: boolean };
 };
@@ -900,6 +904,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
           if (event.type === "chat" && event.message?.deleted) setMessages(prev => prev.filter(m => m.id !== event.message.id));
           else if (event.type === "chat" && event.message) setMessages(prev => prev.some(m => m.id === event.message.id) ? prev : [...prev, event.message].slice(-100));
           if (event.type === "delete" && event.messageId) setMessages(prev => prev.filter(m => m.id !== event.messageId));
+          if (event.type === "pin") setStream(prev => prev ? { ...prev, pinnedMessage: event.message } : prev);
           if (event.type === "settings" && event.settings) setStream(prev => prev ? { ...prev, ...event.settings } : prev);
           if (event.type === "like" && typeof event.likeCount === "number") setStream(prev => prev ? { ...prev, likeCount: event.likeCount } : prev);
           if (event.type === "caption") {
@@ -1339,6 +1344,15 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     ...followEvents.map(event => ({ kind: "follow" as const, at: event.createdAt, event })),
   ].sort((a, b) => a.at.localeCompare(b.at)), [messages, followEvents]);
 
+  async function hostAction(path: string, method: string, body: unknown) {
+    try {
+      const res = await fetch(`/api/live/rooms/${streamId}${path}`, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "操作できませんでした");
+      setError("");
+      await load();
+    } catch (e) { setError(e instanceof Error ? e.message : "通信に失敗しました"); }
+  }
   async function retryLoad() {
     setError(""); setLoadSlow(false);
     try {
@@ -1607,7 +1621,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
               }}
               submitLabel="設定を保存"
               busy={settingsBusy}
-              archiveEditable={stream.status === "starting"}
+              archiveEditable={stream.status === "starting" || stream.status === "scheduled"}
               onSubmit={(v) => void saveSettings(v)}
             />
           </section>
@@ -1670,10 +1684,10 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
           </section>
         )}
         <div className="mt-5 flex flex-wrap gap-2">
-          {!connected && stream.status !== "ended" && (isHost || stream.status === "live") && <button disabled={busy} onClick={() => void join()} className={primaryBtnClass}>{busy ? "接続中…" : isHost ? "カメラとマイクを開始" : "視聴する"}</button>}
+          {!connected && stream.status !== "ended" && stream.status !== "scheduled" && (isHost || stream.status === "live") && <button disabled={busy} onClick={() => void join()} className={primaryBtnClass}>{busy ? "接続中…" : isHost ? "カメラとマイクを開始" : "視聴する"}</button>}
           <button onClick={() => { issueShareLink(); }} className={btnClass}><Share2 size={16}/>配信リンクを発行</button>
-          {!connected && stream.status !== "ended" && isHost && <button disabled={busy} onClick={() => void startObsWithCaptions()} className={primaryBtnClass}><Captions size={16}/>OBS接続＋字幕を開始</button>}
-          {!connected && stream.status !== "ended" && isHost && <CallDeviceSettings micOnly micTest />}
+          {!connected && stream.status !== "ended" && stream.status !== "scheduled" && isHost && <button disabled={busy} onClick={() => void startObsWithCaptions()} className={primaryBtnClass}><Captions size={16}/>OBS接続＋字幕を開始</button>}
+          {!connected && stream.status !== "ended" && stream.status !== "scheduled" && isHost && <CallDeviceSettings micOnly micTest />}
           <button onClick={() => setCaptionsOn(v => !v)} aria-pressed={captionsOn} className={btnClass}>{captionsOn ? <Captions size={16}/> : <CaptionsOff size={16}/>}字幕表示{captionsOn ? "ON" : "OFF"}</button>
           {captionsOn && <span className="inline-flex items-center gap-1" role="group" aria-label="字幕の文字サイズ">
             {CAPTION_SIZES.map(s => <button key={s.id} aria-pressed={captionSize === s.id} onClick={() => { setCaptionSize(s.id); window.localStorage.setItem("xcord-live-caption-size", s.id); }} className={`rounded-lg border-2 px-2.5 py-2 text-sm font-bold ${captionSize === s.id ? "border-rose-600 bg-rose-600 text-white" : "border-[color-mix(in_srgb,var(--text-primary)_28%,transparent)] bg-[var(--bg-secondary)] text-[var(--text-primary)]"}`}>{s.label}</button>)}
@@ -1730,7 +1744,18 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
             </div>
           </div>
         )}
-        {isHost && stream.status !== "ended" && <div className="mt-5 rounded-2xl border-2 border-[color-mix(in_srgb,var(--text-primary)_16%,transparent)] bg-[var(--bg-secondary)] p-5 shadow-xl">
+        {stream.status === "scheduled" && (
+          <div className="mt-4 rounded-2xl border border-app bg-secondary p-4 text-primary">
+            <p className="font-black">配信予約: {stream.scheduledAt ? new Date(stream.scheduledAt).toLocaleString() : ""}</p>
+            {isHost && <div className="mt-2 flex gap-2">
+              <button type="button" className={primaryBtnClass} onClick={() => void hostAction("", "PATCH", { status: "starting" })}>配信準備を始める</button>
+              <button type="button" className="btn-ghost border border-app" onClick={() => void hostAction("", "PATCH", { status: "ended" })}>予約を取り消す</button>
+            </div>}
+          </div>
+        )}
+        {isHost && connected && <LiveStatsPanel roomRef={roomRef} hostId={stream.creator.id} />}
+        {isHost && <LiveModerationList streamId={streamId} />}
+        {isHost && stream.status !== "ended" && stream.status !== "scheduled" && <div className="mt-5 rounded-2xl border-2 border-[color-mix(in_srgb,var(--text-primary)_16%,transparent)] bg-[var(--bg-secondary)] p-5 shadow-xl">
           <h2 className="text-base font-black text-[var(--text-primary)]">OBSから配信</h2>
           <ol className="mt-2 list-decimal space-y-1 pl-5 text-sm font-semibold text-[color-mix(in_srgb,var(--text-primary)_80%,transparent)]">
             <li>下のボタンでOBS接続情報を取得する（初回だけキーを発行。次回以降も同じキーを使います）</li>
@@ -1827,6 +1852,12 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
             )}
           </section>
         )}
+        {stream.pinnedMessage && (
+          <div className="flex items-start gap-2 border-b border-white/10 bg-amber-500/15 px-3 py-2 text-sm text-white">
+            <p className="min-w-0 flex-1 break-words"><span className="font-black text-amber-300">固定 · {stream.pinnedMessage.user.displayName || stream.pinnedMessage.user.username}</span><br />{stream.pinnedMessage.content}</p>
+            {isHost && <button type="button" className="rounded bg-white/10 px-2 py-1 text-xs font-bold" onClick={() => void hostAction("/pin", "PUT", { messageId: null })}>解除</button>}
+          </div>
+        )}
         <div ref={chatScrollRef}
           onScroll={(e) => { const el = e.currentTarget; chatPinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}
           className="flex-1 space-y-1 overflow-y-auto px-3 py-3" aria-live="polite">
@@ -1877,6 +1908,19 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
                     <span className="text-[11px] font-semibold text-white/45">{new Date(m.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
                   </span>
                   <span className="break-words font-semibold text-white" style={{ textShadow: "0 1px 2px rgba(0,0,0,.7)" }}>{m.content}</span>
+                    {isHost && (
+                      <span className="mt-1 flex flex-wrap gap-1 text-[11px] font-bold text-white/80">
+                        <button type="button" className="rounded bg-white/10 px-2 py-1" onClick={() => void hostAction("/pin", "PUT", { messageId: m.id })}>固定</button>
+                        {!isStreamer && <>
+                          <button type="button" className="rounded bg-white/10 px-2 py-1" onClick={() => void hostAction("/moderate", "POST", { userId: m.user.id, action: "timeout", minutes: 10 })}>10分停止</button>
+                          <button type="button" className="rounded bg-rose-600/60 px-2 py-1" onClick={(e) => {
+                            const b = e.currentTarget;
+                            if (b.dataset.armed) void hostAction("/moderate", "POST", { userId: m.user.id, action: "ban" });
+                            else { b.dataset.armed = "1"; b.textContent = "もう一度押すとBAN"; window.setTimeout(() => { delete b.dataset.armed; b.textContent = "BAN"; }, 3000); }
+                          }}>BAN</button>
+                        </>}
+                      </span>
+                    )}
                 </p>
               </article>
             );
