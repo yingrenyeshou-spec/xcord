@@ -48,7 +48,10 @@ type LeaderboardData = {
   versus: boolean;
   entries: Entry[];
   me: Entry | null;
-  /** Team B の API が返す先週の上位 3 件 (1〜3 位)。配列。
+  /** 今週シーズン { id, label, endsAt }。週は JST 月曜 0:00 始まり。
+   * 未実装の古い API では undefined。 */
+  season?: { id: string; label: string; endsAt: string } | null;
+  /** API が返す先週の上位 3 件 (1〜3 位)。配列。
    * 先週データ無しなら []。未実装の古い API では undefined。 */
   prevWeekTop?: Entry[];
   /** Team B の API が返す自分の前週の順位とベストスコア (me があるときだけ)。
@@ -169,6 +172,60 @@ function Avatar({ entry }: { entry: Entry }) {
     <span className="w-8 h-8 rounded-full bg-accent/20 text-accent font-bold flex items-center justify-center shrink-0">
       {(entry.displayName || entry.username || "?").slice(0, 1)}
     </span>
+  );
+}
+
+/** 今週シーズンの見出しと残り時間。endsAt (ISO) から 1 分ごとに数え直す。 */
+function SeasonLine({ season }: { season: LeaderboardData["season"] }) {
+  const [remaining, setRemaining] = useState<string | null>(null);
+  useEffect(() => {
+    if (!season?.endsAt) return;
+    const tick = () => {
+      const ms = new Date(season.endsAt).getTime() - Date.now();
+      if (!Number.isFinite(ms)) return;
+      if (ms <= 0) {
+        setRemaining("まもなく切り替わります");
+        return;
+      }
+      const d = Math.floor(ms / 86400000);
+      const h = Math.floor((ms % 86400000) / 3600000);
+      const m = Math.floor((ms % 3600000) / 60000);
+      setRemaining(d > 0 ? `残り${d}日${h}時間` : h > 0 ? `残り${h}時間${m}分` : `残り${m}分`);
+    };
+    tick();
+    const id = setInterval(tick, 60_000);
+    return () => clearInterval(id);
+  }, [season?.endsAt]);
+  if (!season) return null;
+  return (
+    <div className="flex items-center gap-2 flex-wrap rounded-xl border border-app px-3 py-2">
+      <span className="text-xs font-black text-accent whitespace-nowrap">{season.label}</span>
+      <span className="text-xs text-muted">今週のランキング</span>
+      <span className="flex-1" />
+      {remaining && (
+        <span className="text-xs font-bold tabular-nums whitespace-nowrap">{remaining}</span>
+      )}
+    </div>
+  );
+}
+
+/** 先週からの順位変動バッジ。prevRank が null なら「先週は圏外」= NEW。 */
+function RankDelta({ prevRank, myRank }: { prevRank: number | null | undefined; myRank: number }) {
+  if (prevRank === null || prevRank === undefined) {
+    return (
+      <span className="rounded-full bg-accent/20 px-1.5 py-0.5 text-[10px] font-black text-accent" title="先週はランキング圏外でした">
+        NEW
+      </span>
+    );
+  }
+  const diff = prevRank - myRank;
+  if (diff === 0) {
+    return <span className="text-[11px] font-bold text-muted" title={`先週も${prevRank}位`}>→ 変わらず</span>;
+  }
+  return diff > 0 ? (
+    <span className="text-[11px] font-black text-emerald-400" title={`先週は${prevRank}位`}>↑{diff}</span>
+  ) : (
+    <span className="text-[11px] font-black text-red-400" title={`先週は${prevRank}位`}>↓{Math.abs(diff)}</span>
   );
 }
 
@@ -293,6 +350,9 @@ export default function Leaderboard() {
         </div>
       )}
 
+      {/* シーズン (JST 月曜始まり)。いつ切り替わるかが分かるようにする。 */}
+      <SeasonLine season={data?.season} />
+
       {/* 期間切り替え */}
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="inline-flex rounded-xl border border-app overflow-hidden">
@@ -324,6 +384,18 @@ export default function Leaderboard() {
         >
           <Users size={14} />
           フレンドのみ
+        </button>
+        {/* ランキングを見たあと、そのまま遊べる導線。ハッシュを変えると
+            GamesHub の hashchange が拾って「遊ぶ」タブに切り替わる
+            (LOCAL_ONLY_GAMES はランキングに載らないので出さない)。 */}
+        <button
+          type="button"
+          onClick={() => {
+            window.location.hash = game;
+          }}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-sm font-bold border border-app hover:border-accent transition-colors"
+        >
+          {GAME_LABELS[game]}で遊ぶ
         </button>
         <span className="text-xs text-muted">
           {criterionText(game, versus)}
@@ -382,6 +454,11 @@ export default function Leaderboard() {
               {myGap && (
                 <span className="block text-[11px] font-bold text-accent whitespace-nowrap">
                   {myGap}で{data.me.rank - 1}位
+                </span>
+              )}
+              {data.prevWeek && (
+                <span className="mt-0.5 flex items-center justify-end gap-1">
+                  <RankDelta prevRank={data.prevWeek.rank} myRank={data.me.rank} />
                 </span>
               )}
             </span>
@@ -515,6 +592,47 @@ export default function Leaderboard() {
             </span>
           </Link>
           {myGap && <p className="pt-2 text-xs font-bold text-accent">{myGap}で{data.me.rank - 1}位に上がれるよ！</p>}
+        </div>
+      )}
+
+      {/* 先週の王者 (API の prevWeekTop) と、先週の自分の順位。
+          API は前週を別に集計しているのに画面に出しておらず、
+          何のための集計か分からない状態だったため表示する。 */}
+      {data && (data.prevWeekTop?.length ?? 0) > 0 && (
+        <div className="card">
+          <div className="flex items-center gap-2 pb-2">
+            <Trophy size={14} className="text-amber-400 shrink-0" />
+            <p className="text-xs font-bold text-muted">先週の王者</p>
+            <span className="flex-1" />
+            {data.prevWeek?.bestScore !== undefined && data.prevWeek !== null && (
+              <span className="text-xs text-muted">
+                先週のあなた：
+                {data.prevWeek.rank ? `${data.prevWeek.rank}位` : "圏外"}
+                {data.prevWeek.bestScore !== null && !versus ? `（${formatBestScore(game, data.prevWeek.bestScore)}）` : ""}
+              </span>
+            )}
+          </div>
+          <div className="divide-y divide-[var(--border-color)]">
+            {data.prevWeekTop!.map((e) => (
+              <Link
+                key={e.userId}
+                href={`/profile/${encodeURIComponent(e.username)}`}
+                className="flex items-center gap-3 py-2"
+              >
+                {rankBadge(e.rank)}
+                <Avatar entry={e} />
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[15px] font-bold truncate leading-snug">
+                    {e.displayName}
+                    {e.rank === 1 && <Crown size={14} className="inline ml-1.5 text-amber-400" />}
+                  </span>
+                </span>
+                <span className="text-right shrink-0 text-sm font-black tabular-nums">
+                  {versus ? `${e.wins}勝` : formatBestScore(game, e.bestScore)}
+                </span>
+              </Link>
+            ))}
+          </div>
         </div>
       )}
 
