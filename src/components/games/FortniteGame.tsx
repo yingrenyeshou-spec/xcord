@@ -69,7 +69,9 @@ import { DUEL_WIN_VCOINS, DUEL_WIN_XP, startDuel } from "@/lib/fortniteDuel";
 // 入力送信（fortniteOnlineNet.ts）＋スナップショット反映（fortniteOnlineApply.ts）。
 // オンライン中はローカルの updateGame を回さず、20Hz のスナップショットだけ
 // で state.player / state.bots[0] を動かす（描画・カメラ・HUD は既存経路）。
-import { applyOnlineSnapshot, FortniteOnlineInputBuffer } from "@/lib/fortniteOnlineApply";
+import { applyOnlineSnapshot, FortniteOnlineInputBuffer, FortnitePeerInterpolator } from "@/lib/fortniteOnlineApply";
+import { cycleSpectateId, pickSpectateTarget } from "@/lib/fortniteSpectate";
+import { bindingCodes } from "@/lib/fortniteSettings";
 import { FortniteFramePacer } from "@/lib/fortniteFramePacer";
 import {
   leaveOnlineRoom,
@@ -1159,7 +1161,11 @@ export default function FortniteGame() {
   /** K-77：ホイール内のパッド選択位置（-1＝未選択。D-pad 左右で移動し、A で決定）。 */
   const emoteWheelPadIndexRef = useRef(-1);
   /** ピン／マーカー（1102 #8。中クリックで置く。60秒で消える。danger = 危険マーカー（2102 #4））。 */
-  const markerRef = useRef<{ x: number; y: number; z: number; at: number; danger: boolean } | null>(null);
+  const markerRef = useRef<{ x: number; y: number; z: number; at: number; danger: boolean; landing?: boolean } | null>(null);
+  /** 観戦する味方の選択ID（null=生存中の先頭。脱落したら次の生存者へ）。 */
+  const spectateIdRef = useRef<string | null>(null);
+  /** オンライン1v1の相手表示補間（判定はサーバー最新値のまま）。 */
+  const peerInterpRef = useRef(new FortnitePeerInterpolator());
   /** タッチの仮想ジョイスティック（1102 #1）。 */
   const touchMoveRef = useRef({ active: false, x: 0, z: 0, sprint: false });
   /** タッチのジャンプボタン押下中か（1102 #1）。 */
@@ -1625,7 +1631,7 @@ export default function FortniteGame() {
     }
   }, []);
   /** ピン／マーカーの HUD 表示用ミラー（1102 #8。実体は markerRef）。 */
-  const [marker, setMarker] = useState<{ x: number; y: number; z: number; at: number; danger: boolean } | null>(null);
+  const [marker, setMarker] = useState<{ x: number; y: number; z: number; at: number; danger: boolean; landing?: boolean } | null>(null);
 
   const updateSettings = useCallback((next: FortniteSettings) => {
     settingsRef.current = next;
@@ -4072,6 +4078,14 @@ export default function FortniteGame() {
             onlineLastSeqRef.current = snap.seq;
             try {
               applyOnlineSnapshot(state, snap, onlineSession.slot);
+              // 相手の表示補間用にサンプルを積む（判定には使わない）。
+              const peerNow = state.bots[0];
+              if (peerNow) {
+                peerInterpRef.current.push(peerNow.pos, peerNow.yaw, performance.now(), {
+                  alive: peerNow.alive,
+                  round: snap.round,
+                });
+              }
             } catch {
               // スナップショット適用の失敗は次フレームの最新分で回復する
             }
@@ -4134,6 +4148,17 @@ export default function FortniteGame() {
               onlineSessionRef.current = null;
               onlineSnapRef.current = null;
               setOnlineHud((prev) => (prev.active ? { ...prev, active: false, waiting: false } : prev));
+              peerInterpRef.current.reset();
+            }
+          }
+          // 相手の表示位置・向きだけ補間する（20Hz受信のカクつき対策）。
+          // HP・命中・勝敗は applyOnlineSnapshot のサーバー最新値のまま。
+          const peerDisp = state.bots[0];
+          if (peerDisp && peerDisp.alive) {
+            const sampled = peerInterpRef.current.sample(performance.now());
+            if (sampled) {
+              peerDisp.pos = { x: sampled.x, y: sampled.y, z: sampled.z };
+              peerDisp.yaw = sampled.yaw;
             }
           }
         } else {
@@ -4173,7 +4198,7 @@ export default function FortniteGame() {
           const soundEvents = drainSoundEvents(state);
           if (soundEvents.length > 0) {
             const audioSpectateTarget = !state.player.alive
-              ? (aliveAllies(state)[0] ?? null)
+              ? pickSpectateTarget(aliveAllies(state), spectateIdRef.current)
               : null;
             const audioListenerPos = audioSpectateTarget
               ? audioSpectateTarget.pos
@@ -4368,7 +4393,7 @@ export default function FortniteGame() {
             if (!def || !musicKey) continue;
             // 2330 #24：観戦中は音の基準位置を観戦対象にする。
             const emoteAudioListener = !state.player.alive
-              ? (aliveAllies(state)[0] ?? state.player)
+              ? (pickSpectateTarget(aliveAllies(state), spectateIdRef.current) ?? state.player)
               : state.player;
             const sp = spatialParams(b.pos, emoteAudioListener.pos, yawRef.current);
             if (sp.volume <= 0.02) {
@@ -4661,7 +4686,13 @@ export default function FortniteGame() {
       // ---- 描画同期 ----
       // 観戦対象：プレイヤー死亡時に生存中の先頭の味方ボット
       // （その味方が死んだら次の生存味方へ。味方全滅時はエンジン側で ended）。
-      const spectateTarget = !state.player.alive ? aliveAllies(state)[0] ?? null : null;
+      const spectateTarget = !state.player.alive
+        ? pickSpectateTarget(aliveAllies(state), spectateIdRef.current)
+        : null;
+      // 選択中の味方が脱落したら、実際に見ている対象へ選択を寄せる。
+      if (spectateTarget && spectateIdRef.current !== spectateTarget.id) {
+        spectateIdRef.current = spectateTarget.id;
+      }
       const focusFighter = spectateTarget ?? state.player;
       // キャラ
       const fighters: FighterState[] = [state.player, ...state.bots];
@@ -5828,7 +5859,12 @@ export default function FortniteGame() {
       const mk = markerRef.current;
       const nowMs = Date.now();
       if (ctx.markerMesh) {
-        if (mk && nowMs - mk.at < 60000) {
+        // 着地点ピンは降下中は消えず、着地したら通常マーカー（60秒）になる。
+        if (mk?.landing && scr === "playing" && state.player.alive && state.player.grounded && !state.player.gliding && !state.player.skydiving) {
+          mk.landing = false;
+          mk.at = nowMs;
+        }
+        if (mk && (mk.landing || nowMs - mk.at < 60000)) {
           ctx.markerMesh.visible = true;
           (ctx.markerMesh.material as InstanceType<ThreeModule["MeshLambertMaterial"]>).color.set(
             mk.danger ? 0xe53935 : 0xffd54f,
@@ -5837,7 +5873,7 @@ export default function FortniteGame() {
           ctx.markerMesh.rotation.y = now / 600;
         } else {
           ctx.markerMesh.visible = false;
-          if (mk && nowMs - mk.at >= 60000) markerRef.current = null;
+          if (mk && !mk.landing && nowMs - mk.at >= 60000) markerRef.current = null;
         }
       }
 
@@ -6452,6 +6488,24 @@ export default function FortniteGame() {
       z: origin.z + dir.z * t,
       at: Date.now(),
       danger,
+    };
+    markerRef.current = m;
+    setMarker(m);
+  }, []);
+
+  // 全体マップのクリック／タップで着地点ピンを置く。3Dマーカーと
+  // HUDマーカーは既存の markerRef 経路をそのまま使うため、降下前でも
+  // 降下後でも同じ目印を追える。着地までは消えない（landing）。
+  const placeMapPin = useCallback((x: number, z: number) => {
+    const state = stateRef.current;
+    if (!state) return;
+    const m = {
+      x,
+      y: state.world.heightAt(x, z),
+      z,
+      at: Date.now(),
+      danger: false,
+      landing: true,
     };
     markerRef.current = m;
     setMarker(m);
@@ -8037,8 +8091,32 @@ export default function FortniteGame() {
 
           {/* 観戦バナー（プレイヤー死亡後に味方が生存中） */}
           {hud.spectating && (
-            <div data-testid="fortnite-spectate-banner" style={{ position: "absolute", left: "50%", top: 48, transform: "translateX(-50%)", background: "rgba(0,0,0,0.7)", color: "#fff", borderRadius: 10, padding: "8px 18px", fontSize: 15, fontWeight: 700, textAlign: "center", border: "1px solid #22c55e" }}>
-              味方が戦っています（観戦中）{hud.spectateName ? ` — ${hud.spectateName}の視点` : ""}
+            <div data-testid="fortnite-spectate-banner" style={{ position: "absolute", left: "50%", top: 48, transform: "translateX(-50%)", background: "rgba(0,0,0,0.7)", color: "#fff", borderRadius: 10, padding: "8px 18px", fontSize: 15, fontWeight: 700, textAlign: "center", border: "1px solid #22c55e", display: "flex", alignItems: "center", gap: 10, pointerEvents: "auto" }}>
+              <button
+                type="button"
+                data-testid="fortnite-spectate-prev"
+                aria-label="前の味方を観戦"
+                onClick={() => {
+                  const alive = hud.allies.filter((a) => a.alive);
+                  spectateIdRef.current = cycleSpectateId(alive, spectateIdRef.current, -1);
+                }}
+                style={{ background: "rgba(255,255,255,0.15)", color: "#fff", border: "1px solid rgba(255,255,255,0.5)", borderRadius: 8, padding: "2px 10px", fontSize: 14, fontWeight: 800, cursor: "pointer" }}
+              >
+                ◀
+              </button>
+              <span>味方が戦っています（観戦中）{hud.spectateName ? ` — ${hud.spectateName}の視点` : ""}</span>
+              <button
+                type="button"
+                data-testid="fortnite-spectate-next"
+                aria-label="次の味方を観戦"
+                onClick={() => {
+                  const alive = hud.allies.filter((a) => a.alive);
+                  spectateIdRef.current = cycleSpectateId(alive, spectateIdRef.current, 1);
+                }}
+                style={{ background: "rgba(255,255,255,0.15)", color: "#fff", border: "1px solid rgba(255,255,255,0.5)", borderRadius: 8, padding: "2px 10px", fontSize: 14, fontWeight: 800, cursor: "pointer" }}
+              >
+                ▶
+              </button>
             </div>
           )}
 
@@ -8149,7 +8227,7 @@ export default function FortniteGame() {
           {/* 全体マップ（Mキーで開くもの）は hudToggles.minimap がオフでも開けるようにし、
               ここではミニマップ表示だけを切る（全体マップの開閉は FortniteMapOverlay 側の
               fullMapOpen が決めるため、この条件はミニマップ側にだけ掛ける）。 */}
-          {(screen === "playing" || screen === "bus" || screen === "paused") && settings.hudToggles.minimap && (
+          {(screen === "playing" || screen === "bus" || screen === "paused") && (
             <FortniteMapOverlay
               data={{
                 world: stateRef.current?.world ?? null,
@@ -8175,6 +8253,10 @@ export default function FortniteGame() {
               open={fullMapOpen}
               onOpenChange={setFullMapOpenBoth}
               minimapSize={200}
+              showMinimap={settings.hudToggles.minimap}
+              mapKeyCodes={bindingCodes(settings.keys.openMap)}
+              mapKeyLabel={keyLabelForBinding(settings.keys.openMap)}
+              onPlacePin={placeMapPin}
             />
           )}
           {/* ストームサージ進捗バー（0302 Team B #2。ミニマップの上に表示。

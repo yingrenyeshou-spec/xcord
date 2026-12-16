@@ -134,6 +134,31 @@ export function mapToWorld(mx: number, my: number, size: number): { x: number; z
   };
 }
 
+/**
+ * 全体マップのクリック／タップ位置をワールド座標に変換する（着地点ピン用）。
+ * canvas の表示サイズ（CSS px）と内部解像度（size）が違っても、
+ * getBoundingClientRect の比率で補正する。範囲外は端にクランプする。
+ */
+export function mapClickToWorld(
+  clientX: number,
+  clientY: number,
+  rect: { left: number; top: number; width: number; height: number },
+  size: number,
+): { x: number; z: number } {
+  const rx = rect.width > 0 ? Math.max(0, Math.min(1, (clientX - rect.left) / rect.width)) : 0.5;
+  const ry = rect.height > 0 ? Math.max(0, Math.min(1, (clientY - rect.top) / rect.height)) : 0.5;
+  return mapToWorld(rx * size, ry * size, size);
+}
+
+/**
+ * 全体マップを閉じるキーか。Esc は常に閉じる。マップキー自体は設定済みの
+ * バインド（主＋副のコード一覧）に従うため、キーを変更しても閉じられる。
+ * 固定の KeyM では判定しない（変更後に M で閉じてしまう不具合の防止）。
+ */
+export function isMapCloseCode(code: string, mapKeyCodes: readonly string[]): boolean {
+  return code === "Escape" || mapKeyCodes.includes(code);
+}
+
 /** ワールド座標がマップ範囲内か（端ちょうどを含む）。 */
 export function isInsideWorld(x: number, z: number): boolean {
   return Math.abs(x) <= MAP_WORLD_HALF && Math.abs(z) <= MAP_WORLD_HALF;
@@ -378,10 +403,35 @@ export interface MapDrawInput {
  * 敵は本家通り表示しない）→ ピン（黄／赤ダイヤ）→
  * プレイヤー向き矢印（青）→ バスの現在位置 → 北（N）の表示。
  */
-export function drawFortniteMap(
-  g: CanvasRenderingContext2D,
-  input: MapDrawInput,
-): void {
+// ---- マップ背景キャッシュ ----
+// 地形（16x16=256回の heightAt サンプリング）・湖・川・グリッド・道路・
+// 橋・壁は試合中変わらないため、ワールド×サイズ×ラベル有無ごとに
+// オフスクリーン canvas へ1回だけ描いて使い回す。HUD 更新のたびに描くのは
+// ストーム・ピン・プレイヤー等の動くものだけになる。
+// ワールドは試合ごとに作り直されるため WeakMap で保持し、試合が終われば
+// 自然に解放される（新しい試合で古い背景が残らない）。
+const mapBackgroundCache = new WeakMap<object, Map<string, HTMLCanvasElement>>();
+let mapBackgroundHits = 0;
+let mapBackgroundMisses = 0;
+let mapTerrainSamples = 0;
+
+/** 背景キャッシュの計測値（描画コスト削減の確認・テスト用）。 */
+export function fortniteMapBackgroundStats(): {
+  hits: number;
+  misses: number;
+  terrainSamples: number;
+} {
+  return { hits: mapBackgroundHits, misses: mapBackgroundMisses, terrainSamples: mapTerrainSamples };
+}
+
+/** 背景キャッシュ計測のリセット（テスト用）。 */
+export function resetFortniteMapBackgroundStats(): void {
+  mapBackgroundHits = 0;
+  mapBackgroundMisses = 0;
+  mapTerrainSamples = 0;
+}
+
+function drawMapBackground(g: CanvasRenderingContext2D, input: MapDrawInput): void {
   const size = input.size;
   const W = size;
   const H = size;
@@ -408,6 +458,7 @@ export function drawFortniteMap(
   g.fillRect(0, 0, W, H);
   if (input.showTerrain && input.world) {
     const cells = 16;
+    mapTerrainSamples += cells * cells;
     const cw = W / cells;
     for (let j = 0; j < cells; j++) {
       for (let i = 0; i < cells; i++) {
@@ -548,6 +599,48 @@ export function drawFortniteMap(
       g.fillStyle = "#ffffff";
       g.fillText("壁", mid.x - 14 * s2, mid.y);
     }
+  }
+
+}
+
+export function drawFortniteMap(
+  g: CanvasRenderingContext2D,
+  input: MapDrawInput,
+): void {
+  const size = input.size;
+  const W = size;
+  const H = size;
+  // 背景はキャッシュから貼る（ワールドがある場合のみ。document が無い
+  // 環境では従来どおり毎回描く）。
+  let cached: HTMLCanvasElement | null = null;
+  if (input.world && typeof document !== "undefined") {
+    const key = `${size}|${input.showLabels ? 1 : 0}|${input.showTerrain ? 1 : 0}`;
+    let perWorld = mapBackgroundCache.get(input.world);
+    if (!perWorld) {
+      perWorld = new Map();
+      mapBackgroundCache.set(input.world, perWorld);
+    }
+    cached = perWorld.get(key) ?? null;
+    if (cached) {
+      mapBackgroundHits++;
+    } else {
+      mapBackgroundMisses++;
+      const off = document.createElement("canvas");
+      off.width = size;
+      off.height = size;
+      const og = off.getContext("2d");
+      if (og) {
+        drawMapBackground(og, input);
+        perWorld.set(key, off);
+        cached = off;
+      }
+    }
+  }
+  if (cached) {
+    g.clearRect(0, 0, size, size);
+    g.drawImage(cached, 0, 0);
+  } else {
+    drawMapBackground(g, input);
   }
 
   // バス経路（2330-map #11。bus が渡されたとき＝バス搭乗中のみ）。

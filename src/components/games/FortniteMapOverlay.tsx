@@ -6,7 +6,7 @@
 "use client";
 import { useEffect, useRef } from "react";
 import type { GameState, StormState, Vec3, World } from "@/lib/fortniteTypes";
-import { drawFortniteMap } from "@/lib/fortniteMap";
+import { drawFortniteMap, isMapCloseCode, mapClickToWorld } from "@/lib/fortniteMap";
 
 /** 親（FortniteGame.tsx）から渡すマップ表示用のデータ。hud + state.world から作る。 */
 export interface FortniteMapData {
@@ -39,6 +39,17 @@ export interface FortniteMapOverlayProps {
   onOpenChange: (open: boolean) => void;
   /** ミニマップの一辺（px）。既定 200（従来の 160 より大きくする）。 */
   minimapSize?: number;
+  /**
+   * ミニマップを表示するか（既定 true）。false でも全体マップは開ける
+   * （表示条件を分離する。以前はミニマップOFFで全体マップも出なかった）。
+   */
+  showMinimap?: boolean;
+  /** 設定済みのマップキーのコード一覧（主＋副）。閉じる操作に使う。 */
+  mapKeyCodes?: string[];
+  /** マップキーの表示名（ボタン・案内用。既定 "M"）。 */
+  mapKeyLabel?: string;
+  /** 全体マップのクリック／タップで着地点ピンを置く（ワールド座標）。 */
+  onPlacePin?: (x: number, z: number) => void;
 }
 
 const MINIMAP_DEFAULT = 200;
@@ -49,12 +60,17 @@ export default function FortniteMapOverlay({
   open,
   onOpenChange,
   minimapSize = MINIMAP_DEFAULT,
+  showMinimap = true,
+  mapKeyCodes = ["KeyM"],
+  mapKeyLabel = "M",
+  onPlacePin,
 }: FortniteMapOverlayProps) {
   const minimapRef = useRef<HTMLCanvasElement | null>(null);
   const fullmapRef = useRef<HTMLCanvasElement | null>(null);
 
   // ミニマップ描画。data が変わるたび（＝HUD 更新のたび）に描き直す。
   useEffect(() => {
+    if (!showMinimap) return;
     const canvas = minimapRef.current;
     if (!canvas) return;
     const g = canvas.getContext("2d");
@@ -82,7 +98,7 @@ export default function FortniteMapOverlay({
       showLabels: false,
       showTerrain: true,
     });
-  }, [data, minimapSize]);
+  }, [data, minimapSize, showMinimap]);
 
   // 全体マップ描画（開いているときだけ）。
   useEffect(() => {
@@ -122,13 +138,13 @@ export default function FortniteMapOverlay({
     });
   }, [data, open]);
 
-  // 全体マップが開いている間の Esc / M で閉じる。親のキー処理より先に
+  // 全体マップが開いている間の Esc / 設定済みマップキーで閉じる。親のキー処理より先に
   // 止めるため capture で受ける。ここでは閉じるだけで、ゲーム側の
   // キー（移動・攻撃）は親が open を見て止める（統合パッチ参照）。
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.code === "Escape" || e.code === "KeyM") {
+      if (isMapCloseCode(e.code, mapKeyCodes)) {
         e.preventDefault();
         e.stopPropagation();
         onOpenChange(false);
@@ -136,11 +152,13 @@ export default function FortniteMapOverlay({
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [open, onOpenChange]);
+  }, [open, onOpenChange, mapKeyCodes]);
 
   return (
     <>
-      {/* ミニマップ（右下）。クリック／ボタンでも全体マップを開ける。 */}
+      {/* ミニマップ（右下）。クリック／ボタンでも全体マップを開ける。
+          showMinimap=false でも全体マップモーダルは下で描画される。 */}
+      {showMinimap && (
       <div
         style={{
           position: "absolute",
@@ -186,9 +204,10 @@ export default function FortniteMapOverlay({
             cursor: "pointer",
           }}
         >
-          マップ [M]
+          マップ [{mapKeyLabel}]
         </button>
       </div>
+      )}
 
       {/* 全体マップモーダル */}
       {open && (
@@ -229,7 +248,7 @@ export default function FortniteMapOverlay({
           >
             <span>全体マップ</span>
             <span style={{ fontSize: 12, fontWeight: 400, opacity: 0.8 }}>
-              Mキー／Esc／閉じるボタンで閉じる
+              {mapKeyLabel}キー／Esc／閉じるボタンで閉じる・クリックでピン
             </span>
             <button
               type="button"
@@ -257,7 +276,13 @@ export default function FortniteMapOverlay({
             data-testid="fortnite-fullmap-canvas"
             width={FULLMAP_SIZE}
             height={FULLMAP_SIZE}
-            onClick={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (!onPlacePin) return;
+              const rect = e.currentTarget.getBoundingClientRect();
+              const w = mapClickToWorld(e.clientX, e.clientY, rect, FULLMAP_SIZE);
+              onPlacePin(w.x, w.z);
+            }}
             style={{
               display: "block",
               width: "min(640px, 88vw, 72vh)",
@@ -265,6 +290,7 @@ export default function FortniteMapOverlay({
               borderRadius: 12,
               border: "2px solid rgba(255,255,255,0.6)",
               background: "rgba(20,40,24,0.9)",
+              cursor: onPlacePin ? "crosshair" : undefined,
             }}
           />
           <div

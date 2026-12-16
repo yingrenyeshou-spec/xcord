@@ -183,3 +183,89 @@ export function applyOnlineSnapshot(
     }
   }
 }
+
+/** 補間表示用の相手位置サンプル（ローカル座標・受信時刻）。 */
+export interface PeerSample {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  atMs: number;
+}
+
+function lerpAngle(a: number, b: number, t: number): number {
+  let d = b - a;
+  while (d > Math.PI) d -= Math.PI * 2;
+  while (d < -Math.PI) d += Math.PI * 2;
+  return a + d * t;
+}
+
+/**
+ * オンライン1v1の相手表示補間。
+ * サーバーは20Hzで位置を送るため、そのまま置くと横移動がカクつく。
+ * 直近3件のサンプルを持ち、表示時刻を少し遅らせて（既定100ms）
+ * 2件の間を補間する。表示だけに使い、HP・命中・勝敗などの判定は
+ * サーバーの最新値のまま（applyOnlineSnapshot が決める）。
+ * リスポーン・ラウンド切替・死亡・ワープ級の跳びではリセットし、
+ * 古い位置から滑ってこないようにする。
+ */
+export class FortnitePeerInterpolator {
+  private samples: PeerSample[] = [];
+  private round: number | null = null;
+
+  constructor(private readonly delayMs = 100) {}
+
+  reset(): void {
+    this.samples = [];
+    this.round = null;
+  }
+
+  push(
+    pos: { x: number; y: number; z: number },
+    yaw: number,
+    atMs: number,
+    opts: { alive: boolean; round: number },
+  ): void {
+    if (!opts.alive || (this.round !== null && opts.round !== this.round)) {
+      this.reset();
+      this.round = opts.round;
+      if (!opts.alive) return;
+    }
+    this.round = opts.round;
+    const last = this.samples[this.samples.length - 1];
+    if (last) {
+      const jump = Math.hypot(pos.x - last.x, pos.z - last.z);
+      // リスポーン等のワープ（50msで30m超）や長い無音の後は補間しない。
+      if (jump > 30 || atMs - last.atMs > 500) this.samples = [];
+    }
+    this.samples.push({ x: pos.x, y: pos.y, z: pos.z, yaw, atMs });
+    if (this.samples.length > 3) this.samples.shift();
+  }
+
+  /** 表示用に補間した位置・向き。サンプルが無ければ null（最新値をそのまま使う）。 */
+  sample(nowMs: number): { x: number; y: number; z: number; yaw: number } | null {
+    const s = this.samples;
+    if (s.length === 0) return null;
+    const renderAt = nowMs - this.delayMs;
+    if (renderAt <= s[0].atMs || s.length === 1) {
+      const f = s[0];
+      return { x: f.x, y: f.y, z: f.z, yaw: f.yaw };
+    }
+    for (let i = 1; i < s.length; i++) {
+      if (renderAt <= s[i].atMs) {
+        const a = s[i - 1];
+        const b = s[i];
+        const span = Math.max(1, b.atMs - a.atMs);
+        const t = Math.max(0, Math.min(1, (renderAt - a.atMs) / span));
+        return {
+          x: a.x + (b.x - a.x) * t,
+          y: a.y + (b.y - a.y) * t,
+          z: a.z + (b.z - a.z) * t,
+          yaw: lerpAngle(a.yaw, b.yaw, t),
+        };
+      }
+    }
+    const f = s[s.length - 1];
+    return { x: f.x, y: f.y, z: f.z, yaw: f.yaw };
+  }
+}
