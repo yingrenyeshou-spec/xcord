@@ -82,6 +82,10 @@ export default function ExplorePage() {
   // カーソルを作っていたため、非表示行が並ぶと再走査が繰り返され
   // 古い一致に到達できなかった。
   const searchCursorRef = useRef<{ cursor: string | null; cursorId: string | null } | null>(null);
+  // 2026-12-16 連続スイープ 0741 #14: 「最新の投稿」も検索と同じく
+  // サーバー返却の生カーソルを保持する (表示末尾から作るとミュート区間を
+  // 再走査し、表示0件では次へ進めなかった)。
+  const postsCursorRef = useRef<{ cursor: string | null; cursorId: string | null } | null>(null);
   // 2026-12-12 日次 検索 #10: ユーザー欄の「もっと見る」。API の offset
   // ページング（表示済み件数のオフセット）で 20 件ずつ追加する。
   // 投稿の「もっと見る」と同じく世代ガード＋読み切りフラグを持つ。
@@ -240,6 +244,7 @@ export default function ExplorePage() {
     setHasMorePosts(true);
     setMorePostsError(false);
     exhaustedPostsRef.current = false;
+    postsCursorRef.current = null;
     loadMorePostsSeqRef.current++;
     setLoadingMorePosts(false);
   }, [q]);
@@ -250,6 +255,14 @@ export default function ExplorePage() {
     // 2026-12-09 連続スイープ 1541 #10: 読み切り後はページ1の再取得で
     // hasMore を true に戻さない（exhaustedRef が立っている間は false のまま）。
     if (posts) setHasMorePosts(exhaustedPostsRef.current ? false : !Array.isArray(posts) ? !!posts.hasMore : posts.length >= 50);
+    // 0741 #14: 1ページ目応答の生カーソルを保持する (検索と同じ方式)。
+    // 追加取得済み (extraPosts あり) のときはページ1再取得で巻き戻さない。
+    if (posts && !Array.isArray(posts) && extraPosts.length === 0) {
+      postsCursorRef.current = posts.nextCursor
+        ? { cursor: posts.nextCursor, cursorId: posts.nextCursorId ?? null }
+        : null;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [posts]);
   // 削除後の mutate() で先頭 50 件が再取得されたとき、追加分と重複する
   // 投稿を描画時に除く (検索側と同じく key の重複・二重表示を防ぐ)。
@@ -258,14 +271,17 @@ export default function ExplorePage() {
   const loadMorePosts = async () => {
     if (loadingMorePosts || !hasMorePosts) return;
     const last = allPosts[allPosts.length - 1];
-    if (!last?.createdAt) return;
+    // 0741 #14: サーバー返却の生カーソルを優先する (表示0件でも進める)。
+    const cursor = postsCursorRef.current?.cursor ?? last?.createdAt;
+    const cursorId = postsCursorRef.current?.cursorId ?? last?.id;
+    if (!cursor) return;
     // 2026-11-29 連続スイープ 2341 #5: 世代を進め、応答時に世代が
     // 変わっていれば旧一覧への混入として破棄する。
     const seq = ++loadMorePostsSeqRef.current;
     setLoadingMorePosts(true);
     setMorePostsError(false);
     try {
-      const data = await fetcher(`/api/posts?scope=all&cursor=${encodeURIComponent(last.createdAt)}&cursorId=${encodeURIComponent(last.id)}`);
+      const data = await fetcher(`/api/posts?scope=all&cursor=${encodeURIComponent(cursor)}${cursorId ? `&cursorId=${encodeURIComponent(cursorId)}` : ""}`);
       if (seq !== loadMorePostsSeqRef.current) return;
       const list = Array.isArray(data) ? data : (data?.items ?? []);
       setExtraPosts((prev) => {
@@ -274,6 +290,11 @@ export default function ExplorePage() {
       });
       // 2026-11-22 1541 #18: scope=all はサーバー返却の hasMore を使う。
       setHasMorePosts(data && !Array.isArray(data) ? !!data.hasMore : list.length >= 50);
+      // 0741 #14: 次の生カーソルを保持する (0件でも前進する)。
+      postsCursorRef.current =
+        data && !Array.isArray(data) && data.hasMore && data.nextCursor
+          ? { cursor: data.nextCursor, cursorId: data.nextCursorId ?? null }
+          : null;
       // 2026-12-09 連続スイープ 1541 #10: 読み切ったら exhausted を立て、
       // ページ1の再取得で hasMore が復活しないようにする。
       if ((data && !Array.isArray(data) ? !!data.hasMore : list.length >= 50) === false) exhaustedPostsRef.current = true;
@@ -703,7 +724,8 @@ export default function ExplorePage() {
             </div>
           )}
           {allPosts.map((p: any, i: number) => <PostCard key={p.id} post={p} onDelete={() => mutate()} index={i} />)}
-          {allPosts.length > 0 && hasMorePosts && (
+          {/* 0741 #14: 表示0件でも未枯渇 (hasMore) なら次へ進めるよう出す。 */}
+          {posts && hasMorePosts && (
             <button onClick={loadMorePosts} disabled={loadingMorePosts} className="w-full py-3 text-sm text-muted hover:text-primary disabled:opacity-50">
               {loadingMorePosts ? "読み込み中…" : "もっと見る"}
             </button>

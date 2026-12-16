@@ -108,6 +108,8 @@ export function readPadInput(mapping: PadMapping): PadRead {
     // 十字キー上/下はフル傾き (±1)。スティック未使用時は ay (0) だが、その場合は
     // 上下入力自体が立たないためエンジン側で読まない。
     stickY: pressed(12) ? -1 : pressed(13) ? 1 : ay,
+    // 左スティックの左右傾き (DI の横成分比例用。十字キー左右は ±1)。
+    stickX: pressed(14) ? -1 : pressed(15) ? 1 : ax,
     jump: any(mapping.jump),
     attack: any(mapping.attack),
     special: any(mapping.special),

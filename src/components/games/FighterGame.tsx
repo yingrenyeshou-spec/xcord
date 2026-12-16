@@ -4601,6 +4601,13 @@ function packFighterInput(input: FighterInput): number {
   for (let i = 0; i < REPLAY_INPUT_BITS.length; i++) {
     if ((input as unknown as Record<string, unknown>)[REPLAY_INPUT_BITS[i]]) n |= 1 << i;
   }
+  // DI/LSI のアナログ倒し量 (stickX/stickY) も 15 段階量子化で載せる
+  // (fighterNet のビットパックと同じ配置: stickX=ビット14-18、
+  // stickY=ビット19-23。先頭ビットが有無。旧リプレイは有無ビットが
+  // 立たないため二値入力として再生される)。
+  const quantizeStick = (v: number) => Math.round(Math.max(-1, Math.min(1, v)) * 7) + 7;
+  if (input.stickX != null) n |= (1 << 14) | (quantizeStick(input.stickX) << 15);
+  if (input.stickY != null) n |= (1 << 19) | (quantizeStick(input.stickY) << 20);
   return n;
 }
 function unpackFighterInput(n: number): FighterInput {
@@ -4608,6 +4615,8 @@ function unpackFighterInput(n: number): FighterInput {
   for (let i = 0; i < REPLAY_INPUT_BITS.length; i++) {
     if (n & (1 << i)) (out as unknown as Record<string, boolean>)[REPLAY_INPUT_BITS[i]] = true;
   }
+  if (n & (1 << 14)) out.stickX = (((n >> 15) & 15) - 7) / 7;
+  if (n & (1 << 19)) out.stickY = (((n >> 20) & 15) - 7) / 7;
   return out;
 }
 type FighterReplayFrame = { i1: number; i2: number; n: number };
@@ -13715,6 +13724,11 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
     const KM = mode === "two" || mode === "ffa" ? cfg.p1 : cfg.solo;
     // コントローラー (未接続なら常に無入力。1台目を P1 に重ねる)。
     const pad = padCacheRef.current ?? readPadInput(padMappingRef.current);
+    // DI/LSI のアナログ倒し量: キーボード/タッチ方向が入っていれば
+    // フル倒し (±1)、無ければパッドのスティック生値を使う (パッド接続中
+    // にキーボードで倒してもスティック 0 に潰されないようにする)。
+    const kbStickX = (has(KM.right) || t.right ? 1 : 0) - (has(KM.left) || t.left ? 1 : 0);
+    const kbStickY = (has(KM.down) || t.down ? 1 : 0) - (has(KM.up) || t.up ? 1 : 0);
     const p1: FighterInput = {
       left: has(KM.left) || t.left || pad.input.left,
       right: has(KM.right) || t.right || pad.input.right,
@@ -13728,7 +13742,9 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
       shield: has(KM.shield) || t.shield || pad.input.shield,
       // S-2106-24: すり抜け降りの感度用。ゲームパッドの stickY (D-pad = ±1、
       // スティック = 生値)。キーボードは undefined (フル傾き扱い)。
-      stickY: pad.input.stickY,
+      // stickX は DI の横成分比例用 (S-2911-NEW264 残件)。
+      stickY: kbStickY !== 0 ? kbStickY : pad.input.stickY,
+      stickX: kbStickX !== 0 ? kbStickX : pad.input.stickX,
       // S-2106-18: カズヤの挑発方向 (横だけデモンズラース)。上・下キーで
       // 方向を決め、どちらも押していなければ横扱い。
       tauntDir: (has(KM.up) || t.up || pad.input.up) ? "up" : (has(KM.down) || t.down || pad.input.down) ? "down" : "side",

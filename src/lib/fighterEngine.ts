@@ -460,10 +460,16 @@ export type FighterInput = {
       含めない (fighterNet.ts のビットパックは 10bit のまま)。ローカル完結。 */
   tauntDir?: "up" | "side" | "down";
   /** ゲームパッド左スティックの上下傾き (-1 = 上いっぱい、+1 = 下いっぱい)。
-      ファルコンパンチ空中版の縦ブースト量 (0.25〜0.65) に使う。未指定
-      (キーボード) はフル傾き 1.0 として扱う。オンラインはビットパックで
-      落ちるためリモート側はフル傾きになる (既知の制限) */
+      ファルコンパンチ空中版の縦ブースト量 (0.25〜0.65) と DI/LSI の
+      縦成分の比例に使う。未指定 (キーボード) は二値のフル傾きとして扱う。
+      オンラインは fighterNet のビットパック (ビット19-23、15段階量子化)
+      で送る (サーバー側の展開対応が要る。未対応サーバーでは二値に戻る) */
   stickY?: number;
+  /** ゲームパッド左スティックの左右傾き (-1 = 左いっぱい、+1 = 右いっぱい)。
+      DI の横成分の比例に使う (2026-12-16 S-2911-NEW264 残件)。未指定
+      (キーボード) は二値のフル傾きとして扱う。オンラインはビットパック
+      (ビット14-18、15段階量子化) で送る (stickY と同じ注意) */
+  stickX?: number;
 };
 
 export const EMPTY_INPUT: FighterInput = {
@@ -6664,13 +6670,19 @@ function hitstunSeconds(kb: number, fixed = false): number {
 function applyDi(f: FighterState, input: FighterInput): void {
   const speed = Math.hypot(f.vx, f.vy);
   if (speed <= 0) return;
-  const sx = (input.right ? 1 : 0) - (input.left ? 1 : 0);
-  // S-2911-NEW264: LSI/DI の縦成分はアナログ倒し量に比例する (本家)。
+  // S-2911-NEW264: DI/LSI の縦横成分はアナログ倒し量に比例する (本家)。
   // stickY は -1=上いっぱい / +1=下いっぱいのため符号を反転する。
-  // 未指定 (キーボード・オンライン) は二値のフル倒しとして扱う。
-  // 横成分は stickX が入力型にないため二値のまま (UI 側の配線が要る)。
+  // 未指定 (キーボード) は二値のフル倒しとして扱う。微小な倒し
+  // (|値| < 0.05) はスティックのドリフトとして 0 にする。
+  const analog = (v: number) => {
+    const c = Math.max(-1, Math.min(1, v));
+    return Math.abs(c) < 0.05 ? 0 : c;
+  };
+  const sx = input.stickX != null
+    ? analog(input.stickX)
+    : (input.right ? 1 : 0) - (input.left ? 1 : 0);
   const sy = input.stickY != null
-    ? Math.max(-1, Math.min(1, -input.stickY))
+    ? analog(-input.stickY)
     : (input.up ? 1 : 0) - (input.down ? 1 : 0);
   if (sx === 0 && sy === 0) return;
   // ふっとばし角度 (数学座標: 画面の vy は下が正なので符号を反転する)。

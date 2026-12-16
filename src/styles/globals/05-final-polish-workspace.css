@@ -1,0 +1,1098 @@
+/* ============================================================
+   globals 05: FINAL POLISH/ライトテーマ/プロフィール・設定ワークスペース
+   U-02 CSS分割 (2026-12-15): 旧ファイルの L4191-L5277 をそのまま移設。
+   読み込み順は src/app/layout.tsx の import 順で固定 (カスケード順序維持)。
+   色・余白・角丸・文字サイズのトークンは globals.css 先頭の :root
+   (および xcord-ultimate.css の :root) を共有する。順序を変えないこと。
+   ============================================================ */
+/* ============================================================
+   XCORD FINAL POLISH — 最終仕上げスタイル
+   ============================================================ */
+
+/* ------- Discord チャンネルサイドバーの正確な色 ------- */
+html[data-ui-mode="discord"] .channel-sidebar,
+html[data-ui-mode="hybrid"] .channel-sidebar {
+  background: #2b2d31;
+}
+html[data-ui-mode="discord"] .channel-sidebar-header,
+html[data-ui-mode="hybrid"] .channel-sidebar-header {
+  background: #2b2d31;
+}
+
+/* ------- Discord: チャット入力エリアのラッパー ------- */
+html[data-ui-mode="discord"] .chat-composer,
+html[data-ui-mode="hybrid"] .chat-composer {
+  background: #383a40;
+  border-radius: 8px;
+  margin: 0 16px 24px;
+}
+html[data-ui-mode="discord"] .chat-composer:focus-within,
+html[data-ui-mode="hybrid"] .chat-composer:focus-within {
+  background: #40444b;
+}
+
+/* ------- member-list: Discordスタイル ------- */
+.member-list {
+  overflow-y: auto;
+  padding: 8px 8px 16px;
+}
+html[data-ui-mode="discord"] .member-list,
+html[data-ui-mode="hybrid"] .member-list {
+  background: #2b2d31;
+}
+.member-list-section-title {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: #94a3b8;
+  padding: 16px 8px 4px;
+}
+.member-list-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.1s ease;
+}
+.member-list-item:hover {
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+}
+
+/* ------- ステータスドット: Discordより正確 ------- */
+.presence-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2.5px solid var(--bg-secondary);
+  background: #747f8d; /* デフォルト: オフライン */
+  transition: background-color 0.2s ease;
+}
+.presence-dot.online   { background: #23a55a; }
+.presence-dot.idle     { background: #f0b232; }
+.presence-dot.dnd      { background: #f23f42; }
+.presence-dot.offline  { background: #80848e; }
+
+/* ------- 新規メッセージジャンプボタン ------- */
+.new-message-jump {
+  position: sticky;
+  top: 8px;
+  z-index: 10;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 14px;
+  border-radius: 9999px;
+  /* 2026-12-11 wiki改善第1波: 白文字ボタンは --accent-btn (4.5:1 以上)。 */
+  background: var(--accent-btn);
+  color: #fff;
+  box-shadow: 0 4px 16px rgba(0,0,0,0.32);
+  margin: 8px auto;
+  left: 50%;
+  transform: translateX(-50%);
+  animation: fadeSlideDown 0.2s ease both;
+}
+.new-message-jump-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--text-primary) 80%, transparent);
+  animation: pulse 1.4s ease-in-out infinite;
+}
+@keyframes pulse {
+  0%, 100% { opacity: 0.6; transform: scale(0.9); }
+  50%       { opacity: 1;   transform: scale(1.1); }
+}
+
+/* ------- X モード: 投稿詳細ページのスレッド表示 ------- */
+html[data-ui-mode="x"] .thread-connector {
+  width: 2px;
+  background: color-mix(in srgb, var(--text-primary) 14%, transparent);
+  border-radius: 1px;
+  margin: 0 auto;
+}
+
+/* ------- フォロー/フォロー解除ボタン ------- */
+.follow-btn {
+  font-size: 14px;
+  font-weight: 700;
+  padding: 6px 18px;
+  border-radius: 9999px;
+  transition: background 0.15s ease, transform 0.1s ease, filter 0.15s ease;
+  border: 1.5px solid transparent;
+}
+.follow-btn.is-following {
+  background: transparent;
+  border-color: color-mix(in srgb, var(--text-primary) 28%, transparent);
+  color: var(--text-primary);
+}
+.follow-btn.is-following:hover {
+  background: rgba(242,63,66,0.1);
+  border-color: #f23f42;
+  color: #f23f42;
+}
+.follow-btn.is-not-following {
+  background: var(--text-primary);
+  color: var(--bg-primary);
+}
+.follow-btn.is-not-following:hover {
+  filter: brightness(0.92);
+}
+
+/* ------- タイムライン: オプティミスティック更新のライブバッジ ------- */
+.live-post-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--accent);
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+.live-post-badge::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+/* ------- ライトモード: Discord風カラー ------- */
+html.light[data-ui-mode="discord"] .server-rail,
+html.light[data-ui-mode="hybrid"] .server-rail {
+  background: #e3e5e8;
+}
+html.light[data-ui-mode="discord"] .sidebar-shell,
+html.light[data-ui-mode="hybrid"] .sidebar-shell,
+html.light[data-ui-mode="discord"] .channel-sidebar,
+html.light[data-ui-mode="hybrid"] .channel-sidebar {
+  background: #f2f3f5;
+}
+html.light[data-ui-mode="discord"] .discord-chat-shell {
+  background: #ffffff;
+}
+html.light[data-ui-mode="discord"] .chat-composer,
+html.light[data-ui-mode="hybrid"] .chat-composer {
+  background: rgba(0,0,0,0.07);
+}
+html.light[data-ui-mode="discord"] .discord-msg-row:hover {
+  background: rgba(0,0,0,0.04);
+}
+html.light .notif-header {
+  background: color-mix(in srgb, var(--text-primary) 92%, transparent);
+}
+
+/* 2026-12-11 使いやすさ第1波 V-1: ライトテーマで DM 会話の本文が読めない問題。
+   会話面はライト+discord/X で白になるのに、本文・時刻・通話ログの色が暗背景前提の
+   直書き色 (#dbdee1 / #949ba4) のままだったため、会話面が白になるモードでは
+   テーマ文字色に寄せる (背景と文字色をセットで上書きする方式)。
+   hybrid は会話面が #313338 の暗色のため本文はそのまま。ただし作成者名はテーマ変数
+   (ライト時は #060607) のためライト+hybrid では暗背景に暗文字になるので、こちらは
+   明色に寄せる。編集時のヒント・保存/取消ボタン (text-white 系) と編集欄 (.input)
+   も会話面の明暗に合わせて寄せる。 */
+html.light[data-ui-mode="discord"] .discord-message-text,
+html.light[data-ui-mode="x"] .discord-message-text {
+  color: var(--text-primary);
+}
+html.light[data-ui-mode="discord"] .discord-message-meta,
+html.light[data-ui-mode="x"] .discord-message-meta,
+html.light[data-ui-mode="discord"] .discord-message-foot,
+html.light[data-ui-mode="x"] .discord-message-foot {
+  color: var(--text-muted);
+}
+html.light[data-ui-mode="discord"] .dm-call-surface:not(.is-missed),
+html.light[data-ui-mode="x"] .dm-call-surface:not(.is-missed) {
+  color: var(--text-primary);
+}
+html.light[data-ui-mode="hybrid"] .discord-message-author {
+  color: #f2f3f5;
+}
+html.light[data-ui-mode="discord"] .discord-message-surface .text-white,
+html.light[data-ui-mode="x"] .discord-message-surface .text-white,
+html.light[data-ui-mode="discord"] .discord-message-surface .text-white\/80,
+html.light[data-ui-mode="x"] .discord-message-surface .text-white\/80 {
+  color: var(--text-primary);
+}
+html.light[data-ui-mode="discord"] .discord-message-surface .text-white\/60,
+html.light[data-ui-mode="x"] .discord-message-surface .text-white\/60 {
+  color: var(--text-muted);
+}
+html.light[data-ui-mode="discord"] .discord-message-surface .input,
+html.light[data-ui-mode="hybrid"] .discord-message-surface .input {
+  --text-primary: #f2f3f5;
+}
+
+/* 2026-12-11 使いやすさ第1波 V-2: ライトテーマでサーバーのチャンネルサイドバーが
+   読めない問題。サイドバー背景だけ #f2f3f5 に明色化され、文字色は .discord-surface の
+   暗背景前提の明色 (#f2f3f5 / #b5bac1) のままだったため、チャンネル一覧の内側だけ
+   文字色もライト用に上書きする (背景と文字色をセットで上書きする方式。V-1 と同型)。
+   ヘッダー (.channel-sidebar-header) は .channel-sidebar の外にあり背景が暗色のまま
+   のため対象外とし、サーバー名は明色のまま読める。カテゴリ追加欄の .input は背景が
+   暗色固定のため、文字色だけ明色に戻す。 */
+html.light[data-ui-mode="discord"] .channel-sidebar,
+html.light[data-ui-mode="hybrid"] .channel-sidebar {
+  --text-primary: #060607;
+  --text-muted: #4e5058;
+}
+html.light[data-ui-mode="discord"] .channel-sidebar .input,
+html.light[data-ui-mode="hybrid"] .channel-sidebar .input {
+  --text-primary: #f2f3f5;
+}
+
+/* ------- ページトランジション ------- */
+@keyframes pageIn {
+  from { opacity: 0; transform: translateY(4px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.page-enter {
+  animation: pageIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+
+/* XCORD FINAL UX CONTRACT */
+/* F-04 (2026-11-26): --x-font を削除。フォントは先頭 html,body の --font-app/--font-jp 基軸の1系統に統一。(2026-12-07: next/font/google から src/app/fonts.css のセルフホスト @font-face へ移行。変数名・描画は同一。) */
+/* D4: モーション時間はファイル先頭の --motion-* へ統一（旧 --x-fast・--x-normal・--x-emph は削除）。 */
+html,body{text-rendering:optimizeLegibility;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}
+button,input,textarea,select{font:inherit}
+button,a{-webkit-tap-highlight-color:transparent}
+/* フォーカスリング（単一の定義。D4で4重定義を集約。実効値は変更なし）
+   優先順位: .input/.btn等は影リング > input/textarea/selectは78%アウトライン > その他は82%アウトライン。
+   .settings-tab と .message-action-btn の個別指定は意図的な上書きのため残す。 */
+:focus-visible{outline:2px solid color-mix(in srgb,var(--accent) 82%,white);outline-offset:2px;border-radius:4px}
+input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px solid color-mix(in srgb,var(--accent) 78%,white)}
+.input:focus,.btn:focus-visible,.btn-ghost:focus-visible,a:focus-visible,button:focus-visible{outline:none;box-shadow:var(--ui-focus-ring)}
+.server-rail{isolation:isolate;z-index:30}.server-rail-item{z-index:1}.server-rail-item>a,.server-rail-item>button{position:relative;z-index:2}
+[data-tooltip]::after{z-index:10000!important;pointer-events:none;white-space:nowrap}
+.stories-avatar-wrap{position:relative;overflow:visible;isolation:isolate}.stories-add-button{z-index:20;box-shadow:0 2px 9px rgb(0 0 0/.30)}
+.discord-message-row{transition:background var(--motion-fast) ease,transform var(--motion-fast) var(--motion-spring)}.discord-message-row:hover{background:color-mix(in srgb, var(--text-primary) 8%, transparent)}
+.message-row.is-new{animation:xcord-message-in 360ms var(--motion-spring)}@keyframes xcord-message-in{from{opacity:0;transform:translateY(6px) scale(.992)}to{opacity:1;transform:translateY(0) scale(1)}}
+.chat-composer{transition:transform var(--motion-fast) var(--motion-spring),box-shadow var(--motion-fast) ease,border-color var(--motion-fast) ease}.chat-composer:focus-within{transform:translateY(-1px);box-shadow:0 8px 28px rgb(0 0 0/.16)}
+@keyframes xcord-dot{0%,60%,100%{transform:translateY(0);opacity:.45}30%{transform:translateY(-2px);opacity:1}}
+.new-messages-divider{position:sticky;top:8px;z-index:18;display:flex;justify-content:center;pointer-events:none}.new-messages-divider>*{pointer-events:auto}
+[role=dialog],.popover,.dropdown-menu,.floating-panel{isolation:isolate;z-index:100}
+@media(pointer:coarse){button,[role=button],a.nav-item{min-height:44px}}
+@media(prefers-reduced-motion:reduce){*{animation-duration:.001ms!important;transition-duration:.001ms!important;scroll-behavior:auto!important}}
+
+/* Final interaction polish: clear message hierarchy and safe grouped-message timestamps. */
+.message-row { border-radius: 4px; }
+.message-row:hover { background: color-mix(in srgb, var(--text-primary) 8%, transparent); }
+.message-row .message-timestamp-hover { visibility: hidden; }
+.message-row:hover .message-timestamp-hover,
+.message-row:focus-within .message-timestamp-hover { visibility: visible; opacity: .72; }
+.note-preview-bubble { line-height: 1.25; min-height: 18px; display: inline-flex; align-items: center; justify-content: center; }
+.channel-sidebar, .member-panel { overscroll-behavior: contain; scrollbar-gutter: stable; }
+.chat-composer-input { min-height: 44px; }
+@media (max-width: 767px) { .message-row .message-timestamp-hover { display:none; } }
+
+
+/* 返信ジャンプ時のDiscord風一時ハイライト */
+.message-row.is-reply-highlight {
+  background: rgba(250, 211, 58, .10);
+  box-shadow: inset 3px 0 0 rgba(250, 211, 58, .85);
+  transition: background-color .18s ease, box-shadow .18s ease;
+}
+.message-row.is-reply-highlight .discord-message-surface {
+  outline: 1px solid rgba(250, 211, 58, .45);
+  background: color-mix(in srgb, rgba(250, 211, 58, .12) 70%, transparent);
+}
+/* グループDMの返信ジャンプ時ハイライト (DM画面の .message-row と同じ見た目。
+   グループ行は .message-row の余白・ホバーを持たないため専用セレクタ。2026-11-17 13:41 #2) */
+.group-message-row.is-reply-highlight {
+  background: rgba(250, 211, 58, .10);
+  box-shadow: inset 3px 0 0 rgba(250, 211, 58, .85);
+  border-radius: 8px;
+  transition: background-color .18s ease, box-shadow .18s ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  .message-row.is-reply-highlight { transition: none; }
+}
+
+
+/* =========================================================
+   XCORD DISCORD-STYLE UI PASS — 2026-09-12
+   会話を主役にする: 画面占有率、余白、ホバー操作、設定UIを統一。
+   ========================================================= */
+html[data-ui-mode="discord"], html[data-ui-mode="hybrid"] {
+  --discord-blurple: #5865f2;
+  --discord-bg-1: #1e1f22;
+  --discord-bg-2: #2b2d31;
+  --discord-bg-3: #313338;
+  --discord-hover: rgba(255,255,255,.055);
+}
+
+/* N-01 (B班 2026-11-24): Discord モードだけ本家の3層グレーに配線する。
+   --discord-bg-1/2/3 は定義のみで使用箇所が0件だったため、ここで --bg-* /
+   --text-* に割り当てる（bg-primary=チャット面 #313338、bg-secondary=
+   サイドバー・メンバー一覧 #2b2d31、bg-tertiary=レール #1e1f22）。
+   既定・X・ハイブリッドは :root の青黒のまま変えない。--accent は
+   UiModeApplier がユーザーの設定色でインライン上書きするため、ここでは
+   触らない（既定色 #7c89ff は Blurple 近似）。 */
+html[data-ui-mode="discord"] {
+  --bg-primary: var(--discord-bg-3);
+  --bg-secondary: var(--discord-bg-2);
+  --bg-tertiary: var(--discord-bg-1);
+  --bg-floating: #111214;
+  --surface-glass: rgba(43, 45, 49, 0.86);
+  --panel-border: rgba(255, 255, 255, 0.09);
+  --panel-strong: rgba(255, 255, 255, 0.16);
+  --text-primary: #f2f3f5;
+  --text-muted: #b5bac1;
+}
+
+/* N-01 続き (B班 2026-11-24 後半): hybrid モードは既定モード（フォールバックも
+   hybrid）のため、discord モードだけの配線では既定ユーザーの目に届かない。
+   ただし hybrid 全体を上書きすると X 側（ホームタイムライン等）まで色が変わる
+   ため、サーバー画面のルート要素に付ける .discord-surface の内側だけに限定して
+   同じ3層グレーを当てる。X モードでは付けない（X モードのサーバー画面も対象外）。
+   --discord-bg-1/2/3 は html[data-ui-mode="hybrid"] 側で定義済みのため var() が使える。
+   --accent は UiModeApplier がユーザー設定色でインライン上書きするため触らない。 */
+html[data-ui-mode="hybrid"] .discord-surface,
+html[data-ui-mode="discord"] .discord-surface {
+  font-family: "gg sans", "Noto Sans JP", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --bg-primary: var(--discord-bg-3);
+  --bg-secondary: var(--discord-bg-2);
+  --bg-tertiary: var(--discord-bg-1);
+  --bg-floating: #111214;
+  --surface-glass: rgba(43, 45, 49, 0.86);
+  --panel-border: rgba(255, 255, 255, 0.09);
+  --panel-strong: rgba(255, 255, 255, 0.16);
+  --text-primary: #f2f3f5;
+  --text-muted: #b5bac1;
+}
+
+/* プロフィール: バナーは全幅、本文だけ読みやすい最大幅にする */
+.profile-shell {
+  max-width: none !important;
+  width: 100%;
+  border-left: 0 !important;
+  border-right: 0 !important;
+  background: var(--bg-primary);
+}
+.profile-shell .profile-banner {
+  height: 200px;
+}
+.profile-inner {
+  width: min(600px, calc(100% - 32px));
+  margin: 0 auto;
+  padding-bottom: 12px;
+}
+.profile-header-row {
+  min-height: 68px;
+}
+.profile-tabs {
+  position: sticky;
+  top: 0;
+  z-index: 12;
+  background: color-mix(in srgb, var(--bg-primary) 94%, transparent);
+  backdrop-filter: blur(8px); /* F-05: blur弱体化 */
+  width: min(600px, calc(100% - 32px));
+  margin: 0 auto;
+}
+
+/* 2026-11-27 プロフィール密度第2弾: タブ下の投稿一覧も本文幅(600px)に揃える。 */
+.profile-posts {
+  width: min(600px, calc(100% - 32px));
+  margin: 0 auto;
+}
+
+/* 2026-11-27 プロフィール密度第2弾: stickyヘッダーも本文幅に揃える。 */
+.profile-shell > header {
+  max-width: 600px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+/* 設定: Discordのような全画面ワークスペース */
+.settings-page-shell {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: grid;
+  grid-template-columns: 250px minmax(0, 1fr);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  overflow: hidden;
+}
+.settings-page-sidebar {
+  background: #2b2d31;
+  border-right: 1px solid color-mix(in srgb, var(--text-primary) 6%, transparent);
+  padding: 28px 14px 24px;
+  overflow-y: auto;
+}
+.settings-page-sidebar-title {
+  font-size: 13px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: .08em;
+  color: #c9cdd3; /* 固定の暗いサイドバー背景 #2b2d31 に対する固定の明るい文字色（ライト時 1.29:1 だったのを 8.64:1 に） */
+  padding: 4px 10px 12px;
+}
+.settings-page-sidebar-group { margin-bottom: 18px; }
+.settings-page-sidebar-label {
+  padding: 8px 10px 5px;
+  color: #9a9da6; /* #2b2d31 上で 5.09:1（ライト時は 1.23:1 だった） */
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+.settings-page-sidebar .settings-tab {
+  width: 100%;
+  min-height: 40px;
+  border: 0 !important;
+  border-radius: 7px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  padding: 0 10px;
+  margin: 2px 0;
+  text-align: left;
+  color: #b5bac1; /* #2b2d31 上で 7.07:1（ライト時は 1.32:1 だった） */
+  font-size: 14px;
+  font-weight: 600;
+}
+.settings-page-sidebar .settings-tab:hover {
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  color: #ffffff; /* サイドバー背景は全テーマ共通の暗色 #2b2d31 のため固定の白文字 */
+}
+.settings-page-sidebar .settings-tab.is-active {
+  background: color-mix(in srgb, var(--text-primary) 9%, transparent);
+  color: #ffffff; /* サイドバー背景は全テーマ共通の暗色 #2b2d31 のため固定の白文字 */
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.settings-page-main {
+  min-width: 0;
+  overflow-y: auto;
+}
+.settings-page-main-inner {
+  width: min(1180px, calc(100% - 72px));
+  margin: 0 auto;
+  padding: 36px 0 72px;
+}
+.settings-page-title-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 20px;
+  margin-bottom: 22px;
+}
+.settings-page-kicker {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  margin-bottom: 5px;
+}
+.settings-back-btn {
+  width: 42px;
+  height: 42px;
+  flex: 0 0 auto;
+  border: 2px solid color-mix(in srgb, var(--text-primary) 32%, transparent);
+  border-radius: 50%;
+  color: var(--text-muted);
+  display: flex;
+  flex-direction: column-reverse;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  text-decoration: none;
+}
+.settings-back-btn span:first-child { font-size: 8px; font-weight: 800; margin-top: -1px; }
+.settings-back-btn span:last-child { font-size: 23px; line-height: 19px; }
+.settings-back-btn:hover { color: var(--text-primary); border-color: var(--text-primary); }
+.settings-mobile-tabs { display: none; }
+/* S-MOB1: モバイル用タブバー（9タブ）。横スクロールで全タブに到達できる。 */
+.settings-mobile-tabs .settings-tab { flex: 0 0 auto; }
+.settings-page-main-inner > .card,
+.settings-page-main-inner > .rounded-2xl,
+.settings-page-main-inner > .rounded-3xl {
+  max-width: 920px;
+}
+.settings-toast {
+  border: 1px solid color-mix(in srgb, var(--accent) 36%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--text-primary);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 13px;
+}
+.social-handle-input {
+  width: 100%;
+  padding-left: 2.5rem !important;
+}
+
+/* 会話: Discord同様「メッセージ本文 + 右上ツールバー」だけを見せる */
+.message-row {
+  position: relative;
+  padding: 2px 8px 2px 4px;
+  border-radius: 4px;
+  transition: background-color .1s ease;
+}
+html[data-ui-mode="discord"] .message-row:hover,
+html[data-ui-mode="hybrid"] .message-row:hover {
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+}
+.message-actions-bar {
+  position: absolute !important;
+  right: 8px;
+  top: -14px;
+  z-index: 16;
+  border: 1px solid rgba(0,0,0,.22);
+  background: #2b2d31;
+  box-shadow: 0 3px 12px rgba(0,0,0,.28);
+  border-radius: 8px;
+  padding: 3px;
+  display: none;
+}
+.message-row:hover .message-actions-bar,
+.message-row:focus-within .message-actions-bar,
+.message-row.actions-tapped .message-actions-bar { display: inline-flex; }
+.message-action-btn,
+.message-action-emoji-picker > button {
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #b5bac1;
+}
+.message-action-btn:hover,
+.message-action-emoji-picker > button:hover {
+  color: #fff;
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+}
+.message-action-emoji-picker {
+  display: inline-flex;
+  position: relative;
+}
+/* グループDMの操作行 (12pxアイコン列) 用の小さいピッカーボタン。 */
+.message-action-emoji-picker.is-compact > button {
+  width: 24px;
+  height: 24px;
+}
+.message-action-emoji-picker.is-compact > button svg {
+  width: 14px;
+  height: 14px;
+}
+.message-action-emoji-picker .relative.inline-block > button {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+}
+/* ReactionBarの「メッセージ下に常設する追加絵文字」導線は無効化。
+   追加操作は右上ツールバーだけに集約する。 */
+.message-row .reaction-bar-add,
+.message-row .quick-emoji-bar { display: none !important; }
+
+/* 入力欄: 純正Unicode絵文字ピッカーを右側に置き、余計な常設バーを表示しない */
+html[data-ui-mode="discord"] .chat-composer,
+html[data-ui-mode="hybrid"] .chat-composer {
+  margin: 0 16px 14px;
+  border: 1px solid rgba(0,0,0,.16);
+}
+.quick-emoji-bar { display: none !important; }
+
+/* サーバー設定: ナビの幅・行高・余白を揃える */
+.server-settings-nav-btn { min-height: 38px; padding: 0 12px; }
+.server-settings-nav-btn + .server-settings-nav-btn { margin-top: 2px; }
+.server-settings-content {
+  width: min(920px, calc(100% - 48px));
+  max-width: none !important;
+  margin: 0 auto;
+}
+
+@media (max-width: 900px) {
+  .settings-page-shell { grid-template-columns: 1fr; }
+  .settings-page-sidebar { display: none; }
+  .settings-mobile-tabs { display: flex; gap: 2px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 12px; -webkit-overflow-scrolling: touch; }
+  .settings-page-main-inner { width: min(100% - 28px, 760px); padding-top: 22px; }
+  /* 2026-11-27: タブ・投稿一覧と同じ 100%-32px に統一 (従来 -20px で横幅がずれていた)。 */
+  .profile-inner { width: min(600px, calc(100% - 32px)); }
+}
+
+@media (max-width: 767px) {
+  .settings-page-shell { position: fixed; }
+  .settings-page-main-inner { width: calc(100% - 20px); padding-bottom: 36px; }
+  .settings-page-title-row { margin-bottom: 14px; }
+  .profile-shell .profile-banner { height: 150px; }
+  /* 2026-11-27: タブ・投稿一覧と同じ 100%-32px に統一 (従来 -20px で横幅がずれていた)。 */
+  .profile-inner { width: min(600px, calc(100% - 32px)); }
+  .message-actions-bar { top: -8px; right: 4px; }
+}
+
+/* =========================================================
+   XCORD DISCORD UI PASS v3 — 2026-09-12
+   「会話が主役」を最優先。狭いカード感をやめ、画面全体を使う。
+   ========================================================= */
+html[data-ui-mode="discord"], html[data-ui-mode="hybrid"] {
+  --discord-surface: #1e1f22;
+  --discord-surface-2: #2b2d31;
+  --discord-surface-3: #313338;
+  --discord-text: #dbdee1;
+  --discord-muted: #949ba4;
+}
+
+/* 画面全体の横はみ出しを根本から止める。スクロールはメッセージ欄だけ。 */
+html[data-ui-mode="discord"] .app-shell,
+html[data-ui-mode="hybrid"] .app-shell,
+html[data-ui-mode="discord"] .app-main,
+html[data-ui-mode="hybrid"] .app-main,
+html[data-ui-mode="discord"] .app-main > *,
+html[data-ui-mode="hybrid"] .app-main > * {
+  min-width: 0;
+  max-width: 100vw;
+}
+
+html[data-ui-mode="discord"] .chat-message-scroll,
+html[data-ui-mode="hybrid"] .chat-message-scroll,
+html[data-ui-mode="discord"] .discord-chat-scroll,
+html[data-ui-mode="hybrid"] .discord-chat-scroll {
+  min-width: 0;
+  overflow-x: hidden !important;
+  overscroll-behavior-x: none;
+}
+
+html[data-ui-mode="discord"] .message-row,
+html[data-ui-mode="hybrid"] .message-row,
+html[data-ui-mode="discord"] .message-row > *,
+html[data-ui-mode="hybrid"] .message-row > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+html[data-ui-mode="discord"] .message-content,
+html[data-ui-mode="hybrid"] .message-content {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+html[data-ui-mode="discord"] .message-actions-bar,
+html[data-ui-mode="hybrid"] .message-actions-bar {
+  right: 12px;
+  top: -10px;
+}
+
+/* メッセージはカードではなく「Discordの会話面」。ホバーもかなり薄く。 */
+html[data-ui-mode="discord"] .message-row,
+html[data-ui-mode="hybrid"] .message-row {
+  margin-left: 0 !important;
+  margin-right: 0 !important;
+  padding-left: 16px;
+  padding-right: 16px;
+  border-radius: 0;
+}
+html[data-ui-mode="discord"] .message-row:hover,
+html[data-ui-mode="hybrid"] .message-row:hover {
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+}
+html[data-ui-mode="discord"] .message-row.grouped,
+html[data-ui-mode="hybrid"] .message-row.grouped {
+  padding-top: 1px;
+}
+
+/* サーバー左サイドバーを本家らしく「静かに」。 */
+html[data-ui-mode="discord"] .channel-sidebar,
+html[data-ui-mode="hybrid"] .channel-sidebar {
+  background: #2b2d31;
+}
+html[data-ui-mode="discord"] .channel-sidebar-header,
+html[data-ui-mode="hybrid"] .channel-sidebar-header {
+  min-height: 52px;
+  padding: 0 14px;
+}
+html[data-ui-mode="discord"] .channel-row,
+html[data-ui-mode="hybrid"] .channel-row {
+  min-height: 34px;
+  margin: 1px 8px;
+  padding-left: 10px;
+  padding-right: 10px;
+  border-radius: 6px;
+  color: #b5bac1;
+}
+html[data-ui-mode="discord"] .channel-row:hover,
+html[data-ui-mode="hybrid"] .channel-row:hover {
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+  color: #dbdee1;
+}
+html[data-ui-mode="discord"] .channel-row.is-active,
+html[data-ui-mode="hybrid"] .channel-row.is-active {
+  background: color-mix(in srgb, var(--text-primary) 10%, transparent);
+  color: #f2f3f5;
+  box-shadow: none;
+}
+html[data-ui-mode="discord"] .channel-category-heading,
+html[data-ui-mode="hybrid"] .channel-category-heading {
+  padding: 8px 10px 3px;
+  font-size: 11px;
+  color: #949ba4;
+}
+/* AI-UI修正 第2波 Team B (2026-11-27): 未読カテゴリ見出し (C-B1) の discord/hybrid 対応。
+   上のモード色 #949ba4（詳細度 0,2,1）に対し is-unread 付きで詳細度を上げ、
+   付与時に見出し色が確実に強まるようにする。付与自体は page.tsx 側 (2-3 サーバー班)。
+   色のみ・余白は変えない。 */
+html[data-ui-mode="discord"] .channel-category-heading.is-unread,
+html[data-ui-mode="hybrid"] .channel-category-heading.is-unread {
+  color: var(--text-primary);
+}
+
+/* ヘッダーは48px固定。アイコンの密度も本家寄り。 */
+html[data-ui-mode="discord"] .channel-header-safe,
+html[data-ui-mode="hybrid"] .channel-header-safe {
+  min-height: 48px;
+  height: 48px;
+  padding: 0 14px;
+  background: #313338;
+  border-bottom-color: rgba(0,0,0,.35);
+}
+
+/* Composer: 横いっぱい、上下に余計な余白を作らない。 */
+html[data-ui-mode="discord"] .chat-composer,
+html[data-ui-mode="hybrid"] .chat-composer {
+  margin: 0 16px 16px;
+  border-radius: 8px;
+  background: #383a40;
+  box-shadow: none;
+}
+html[data-ui-mode="discord"] .chat-composer-row,
+html[data-ui-mode="hybrid"] .chat-composer-row {
+  min-height: 52px;
+}
+html[data-ui-mode="discord"] .chat-composer-send,
+html[data-ui-mode="hybrid"] .chat-composer-send {
+  width: 36px;
+  height: 36px;
+}
+
+/* 設定: 文字量が増えても広いデスクトップを積極的に使う。 */
+html[data-ui-mode="discord"] .settings-page-shell,
+html[data-ui-mode="hybrid"] .settings-page-shell {
+  grid-template-columns: 286px minmax(0, 1fr);
+}
+.settings-page-main-inner {
+  width: min(1400px, calc(100% - 96px)) !important;
+  max-width: none !important;
+  padding: 44px 0 88px;
+}
+.settings-page-main-inner > .card,
+.settings-page-main-inner > .space-y-4,
+.settings-page-main-inner > .rounded-2xl {
+  width: 100%;
+  max-width: none !important;
+}
+.settings-page-title-row {
+  margin-bottom: 28px;
+}
+.settings-page-sidebar {
+  padding: 30px 16px 28px;
+}
+.settings-page-sidebar-title {
+  font-size: 13px;
+  padding-left: 10px;
+}
+.settings-page-sidebar .settings-tab {
+  min-height: 42px;
+  font-size: 14px;
+  padding: 0 12px;
+}
+
+/* SNSの@は装飾要素と入力値を完全に分離。 */
+.social-handle-field {
+  position: relative;
+}
+.social-handle-prefix {
+  position: absolute;
+  z-index: 2;
+  left: 14px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-muted);
+  pointer-events: none;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1;
+}
+.social-handle-input {
+  width: 100% !important;
+  padding-left: 42px !important;
+  padding-right: 14px !important;
+  position: relative;
+  z-index: 1;
+}
+
+/* プロフィールページも「左右の余白だけ残し、中央固定しすぎない」。 */
+.profile-inner {
+  width: min(600px, calc(100% - 32px)) !important;
+  max-width: none !important;
+}
+.profile-shell .profile-banner {
+  height: 200px;
+}
+.profile-header-row {
+  min-height: 68px;
+}
+
+/* Emoji picker: メッセージ操作バーの右端を基準に出す。 */
+.message-action-emoji-picker .modal-panel {
+  right: 0 !important;
+  left: auto !important;
+  bottom: calc(100% + 8px) !important;
+  transform-origin: bottom right;
+}
+
+/* Reaction detailsも中央寄せで画面を押し広げない。 */
+.reaction-detail-popover {
+  max-width: min(280px, calc(100vw - 24px));
+}
+
+/* reduced motionにも対応。 */
+@media (prefers-reduced-motion: reduce) {
+  .settings-page-main-inner,
+  .profile-shell,
+  .message-actions-bar,
+  .modal-panel { animation: none !important; transition: none !important; }
+}
+
+@media (max-width: 900px) {
+  .settings-page-main-inner {
+    width: calc(100% - 32px) !important;
+    padding-top: 28px;
+  }
+  .profile-inner {
+    /* 2026-11-27: タブ・投稿一覧と同じ 100%-32px に統一 (従来 -24px で横幅がずれていた)。 */
+    width: min(600px, calc(100% - 32px)) !important;
+  }
+}
+
+@media (max-width: 767px) {
+  .message-row { padding-left: 10px !important; padding-right: 10px !important; }
+  .chat-composer { margin-left: 8px !important; margin-right: 8px !important; }
+  .settings-page-main-inner { width: calc(100% - 20px) !important; }
+  .profile-shell .profile-banner { height: 150px; }
+  /* 2026-11-27: タブ・投稿一覧と同じ 100%-32px に統一 (従来 -16px で横幅がずれていた)。 */
+  .profile-inner { width: min(600px, calc(100% - 32px)) !important; }
+}
+
+
+/* =========================================================
+   XCORD V4 — conversation-first interaction corrections
+   ========================================================= */
+html[data-ui-mode="discord"], html[data-ui-mode="hybrid"] {
+  --msg-toolbar-safe: 0px;
+}
+
+html[data-ui-mode="discord"] .chat-message-scroll,
+html[data-ui-mode="hybrid"] .chat-message-scroll {
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  scroll-behavior: smooth;
+}
+
+html[data-ui-mode="discord"] .message-row,
+html[data-ui-mode="hybrid"] .message-row {
+  width: 100%;
+  padding-left: 18px;
+  padding-right: 18px;
+  padding-top: 3px;
+  padding-bottom: 3px;
+  border-radius: 0;
+  align-items: flex-start;
+}
+
+html[data-ui-mode="discord"] .message-row:not(.grouped):not(.is-compact),
+html[data-ui-mode="hybrid"] .message-row:not(.grouped):not(.is-compact) {
+  padding-top: 10px;
+  padding-bottom: 3px;
+}
+
+html[data-ui-mode="discord"] .message-row.grouped,
+html[data-ui-mode="hybrid"] .message-row.grouped {
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
+
+html[data-ui-mode="discord"] .message-content,
+html[data-ui-mode="hybrid"] .message-content {
+  position: relative;
+  display: block;
+  width: min(100%, 980px);
+  max-width: 980px;
+  padding-right: 0;
+  overflow-wrap: anywhere;
+}
+
+html[data-ui-mode="discord"] .message-row > .flex-1.min-w-0,
+html[data-ui-mode="hybrid"] .message-row > .flex-1.min-w-0 {
+  min-width: 0;
+}
+
+html[data-ui-mode="discord"] .message-actions-bar,
+html[data-ui-mode="hybrid"] .message-actions-bar {
+  top: -18px;
+  right: 6px;
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(2px) scale(.98);
+  transform-origin: bottom right;
+  transition: opacity 100ms ease, transform 100ms ease;
+  border-radius: 7px;
+  padding: 3px;
+  background: #111214;
+  border: 1px solid rgba(0,0,0,.28);
+  box-shadow: 0 8px 22px rgba(0,0,0,.3);
+}
+
+html[data-ui-mode="discord"] .message-row:hover .message-actions-bar,
+html[data-ui-mode="discord"] .message-row:focus-within .message-actions-bar,
+html[data-ui-mode="hybrid"] .message-row:hover .message-actions-bar,
+html[data-ui-mode="hybrid"] .message-row:focus-within .message-actions-bar,
+/* 2026-12-16 日次 #16: タッチのタップ表示でも opacity/pointer-events を戻す
+   (display だけでは透明で押せないままだった)。 */
+html[data-ui-mode="discord"] .message-row.actions-tapped .message-actions-bar,
+html[data-ui-mode="hybrid"] .message-row.actions-tapped .message-actions-bar {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0) scale(1);
+  display: inline-flex;
+}
+
+html[data-ui-mode="discord"] .message-action-btn,
+html[data-ui-mode="hybrid"] .message-action-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 6px;
+}
+
+html[data-ui-mode="discord"] .message-action-btn:hover,
+html[data-ui-mode="hybrid"] .message-action-btn:hover {
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+}
+
+html[data-ui-mode="discord"] .message-actions-divider,
+html[data-ui-mode="hybrid"] .message-actions-divider { height: 18px; }
+
+html[data-ui-mode="discord"] .message-row:hover,
+html[data-ui-mode="hybrid"] .message-row:hover {
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+}
+
+html[data-ui-mode="discord"] .message-row.is-reply-highlight,
+html[data-ui-mode="hybrid"] .message-row.is-reply-highlight {
+  background: rgba(250, 211, 58, .07);
+  box-shadow: inset 2px 0 0 rgba(250, 211, 58, .9);
+}
+
+html[data-ui-mode="discord"] .chat-composer,
+html[data-ui-mode="hybrid"] .chat-composer {
+  margin: 4px 16px 18px;
+  border-radius: 8px;
+}
+
+html[data-ui-mode="discord"] .typing-strip,
+html[data-ui-mode="hybrid"] .typing-strip {
+  padding-left: 18px;
+}
+
+/* プロフィール/設定は「中央の小箱」ではなく、画面を作業領域として使う */
+html[data-ui-mode="discord"] .profile-inner,
+html[data-ui-mode="hybrid"] .profile-inner {
+  width: min(600px, calc(100% - 32px)) !important;
+}
+
+html[data-ui-mode="discord"] .settings-page-main-inner,
+html[data-ui-mode="hybrid"] .settings-page-main-inner {
+  width: min(1520px, calc(100% - 72px)) !important;
+}
+
+@media (min-width: 1100px) {
+  html[data-ui-mode="discord"] .message-content,
+  html[data-ui-mode="hybrid"] .message-content {
+    width: min(100%, 1100px);
+    max-width: 1100px;
+  }
+}
+
+@media (max-width: 767px) {
+  html[data-ui-mode="discord"] .message-row,
+  html[data-ui-mode="hybrid"] .message-row {
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+  html[data-ui-mode="discord"] .message-actions-bar,
+  html[data-ui-mode="hybrid"] .message-actions-bar {
+    top: -8px;
+    right: 0;
+  }
+}
+
+
+/* =========================================================
+   V4.1 hardening: no toolbar drift / no accidental mobile toggle
+   ========================================================= */
+html[data-ui-mode="discord"] .message-row,
+html[data-ui-mode="hybrid"] .message-row {
+  overflow: visible;
+}
+
+html[data-ui-mode="discord"] .message-row > .flex-1,
+html[data-ui-mode="hybrid"] .message-row > .flex-1 {
+  overflow: visible;
+}
+
+html[data-ui-mode="discord"] .message-actions-bar,
+html[data-ui-mode="hybrid"] .message-actions-bar {
+  z-index: 30;
+}
+
+html[data-ui-mode="discord"] .message-actions-bar .modal-panel,
+html[data-ui-mode="hybrid"] .message-actions-bar .modal-panel {
+  z-index: 60;
+}
+
+/* メッセージ本文・添付はコンテンツ幅の中で自然に止める */
+html[data-ui-mode="discord"] .message-content + .attachment-grid,
+html[data-ui-mode="hybrid"] .message-content + .attachment-grid {
+  max-width: min(100%, 560px);
+}
+
+/* 設定ページは「余白のある中央カード」ではなくOSの設定画面のように使う */
+html[data-ui-mode="discord"] .settings-page-main,
+html[data-ui-mode="hybrid"] .settings-page-main {
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+}
+html[data-ui-mode="discord"] .settings-page-sidebar,
+html[data-ui-mode="hybrid"] .settings-page-sidebar {
+  min-height: 0;
+}
+
+/* プロフィールのバナーとコンテンツは別レイヤーとして扱う */
+html[data-ui-mode="discord"] .profile-banner,
+html[data-ui-mode="hybrid"] .profile-banner {
+  width: 100%;
+}
+html[data-ui-mode="discord"] .profile-inner,
+html[data-ui-mode="hybrid"] .profile-inner {
+  position: relative;
+}
+
+@media (hover: hover) {
+  html[data-ui-mode="discord"] .message-row,
+  html[data-ui-mode="hybrid"] .message-row { cursor: default; }
+}
+
+

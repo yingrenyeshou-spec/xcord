@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Users, Plus, X, Search, MessageSquareText, Pin, PinOff, CheckCheck, Bell, BellOff, Check, LogOut, Phone } from "lucide-react";
+import { Users, Plus, X, Search, MessageSquareText, Pin, PinOff, CheckCheck, Bell, BellOff, Check, LogOut, Phone, Ban, User } from "lucide-react";
 import { timeAgo } from "@/lib/utils";
 import { getAttachmentKind } from "@/lib/attachments";
 import Avatar from "@/components/Avatar";
@@ -157,7 +157,13 @@ export default function DMListPage() {
       setLoadingMoreRequests(false);
     }
   };
+  // 2026-12-16 日次 次点: 承認→削除の連打で両POSTが飛ばないよう送信中ガード。
+  const respondingRequestRef = useRef<Set<string>>(new Set());
+  const [respondingRequestIds, setRespondingRequestIds] = useState<Set<string>>(new Set());
   const respondRequest = async (fromUserId: string, action: "accept" | "decline") => {
+    if (respondingRequestRef.current.has(fromUserId)) return;
+    respondingRequestRef.current.add(fromUserId);
+    setRespondingRequestIds(new Set(respondingRequestRef.current));
     // 2026-11-17 13:41 #3: 失敗時に無言にしない (05:41 #4 と同じトースト方式)。
     const notifyFailed = () => {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "申請の処理に失敗しました", kind: "discord" } }));
@@ -182,6 +188,9 @@ export default function DMListPage() {
       }
     } catch {
       notifyFailed();
+    } finally {
+      respondingRequestRef.current.delete(fromUserId);
+      setRespondingRequestIds(new Set(respondingRequestRef.current));
     }
   };
   // 検索欄は既存の会話の絞り込み専用 (D-U4)。新規DMのユーザー検索は
@@ -557,6 +566,24 @@ export default function DMListPage() {
     }
   };
 
+  // 2026-12-16 日次 #12: 一覧メニューから直接ブロックできるようにする。
+  const blockDmPartner = async (partner: any) => {
+    if (!partner?.username) return;
+    if (!window.confirm(`${partner.displayName || partner.username}をブロックしますか?`)) return;
+    try {
+      const res = await fetch(`/api/users/${encodeURIComponent(partner.username)}/block`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "block" }),
+      });
+      if (!res.ok) throw new Error("block failed");
+      mutate(); mutateRequests();
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "ブロックしました", kind: "discord" } }));
+    } catch {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "ブロックに失敗しました", kind: "discord" } }));
+    }
+  };
+
   const menuItem = menu?.item;
   const menuTitle = menuItem
     ? menuItem.kind === "dm"
@@ -618,8 +645,8 @@ export default function DMListPage() {
                   <div className="text-sm truncate text-muted">{r.preview || "メッセージ申請"}</div>
                 </div>
                 <div className="flex gap-1 shrink-0">
-                  <button className="btn text-xs min-h-[44px]" onClick={() => respondRequest(r.fromUser.id, "accept")}>承認する</button>
-                  <button className="btn-ghost border border-app text-xs text-red-400 min-h-[44px]" onClick={() => respondRequest(r.fromUser.id, "decline")}>削除する</button>
+                  <button className="btn text-xs min-h-[44px] disabled:opacity-40" disabled={respondingRequestIds.has(r.fromUser.id)} onClick={() => respondRequest(r.fromUser.id, "accept")}>承認する</button>
+                  <button className="btn-ghost border border-app text-xs text-red-400 min-h-[44px] disabled:opacity-40" disabled={respondingRequestIds.has(r.fromUser.id)} onClick={() => respondRequest(r.fromUser.id, "decline")}>削除する</button>
                 </div>
               </div>
             ))}
@@ -687,7 +714,7 @@ export default function DMListPage() {
                       onClick={(e) => { e.preventDefault(); e.stopPropagation(); togglePin("group", g.id); }}
                       disabled={pinBusy === g.id}
                       title={item.isPinned ? "ピン留めを解除" : "ピン留めする"}
-                      className="discord-dm-pin-btn relative after:absolute after:-inset-2.5 after:content-[''] opacity-0 group-hover/dmitem:opacity-100 focus:opacity-100"
+                      className="discord-dm-pin-btn relative after:absolute after:-inset-2.5 after:content-[''] opacity-0 group-hover/dmitem:opacity-100 focus:opacity-100 [@media(hover:none)]:opacity-100"
                     >
                       {item.isPinned ? <PinOff size={14} /> : <Pin size={14} />}
                     </button>
@@ -735,7 +762,7 @@ export default function DMListPage() {
                     onClick={(e) => { e.preventDefault(); e.stopPropagation(); togglePin("dm", c.partner.id); }}
                     disabled={pinBusy === c.partner.id}
                     title={item.isPinned ? "ピン留めを解除" : "ピン留めする"}
-                    className="discord-dm-pin-btn relative after:absolute after:-inset-2.5 after:content-[''] opacity-0 group-hover/dmitem:opacity-100 focus:opacity-100"
+                    className="discord-dm-pin-btn relative after:absolute after:-inset-2.5 after:content-[''] opacity-0 group-hover/dmitem:opacity-100 focus:opacity-100 [@media(hover:none)]:opacity-100"
                   >
                     {item.isPinned ? <PinOff size={14} /> : <Pin size={14} />}
                   </button>
@@ -795,12 +822,21 @@ export default function DMListPage() {
               {menuItem.isPinned ? <PinOff size={14} /> : <Pin size={14} />} {menuItem.isPinned ? "ピン留めを解除" : "ピン留めする"}
             </button>
             {menuItem.kind === "dm" ? (
+              <>
+              {/* 2026-12-16 日次 #12: プロフィールとブロックへの導線。 */}
+              <button className="w-full text-left px-3 py-1.5 min-h-[44px] hover:bg-tertiary flex items-center gap-2" onClick={() => { const username = menuItem.data.partner.username; setMenu(null); if (username) router.push(`/profile/${username}`); }}>
+                <User size={14} /> プロフィールを見る
+              </button>
+              <button className="w-full text-left px-3 py-1.5 min-h-[44px] hover:bg-red-500/10 text-red-400 flex items-center gap-2" onClick={() => { const partner = menuItem.data.partner; setMenu(null); void blockDmPartner(partner); }}>
+                <Ban size={14} /> ブロックする
+              </button>
               // 2026-12-09 日次 #10: ミュート状態の取得完了まで無効化し
               // 「読み込み中…」と表示する。取得前は menuDmLevel が null で
               // 常に「ミュートする」と出て、ミュート済みの早押しが無操作に見えた。
               <button className="w-full text-left px-3 py-1.5 min-h-[44px] hover:bg-tertiary flex items-center gap-2 disabled:opacity-40 disabled:cursor-wait" disabled={menuDmLevel === null} onClick={() => { void toggleDmMute(menuItem); setMenu(null); }}>
                 {menuDmLevel === null ? null : menuDmMuted ? <Bell size={14} /> : <BellOff size={14} />} {menuDmLevel === null ? "読み込み中…" : menuDmMuted ? "ミュートを解除" : "ミュートする"}
               </button>
+              </>
             ) : (
               <>
                 <div className="my-1 border-t border-app" />
@@ -839,7 +875,7 @@ function NewDmModal({ onClose }: { onClose: () => void }) {
 
   return (
     <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50" onClick={onClose}>
-      <div className="card w-[420px] max-w-[92vw]" onClick={(e) => e.stopPropagation()}>
+      <div className="card w-[420px] max-w-[92vw] max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between mb-3">
           <h3 className="font-bold text-lg">新規DM</h3>
           <button onClick={onClose} className="text-muted hover:text-primary inline-flex min-w-[44px] min-h-[44px] items-center justify-center" aria-label="閉じる"><X size={18} /></button>
@@ -889,7 +925,7 @@ function NewGroupModal({ onClose, onCreated }: { onClose: () => void; onCreated:
     const t = window.setTimeout(() => setDebouncedQ(q), 300);
     return () => window.clearTimeout(t);
   }, [q]);
-  const { data: users } = useSWR(debouncedQ ? `/api/users/search?q=${encodeURIComponent(debouncedQ)}` : null, fetcher);
+  const { data: users, error: usersError } = useSWR(debouncedQ ? `/api/users/search?q=${encodeURIComponent(debouncedQ)}` : null, fetcher);
   const [selected, setSelected] = useState<any[]>([]);
   const [name, setName] = useState("");
   const [creating, setCreating] = useState(false);
@@ -940,16 +976,22 @@ function NewGroupModal({ onClose, onCreated }: { onClose: () => void; onCreated:
         </div>
         <input className="input mb-2" placeholder="グループ名(任意)" value={name} onChange={(e) => setName(e.target.value)} maxLength={50} />
         {selected.length > 0 && (
-          <div className="flex flex-wrap gap-1.5 mb-2">
+          <div className="flex flex-wrap gap-1.5 mb-2 max-h-28 overflow-y-auto overscroll-contain">
             {selected.map((s) => (
               <span key={s.id} className="text-xs bg-tertiary px-2 py-1 rounded-full flex items-center gap-1">
                 {s.displayName}
-                <button onClick={() => toggle(s)}><X size={11} /></button>
+                <button type="button" onClick={() => toggle(s)} className="inline-flex min-w-[28px] min-h-[28px] -my-1 -mr-1 items-center justify-center" aria-label={`${s.displayName}を外す`}><X size={13} /></button>
               </span>
             ))}
           </div>
         )}
         <input className="input mb-2" placeholder="参加させたいユーザーを検索(2人以上)" value={q} onChange={(e) => setQ(e.target.value)} />
+        {debouncedQ && usersError && (
+          <div className="text-sm text-muted mb-2">{usersError?.status === 429 ? "検索が多すぎます。少し待ってください" : "検索に失敗しました"}</div>
+        )}
+        {debouncedQ && !usersError && users !== undefined && users?.length === 0 && (
+          <div className="text-sm text-muted mb-2">「{debouncedQ}」に一致するユーザーが見つかりませんでした</div>
+        )}
         {debouncedQ && users?.length > 0 && (
           <div className="space-y-1 max-h-48 overflow-y-auto mb-2">
             {users.map((u: any) => (
