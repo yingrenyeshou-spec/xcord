@@ -121,6 +121,8 @@ export async function isAttachmentUrlReferenced(url: string): Promise<boolean> {
     // 0541 DM #2: 従来の横断確認に無かった 2 モデルも追加する。
     prisma.logClip.findFirst({ where: scalarMatch("mediaUrl"), select: sel }),
     prisma.bdrPost.findFirst({ where: { OR: [scalarMatch("frontUrl"), scalarMatch("backUrl")] }, select: sel }),
+    // 2026-12-16 Amazon Music ダウンロード曲の音声 URL。
+    prisma.userTrack.findFirst({ where: scalarMatch("audioUrl"), select: sel }),
     ...imageArrayTables.map((table) =>
       prisma
         .$queryRawUnsafe(

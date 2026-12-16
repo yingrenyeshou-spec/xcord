@@ -203,6 +203,11 @@ model User {
   liveStreams     LiveStream[] @relation("LiveStreamCreator")
   liveMessages    LiveStreamMessage[] @relation("LiveStreamMessageAuthor")
   liveLikes       LiveStreamLike[] @relation("LiveStreamLikeUser")
+
+  // Amazon Music ダウンロード (2026-12-16)。UserTrack は保存済みの曲、
+  // MusicDownloadLog は 1 日上限のカウント専用 (曲を消しても枠は戻らない)。
+  userTracks        UserTrack[]
+  musicDownloadLogs MusicDownloadLog[]
 }
 
 // 1対1通話 (DM) の履歴。両側から見えるように相互に記録する。
@@ -2362,4 +2367,40 @@ model LiveStreamBan {
   until     DateTime?
   createdAt DateTime  @default(now())
   @@unique([creatorId, userId])
+}
+
+// Amazon Music から取得して ImageKit に保存した曲 (2026-12-16)。
+// 音声本体は Git に入れず ImageKit の URL だけを持つ。
+model UserTrack {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  asin        String
+  title       String
+  artist      String
+  album       String?
+  durationSec Int?
+  coverUrl    String?
+  audioUrl    String
+  mime        String?
+  sizeBytes   Int?
+  createdAt   DateTime @default(now())
+
+  @@unique([userId, asin])
+  @@index([userId, createdAt])
+}
+
+// ダウンロード上限のカウント専用ログ (2026-12-16)。
+// UserTrack を削除してもこの行は残るため、その日の枠は戻らない。
+// 取得に失敗した場合はこの行を消して枠を戻す (src/lib/musicDownloadServer.ts)。
+// dayKey は JST の YYYY-MM-DD。
+model MusicDownloadLog {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  asin      String
+  dayKey    String
+  createdAt DateTime @default(now())
+
+  @@index([userId, dayKey])
 }

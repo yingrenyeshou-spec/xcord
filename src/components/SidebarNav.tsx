@@ -3,7 +3,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
 import { useSession } from "next-auth/react";
 import Link from "next/link";
-import { Home, Users, Bell, Mail, Settings, Compass, User, Hash, Bookmark, Plus, Sparkles, Feather, CalendarClock, List, Gamepad2, Music, Trophy, BookOpen, Camera, Search, MoreHorizontal, Radio } from "lucide-react";
+import { Home, Users, Bell, Mail, Settings, Compass, User, Hash, Bookmark, Plus, Sparkles, Feather, CalendarClock, List, Gamepad2, Music, Trophy, BookOpen, Camera, Search, MoreHorizontal, Radio, Download } from "lucide-react";
 import useSWR from "swr";
 import AccountSwitcher from "./AccountSwitcher";
 import { LogoMark } from "./Logo";
@@ -134,6 +134,7 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
               <NavItem href="/games" icon={<Gamepad2 size={22} />} label="ゲーム" active={pathname?.startsWith("/games")} compact={isX} />
               <NavItem href="/tournaments" icon={<Trophy size={22} />} label="トーナメント" active={pathname?.startsWith("/tournaments")} compact={isX} />
               <NavItem href="/music" icon={<Music size={22} />} label="ミュージック" active={pathname?.startsWith("/music")} compact={isX} />
+              <NavItem href="/download" icon={<Download size={22} />} label="ダウンロード" active={pathname?.startsWith("/download")} compact={isX} />
               <NavItem href="/live" icon={<Radio size={22} className={liveCount > 0 ? "text-red-500" : undefined} />} label="ライブ" active={pathname?.startsWith("/live")} badge={liveCount} compact={isX} />
               <NavItem href="/wiki" icon={<BookOpen size={22} />} label="Wiki" active={pathname?.startsWith("/wiki")} compact={isX} />
               <NavItem href="/log" icon={<Camera size={22} />} label="今ログ" active={pathname?.startsWith("/log")} compact={isX} />
@@ -262,6 +263,7 @@ function NavItem({ href, onClick, icon, label, active, badge = 0, compact = fals
 // 下部ナビは 6 項目のまま (U-01 の 6 列と衝突させないため増やさない)。
 // Wiki は下部ナビのタブからここへ移設する。
 const MORE_MENU_LINKS = [
+  { href: "/download", label: "ダウンロード", icon: <Download size={18} /> },
   { href: "/live", label: "ライブ", icon: <Radio size={18} /> },
   { href: "/games", label: "ゲーム", icon: <Gamepad2 size={18} /> },
   { href: "/music", label: "ミュージック", icon: <Music size={18} /> },

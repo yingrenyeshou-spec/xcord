@@ -109,6 +109,14 @@ import MusicMixes from "@/components/MusicMixes";
 import MusicHero from "@/components/MusicHero";
 import { EqualizerBars, ListenStreakStrip, MusicEmptyState, pickMusicQuip } from "@/components/MusicCraft";
 import type { NowPlayingMode } from "@/components/MusicNowPlaying";
+// Amazon Music ダウンロード＋ダウンロード済み曲の再生 (2026-12-16)。
+// ページ本体を重くしないよう遅延読み込みする。
+const AmazonMusicDownloader = dynamic(() => import("@/components/AmazonMusicDownloader"), {
+  ssr: false,
+});
+const DownloadedTracks = dynamic(() => import("@/components/DownloadedTracks"), {
+  ssr: false,
+});
 const MusicNowPlaying = dynamic(() => import("@/components/MusicNowPlaying"), {
   ssr: false,
 });
@@ -1634,6 +1642,12 @@ export default function MusicPage() {
         </div>
 
         {/* 再生バー */}
+        {/* 曲をダウンロード (Amazon Music) ＋ ダウンロードした曲の再生 */}
+        <section className="grid gap-4 lg:grid-cols-2 mt-6 items-start">
+          <AmazonMusicDownloader />
+          <DownloadedTracks />
+        </section>
+
         <div className="music-player-sticky sticky bottom-0 z-20 mt-6">
           <div className="music-player-dock card p-3 flex flex-wrap items-center gap-3 shadow-lg">
             {player.playing && player.audioBlocked && (

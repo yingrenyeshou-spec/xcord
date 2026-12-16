@@ -1,0 +1,61 @@
+// YouTube 動画の情報取得 (タイトル・長さ・サムネイル・画質の選択肢)。
+// POST { url } → YouTubeInfo。ダウンロード URL は含めない。
+import { NextResponse } from "next/server";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
+import { isRateLimited } from "@/lib/rateLimit";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
+import {
+  parseYouTubeVideoId,
+  getYouTubeInfo,
+  YouTubeDownloadError,
+} from "@/lib/youtubeDownload";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+export async function POST(req: Request) {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) {
+    return NextResponse.json({ error: "ログインが必要です" }, { status: 401 });
+  }
+  if (isRateLimited(`youtube-info:${session.user.id}`, 20, 60_000)) {
+    return NextResponse.json(
+      { error: "取得回数が多すぎます。少し待ってください" },
+      { status: 429 }
+    );
+  }
+
+  let body: unknown;
+  try {
+    body = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) {
+      return NextResponse.json({ error: "リクエストが大きすぎます" }, { status: 413 });
+    }
+    return NextResponse.json({ error: "リクエストが不正です" }, { status: 400 });
+  }
+
+  const videoId = parseYouTubeVideoId(
+    (body as { url?: unknown } | null)?.url
+  );
+  if (!videoId) {
+    return NextResponse.json(
+      { error: "YouTube の動画 URL を入力してください" },
+      { status: 400 }
+    );
+  }
+
+  try {
+    const info = await getYouTubeInfo(videoId);
+    return NextResponse.json(info);
+  } catch (e) {
+    if (e instanceof YouTubeDownloadError) {
+      return NextResponse.json({ error: e.message }, { status: e.status });
+    }
+    return NextResponse.json(
+      { error: "動画情報の取得に失敗しました。少し待ってからもう一度試してください" },
+      { status: 502 }
+    );
+  }
+}
