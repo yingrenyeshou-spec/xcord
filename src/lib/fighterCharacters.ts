@@ -1489,7 +1489,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       neutral: { name: "タマゴ産み", desc: "相手をタマゴにしてしまう", behavior: "eggLay", damage: 7, baseKb: 0, growthKb: 0, lift: 0, startup: fr(19), active: fr(4), recovery: fr(19), reach: 70, radius: 40 },
       // 横必殺: タマゴ転がし。発生 32F (MOVE_ASSIGN P1-1・UFD。旧 21F は誤り)、総 191F。接触ダメージ 10+速度。
       // 速度は 0.9 単位/F から +0.05/F、上限 4.0 (engine 側)。
-      side: { name: "タマゴ転がし", desc: "タマゴになって転がる", behavior: "eggRoll", damage: 10, baseKb: 280, growthKb: 3.0, lift: 120, startup: fr(32), active: fr(159), recovery: fr(0), reach: 40, radius: 40 },
+      side: { name: "タマゴ転がし", desc: "タマゴになって転がる", behavior: "eggRoll", damage: 10, baseKb: 424, growthKb: 2.27, angleDeg: 80, lift: 120, startup: fr(32), active: fr(159), recovery: fr(0), reach: 40, radius: 40 }, // C-2906-NEW519: BKB70/KBG50/80° (本家確定) → 比率法 424/2.27 (d=10)。ダメージは 10+速度・丸めなし (engine)。旧 280/3.0・既定角は不一致
       // 上必殺: タマゴ投げ。空中で使うとホップで上昇する (最大 3 回、engine 側)。
       // タマゴの角度は上 90° / 下 18° / それ以外 58°。速度 700 は近似値（未確認）。
       up: { name: "タマゴ投げ", desc: "タマゴを投げてホップで復帰", behavior: "eggThrow", damage: 6, baseKb: 260, growthKb: 2.8, lift: 160, startup: fr(16), active: fr(2), recovery: fr(37), reach: 34, radius: 28, projectile: "egg", projSpeed: 700, projGravity: 900 }, // 発生 16F・総 55F (MOVE_ASSIGN P1-1・UFD。旧 14/42F は誤り)

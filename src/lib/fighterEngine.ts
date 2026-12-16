@@ -1245,6 +1245,10 @@ export type ActiveAttack = {
   raptorVictim?: number;
   /** ヨッシーのタマゴ産み: 飲み込み (タマゴ化) に成功したか。成功時は総 62F */
   eggHit?: boolean;
+  /** ヨッシーボム落下ヒットを当て済みの相手 id (C-2906-NEW516。各相手1回) */
+  bombHitIds?: number[];
+  /** ヨッシーボム開始時にすり抜け足場へ近かったか (C-2906-NEW517。近ければ常時貫通) */
+  bombDropThrough?: boolean;
   /** ファルコンパンチ: 空中での上下ブーストを済ませたか */
   punchBoosted?: boolean;
   /** ファルコンパンチ: 空中版の開始時 +0.2 上昇を済ませたか (C-NEW-4) */
@@ -7105,6 +7109,7 @@ function tryGrabConnect(f: FighterState, state: MatchState): boolean {
   // C-2906-NEW501/505: つかまれたらサムスのため状態・モーフボール状態を
   // 解除する (ため量は保持。被弾経路を通らないため個別に消す)。
   victim.samusCharging = false; victim.samusPreChargeT = 0; victim.samusBallT = 0;
+  victim.eggRoll = null; // C-2906-NEW510: つかまれたらごろごろ状態も解除
   victim.grabStartup = 0;
   victim.tumble = false;
   victim.tumbleT = 0;
@@ -7663,6 +7668,7 @@ function tryCommandGrabConnect(f: FighterState, state: MatchState, range: number
   // C-2906-NEW501/505: つかまれたらサムスのため状態・モーフボール状態を
   // 解除する (ため量は保持。被弾経路を通らないため個別に消す)。
   victim.samusCharging = false; victim.samusPreChargeT = 0; victim.samusBallT = 0;
+  victim.eggRoll = null; // C-2906-NEW510: つかまれたらごろごろ状態も解除
   victim.grabStartup = 0;
   victim.tumble = false;
   victim.tumbleT = 0;
@@ -10346,6 +10352,9 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
   victim.grabStartup = 0;
   if (!o.noInterrupt) {
     victim.attack = null;
+    // C-2906-NEW510: 被弾中断でごろごろ状態も解除する (孤児化すると崖つかみ
+    // 不可・卵殻描画・次回速度/ジャンプ残数が残留した。サムス NEW505 同型)。
+    victim.eggRoll = null;
     // 被弾で上B後の行動不能も解除される (本家と同じ。ヒットストゥン後は
     // 行動できるが、上Bは消費済みのまま)。
     victim.helpless = false;
@@ -10889,19 +10898,21 @@ function explodeBombAt(state: MatchState, ownerId: number, x: number, y: number)
 }
 
 /** ヨッシーのタマゴの爆発 (NEW_CHARS N6): 半径 40 の爆風 (6%)。持ち主には当たらない。
-    寿命切れ・固い足場への接触で爆発する。相手への直接の接触は updateProjectiles の
-    汎用ヒットで処理する (同じ 6% が当たるため二重にはしない)。 */
-function explodeEgg(state: MatchState, p: Projectile) {
+    寿命切れ・固い足場・相手への直接接触で爆発する (C-2906-NEW514。本家
+    「explodes upon contact」。直接接触した相手は汎用ヒットで既に当たっている
+    ため excludeId で除き二重計上を避ける。角度は本体・爆発とも 70°)。 */
+function explodeEgg(state: MatchState, p: Projectile, excludeId?: number) {
   const owner = state.fighters.find((o) => o.id === p.owner);
   if (!owner) return;
   for (const f of state.fighters) {
-    if (f.id === p.owner || f.respawn > 0 || f.invuln > 0 || f.stocks <= 0) continue;
+    if (f.id === p.owner || f.id === excludeId || f.respawn > 0 || f.invuln > 0 || f.stocks <= 0) continue;
     if (circleHitsBox(p.x, p.y, 40, f)) {
       const dx = f.x + f.w / 2 - p.x;
       applyHit(state, owner, f, {
         damage: p.damage, baseKb: p.baseKb, growthKb: p.growthKb, lift: p.lift,
         dir: dx >= 0 ? 1 : -1, x: p.x, y: p.y, heavy: false, fromProjectile: true,
-        staleKind: p.staleKind, effect: p.effect,
+        staleKind: p.staleKind, effect: p.effect, angleDeg: p.angleDeg ?? 70,
+        shieldBonus: p.shieldBonus,
       });
       // tempo P0-3: タマゴの爆発ヒットも命中率に数える (1 発につき 1 回まで)。
       if (!p.hitCounted) { p.hitCounted = true; owner.attacksHit += 1; }
@@ -12325,6 +12336,10 @@ function updateProjectiles(state: MatchState) {
         // tempo P0-3: 飛び道具のヒットを命中率に数える (1 発につき 1 回まで)。
         // 反射された弾・自分へのヒットは数えない (投げた本人の attacksThrown と対応させるため)。
         if (!p.hitCounted && !p.reflected && f.id !== p.owner) { p.hitCounted = true; owner.attacksHit += 1; }
+        // C-2906-NEW514: ヨッシーのタマゴは相手への直接接触でも爆発し、周囲を
+        // 巻き込む (本家確定)。直接当たった相手は除外して二重計上を避ける。
+        // シールド接触時の爆発は未確認だが「contact」一般として爆発させる。
+        if (p.kind === "egg") explodeEgg(state, p, f.id);
         // (C-NEW-11: かみなりの自己ヒットは上の早期チェックで処理済みのため、ここに P-12 ブロックはない。)
         // フレア (本家): 火の玉が当たったら、その場で爆発段を開始する (接触 3F 後から)。
         if ((p.kind === "flare" || p.kind === "megaflare" || p.kind === "gigaflare") && p.explodeStages && p.explodeIdx == null) {
@@ -14235,6 +14250,7 @@ function finalSmashStartYoshi(state: MatchState, f: FighterState): void {
   f.fsDur = 200 / 60;
   f.fsPhase = 0;
   f.fsTargetId = null;
+  f.fsVictims = []; // C-2906-NEW520: 最大3人捕縛
   f.fsHitT = 0;
   f.fsHits = 0;
   f.fsIdleT = 0;
@@ -14250,6 +14266,7 @@ function finalSmashEnd(state: MatchState, f: FighterState): void {
   f.fsDur = 0;
   f.fsPhase = 0;
   f.fsTargetId = null;
+  f.fsVictims = [];
   f.fsHitT = 0;
   f.fsHits = 0;
   f.fsIdleT = 0;
@@ -14706,11 +14723,10 @@ function updateFinalSmash(state: MatchState, f: FighterState, input: FighterInpu
             dir: f.facing, x: cx + f.facing * 40, y: cy, heavy: false, angleDeg: 0,
           });
           // 頭突き：前方 120px・上下 100px の相手全員に 4%。
-          // 主対象は最も近い相手。本家は最大 3 人まで捕縛できるが、
-          // xcord では主対象 1 人だけをカットシーンに捕縛する。
-          // 他の相手は頭突きの 4%＋吹っ飛びだけ (報告書に明記)。
-          let target: FighterState | null = null;
-          let best = Infinity;
+          // C-2906-NEW520: 本家は最大 3 人までカットシーンに捕縛できる
+          // (確定)。近い順に最大3人を fsVictims に入れ、主対象 (ズーム用)
+          // は最も近い相手。4人目以降は頭突きの 4%＋吹っ飛びだけ。
+          const headbutt: { o: FighterState; dx: number }[] = [];
           for (const o of foes) {
             if (o.invuln > 0) continue;
             const ocx = o.x + o.w / 2;
@@ -14721,10 +14737,13 @@ function updateFinalSmash(state: MatchState, f: FighterState, input: FighterInpu
                 damage: 4, baseKb: 30, growthKb: 0.2, lift: 0,
                 dir: f.facing, x: ocx, y: ocy, heavy: false, angleDeg: 80,
               });
-              if (dx < best) { target = o; best = dx; }
+              headbutt.push({ o, dx });
             }
           }
+          headbutt.sort((a, b) => a.dx - b.dx);
+          const target = headbutt[0]?.o ?? null;
           if (target) {
+            f.fsVictims = headbutt.slice(0, 3).map((h) => h.o.id);
             f.fsTargetId = target.id;
             f.fsPhase = 1;
             f.fsHits = 0;
@@ -14753,20 +14772,24 @@ function updateFinalSmash(state: MatchState, f: FighterState, input: FighterInpu
       }
       if (f.fsPhase === 9) break;
       if (f.fsPhase !== 1) break; // フィニッシュ後 (phase 2) は捕縛しない
-      const target = state.fighters.find((o) => o.id === f.fsTargetId);
-      if (!target || target.eliminated || target.stocks <= 0 || target.respawn > 0) {
+      // C-2906-NEW520: 捕縛は最大3人 (fsVictims)。全員脱落したら終了。
+      const targets = (f.fsVictims.length > 0 ? f.fsVictims : [f.fsTargetId])
+        .map((id) => state.fighters.find((o) => o.id === id))
+        .filter((o): o is FighterState => o != null && !o.eliminated && o.stocks > 0 && o.respawn <= 0);
+      const target = targets[0];
+      if (!target) {
         finalSmashEnd(state, f);
         return;
       }
       // カットシーン中はヨッシーも被害者も静止 (フリーズ＋ズームで近似)。
       f.vx = 0;
       f.vy = 0;
-      finalSmashPinVictim(state, f, target);
+      for (const t of targets) finalSmashPinVictim(state, f, t);
       if (f.fsT >= f.fsHitT) {
         if (f.fsHits >= 71) {
           // フィニッシュ：13%。吹っ飛びは出典が見つからず DK フィニッシュ
           // (BKB 90・KBG 96・角度 70°) と同値の暫定値。
-          applyHit(state, f, target, {
+          for (const t of targets) applyHit(state, f, t, {
             damage: 13, baseKb: 486, growthKb: 3.26, lift: 200,
             dir: f.facing, x: cx + f.facing * 60, y: cy, heavy: true, angleDeg: 70,
           });
@@ -14787,7 +14810,7 @@ function updateFinalSmash(state: MatchState, f: FighterState, input: FighterInpu
           // 掛けるため v1Mult:on では合計が本家 1v1 値 (53.1%) を上回る。
           // プローブは v1Mult:false で行い、報告書に明記する。
           f.fsHits += 1;
-          applyHit(state, f, target, {
+          for (const t of targets) applyHit(state, f, t, {
             damage: 30 / 70, baseKb: 10, growthKb: 0, lift: 0,
             dir: f.facing, x: cx + f.facing * 60, y: cy, heavy: false, angleDeg: 0,
           });
@@ -16416,10 +16439,20 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         // 落下して主足場で止まる。タイマー (100+%×1.8F) が 0 で放出される。
         sw.eggT = (sw.eggT ?? 0) - STEP;
         // 連打で抜ける (方向キー -7/60 秒、ボタン -12.6/60 秒)。
-        const mashDir = (input.left && !f.prevLeft) || (input.right && !f.prevRight) || (input.up && !f.prevUp) || (input.down && !f.prevDown);
-        const mashBtn = (input.attack && !f.prevAttack) || (input.jump && !f.prevJump) || (input.special && !f.prevSpecial) || (input.shield && !f.prevShield);
-        if (mashDir) sw.eggT = Math.max(0, sw.eggT - 7 / 60);
-        if (mashBtn) sw.eggT = Math.max(0, sw.eggT - 12.6 / 60);
+        // C-2906-NEW518: もがき一般仕様のクールダウン (同一アクション 2F 間隔・
+        // 異なるアクション交互 3F 間隔、CD中バッファ不可) を埋まり/眠りと同じ
+        // mashCdT 方式で共有する (旧: CDなしで交互入力が毎ティック通った)。
+        f.mashCdT = Math.max(0, f.mashCdT - STEP);
+        const mashIdEgg = mashInputId(input, f);
+        if (mashIdEgg != null) {
+          const mashActEgg = mashActionOf(mashIdEgg);
+          if (f.mashCdT <= 1e-9) {
+            sw.eggT = Math.max(0, sw.eggT - (mashActEgg === "stick" ? 7 : 12.6) / 60);
+            f.mashCdT = (f.mashLastInput === mashIdEgg ? 1 : (f.mashLastAction != null && f.mashLastAction !== mashActEgg ? 3 : 2)) / 60;
+          }
+          f.mashLastInput = mashIdEgg;
+          f.mashLastAction = mashActEgg;
+        }
         // タマゴの落下と主足場での着地。
         f.vy = Math.min(MAX_FALL, f.vy + GRAVITY * customGravityMult(state) * STEP); // S-2911-NEW212: タマゴ内ファイターの落下も重力倍率
         f.y += f.vy * STEP;
@@ -20633,13 +20666,28 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           }
         }
       }
-      // S-2106-23(d): ヨッシーボム落下中はすり抜け足場をすり抜ける (本家 SmashWiki「Platform」)。
-      // 落下中は毎ティック dropThrough を立てる (着地判定で足場を無視する)。
-      if (beh === "yoshiBomb" && !f.grounded && f.vy > 0) { f.fastFall = true; f.dropThrough = Math.max(f.dropThrough, 0.25); }
-      if (beh === "yoshiBomb" && !atk.hits && frame >= (atk.grounded ? 26 : 18) && !f.grounded && f.vy > 0) {
+      // C-2906-NEW517: すり抜け足場の貫通は条件付き (本家: 十分高い位置で
+      // 下入力保持、または開始時に足場に近い場合は常時貫通)。開始位置の
+      // 近さは技開始時に一度だけ測る (足場上面まで 140px 以内を「近い」と
+      // する近似。7F窓は未確認のため使わない)。落下速度は変えない。
+      if (beh === "yoshiBomb" && atk.bombDropThrough === undefined) {
+        atk.bombDropThrough = state.platforms.some((pl) => pl.oneWay
+          && f.x + f.w > pl.x && f.x < pl.x + pl.w
+          && pl.y - (f.y + f.h) >= -4 && pl.y - (f.y + f.h) <= 140);
+      }
+      if (beh === "yoshiBomb" && !f.grounded && f.vy > 0) {
+        f.fastFall = true;
+        if (atk.bombDropThrough || input.down) f.dropThrough = Math.max(f.dropThrough, 0.25);
+      }
+      // C-2906-NEW516: 落下ヒットは範囲内の全相手に各1回当たる (旧: 配列先頭
+      // 1人だけ判定し、生涯1人まで。跳びヒットの全員走査に揃える)。
+      if (beh === "yoshiBomb" && frame >= (atk.grounded ? 26 : 18) && !f.grounded && f.vy > 0) {
         const center = { x: f.x + f.w / 2, y: f.y + f.h };
-        const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0);
-        if (victim && circleHitsBox(center.x, center.y, d.radius, victim)) {
+        for (const victim of state.fighters) {
+          if (victim === f || victim.respawn > 0 || victim.stocks <= 0 || victim.invuln > 0) continue;
+          if ((atk.bombHitIds ?? []).includes(victim.id)) continue;
+          if (!circleHitsBox(center.x, center.y, d.radius, victim)) continue;
+          (atk.bombHitIds ?? (atk.bombHitIds = [])).push(victim.id);
           if (!atk.hits) f.attacksHit += 1;
           atk.hits = true;
           // S-SH6: ヒップドロップ (下降ヒット) のシールド削りは +10
@@ -20653,13 +20701,20 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       // タマゴ産み (NEW_CHARS N7): 接続窓 19–22F に前方の相手を飲み込む。
       // 成功するとタマゴ化し、総 62F。空振りは総 41F。
       if (beh === "eggLay" && inActive && !atk.eggHit && !f.swallowing) {
-        const victim = state.fighters.find(
-          (o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !o.ledge && o.grabbedBy == null && o.swallowed == null && o.buried <= 0,
-        );
+        // C-2906-NEW512: 射程・向き・チーム除外 (味方攻撃オフ時は味方を
+        // 卵化できない。本家確定) を find 条件に入れ、条件適合かつ射程内の
+        // 最初の相手を選ぶ (旧: 先頭1人が射程外だと目の前の相手も飲めず、
+        // 味方も卵化できた。他コマンドつかみ C-446 の流儀)。
+        const victim = state.fighters.find((o) => {
+          if (o === f || o.respawn > 0 || o.stocks <= 0 || o.invuln > 0 || o.ledge || o.grabbedBy != null || o.swallowed != null || o.buried > 0) return false;
+          if (state.teamMode && !state.teamAttack && f.team >= 0 && o.team === f.team) return false;
+          const dx = o.x + o.w / 2 - (f.x + f.w / 2);
+          const dy = o.y - f.y;
+          return Math.abs(dx) < 70 && Math.abs(dy) < 60 && Math.sign(dx) === f.facing;
+        });
         if (victim) {
-          const dx = victim.x + victim.w / 2 - (f.x + f.w / 2);
-          const dy = victim.y - f.y;
-          if (Math.abs(dx) < 70 && Math.abs(dy) < 60 && Math.sign(dx) === f.facing) {
+          {
+
             // 飲み込みダメージ 7% (本家と同じ)。タマゴ化タイマーは
             // 100+%×1.8F (被害者の蓄積%は 7% を加えた後の値)。
             victim.damage = Math.min(999, victim.damage + 7 * v1DamageMult(state) * customBalanceMult(state, f)); // S-2911-NEW211
@@ -20675,6 +20730,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
             if (victim.commandGrab) releaseCommandGrab(state, victim);
             victim.attack = null;
             victim.smashCharge = null;
+            victim.eggRoll = null; // C-2906-NEW510: 卵化でごろごろ状態も解除
             atk.eggHit = true;
             atk.totalOverride = 62 / 60;
           }
@@ -20715,20 +20771,22 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           f.grounded = false;
           f.groundPlatform = -1;
         }
-        // 接触ダメージ 10+速度 (0.3 秒に 1 回まで)。当たると速度が 1 下がる (最低 0.9)。
+        // 接触ダメージ 10+速度・丸めなし (C-2906-NEW519。本家確定。再ヒット
+        // 32F)。当たると速度が 1 下がる (最低 0.9)。
         for (const o of state.fighters) {
           if (o === f || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0) continue;
           if (state.fightTime < (er.hitAt[o.id] ?? 0)) continue;
           const odx = o.x + o.w / 2 - (f.x + f.w / 2);
           const ody = o.y + o.h / 2 - (f.y + f.h / 2);
           if (Math.abs(odx) < 60 && Math.abs(ody) < 80) {
-            const rollDmg = Math.round(10 + er.speed);
-            er.hitAt[o.id] = state.fightTime + 0.3;
+            const rollDmg = 10 + er.speed;
+            er.hitAt[o.id] = state.fightTime + 32 / 60;
             er.speed = Math.max(0.9, er.speed - 1);
             applyHit(state, f, o, {
               damage: rollDmg, baseKb: d.baseKb, growthKb: d.growthKb, lift: d.lift,
               dir: f.facing, x: f.x + f.w / 2, y: f.y + f.h * 0.5,
-              heavy: false, staleKind: "sideB",
+              // C-2906-NEW519: 角度 80° (本家確定。旧は既定 33.7°)。
+              heavy: false, staleKind: "sideB", angleDeg: d.angleDeg ?? 80,
             });
           }
         }
@@ -21960,7 +22018,8 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
               vx: f.facing * Math.cos(rad) * 700,
               vy: -Math.sin(rad) * 700,
               // S-SH6: タマゴ投げのシールド削りは -3 (本家 Shield damage 表)。
-              radius: 22, life: 46 / 60, gravity: 900, staleKind: "upB", shieldBonus: -3,
+              // C-2906-NEW514: 吹っ飛び角度は本体・爆発とも 70° (Dragdown)。
+              radius: 22, life: 46 / 60, gravity: 900, staleKind: "upB", shieldBonus: -3, angleDeg: 70,
             });
           } else {
             spawnProjectile(state, f, spec.projectile, {
@@ -23909,6 +23968,10 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
     // ---- 着地 ----
     if (justLanded) {
       f.fastFall = false;
+      // C-2906-NEW511: ごろごろの着地初速は 0.9 (SmashWiki Side special
+      // Parameters「Initial roll speed when landing 0.9」)。空中加速分は
+      // 着地で戻す。空中ジャンプの接地条件は未確認のため追加しない。
+      if (f.eggRoll) f.eggRoll.speed = 0.9;
       // C-2906-NEW505: 着地でモーフボール状態を解除する (技終了後の残留防止)。
       f.samusBallT = 0;
       // 着地隙中のしゃがみ時間 (K-CD1): 着地でリセットする。
@@ -24518,6 +24581,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           // C-2906-NEW501/505: 崖つかみでサムスのため状態・モーフボール状態を
           // 解除する (ため量は保持。旧: 崖に残留し孤児化した)。
           f.samusCharging = false; f.samusPreChargeT = 0; f.samusBallT = 0;
+          f.eggRoll = null; // C-2906-NEW510: 崖つかみでごろごろ状態も解除
           f.hammerCharge = 0;
           f.hammerChargeF = 0;
           f.hammerReleased = false;
