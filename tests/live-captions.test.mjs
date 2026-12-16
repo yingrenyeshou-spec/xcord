@@ -139,3 +139,31 @@ test("prefers a currently relevant username when otherwise similar candidates co
   assert.equal(selected.transcript, "ゆうせいさんです");
 });
 
+
+test("does not split ordinary words when adding commas", () => {
+  const where = captions.cleanCaptionText("どこから来たのか知りたいです", { final: true });
+  assert.ok(where.includes("どこから") && !where.includes("、"), where);
+  const nothing = captions.cleanCaptionText("なんでもないよ", { final: true });
+  assert.ok(nothing.includes("なんでも") && !nothing.includes("、"), nothing);
+});
+
+test("puts the comma after a connective particle, not before it", () => {
+  assert.equal(captions.cleanCaptionText("行ったけど勝った", { final: true }), "行ったけど、勝った！");
+  assert.equal(captions.cleanCaptionText("楽しみなので早く始めよう", { final: true }), "楽しみなので、早く始めよう。");
+});
+
+test("does not break a sentence-final particle off a connective", () => {
+  assert.equal(captions.cleanCaptionText("そうなんだけどね", { final: true }), "そうなんだけどね。");
+});
+
+test("keeps あと and まず inside words instead of inserting a period", () => {
+  assert.equal(captions.cleanCaptionText("ちょっとあとでね", { final: true }), "ちょっとあとでね。");
+  assert.equal(captions.cleanCaptionText("まずは見てください", { final: true }), "まずは見てください。");
+});
+
+test("still starts a new sentence at a conjunction after a sentence ending", () => {
+  assert.equal(
+    captions.cleanCaptionText("ありがとうございますそして次はスマブラです", { final: true }),
+    "ありがとうございます。そして次はスマブラです。",
+  );
+});
