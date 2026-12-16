@@ -370,7 +370,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     let cancelled = false;
     if (!callPubRef.current && !callPublishingRef.current) {
       callPublishingRef.current = true;
-      room.localParticipant.publishTrack(track, { name: "xcord-call", source: Track.Source.Unknown, dtx: true })
+      room.localParticipant.publishTrack(track, { name: "xcord-call", source: Track.Source.Unknown, dtx: false, red: true, audioPreset: AudioPresets.musicHighQualityStereo })
         .then(pub => { if (cancelled) { void room.localParticipant.unpublishTrack(track, false).catch(() => undefined); } else callPubRef.current = pub; })
         .catch(() => { if (!cancelled) { setError("通話音声を配信に流せませんでした。"); setCallMixOn(false); } })
         .finally(() => { callPublishingRef.current = false; });
@@ -953,10 +953,20 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
         adaptiveStream: { pixelDensity: Math.min(1.25, window.devicePixelRatio || 1), pauseVideoInBackground: true },
         dynacast: true,
         videoCaptureDefaults: CAMERA_CAPTURE,
+        // ブラウザマイクにも勝手なノイズキャンセル・自動音量調整をかけない
+        // （LiveKit既定は両方ONで、こもった音になる）。エコー除去だけ残す。
+        audioCaptureDefaults: {
+          echoCancellation: true,
+          noiseSuppression: false,
+          autoGainControl: false,
+        },
         publishDefaults: {
           simulcast: true,
           videoCodec: "h264",
-          audioPreset: AudioPresets.musicHighQuality,
+          // DTX（無音圧縮）は声の頭が欠けてノイズキャンセル風になるため無効。
+          dtx: false,
+          red: true,
+          audioPreset: AudioPresets.musicHighQualityStereo,
         },
       });
       roomRef.current = room;
@@ -1223,7 +1233,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "OBS用配信キーを発行できませんでした");
       setObs({ url: data.url, streamKey: data.streamKey });
-      if (data.presetApplied === false) setError("OBSが配信中のため、画質プリセットは反映できませんでした。OBSの配信を止めてからもう一度取得してください。");
+      if (data.presetApplied === false) setError("OBSが配信中のため、画質・音質設定は反映できませんでした。OBSの配信を止めてから、もう一度「OBS接続情報を取得」を押してください（キーの再発行は不要です）。");
     } catch (e) { setError(e instanceof Error ? e.message : "OBS用配信キーを発行できませんでした"); }
     finally { setObsBusy(false); }
   }
@@ -2035,6 +2045,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
             <li>OBSで「配信開始」を押す（映像が届くと自動でLIVEになります）</li>
             <li>次の配信に切り替えるときは、先にOBSの「配信終了」を押して接続を切ってください。アプリ側の配信終了後もIngressは削除せず、同じキーを次の配信ルームへ付け替えます</li>
             <li>画質のおすすめ：OBS出力1920×1080・60fps・映像ビットレート9000kbps前後・キーフレーム間隔2秒。LiveKit側は1080p60（8Mbps）を上限に3層で配信します。OBS側の出力が画質の上限です</li>
+            <li>音質のおすすめ：OBSの「設定 → 出力」で音声ビットレート320kbps、「設定 → 音声」でサンプルレート48kHz・ステレオ。マイクのノイズ抑制フィルタは切るか弱くしてください（強いと声がこもります）。配信側はOpusステレオ256kbps・無音圧縮なしで流します</li>
             <li>字幕はこの画面で「リアルタイム字幕」を押すと、OBS配信中でもあなたのマイクの声が字幕になります（Chrome推奨）。字幕の音声認識はOSの既定マイクを使うため、外部マイクを使う場合はOS側の既定マイクも合わせてね</li>
           </ol>
           <div className="mt-3 rounded-xl border-2 border-[color-mix(in_srgb,var(--text-primary)_16%,transparent)] bg-[var(--bg-primary)] p-3">

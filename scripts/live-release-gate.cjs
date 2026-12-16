@@ -313,6 +313,16 @@ section("画質プリセット (OBS高画質入力を落とさない)");
     "setVideoFPS(30) があるとOBSの60fpsが視聴者に届かない");
   ok("OBS案内文が1080p60・8000kbps以上", /1920×1080・60fps・映像ビットレート(8000|9000)kbps/.test(room),
     "案内文が古い30fps/6000kbpsのままだと配信者が低画質で送る");
+  // 音質: Ingress音声未指定だと既定(DTX有効・低ビットレート)でノイズキャンセル風になる
+  ok("OBS Ingress 音声 Opusステレオ256kbps・DTX無効",
+    /OBS_AUDIO_BITRATE = 256_000/.test(server) && /disableDtx:\s*true/.test(server)
+    && /channels: OBS_AUDIO_CHANNELS/.test(server) && /audio: obsIngressAudioOptions\(\)/.test(server),
+    "audioオプションが無いと既定の低音質・DTX有効に戻る");
+  ok("既存Ingressにも音質設定を反映 (再利用時更新)",
+    /obsIngressAudioNeedsUpdate/.test(read("src/app/api/live/rooms/[id]/ingress/route.ts")));
+  ok("ブラウザマイク ノイズ抑制OFF・DTX無効",
+    /noiseSuppression: false/.test(room) && /dtx: false/.test(room) && !/dtx: true/.test(room));
+  ok("OBS音質案内 320kbps・48kHz", /音声ビットレート320kbps/.test(room) && /48kHz/.test(room));
 }
 
 

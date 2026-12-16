@@ -10,6 +10,7 @@ import {
   getObsIngress,
   liveKitIngressClient,
   liveKitMissingEnv,
+  obsIngressAudioNeedsUpdate,
   updateObsIngress,
   parseObsQualityPreset,
 } from "@/lib/liveKitServer";
@@ -83,15 +84,19 @@ export async function POST(req: Request, context: Ctx) {
           // 画質プリセットが指定されたときは、同じルームでも設定を更新する。
           // OBS配信中は更新できないので、その場合は設定だけ反映せず接続情報を返す。
           const roomChanged = info.roomName !== stream.roomName;
-          let presetApplied = !preset;
-          if (roomChanged || preset) {
+          // 既存キーにも高音質の音声設定（Opusステレオ256kbps・DTX無効）を反映する。
+          // 同じルーム・プリセット未指定でも、音声設定が古ければ更新する。
+          const audioNeedsUpdate = obsIngressAudioNeedsUpdate(info);
+          let presetApplied = !preset && !audioNeedsUpdate;
+          if (roomChanged || preset || audioNeedsUpdate) {
             try {
               await updateObsIngress(
                 reusableIngressId,
                 stream.roomName,
                 session.user.id,
                 session.user.name || session.user.id,
-                preset ?? "high",
+                preset,
+                info.video,
               );
               presetApplied = true;
             } catch (err) {

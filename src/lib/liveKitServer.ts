@@ -1,7 +1,8 @@
 import { createHash, createHmac } from "node:crypto";
 import {
-  AccessToken, DataPacket_Kind, EgressClient, EncodedFileOutput, IngressClient, IngressInput,
-  IngressVideoEncodingOptions, IngressVideoOptions, RoomServiceClient, S3Upload, VideoCodec,
+  AccessToken, AudioCodec, DataPacket_Kind, EgressClient, EncodedFileOutput, IngressAudioEncodingOptions,
+  IngressAudioOptions, IngressClient, IngressInput, IngressVideoEncodingOptions, IngressVideoOptions,
+  RoomServiceClient, S3Upload, VideoCodec,
 } from "livekit-server-sdk";
 
 export type LiveKitConfig = { url: string; httpUrl: string; apiKey: string; apiSecret: string };
@@ -103,6 +104,35 @@ const OBS_SPEC_LIGHT = { frameRate: 30, layers: [
   { quality: 0, width: 640, height: 360, bitrate: 800_000 },
 ] };
 
+// 2026-12-17 音質: 音声オプション未指定だとLiveKit既定（DTX有効・低ビットレート）で
+// 再エンコードされ、勝手にノイズキャンセルされたような途切れ・こもりになる。
+// ゲーム音・音楽も流れる配信なので、Opusステレオ256kbps・DTX無効で固定する。
+export const OBS_AUDIO_BITRATE = 256_000;
+export const OBS_AUDIO_CHANNELS = 2;
+
+function obsIngressAudioOptions(): IngressAudioOptions {
+  return new IngressAudioOptions({
+    encodingOptions: {
+      case: "options",
+      value: new IngressAudioEncodingOptions({
+        audioCodec: AudioCodec.OPUS,
+        bitrate: OBS_AUDIO_BITRATE,
+        disableDtx: true,
+        channels: OBS_AUDIO_CHANNELS,
+      }),
+    },
+  });
+}
+
+// 既存Ingressの音声設定が高音質設定と一致しているか（再利用時に更新が要るか判定）。
+export function obsIngressAudioNeedsUpdate(info: { audio?: IngressAudioOptions } | null | undefined): boolean {
+  const enc = info?.audio?.encodingOptions;
+  if (!enc || enc.case !== "options") return true;
+  const v = enc.value;
+  return v.audioCodec !== AudioCodec.OPUS || v.bitrate < OBS_AUDIO_BITRATE
+    || v.disableDtx !== true || v.channels !== OBS_AUDIO_CHANNELS;
+}
+
 function obsIngressVideoOptions(preset: ObsQualityPreset = "high"): IngressVideoOptions {
   const spec = preset === "balanced" ? OBS_SPEC_BALANCED : preset === "light" ? OBS_SPEC_LIGHT : OBS_SPEC_HIGH;
   return new IngressVideoOptions({
@@ -126,6 +156,7 @@ export async function createObsIngress(roomName: string, creatorId: string, name
     participantIdentity: `${creatorId}:obs`,
     participantName: name,
     enableTranscoding: true,
+    audio: obsIngressAudioOptions(),
     video: obsIngressVideoOptions(preset),
   });
 }
@@ -147,7 +178,10 @@ export async function getObsIngress(ingressId: string) {
 
 // 既存Ingressを別ルームへ付け替える（キーは維持）。画質設定も
 // 1080p60・3層へ揃えるので、再利用時にも高画質設定が効く。
-export async function updateObsIngress(ingressId: string, roomName: string, creatorId: string, name: string, preset: ObsQualityPreset = "high") {
+export async function updateObsIngress(
+  ingressId: string, roomName: string, creatorId: string, name: string,
+  preset: ObsQualityPreset | null = "high", existingVideo?: IngressVideoOptions,
+) {
   const client = liveKitIngressClient();
   if (!client) throw new Error("ライブ配信サービスが設定されていません");
   return client.updateIngress(ingressId, {
@@ -156,7 +190,9 @@ export async function updateObsIngress(ingressId: string, roomName: string, crea
     participantIdentity: `${creatorId}:obs`,
     participantName: name,
     enableTranscoding: true,
-    video: obsIngressVideoOptions(preset),
+    audio: obsIngressAudioOptions(),
+    // 画質プリセット未指定の更新（音質設定の反映など）では既存の映像設定を保つ。
+    video: preset ? obsIngressVideoOptions(preset) : (existingVideo ?? obsIngressVideoOptions("high")),
   });
 }
 
