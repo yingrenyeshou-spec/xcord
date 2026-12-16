@@ -18,6 +18,7 @@ import {
   cameraFacingFromLabel,
   cameraFacingText,
   nextCameraDeviceId,
+  getActiveVideoDeviceId,
   getUserMediaWithSavedMicFallback,
   type CallDeviceKind,
 } from "@/lib/callDevices";
@@ -196,7 +197,9 @@ export default function CallDeviceSettings({
     if (switching || !onSwitchVideo) return;
     setSwitchError("");
     const list = dedupeCallDevices(await listCallDevices()).filter((d) => d.kind === "videoinput");
-    const next = nextCameraDeviceId(list, getCallDeviceId("videoinput"));
+    // 2141 通話 #7: 保存IDではなく現在トラックの deviceId を基準にする
+    // (既定カメラ使用時に同じカメラを選び直さない)。
+    const next = nextCameraDeviceId(list, getActiveVideoDeviceId() || getCallDeviceId("videoinput"));
     if (!next) { setSwitchError("切り替えられるカメラが見つかりません。カメラの許可を確認してください。"); setOpen(true); return; }
     await pick("videoinput", next, onSwitchVideo);
   };

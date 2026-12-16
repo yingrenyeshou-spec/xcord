@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getSocket } from "@/lib/socket";
-import { applyCallSpeaker, applyVideoSenderBitrate, CALL_DEVICE_CHANGED_EVENT, callAudioConstraints, callVideoConstraints, getUserMediaWithSavedMicFallback, getUserMediaWithSavedVideoFallback, setCallDeviceId } from "@/lib/callDevices";
+import { applyCallSpeaker, applyVideoSenderBitrate, CALL_DEVICE_CHANGED_EVENT, callAudioConstraints, callVideoConstraints, getUserMediaWithSavedMicFallback, getUserMediaWithSavedVideoFallback, registerActiveVideoTrack, setCallDeviceId, unregisterActiveVideoTrack } from "@/lib/callDevices";
 import { ensureIceServers, getIceServers } from "@/lib/iceServers";
 import { captureScreen, captureGameCanvas } from "@/lib/screenCapture";
 import { acquireCallWakeLock, releaseCallWakeLock } from "@/lib/callWakeLock";
@@ -96,6 +96,11 @@ export function useVoiceChannel(options?: { deafened?: boolean; blockedUserIds?:
   // 2026-12-16 日次 #13: ブロック相手のサウンドボードを鳴らさない。
   const blockedUserIdsRef = useRef<Set<string>>(options?.blockedUserIds ?? new Set());
   useEffect(() => { blockedUserIdsRef.current = options?.blockedUserIds ?? new Set(); }, [options?.blockedUserIds]);
+  // 2026-12-16 連続スイープ 2141 通話 #1: サーバーミュート中フラグ。
+  // サーバー側でも強制されるが、正規クライアントはマイクを閉じ音声
+  // トランシーバーを recvonly にして SDP 音声方向ゲートに合わせる。
+  const serverMutedRef = useRef(false);
+  const serverMuteTimerRef = useRef<number | null>(null);
   // 2026-12-14 連続スイープ 1341 #13: デフン解除の遷移検出用。
   const prevDeafenedRef = useRef(!!options?.deafened);
   // 2026-11-22 05:41 #13: デフン中は PTT (Vキー) でもマイクが開かないよう、
@@ -145,6 +150,12 @@ export function useVoiceChannel(options?: { deafened?: boolean; blockedUserIds?:
   }, [options?.deafened]); // eslint-disable-line react-hooks/exhaustive-deps
   const [joined, setJoined] = useState(false);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
+  // 2141 通話 #7: 外カメ/内カメ切替が現在トラック基準で選べるよう登録する。
+  useEffect(() => {
+    const track = localStream?.getVideoTracks()[0] ?? null;
+    registerActiveVideoTrack(track);
+    return () => unregisterActiveVideoTrack(track);
+  }, [localStream]);
   const [peers, setPeers] = useState<VoicePeer[]>([]);
   // D5 (2026-11-21): 参加・退出の視覚フィードバック用。直近の参加／退出を
   // 最大3件・6秒だけ保持し、表示側で「○○さんが参加しました」と出す。
@@ -279,6 +290,33 @@ export function useVoiceChannel(options?: { deafened?: boolean; blockedUserIds?:
       peerMetaRef.current.delete(socketId);
     }
   }, []);
+  // 2141 通話 #2: ブロック相手との PC だけを閉じる (タイル・メタ情報は
+  // 残し、voice:state の参加者表示は維持する。再offer 対象にもしない)。
+  const closePeerConnectionOnly = useCallback((socketId: string) => {
+    clearIceRecoveryTimer(socketId);
+    iceRestartAttemptsRef.current.delete(socketId);
+    iceRestartInFlightRef.current.delete(socketId);
+    pendingReofferRef.current.delete(socketId);
+    pendingCandidatesRef.current.delete(socketId);
+    droppedPeersRef.current.delete(socketId);
+    clearReofferTimer(socketId);
+    const pc = pcsRef.current.get(socketId);
+    if (pc) pc.onconnectionstatechange = null;
+    pc?.close();
+    pcsRef.current.delete(socketId);
+    setPeers((prev) => prev.map((peer) => (peer.socketId === socketId ? { ...peer, stream: undefined } : peer)));
+  }, []);
+  // 2141 通話 #2: 通話中にブロック関係が判明したら既存 PC も即閉じる
+  // (従来は自動ミュートだけで映像・画面共有・IP候補が渡り続けた)。
+  useEffect(() => {
+    const blocked = options?.blockedUserIds;
+    if (!blocked || blocked.size === 0) return;
+    for (const [socketId, meta] of Array.from(peerMetaRef.current.entries())) {
+      if (meta.userId && blocked.has(meta.userId) && pcsRef.current.has(socketId)) {
+        closePeerConnectionOnly(socketId);
+      }
+    }
+  }, [options?.blockedUserIds, closePeerConnectionOnly]);
   // ステージの聴衆かどうか（StagePanel が設定）。聴衆の間は PTT でもマイクを有効化しない。
   const stageAudienceRef = useRef(false);
   // 2026-12-15 連続スイープ 0541 #17: マイク無しで聞くだけ参加中か。
@@ -329,6 +367,7 @@ export function useVoiceChannel(options?: { deafened?: boolean; blockedUserIds?:
   // ミュート表示のまま新マイクが開いてしまう。
   const micTrackEnabledFromRefs = useCallback(() => (
     audioEnabledRef.current && !deafenedRef.current && !stageAudienceRef.current
+      && !serverMutedRef.current
       && (!pttEnabledRef.current || pttKeyHeldRef.current)
   ), []);
   // 2026-12-07 blitz I班 #17: カメラ／マイクのデバイス切断検知。
@@ -600,6 +639,13 @@ export function useVoiceChannel(options?: { deafened?: boolean; blockedUserIds?:
     stageAudienceRef.current = false;
     setStageAudienceState(false);
     listenOnlyRef.current = false;
+    // 2141 通話 #1: 退出・拒否でサーバーミュート表示状態を落とす
+    // (再参加時はサーバーが voice:moderation で知らせ直す)。
+    serverMutedRef.current = false;
+    if (serverMuteTimerRef.current !== null) {
+      window.clearTimeout(serverMuteTimerRef.current);
+      serverMuteTimerRef.current = null;
+    }
     // 2026-12-07 blitz #1: 参加先を忘れる。残っていると、取得中の
     // startScreenShareWithTrack が「参加中」と誤認して共有トラックを
     // screenTrackRef に残し、次回参加時の createPC が無条件で載せる。
@@ -716,6 +762,12 @@ export function useVoiceChannel(options?: { deafened?: boolean; blockedUserIds?:
   }, [handleIceFailure]);
 
   const createPC = useCallback((targetSocketId: string, channelId: string, stream: MediaStream, userId: string) => {
+    // 2141 通話 #2: ブロック関係の相手とは PC を張らない (呼び出し側の
+    // catch で握りつぶされる。映像・画面共有・IP候補を渡さない)。
+    const targetMeta = peerMetaRef.current.get(targetSocketId);
+    if (targetMeta?.userId && blockedUserIdsRef.current.has(targetMeta.userId)) {
+      throw new Error("blocked-peer");
+    }
     const pc = new RTCPeerConnection({ iceServers: getIceServers() });
     // 2026-12-14 連続スイープ 2141 #2: ステージ聴衆はローカルトラックを
     // 載せず recvonly トランシーバーだけ作る。従来は無効化したマイクを
@@ -733,7 +785,9 @@ export function useVoiceChannel(options?: { deafened?: boolean; blockedUserIds?:
     const hasAudioTrack = stream.getAudioTracks().some((tr) => tr.readyState === "live");
     const hasVideoTrack = stream.getVideoTracks().some((tr) => tr.readyState === "live")
       || (!!screenTrackRef.current && screenTrackRef.current.readyState === "live");
-    if (!hasAudioTrack) pc.addTransceiver("audio", { direction: "recvonly" });
+    // 2141 通話 #1: サーバーミュート中は音声を載せず recvonly にする
+    // (画面共有のシステム音声も含む。サーバーの SDP 音声方向ゲート対応)。
+    if (!hasAudioTrack || serverMutedRef.current) pc.addTransceiver("audio", { direction: "recvonly" });
     if (!hasVideoTrack) pc.addTransceiver("video", { direction: "recvonly" });
     const screenTrack = screenTrackRef.current;
     const sharingScreen = !!screenTrack && screenTrack.readyState === "live";
@@ -743,6 +797,7 @@ export function useVoiceChannel(options?: { deafened?: boolean; blockedUserIds?:
     // は画面1本だけにし、共有終了時は stopScreenShare がカメラへ戻す。
     stream.getTracks().forEach((t) => {
       if (sharingScreen && t.kind === "video") return;
+      if (serverMutedRef.current && t.kind === "audio") return;
       const sender = pc.addTrack(t, stream);
       if (t.kind === "video") applyVideoSenderBitrate(sender, false, pcsRef.current.size + 1);
     });
@@ -756,7 +811,7 @@ export function useVoiceChannel(options?: { deafened?: boolean; blockedUserIds?:
     }
     // #12: 画面共有のシステム音声も同じく新規参加者向けに載せる（映像と同じ扱い）。
     const screenAudioTrack = screenAudioTrackRef.current;
-    if (screenAudioTrack && screenAudioTrack.readyState === "live" && !pc.getSenders().some((snd) => snd.track === screenAudioTrack)) {
+    if (!serverMutedRef.current && screenAudioTrack && screenAudioTrack.readyState === "live" && !pc.getSenders().some((snd) => snd.track === screenAudioTrack)) {
       pc.addTrack(screenAudioTrack, new MediaStream([screenAudioTrack]));
     }
     }
@@ -887,6 +942,9 @@ export function useVoiceChannel(options?: { deafened?: boolean; blockedUserIds?:
     const userId = userIdRef.current;
     if (!channelId || !stream || !userId) return;
     if (!knownPeerIdsRef.current.has(socketId)) return;
+    // 2141 通話 #2: ブロック相手へ再offer しない。
+    const reofferMeta = peerMetaRef.current.get(socketId);
+    if (reofferMeta?.userId && blockedUserIdsRef.current.has(reofferMeta.userId)) return;
     // 2026-12-15 ボイス班: 再offerの成否によらず、在籍中の参加者の
     // タイルは表示する (dropPeer で消えたまま voice:state が来ないと
     // 戻らなかった)。ストリームは ontrack で後から入る。
@@ -935,8 +993,10 @@ export function useVoiceChannel(options?: { deafened?: boolean; blockedUserIds?:
     userId: string,
     name: string,
     video: boolean,
-    extras?: { displayName?: string; avatarUrl?: string; stageAudience?: boolean }
+    extras?: { displayName?: string; avatarUrl?: string; stageAudience?: boolean; blockedUserIds?: Set<string> }
   ) => {
+    // 2141 通話 #2: 参加前に取得したブロック一覧を即時反映する。
+    if (extras?.blockedUserIds) blockedUserIdsRef.current = extras.blockedUserIds;
     // 2026-11-22 1341 #2: この参加試行の世代を取る。getUserMedia の待機中に
     // leave() されると世代が進むため、戻った時点で参加を取りやめる。
     const joinGen = ++joinGenRef.current;
@@ -1207,6 +1267,11 @@ export function useVoiceChannel(options?: { deafened?: boolean; blockedUserIds?:
       droppedPeersRef.current.delete(socketId);
       reofferAttemptsRef.current.delete(socketId);
       reofferCooldownRef.current.delete(socketId);
+      // 2141 通話 #2: ブロック相手とは PC を張らない (参加音も鳴らさない)。
+      if (peerUserId && blockedUserIdsRef.current.has(peerUserId)) {
+        closePeerConnectionOnly(socketId);
+        return;
+      }
       // 2026-12-13 連続スイープ 0541 #28: デフン中は参加音も鳴らさない。
       if (!deafenedRef.current) playUiSound("join");
       // 2026-12-07 blitz I班 #4: 既存PCを閉じてから作り直す。
@@ -1238,6 +1303,14 @@ export function useVoiceChannel(options?: { deafened?: boolean; blockedUserIds?:
       }
     };
     const onSignal = async ({ fromSocketId, signal }: any) => {
+      // 2141 通話 #2: ブロック相手からのシグナルには応答しない
+      // (サーバー側中継停止と二重の防壁。candidate も含む)。
+      const senderMeta = peerMetaRef.current.get(fromSocketId)
+        ?? peersRef.current.find((peer) => peer.socketId === fromSocketId);
+      if (senderMeta?.userId && blockedUserIdsRef.current.has(senderMeta.userId)) {
+        closePeerConnectionOnly(fromSocketId);
+        return;
+      }
       // 2141 #2: 非スピーカーからの送信方向付き offer/answer には応答しない
       // (サーバー側で中継が止まるはずだが、既存PC・競合への二重の防壁)。
       if (signal?.type === "offer" || signal?.type === "answer") {
@@ -1302,6 +1375,14 @@ export function useVoiceChannel(options?: { deafened?: boolean; blockedUserIds?:
           // 増えた場合も送信方向にしない)。
           if (stageAudienceRef.current) {
             pc.getTransceivers().forEach((tr) => { try { tr.direction = "recvonly"; } catch {} });
+          } else if (serverMutedRef.current) {
+            // 2141 通話 #1: サーバーミュート中の answer は音声 recvonly。
+            pc.getTransceivers().forEach((tr) => {
+              const kind = tr.receiver.track?.kind || tr.sender.track?.kind;
+              if (kind === "audio") {
+                try { tr.direction = "recvonly"; } catch {}
+              }
+            });
           } else if (listenOnlyRef.current) {
             // 0541 #17: マイク無し参加は音声だけ recvonly にする
             // (カメラ・画面共有の映像は送れる)。
@@ -1391,6 +1472,12 @@ export function useVoiceChannel(options?: { deafened?: boolean; blockedUserIds?:
               ? "権限が無くなったため、通話を終了しました"
               : reason === "blocked"
                 ? "ブロック関係のため、通話を終了しました"
+                : reason === "moderation"
+                  ? "モデレーターによりボイスチャンネルから切断されました"
+                  : reason === "moderation-cooldown"
+                    ? "モデレーターにより切断されたため、しばらく参加できません"
+                    : reason === "in-other-call"
+                      ? "別の通話に参加中のため、参加できません"
                 // 2026-12-15 グループ通話調査: サーバーが返す
                 // rate-limited / dm-call-active が汎用文言に落ちていた。
                 : reason === "rate-limited"
@@ -1549,7 +1636,7 @@ export function useVoiceChannel(options?: { deafened?: boolean; blockedUserIds?:
     userId: string,
     name: string,
     video: boolean,
-    extras?: { displayName?: string; avatarUrl?: string; stageAudience?: boolean }
+    extras?: { displayName?: string; avatarUrl?: string; stageAudience?: boolean; blockedUserIds?: Set<string> }
   ): Promise<boolean> => {
     if (joiningRef.current) return false;
     // 既に同じチャンネルに参加済み（ストリーム取得済み）なら何もしない。
@@ -1814,6 +1901,11 @@ export function useVoiceChannel(options?: { deafened?: boolean; blockedUserIds?:
     // 移動すると cleanup で聴衆フラグが消えて常駐バーから話せてしまった。
     if (stageAudienceRef.current && nextAudioEnabled) {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "ステージの聴衆はマイクを使えません", kind: "discord" } }));
+      return;
+    }
+    // 2141 通話 #1: サーバーミュート中は自己解除できない。
+    if (serverMutedRef.current && nextAudioEnabled) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "モデレーターによりミュートされています", kind: "discord" } }));
       return;
     }
     const track = stream?.getAudioTracks()[0];
@@ -2690,6 +2782,56 @@ export function useVoiceChannel(options?: { deafened?: boolean; blockedUserIds?:
     if (channelIdRef.current) getSocket().emit("voice:toggle-audio", { channelId: channelIdRef.current, audio: false });
   }, []);
 
+  // 2026-12-16 連続スイープ 2141 通話 #1: サーバーミュートの適用/解除。
+  // 適用時はマイクを閉じ、全 PC の音声トランシーバーを recvonly にして
+  // 再offer する (サーバーの SDP 音声方向ゲートに合わせ、映像・画面
+  // 共有の再ネゴを止めないため)。期限切れ・unmute で方向を戻す
+  // (マイク自体はミュートのまま。解除後は手動でオンにできる)。
+  const applyServerMuteRef = useRef<((untilMs: number | null) => void) | null>(null);
+  const applyServerMute = useCallback((untilMs: number | null) => {
+    if (serverMuteTimerRef.current !== null) {
+      window.clearTimeout(serverMuteTimerRef.current);
+      serverMuteTimerRef.current = null;
+    }
+    const channelId = channelIdRef.current;
+    if (!untilMs || untilMs <= Date.now()) {
+      const wasMuted = serverMutedRef.current;
+      serverMutedRef.current = false;
+      if (wasMuted && channelId) {
+        const micTracks = localStreamRef.current?.getAudioTracks() ?? [];
+        for (const [socketId, pc] of Array.from(pcsRef.current.entries())) {
+          let changed = false;
+          pc.getTransceivers().forEach((tr) => {
+            if (tr.sender.track && micTracks.includes(tr.sender.track) && tr.direction !== "sendrecv") {
+              try { tr.direction = "sendrecv"; changed = true; } catch {}
+            }
+          });
+          if (changed) void sendVoiceOfferOrQueue(socketId, channelId);
+        }
+      }
+      return;
+    }
+    serverMutedRef.current = true;
+    forceMuteAudio();
+    if (channelId) {
+      for (const [socketId, pc] of Array.from(pcsRef.current.entries())) {
+        let changed = false;
+        pc.getTransceivers().forEach((tr) => {
+          const kind = tr.receiver.track?.kind || tr.sender.track?.kind;
+          if (kind === "audio" && tr.direction !== "recvonly") {
+            try { tr.direction = "recvonly"; changed = true; } catch {}
+          }
+        });
+        if (changed) void sendVoiceOfferOrQueue(socketId, channelId);
+      }
+    }
+    serverMuteTimerRef.current = window.setTimeout(() => {
+      serverMuteTimerRef.current = null;
+      applyServerMuteRef.current?.(null);
+    }, Math.min(untilMs - Date.now(), 2_147_483_647));
+  }, [forceMuteAudio, sendVoiceOfferOrQueue]);
+  useEffect(() => { applyServerMuteRef.current = applyServerMute; }, [applyServerMute]);
+
   // プッシュトゥトークの切替。オンにするとキーが押されるまで無音になる。
   const setPttEnabled = useCallback((next: boolean) => {
     setPttEnabledState(next);
@@ -2773,7 +2915,10 @@ export function useVoiceChannel(options?: { deafened?: boolean; blockedUserIds?:
     if (!joined || !pttEnabled) return;
     const isTypingTarget = (t: EventTarget | null) => {
       const el = t as HTMLElement | null;
-      return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
+      // 2026-12-16 連続スイープ 2141 通話 #8: <select> フォーカス中も
+      // Vキーでマイクが開いていた。フォーム要素・編集可能要素は除外する。
+      return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" ||
+        el.tagName === "SELECT" || el.isContentEditable);
     };
     const down = (e: KeyboardEvent) => {
       if (e.code !== "KeyV" || e.repeat || isTypingTarget(e.target)) return;
@@ -2789,6 +2934,8 @@ export function useVoiceChannel(options?: { deafened?: boolean; blockedUserIds?:
       // ステージの聴衆は V キーでも話せない。toggleAudio は PTT 中 return するため
       // このハンドラが唯一の抜け道だった（サーバー側の拒否は別ラウンドで対応）。
       if (stageAudienceRef.current) return;
+      // 2141 通話 #1: サーバーミュート中は V キーでも開かない。
+      if (serverMutedRef.current) return;
       // 2026-11-22 05:41 #13: デフン中は V キーでもマイクを開かない。
       // 従来は deafenedRef を見ず、デフン表示のまま V を押すと声が流れた。
       // 念のためトラックが開いていたらここで閉じる (デフンへの遷移時に
@@ -3085,5 +3232,5 @@ export function useVoiceChannel(options?: { deafened?: boolean; blockedUserIds?:
     }
   }, [handleVideoTrackEnded]);
 
-  return { joined, joining, localStream, localScreenStream, peers, callEvents, videoEnabled, audioEnabled, screenSharing, join, leave, toggleVideo, toggleAudio, toggleScreenShare, shareGameScreen, noiseSuppression, toggleNoiseSuppression, pttEnabled, setPttEnabled, pttActive, setStageAudience, stageAudience, forceMuteAudio, switchAudioInput, switchVideoInput };
+  return { joined, joining, localStream, localScreenStream, peers, callEvents, videoEnabled, audioEnabled, screenSharing, join, leave, toggleVideo, toggleAudio, toggleScreenShare, shareGameScreen, noiseSuppression, toggleNoiseSuppression, pttEnabled, setPttEnabled, pttActive, setStageAudience, stageAudience, forceMuteAudio, applyServerMute, switchAudioInput, switchVideoInput };
 }

@@ -222,10 +222,18 @@ export default function DMChatPage() {
     // 2026-11-19 13:41 #8: 失敗時は楽観更新をサーバー値へ戻し、無言にしない
     // (隣の setNotifyLevel と同じ方式)。
     try {
+      // 2026-12-16 連続スイープ 2141 #24: POST は変更項目 (patch)
+      // だけ送る。従来は両項目を手元の古い値で送っていたため、
+      // 他タブで変えたもう片方を巻き戻した (サーバーは部分更新対応)。
+      // 楽観更新の next は表示用にだけ使う。
       const res = await fetch(`/api/dm/${otherId}/privacy`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(next),
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch),
       });
-      if (!res.ok) {
+      if (res.ok) {
+        // サーバー確定値 (他タブの変更を含む) で表示を揃える。
+        const data = await res.json().catch(() => null);
+        if (data && typeof data === "object") mutatePrivacy(data, { revalidate: false });
+      } else {
         const data = await res.json().catch(() => ({}));
         mutatePrivacy();
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "プライバシー設定の保存に失敗しました", kind: "discord" } }));
@@ -440,7 +448,11 @@ export default function DMChatPage() {
   // 2026-12-15 連続スイープ 0541 DM #5: 冪等キー。応答喪失時の
   // 再送で同じ内容なら同じキーを使い、二重送信を防ぐ。内容が
   // 変わったら新しいキーにする。成功したら破棄する。
-  const pendingClientMessageRef = useRef<{ key: string; signature: string } | null>(null);
+  // 2026-12-16 連続スイープ 2141 #23: 1スロットだと別会話への
+  // 送信で上書きされ、応答喪失→別会話送信→同文再送で二重送信に
+  // なった。署名 (相手・本文・添付・返信先) ごとの Map にする
+  // (失敗分の蓄積を避けるため上限20件で古い順に捨てる)。
+  const pendingClientMessageRef = useRef<Map<string, string>>(new Map());
   // 2026-11-24 1341 #5: 送信世代カウンタ。送信成功で進め、録音開始時の世代と
   // 違えばその録音のアップロード完了 (onRecorded) を破棄する。送信後に完了した
   // アップロードが次のメッセージの添付として残るのを防ぐ。
@@ -1498,14 +1510,19 @@ export default function DMChatPage() {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: message || "メッセージの送信に失敗しました", kind: "discord" } }));
     };
     const signature = JSON.stringify([sentOtherId, finalText, sentImages, sentReplyToId]);
-    if (!pendingClientMessageRef.current || pendingClientMessageRef.current.signature !== signature) {
+    if (!pendingClientMessageRef.current.has(signature)) {
       const key =
         typeof crypto !== "undefined" && "randomUUID" in crypto
           ? crypto.randomUUID().replace(/-/g, "")
           : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 14)}`;
-      pendingClientMessageRef.current = { key, signature };
+      pendingClientMessageRef.current.set(signature, key);
+      while (pendingClientMessageRef.current.size > 20) {
+        const oldest = pendingClientMessageRef.current.keys().next().value;
+        if (oldest === undefined) break;
+        pendingClientMessageRef.current.delete(oldest);
+      }
     }
-    const clientMessageId = pendingClientMessageRef.current.key;
+    const clientMessageId = pendingClientMessageRef.current.get(signature)!;
     try {
       const res = await fetch(`/api/dm/${otherId}`, {
         method: "POST",
@@ -1514,9 +1531,10 @@ export default function DMChatPage() {
       });
       const msg = await res.json().catch(() => ({}));
       if (res.ok) {
-        // 0541 DM #5: 成功したら冪等キーを破棄する (次の送信は別キー)。
-        if (pendingClientMessageRef.current?.key === clientMessageId) {
-          pendingClientMessageRef.current = null;
+        // 0541 DM #5: 成功したらその署名の冪等キーを破棄する
+        // (次の送信は別キー。他署名の保留キーは残す)。
+        if (pendingClientMessageRef.current.get(signature) === clientMessageId) {
+          pendingClientMessageRef.current.delete(signature);
         }
         // 送信済みの下書きは保存分からも消す (往復中に切替していた
         // 場合、戻ったときに送信済み本文が復元されないように)。

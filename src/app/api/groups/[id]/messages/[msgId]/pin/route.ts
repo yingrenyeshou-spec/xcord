@@ -7,6 +7,7 @@ import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { notExpiredWhere } from "@/lib/dmPrivacy";
 import { pushGroupMessageEdited } from "@/lib/realtimeNotify";
 import { isRateLimited } from "@/lib/rateLimit";
+import { hasActiveTimeout } from "@/lib/timeout";
 
 // 2026-12-11 連続スイープ 1341 #9: グループメッセージのピン留め
 // (チャンネルの PATCH /api/channels/[id]/messages/[msgId] { pinned } と同型の
@@ -81,6 +82,11 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   ]);
   const canPin = msg.senderId === session.user.id || !!member?.isAdmin || conversation?.creatorId === session.user.id;
   if (!canPin) return NextResponse.json({ error: "権限がありません" }, { status: 403 });
+  // 2026-12-16 連続スイープ 2141 #13: タイムアウト中のピン追加は不可
+  // (投稿ピンと同じく解除・無変更の再送は許可)。
+  if (body.pinned && !msg.pinned && (await hasActiveTimeout(session.user.id))) {
+    return NextResponse.json({ error: "タイムアウト中はピン留めできません" }, { status: 403 });
+  }
   // #2: 行為者と元送信者の間にブロック関係があれば、レスポンスでも
   // 本文を返さないためピン自体を 403 にする (履歴で非表示の本文を
   // ピン経由で取得できないようにする)。
@@ -102,6 +108,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   // members/route.ts と同じく Serializable＋P2034 リトライ (最大3回) で直列化する。
   // 既にピン留め済みのメッセージの再設定は件数に含めない。
   let updated: any;
+  let pinChanged = false;
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       updated = await prisma.$transaction(async (tx) => {
@@ -110,7 +117,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
         // 上限判定がずれたり、削除済み行の update で P2025 500 になった)。
         const current = await tx.groupMessage.findUnique({
           where: { id: params.msgId },
-          select: { pinned: true, conversationId: true, senderId: true, isSystem: true },
+          select: { pinned: true, conversationId: true, senderId: true, isSystem: true, expiresAt: true },
         });
         if (!current || current.conversationId !== params.id) throw new Error("PIN_NOT_FOUND");
         // #2: 行為者↔元送信者のブロックも Tx 内で再確認する。
@@ -140,11 +147,15 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
         // 権限条件 (メンバーかつ送信者本人／管理人／オーナー) を
         // updateMany の where に入れて単一文で判定する
         // (任命・解任の updateMany 方式と同じ)。
+        // 2026-12-16 連続スイープ 2141 #12: 既に希望状態なら更新も
+        // 配信もしない (where に pinned が逆である条件を入れ、0件なら
+        // 無変更として現行行を返す。権限喪失との区別は下で行う)。
         const res = await tx.groupMessage.updateMany({
           where: {
             id: params.msgId,
             conversationId: params.id,
             isSystem: false,
+            pinned: !body.pinned,
             AND: [notExpiredWhere()],
             conversation: { members: { some: { userId: session.user.id } } },
             OR: [
@@ -155,7 +166,19 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
           },
           data: { pinned: body.pinned },
         });
-        if (res.count === 0) throw new Error("PIN_FORBIDDEN");
+        if (res.count === 0) {
+          const still = await tx.groupMessage.findUnique({
+            where: { id: params.msgId },
+            select: { pinned: true, conversationId: true, expiresAt: true },
+          });
+          if (!still || still.conversationId !== params.id || (still.expiresAt && still.expiresAt <= new Date())) {
+            throw new Error("PIN_NOT_FOUND");
+          }
+          if (still.pinned !== body.pinned) throw new Error("PIN_FORBIDDEN");
+          pinChanged = false;
+          return tx.groupMessage.findUnique({ where: { id: params.msgId } });
+        }
+        pinChanged = true;
         return tx.groupMessage.findUnique({ where: { id: params.msgId } });
       }, { isolationLevel: "Serializable" });
       break;
@@ -177,6 +200,8 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     }
   }
   const view = { ...updated, content: decrypt(updated.content) };
+  // #12: 無変更の再送では全メンバーへ配信しない。
+  if (!pinChanged) return NextResponse.json(view);
   // #2: 配信除外は「行為者 ∪ 元送信者」とのブロック関係で決める。
   // 取得に失敗したら部屋全体へ出さず行為者本人だけへ送る
   // (fail-closed。従来は例外で 500 になりピンだけ成立していた)。

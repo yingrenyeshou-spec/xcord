@@ -246,6 +246,31 @@ export async function forwardToGroup(
   // されたメンバーだけ forceWebPush で Web Push まで届ける。
   // ファンアウトも通常送信と同じ100件チャンクにする。
   // #16: 消えるメッセージはプレビューに本文を入れない。
+  // 2026-12-16 連続スイープ 2141 #14: 通常送信と同じく、メンション宛は
+  // DB 通知行 (messageId 付き) も作る。従来は転送だけ push のみで、
+  // オフラインだと通知一覧に残らなかった。
+  const notifyPreview =
+    expiresAt || (conversation?.members || []).some((sm) => sm.screenshotProtection)
+      ? "新しいメッセージが届きました"
+      : validated.content
+        ? validated.content.slice(0, 140)
+        : null;
+  const mentionedTargets = notifyTargets.filter((m) =>
+    mentionedUsernames.has(m.user.username.toLowerCase())
+  );
+  if (mentionedTargets.length > 0) {
+    await prisma.notification.createMany({
+      data: mentionedTargets.map((m) => ({
+        type: "group_message",
+        recipientId: m.userId,
+        actorId: me,
+        entityId: conversationId,
+        messageId: msg.id,
+        contextLabel: conversation?.name || "グループ",
+        preview: notifyPreview,
+      })),
+    }).catch((err) => console.error("[group forward mention notification] failed", err));
+  }
   for (let ci = 0; ci < notifyTargets.length; ci += 100) {
     const chunk = notifyTargets.slice(ci, ci + 100);
     await Promise.all(
@@ -254,18 +279,14 @@ export async function forwardToGroup(
           recipientId: m.userId,
           type: "group_message",
           actorId: me,
+          // #14: 通常送信と同じくメンション宛は messageId 付きで直行可能に。
+          messageId: mentionedUsernames.has(m.user.username.toLowerCase()) ? msg.id : null,
+          actor: msg.sender,
           entityId: conversationId,
           contextLabel: conversation?.name || "グループ",
           // 2026-12-13 日次 低優先f: 通常送信と同じくスクショ防止ON
           // (送信者・受信者どちらか) では Push 本文を定型文にする。
-          preview:
-            expiresAt ||
-            // 2026-12-14 連続スイープ 2141 #5: 誰か1人でもONなら定型文。
-            (conversation?.members || []).some((sm) => sm.screenshotProtection)
-              ? "新しいメッセージが届きました"
-              : validated.content
-                ? validated.content.slice(0, 140)
-                : null,
+          preview: notifyPreview,
           forceWebPush: mentionAllowedIds.has(m.userId),
         })
       )

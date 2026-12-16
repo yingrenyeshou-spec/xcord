@@ -13,6 +13,7 @@ import { isValidProfileImageUrl } from "@/lib/imagekitUrl";
 import { removePinnedGroupId, removePinnedGroupIdForAll } from "@/lib/groupPins";
 import { refreshGroupMemberHash } from "@/lib/groupMemberHash";
 import { deleteImageKitAttachments } from "@/lib/imagekit-server";
+import { hasActiveTimeout } from "@/lib/timeout";
 
 const userSelect = { id: true, username: true, displayName: true, avatarUrl: true } as const;
 
@@ -112,6 +113,11 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   if (!(await ensureMember(params.id, session.user.id))) {
     return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
   }
+  // 2026-12-16 連続スイープ 2141 #13: lib/timeout.ts の設計どおり
+  // タイムアウト中はサイト全体の書き込みを止める (設定変更も含む)。
+  if (await hasActiveTimeout(session.user.id)) {
+    return NextResponse.json({ error: "タイムアウト中はグループ設定を変更できません" }, { status: 403 });
+  }
   let body;
   try {
     body = (await parseJsonBody(req)) as Record<string, any> | null;
@@ -200,9 +206,34 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
       "name" in data || "iconUrl" in data || "onlyAdminsInvite" in data
         ? await tx.groupConversation.findUnique({
             where: { id: params.id },
-            select: { name: true, iconUrl: true, onlyAdminsInvite: true },
+            select: { name: true, iconUrl: true, onlyAdminsInvite: true, creatorId: true },
           })
         : null;
+    // 2026-12-16 連続スイープ 2141 #12: 実際に変わる項目だけ更新する。
+    // 無変更の PATCH でも update + pushGroupUpdated で全メンバーの画面が
+    // 再取得していた。無変更なら権限だけ再確認して現行値を返し、
+    // 配信も履歴も出さない。
+    const changedData: any = {};
+    if (old) {
+      if ("name" in data && data.name !== old.name) changedData.name = data.name;
+      if ("iconUrl" in data && data.iconUrl !== old.iconUrl) changedData.iconUrl = data.iconUrl;
+      if ("onlyAdminsInvite" in data && data.onlyAdminsInvite !== old.onlyAdminsInvite) {
+        changedData.onlyAdminsInvite = data.onlyAdminsInvite;
+      }
+    }
+    if (old && Object.keys(changedData).length === 0) {
+      const meNow = await tx.groupMember.findUnique({
+        where: { conversationId_userId: { conversationId: params.id, userId: session.user.id } },
+        select: { isAdmin: true },
+      });
+      const permitted =
+        !!meNow &&
+        (!("name" in data || "iconUrl" in data) || meNow.isAdmin || old.creatorId === session.user.id) &&
+        (!("onlyAdminsInvite" in data) || old.creatorId === session.user.id);
+      if (!permitted) return { group: null, oldValues: old, changed: false };
+      const current = await tx.groupConversation.findUnique({ where: { id: params.id } });
+      return { group: current, oldValues: old, changed: false };
+    }
     const res = await tx.groupConversation.updateMany({
       where: {
         id: params.id,
@@ -214,11 +245,11 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
           ...("onlyAdminsInvite" in data ? [{ creatorId: session.user.id }] : []),
         ],
       },
-      data,
+      data: changedData,
     });
-    if (res.count === 0) return { group: null, oldValues: old };
+    if (res.count === 0) return { group: null, oldValues: old, changed: false };
     const updated = await tx.groupConversation.findUnique({ where: { id: params.id } });
-    return { group: updated, oldValues: old };
+    return { group: updated, oldValues: old, changed: true };
   });
   if (!settingsResult.group) {
     // 0件 = 確認と書き込みの間に権限を失った (解任・キック・譲渡)。
@@ -279,7 +310,8 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   }
   // 2026-11-19 13:41 #12: 名前・アイコン・onlyAdminsInvite の変更を
   // 他のメンバーが見ている画面へ即時反映する (group:updated → mutateGroup())。
-  pushGroupUpdated(params.id);
+  // #12: 無変更の PATCH では配信しない。
+  if (settingsResult.changed) pushGroupUpdated(params.id);
   return NextResponse.json(group);
 }
 
@@ -397,10 +429,18 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
     await removePinnedGroupIdForAll(params.id);
     // #8: DB 削除後に添付・アイコンを消す。deleteImageKitAttachments は
     // 全モデル横断の参照確認付き (転送先・アバター等で使用中なら残す)
-    // で throw しない。件数が多い場合に備え 10 件ずつ並行に処理する。
+    // で throw しない。
+    // 2026-12-16 連続スイープ 2141 #16: 添付が数千件あると退出 DELETE が
+    // 分単位ブロックしていたため、応答を待たずバックグラウンドで全件
+    // 処理する (件数上限は付けない＝取りこぼさない。helper 内で並行度を
+    // 制限しつつ全 URL を処理し、結果をログに残す。プロセス再起動で
+    // 中断した分は CDN 上の孤児として残るが、従来もタイムアウトで
+    // 同じだった)。
     const urls = result.attachmentUrls;
-    for (let i = 0; i < urls.length; i += 10) {
-      await Promise.all(urls.slice(i, i + 10).map((u) => deleteImageKitAttachments([u])));
+    if (urls.length > 0) {
+      void deleteImageKitAttachments(urls)
+        .then((r) => console.log("[group delete] attachment cleanup done", { groupId: params.id, total: urls.length, ...r }))
+        .catch((e) => console.error("[group delete] attachment cleanup failed", e));
     }
   } else {
     await removePinnedGroupId(session.user.id, params.id);
@@ -409,7 +449,8 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   // 行はもう開けないため消す。グループ自体が削除された場合は全員分の
   // 同種の行を消す（削除済みグループへのデッドリンク防止）。
   const removedGroupNotifWhere = {
-    type: { in: ["group_invite", "group_admin_promoted", "group_admin_demoted", "group_owner_transferred", "group_call_started", "group_call_ended"] },
+    // 2026-12-16 連続スイープ 2141 #9: group_message (メンション) も消す。
+    type: { in: ["group_invite", "group_admin_promoted", "group_admin_demoted", "group_owner_transferred", "group_call_started", "group_call_ended", "group_message"] },
     entityId: params.id,
     ...(result.deletedGroup ? {} : { recipientId: session.user.id }),
   };

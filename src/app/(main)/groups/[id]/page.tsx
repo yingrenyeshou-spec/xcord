@@ -207,7 +207,12 @@ function GroupChatPageInner() {
   const [text, setText] = useState("");
   const [images, setImages] = useState<string[]>([]);
   // 2026-12-16 連続スイープ 0541 #6: 添付アップロード中は送信を止める (DM版と同じ)。
-  const [uploadingImages, setUploadingImages] = useState(false);
+  // 2026-12-16 連続スイープ 2141 #15: ペースト経路とボタン経路で
+  // フラグを分ける。単一フラグだと先に終わった側が false に戻し、
+  // もう片方のアップロード中でも送信できて添付が取り残された。
+  const [pasteUploading, setPasteUploading] = useState(false);
+  const [buttonUploading, setButtonUploading] = useState(false);
+  const uploadingImages = pasteUploading || buttonUploading;
   const [showGif, setShowGif] = useState(false);
 
   // GIF ピッカーで選んだ GIF を画像添付として追加する（最大4件）。
@@ -220,13 +225,13 @@ function GroupChatPageInner() {
   const handlePasteFiles = async (files: File[]) => {
     if (pasteUploadingRef.current) return;
     pasteUploadingRef.current = true;
-    setUploadingImages(true);
+    setPasteUploading(true);
     try {
       const urls = await uploadPastedFiles(files, "dm", 4 - images.length);
       if (urls.length > 0) setImages((prev) => [...prev, ...urls].slice(0, 4));
     } finally {
       pasteUploadingRef.current = false;
-      setUploadingImages(false);
+      setPasteUploading(false);
     }
   };
   const [showMembers, setShowMembers] = useState(false);
@@ -756,7 +761,10 @@ function GroupChatPageInner() {
   // 残った。1 秒に 1 回へ集約し、429 なら pending に残して 61 秒後に送り直す。
   const markReadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const markReadRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const markReadPendingRef = useRef<string | null>(null);
+  // 2026-12-16 連続スイープ 2141 #11: pending には既読上限 (upTo) も
+  // 保持する。429 リトライで上限なしに再送すると、その間に届いた未見の
+  // 新着まで既読化してしまうため。
+  const markReadPendingRef = useRef<{ id: string; upTo: string } | null>(null);
 
   // 2026-12-10 連続スイープ 0541 #8: 「ここから新着」の境界。画面を開いた
   // 時点で未読だった最初のメッセージを覚えておく。サーバー確定の最初の
@@ -766,17 +774,26 @@ function GroupChatPageInner() {
 
   // このグループの未読を既読にする(開いた時・開いたまま新着を受けた時・タブに戻った時)。
   // 以前はグループ画面から既読APIが一度も呼ばれず、赤バッジが消えなかった。
-  const sendMarkRead = useCallback(async (targetId: string) => {
+  const sendMarkRead = useCallback(async (targetId: string, upTo: string) => {
     try {
-      const res = await fetch(`/api/groups/${targetId}/read`, { method: "POST" });
+      const res = await fetch(`/api/groups/${targetId}/read`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ upToCreatedAt: upTo }),
+      });
       if (res.status === 429) {
-        markReadPendingRef.current = targetId;
+        // #11: リトライでも同じ upTo を保持する。ただし待機中に新しい
+        // markRead() が来ていればそちらの上限が新しいので上書きしない。
+        if (!markReadPendingRef.current || markReadPendingRef.current.id !== targetId) {
+          markReadPendingRef.current = { id: targetId, upTo };
+        }
         if (markReadRetryTimerRef.current) window.clearTimeout(markReadRetryTimerRef.current);
         markReadRetryTimerRef.current = setTimeout(() => {
           markReadRetryTimerRef.current = null;
-          if (markReadPendingRef.current === targetId) {
+          const pending = markReadPendingRef.current;
+          if (pending && pending.id === targetId) {
             markReadPendingRef.current = null;
-            void sendMarkRead(targetId);
+            void sendMarkRead(pending.id, pending.upTo);
           }
         }, 61_000);
       }
@@ -800,13 +817,16 @@ function GroupChatPageInner() {
     // 送信は 1 秒に 1 回へ集約する。タイマー動作中の呼び出しは pending に
     // まとめて 1 秒後に 1 回だけ送る。429 で残った pending は次回フォーカス／
     // 次新着の markRead() か 61 秒後の自動リトライで送り直す。
-    markReadPendingRef.current = groupId;
+    // #11: 上限は markRead した時点の時刻。新着のたびに markRead が
+    // 呼ばれるため集約中は上限も進むが、送信・リトライ時点の時刻では
+    // 既読化しない。
+    markReadPendingRef.current = { id: groupId, upTo: new Date().toISOString() };
     if (markReadTimerRef.current) return;
     markReadTimerRef.current = setTimeout(() => {
       markReadTimerRef.current = null;
       const target = markReadPendingRef.current;
       markReadPendingRef.current = null;
-      if (target) void sendMarkRead(target);
+      if (target) void sendMarkRead(target.id, target.upTo);
     }, 1000);
   }, [groupId, meId, mutate, sendMarkRead]);
 
@@ -826,7 +846,7 @@ function GroupChatPageInner() {
       }
       const pending = markReadPendingRef.current;
       markReadPendingRef.current = null;
-      if (pending) void sendMarkRead(pending);
+      if (pending) void sendMarkRead(pending.id, pending.upTo);
     };
   }, [groupId, sendMarkRead]);
 
@@ -2066,7 +2086,7 @@ function GroupChatPageInner() {
         </div>
         <div className="border-t border-app p-3 space-y-2 relative mobile-composer-shell" style={screenshotProtection && windowHidden ? { filter: "blur(10px)" } : undefined}>
           {replyTo && <ReplyComposerBanner message={replyTo} onClear={() => setReplyTo(null)} />}
-          <ImageUploadButton images={images} setImages={setImages} folder="dm" onUploadingChange={setUploadingImages} />
+          <ImageUploadButton images={images} setImages={setImages} folder="dm" onUploadingChange={setButtonUploading} />
           {showGif && <GifPicker onSelect={addGif} onClose={() => setShowGif(false)} />}
           {/* 2026-12-09 日次 #6: 残り字数カウンター (チャンネル画面と同じ書式)。 */}
           {text.trim().length > 0 && (

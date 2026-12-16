@@ -8,6 +8,7 @@ import { encrypt } from "@/lib/dmCrypto";
 import { decryptMessage } from "@/lib/dmPrivacy";
 import { isRateLimited } from "@/lib/rateLimit";
 import { getNotifyExcludedRecipientIds, shouldNotify } from "@/lib/notifyPrefs";
+import { hasActiveTimeout } from "@/lib/timeout";
 
 const userSelect = { id: true, username: true, displayName: true, avatarUrl: true } as const;
 
@@ -60,6 +61,10 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   // 任命／解任・キックと同じ書き方で、ユーザー単位 10回/分まで。
   if (isRateLimited(`group-transfer:${session.user.id}`, 10, 60_000)) {
     return NextResponse.json({ error: "オーナー譲渡が多すぎます。しばらくしてからお試しください" }, { status: 429 });
+  }
+  // 2026-12-16 連続スイープ 2141 #13: タイムアウト中は譲渡も不可。
+  if (await hasActiveTimeout(session.user.id)) {
+    return NextResponse.json({ error: "タイムアウト中はオーナーを譲渡できません" }, { status: 403 });
   }
 
   let body: any;

@@ -90,6 +90,23 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
     }
   }
 
+  // 2026-12-16 連続スイープ 2141 #20: スクショ防止 ON (自分・相手
+  // どちらか) の会話は転送できない。従来は未確認で、防止 ON の
+  // 会話でも第三者へ平文コピーを送れた (自分の送信分も含め一律)。
+  const screenshotRow = await prisma.dMNotifySetting.findFirst({
+    where: {
+      screenshotProtection: true,
+      OR: [
+        { userId: me, partnerId: other },
+        { userId: other, partnerId: me },
+      ],
+    },
+    select: { userId: true },
+  });
+  if (screenshotRow) {
+    return NextResponse.json({ error: "スクリーンショット防止が有効な会話のメッセージは転送できません" }, { status: 403 });
+  }
+
   const decrypted = decrypt(source.content ?? "");
   // 2026-12-11 連続スイープ 0541 DM #2: 復号できない暗号文は転送しない。
   // decrypt は復号失敗時に暗号文をそのまま返すため、そのまま転送すると

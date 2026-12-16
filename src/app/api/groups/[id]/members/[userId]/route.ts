@@ -10,6 +10,7 @@ import { isRateLimited } from "@/lib/rateLimit";
 import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 import { removePinnedGroupId } from "@/lib/groupPins";
 import { refreshGroupMemberHash } from "@/lib/groupMemberHash";
+import { hasActiveTimeout } from "@/lib/timeout";
 
 const userSelect = { id: true, username: true, displayName: true, avatarUrl: true } as const;
 
@@ -78,6 +79,11 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   // オーナー単位で 10回/分まで。
   if (isRateLimited(`group-admin:${session.user.id}`, 10, 60_000)) {
     return NextResponse.json({ error: "管理人の変更が多すぎます。しばらくしてからお試しください" }, { status: 429 });
+  }
+  // 2026-12-16 連続スイープ 2141 #13: タイムアウト中は任命・解任も不可
+  // (lib/timeout.ts の「サイト全体の書き込みを止める」設計)。
+  if (await hasActiveTimeout(session.user.id)) {
+    return NextResponse.json({ error: "タイムアウト中は管理人の任命・解任はできません" }, { status: 403 });
   }
 
   const { conversation, target } = await loadContext(params.id, session.user.id, params.userId);
@@ -227,6 +233,10 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   if (session.user.id === params.userId) {
     return NextResponse.json({ error: "自分自身をキックすることはできません(退出機能を使ってください)" }, { status: 400 });
   }
+  // #13: タイムアウト中はキックも不可 (自分の退出は対象外)。
+  if (await hasActiveTimeout(session.user.id)) {
+    return NextResponse.json({ error: "タイムアウト中はメンバーをキックできません" }, { status: 403 });
+  }
 
   const { conversation, requester, target } = await loadContext(params.id, session.user.id, params.userId);
   if (!conversation) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
@@ -321,7 +331,8 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   // 行はもう開けないため一緒に消す（削除済みグループへのデッドリンク防止）。
   const removedKickNotifs = await prisma.notification.deleteMany({
     where: {
-      type: { in: ["group_invite", "group_admin_promoted", "group_admin_demoted", "group_owner_transferred", "group_call_started", "group_call_ended"] },
+      // 2026-12-16 連続スイープ 2141 #9: group_message (メンション) も消す。
+      type: { in: ["group_invite", "group_admin_promoted", "group_admin_demoted", "group_owner_transferred", "group_call_started", "group_call_ended", "group_message"] },
       recipientId: params.userId,
       entityId: params.id,
     },

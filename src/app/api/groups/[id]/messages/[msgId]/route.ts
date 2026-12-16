@@ -7,7 +7,7 @@ import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { dmPrivateCreateSchema } from "@/lib/validation";
 import { notExpiredWhere } from "@/lib/dmPrivacy";
 import { hasActiveTimeout } from "@/lib/timeout";
-import { pushGroupMessageDeleted, pushGroupMessageEdited, pushNotification } from "@/lib/realtimeNotify";
+import { notifyNotificationsRemoved, pushGroupMessageDeleted, pushGroupMessageEdited, pushNotification } from "@/lib/realtimeNotify";
 import { extractMentions } from "@/lib/mentions";
 import { deleteImageKitAttachments } from "@/lib/imagekit-server";
 import { isRateLimited } from "@/lib/rateLimit";
@@ -100,6 +100,12 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   const hasImages = (msg.images?.length ?? 0) > 0 || !!msg.imageUrl;
   if (!content.trim() && !hasImages) return NextResponse.json({ error: "内容が空です" }, { status: 400 });
   const newContent = content.trim() ? content : "";
+  // 2026-12-16 連続スイープ 2141 #12: 本文が変わらない編集は更新も
+  // 配信もしない (editedAt だけ進んで全メンバーへ group:edited が
+  // 飛んでいた)。権限・タイムアウト確認は上で済んでいる。
+  if (newContent === decrypt(msg.content)) {
+    return NextResponse.json({ ...msg, content: newContent });
+  }
 
   // 2026-12-13 連続スイープ 2141 #27: 権限確認と書き込みが非原子で、
   // キック競合で権限喪失後の編集が成立した。権限条件 (メンバーかつ
@@ -307,6 +313,22 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   // 2026-11-26 1341 #1 (Team C): DM 削除と同じく ImageKit 側の添付も消す
   // (imageUrl + images[]、ボイスは #voice 付き URL)。helper は throw せず
   // 失敗をログに残すため、ここで失敗しても DB 削除・応答は止めない。
+  // 2026-12-16 連続スイープ 2141 #9: このメッセージへのメンション通知行
+  // (group_message) も消す。残すと本文プレビューと死リンクが通知一覧に
+  // 残り続ける。失敗しても削除自体は成立しているため握りつぶす
+  // (通知一覧側の stale 掃除でも回収される)。
+  try {
+    const mentionNotifs = await prisma.notification.findMany({
+      where: { type: "group_message", messageId: params.msgId },
+      select: { recipientId: true },
+    });
+    if (mentionNotifs.length > 0) {
+      await prisma.notification.deleteMany({ where: { type: "group_message", messageId: params.msgId } });
+      notifyNotificationsRemoved(mentionNotifs.map((n) => n.recipientId));
+    }
+  } catch (e) {
+    console.error("[group message delete] mention notification cleanup failed", e);
+  }
   await deleteImageKitAttachments([msg.imageUrl, ...(msg.images ?? [])]);
   // メンバー全員の開いている画面からも即時消す。
   pushGroupMessageDeleted(params.id, params.msgId);

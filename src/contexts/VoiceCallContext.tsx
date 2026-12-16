@@ -79,28 +79,48 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
   const voice = useVoiceChannel({ deafened, blockedUserIds: blockedPeerIds });
   const { data: session } = useSession();
   const meId = (session?.user as any)?.id as string | undefined;
+  // 2026-12-16 連続スイープ 2141 通話 #2: ブロック一覧は参加前に取得し
+  // (従来は参加後取得＋60秒ポーリングで最大60秒ブロック相手と P2P が
+  // 張られ声・映像が渡った)、参加者変化時にも取り直して即時反映する。
+  // 取得失敗時はサーバー側 voice:signal のブロック中継停止が防壁になる。
+  const loadBlockedPeerIds = useCallback(async (): Promise<Set<string> | null> => {
+    try {
+      const res = await Promise.race([
+        fetch("/api/me/blocks"),
+        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 3000)),
+      ]);
+      if (!res || !res.ok) return null;
+      const data = await res.json().catch(() => null);
+      if (!data) return null;
+      const ids = new Set<string>([
+        ...(Array.isArray(data.blockedIds) ? data.blockedIds : []),
+        ...(Array.isArray(data.blockedByIds) ? data.blockedByIds : []),
+      ]);
+      setBlockedPeerIds((prev) =>
+        prev.size === ids.size && [...ids].every((id) => prev.has(id)) ? prev : ids
+      );
+      return ids;
+    } catch {
+      return null;
+    }
+  }, []);
   useEffect(() => {
     if (!meId || !voice.joined) return;
-    let cancelled = false;
-    const load = async () => {
-      try {
-        const res = await fetch("/api/me/blocks");
-        if (!res.ok) return;
-        const data = await res.json().catch(() => null);
-        if (cancelled || !data) return;
-        const ids = new Set<string>([
-          ...(Array.isArray(data.blockedIds) ? data.blockedIds : []),
-          ...(Array.isArray(data.blockedByIds) ? data.blockedByIds : []),
-        ]);
-        setBlockedPeerIds((prev) =>
-          prev.size === ids.size && [...ids].every((id) => prev.has(id)) ? prev : ids
-        );
-      } catch {}
-    };
-    void load();
-    const timer = window.setInterval(() => void load(), 60_000);
-    return () => { cancelled = true; window.clearInterval(timer); };
-  }, [meId, voice.joined]);
+    void loadBlockedPeerIds();
+    const timer = window.setInterval(() => void loadBlockedPeerIds(), 60_000);
+    return () => { window.clearInterval(timer); };
+  }, [meId, voice.joined, loadBlockedPeerIds]);
+  // 2141 通話 #2: 新しい参加者が現れたらブロック一覧を取り直す
+  // (参加直後にブロックした相手との PC を即閉じるため。5秒スロットル)。
+  const peerIdsKey = voice.peers.map((peer) => peer.userId).sort().join(",");
+  const lastBlockedLoadAtRef = useRef(0);
+  useEffect(() => {
+    if (!meId || !voice.joined || !peerIdsKey) return;
+    const now = Date.now();
+    if (now - lastBlockedLoadAtRef.current < 5000) return;
+    lastBlockedLoadAtRef.current = now;
+    void loadBlockedPeerIds();
+  }, [meId, voice.joined, peerIdsKey, loadBlockedPeerIds]);
   const [target, setTarget] = useState<VoiceCallTarget | null>(null);
   const targetRef = useRef<VoiceCallTarget | null>(null);
   // 2026-12-10 連続スイープ 1341 通話 #12: 参加処理中の参加先。
@@ -239,11 +259,15 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener("app:dm-call-state", onDmCallState);
   }, []);
 
-  // Discord風アクティビティ表示: ボイス参加中は「🔊 〈チャンネル名〉で通話中」、
-  // DM通話中は「🔊 DM通話で通話中」を公開する。抜けたら消す。
+  // Discord風アクティビティ表示: ボイス参加中は汎用表記で公開する。
+  // 2026-12-16 連続スイープ 2141 通話 #3: チャンネル名・グループ名を
+  // 載せると非公開チャンネル名が非メンバーにも配信されていた。
   useEffect(() => {
     if (voice.joined && target) {
-      setActivitySource("voice", { type: "voice", label: target.channelName });
+      setActivitySource("voice", {
+        type: "voice",
+        label: target.serverId ? "ボイスチャンネル" : "グループ通話",
+      });
     } else if (dmCallActive) {
       setActivitySource("voice", { type: "voice", label: "DM通話" });
     } else {
@@ -376,7 +400,12 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
       // になる二重参加が起きた。target の確定は参加成功の後で行う。
       // 2026-12-13 1341 #5: 参加前に確定した聴衆かどうかを join へ渡し、
       // 初期マイク／カメラの時点で閉じる。
-      const initialStageAudience = await fetchStageAudience();
+      // 2141 通話 #2: 参加前にブロック一覧を確定させる (ブロック相手と
+      // PC を張らないため。ステージ判定と並行に取得する)。
+      const [initialStageAudience, blockedIds] = await Promise.all([
+        fetchStageAudience(),
+        loadBlockedPeerIds(),
+      ]);
       // 2026-12-13 連続スイープ 2141 #10: ステージ判定 fetch (最大3秒) の
       // 間に DM通話へ応答していたら参加を取りやめる。DM中チェックは
       // 参加冒頭のみで、fetch中の app:voice-leave は世代キャンセルが
@@ -388,6 +417,8 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
       const ok = await voice.join(nextTarget.channelId, userId, name, video, {
         ...extras,
         stageAudience: initialStageAudience === true,
+        // state 経由だと反映前に peer-joined が来る競合があるため直接渡す。
+        blockedUserIds: blockedIds ?? undefined,
       });
       if (!ok) return false;
       targetRef.current = nextTarget;
@@ -445,7 +476,7 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
       pendingJoinRef.current = null;
       pendingJoinTargetRef.current = null;
     }
-  }, [voice]);
+  }, [voice, loadBlockedPeerIds]);
 
   const leave = useCallback(() => {
     // 2026-12-13 1341 #29b: デフン中に退出すると、デフン開始時に
@@ -541,18 +572,26 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
   }, [leave]);
 
   // 2026-12-16 日次 #21: モデレーターのボイス切断・サーバーミュート。
-  // API (voice-moderation) が権限確認後に本人へ送る。参加中チャンネルが
-  // 一致するときだけ効かせる。
+  // 2026-12-16 連続スイープ 2141 通話 #1: サーバー側状態で強制される
+  // (切断は voice:join-denied reason=moderation、ミュートは期限付き)。
+  // ここではマイクを閉じて音声方向を recvonly にし、案内を出す。
+  // 参加処理中 (target 未確定) の再参加時ミュート通知も拾う。
   useEffect(() => {
     const s = getSocket();
     const onModeration = (payload: any) => {
-      if (!payload?.channelId || targetRef.current?.channelId !== payload.channelId) return;
+      if (!payload?.channelId) return;
+      if (targetRef.current?.channelId !== payload.channelId && pendingJoinRef.current !== payload.channelId) return;
       if (payload.action === "disconnect") {
         leave();
-        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "モデレーターによりボイスチャンネルから切断されました", kind: "discord" } }));
       } else if (payload.action === "mute") {
-        voiceRef.current.forceMuteAudio();
+        const untilMs = typeof payload.mutedUntil === "string"
+          ? Date.parse(payload.mutedUntil)
+          : NaN;
+        voiceRef.current.applyServerMute(Number.isFinite(untilMs) ? untilMs : Date.now() + 10 * 60_000);
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "モデレーターによりミュートされました", kind: "discord" } }));
+      } else if (payload.action === "unmute") {
+        voiceRef.current.applyServerMute(null);
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "ミュートが解除されました", kind: "discord" } }));
       }
     };
     s.on("voice:moderation", onModeration);

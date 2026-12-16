@@ -266,3 +266,28 @@ export function nextCameraDeviceId(
   }
   return list[(idx + 1) % list.length].deviceId;
 }
+
+// 2026-12-16 連続スイープ 2141 通話 #7: 現在使用中のカメラトラックの
+// 登録簿。外カメ/内カメ切替は保存ID基準だと、既定カメラ使用時
+// (保存IDなし) に一覧先頭を現在とみなして同じカメラを選び直すことが
+// あった。通話フック (useVoiceChannel / CallModal) が現在の映像
+// トラックを登録し、切替は getSettings().deviceId を基準にする。
+let activeVideoTrack: MediaStreamTrack | null = null;
+
+export function registerActiveVideoTrack(track: MediaStreamTrack | null): void {
+  activeVideoTrack = track;
+}
+
+export function unregisterActiveVideoTrack(track: MediaStreamTrack | null): void {
+  if (track && activeVideoTrack === track) activeVideoTrack = null;
+}
+
+export function getActiveVideoDeviceId(): string | null {
+  const track = activeVideoTrack;
+  if (!track || track.readyState !== "live") return null;
+  try {
+    return track.getSettings().deviceId || null;
+  } catch {
+    return null;
+  }
+}

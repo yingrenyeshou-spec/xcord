@@ -27,11 +27,7 @@ export function applyPeerVolume(el: HTMLMediaElement | null, volume: number): vo
       entry = { ctx, gain };
       entries.set(el, entry);
       // 選択済みスピーカーがあれば AudioContext 側にも付ける (対応ブラウザのみ)。
-      const sinkId = getCallDeviceId("audiooutput");
-      const ctxWithSink = ctx as AudioContext & { setSinkId?: (id: string) => Promise<void> };
-      if (sinkId && typeof ctxWithSink.setSinkId === "function") {
-        void ctxWithSink.setSinkId(sinkId).catch(() => {});
-      }
+      applyPeerVolumeSink(el);
     }
     el.volume = 1;
     entry.gain.gain.value = v;
@@ -40,4 +36,19 @@ export function applyPeerVolume(el: HTMLMediaElement | null, volume: number): vo
     // WebAudio が使えない環境では 100% までに倒す。
     el.volume = Math.min(1, v);
   }
+}
+
+// 2026-12-16 連続スイープ 2141 通話 #4: 一度 100% 超にして GainNode
+// 経由になると、要素側 applyCallSpeaker (el.setSinkId) では出力先が
+// 変わらなかった (実際の出力は AudioContext 側)。デバイス変更時は
+// 常駐音声層がこちらも呼んで ctx.setSinkId を付け直す。GainNode 未作成
+// の要素では何もしない (要素側 setSinkId が効く)。既定へ戻す選択
+// (保存IDなし) は setSinkId("") で反映する。
+export function applyPeerVolumeSink(el: HTMLMediaElement | null): void {
+  if (!el) return;
+  const entry = entries.get(el);
+  if (!entry) return;
+  const ctxWithSink = entry.ctx as AudioContext & { setSinkId?: (id: string) => Promise<void> };
+  if (typeof ctxWithSink.setSinkId !== "function") return;
+  void ctxWithSink.setSinkId(getCallDeviceId("audiooutput") || "").catch(() => {});
 }

@@ -9,6 +9,7 @@ import { decryptMessage } from "@/lib/dmPrivacy";
 import { getNotifyExcludedRecipientIds, shouldNotify } from "@/lib/notifyPrefs";
 import { checkRateLimited, isRateLimited, recordRateLimitHit } from "@/lib/rateLimit";
 import { refreshGroupMemberHash } from "@/lib/groupMemberHash";
+import { hasActiveTimeout } from "@/lib/timeout";
 
 const userSelect = { id: true, username: true, displayName: true, avatarUrl: true } as const;
 
@@ -70,6 +71,10 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     }),
   ]);
   if (!me || !conversation) return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
+  // 2026-12-16 連続スイープ 2141 #13: タイムアウト中は招待も不可。
+  if (await hasActiveTimeout(session.user.id)) {
+    return NextResponse.json({ error: "タイムアウト中はメンバーを招待できません" }, { status: 403 });
+  }
 
   const isOwner = conversation.creatorId === session.user.id;
   const isAdmin = isOwner || me.isAdmin;

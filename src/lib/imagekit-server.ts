@@ -202,7 +202,12 @@ export async function deleteImageKitAttachments(
   let deleted = 0;
   let failed = 0;
   let skipped = 0;
-  for (const url of targets) {
+  // 2026-12-16 連続スイープ 2141 #16: 1件ずつ直列だと添付数千件の
+  // グループ削除で分単位かかった。並行度を制限したワーカープールで
+  // 全件処理する (上限で打ち切らない＝取りこぼさない。各 URL の
+  // 参照確認×2 の手順は従来どおり)。
+  let nextIndex = 0;
+  const processOne = async (url: string): Promise<void> => {
     // 2026-12-10 連続スイープ 1341 #1: 他のメッセージ行 (転送先コピー
     // など) が同じ URL を参照している間は ImageKit から消さない。
     // 参照確認は throw しない (失敗時は安全側＝消さずに skipped にする)。
@@ -215,7 +220,7 @@ export async function deleteImageKitAttachments(
     }
     if (referenced) {
       skipped += 1;
-      continue;
+      return;
     }
     // 2026-12-11 連続スイープ 2141 #13: deleteFile 直前に参照確認を
     // もう一度行う。最初の確認と削除の間に転送が同じ URL を参照する行を
@@ -231,10 +236,18 @@ export async function deleteImageKitAttachments(
     }
     if (referencedAgain) {
       skipped += 1;
-      continue;
+      return;
     }
     if (await deleteImageKitFileByUrl(url)) deleted += 1;
     else failed += 1;
-  }
+  };
+  const workers = Array.from({ length: Math.min(8, targets.length) }, async () => {
+    while (nextIndex < targets.length) {
+      const url = targets[nextIndex];
+      nextIndex += 1;
+      await processOne(url);
+    }
+  });
+  await Promise.all(workers);
   return { deleted, failed, skipped };
 }

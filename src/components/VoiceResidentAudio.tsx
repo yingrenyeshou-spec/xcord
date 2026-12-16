@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Volume2 } from "lucide-react";
 import { useVoiceCall } from "@/contexts/VoiceCallContext";
 import { applyCallSpeaker, CALL_DEVICE_CHANGED_EVENT } from "@/lib/callDevices";
-import { applyPeerVolume } from "@/lib/peerVolumeAudio";
+import { applyPeerVolume, applyPeerVolumeSink } from "@/lib/peerVolumeAudio";
 
 // 2026-12-07 blitz I班 #2: ボイスチャンネル参加中の常駐・隠し音声層。
 // VoiceCallProvider（(main) レイアウト層）に置き、ページを移動しても
@@ -64,7 +64,12 @@ function PeerAudio({ userId, stream, deafened }: { userId: string; stream: Media
   }, [playBlocked, tryPlay]);
   // 2026-12-10 連続スイープ 0541 通話 #15: 選択した出力先を付ける。
   useEffect(() => {
-    const apply = () => { if (audioRef.current) void applyCallSpeaker(audioRef.current); };
+    // 2141 通話 #4: GainNode 経由 (100%超) の要素は ctx.setSinkId 側も付け直す。
+    const apply = () => {
+      if (!audioRef.current) return;
+      void applyCallSpeaker(audioRef.current);
+      applyPeerVolumeSink(audioRef.current);
+    };
     void apply();
     window.addEventListener(CALL_DEVICE_CHANGED_EVENT, apply);
     // 2026-12-15 グループ通話調査: 通話中に出力デバイスを抜き差ししても

@@ -42,6 +42,12 @@ export async function GET(req: Request) {
   // (reactions/engagements の 10000 と同型)。従来は offset=999999999
   // 級の skip がそのまま DB に渡っていた。
   const listOffset = Number.isFinite(offsetParam) ? Math.min(10_000, Math.max(0, offsetParam)) : 0;
+  // 2026-12-16 連続スイープ 2141 #21: ?q= で相手の表示名・ユーザー名
+  // によるサーバー検索。従来は一覧検索が読み込み済みページ分
+  // (200件＋追加分) しか対象にせず、201人目以降の相手を探せなかった。
+  // 全ページ自動取得は重いため、ランキング確定後に名前一致で絞る
+  // (本文プレビュー検索は従来どおり読み込み済み分のクライアント側)。
+  const searchQuery = (searchParams.get("q") || "").trim().slice(0, 100);
 
   // P0-7 (F2): 従来は DM 全履歴を無制限に取得して JS で相手ごとに重複除去していた。
   // 会話相手を groupBy で列挙し、相手ごとに最新 1 件だけを取る（履歴の件数に比例しない）。
@@ -180,12 +186,26 @@ export async function GET(req: Request) {
     (id) => !blockedPartnerIds.has(id) && !cancelledHiddenSet.has(id)
       && (followedPartnerIds.has(id) || (!pendingSenderSetForCalls.has(id) && !declinedHiddenSet.has(id)))
   );
-  const rankedPartnerIds = Array.from(new Set([...allVisiblePartnerIds, ...callPartnerIds]))
+  let rankedPartnerIds = Array.from(new Set([...allVisiblePartnerIds, ...callPartnerIds]))
     // 0541 DM #3: 期限切れ・境界以前しか無い相手 (表示行なし) は除く。
     .filter((id) => lastActivityByPartner.has(id))
     .sort(
     (a, b) => (lastActivityByPartner.get(b) || 0) - (lastActivityByPartner.get(a) || 0)
   );
+  if (searchQuery && rankedPartnerIds.length > 0) {
+    const matched = await prisma.user.findMany({
+      where: {
+        id: { in: rankedPartnerIds },
+        OR: [
+          { displayName: { contains: searchQuery, mode: "insensitive" } },
+          { username: { contains: searchQuery, mode: "insensitive" } },
+        ],
+      },
+      select: { id: true },
+    });
+    const matchedIds = new Set(matched.map((u) => u.id));
+    rankedPartnerIds = rankedPartnerIds.filter((id) => matchedIds.has(id));
+  }
   const pinnedSet = new Set(pinnedDmIds);
   const rankedUnpinned = rankedPartnerIds.filter((id) => !pinnedSet.has(id));
   const windowPartnerIds = [
@@ -386,6 +406,14 @@ export async function GET(req: Request) {
     // DM一覧に出てしまうのを防ぐ（却下後に通話しても再表示されない）。
     // 2026-12-06 日次スイープ #2: 却下済みの相手の通話も同じく弾く。
     if (cancelledHiddenSet.has(partnerId) || (!followedPartnerIds.has(partnerId) && (pendingSenderSet.has(partnerId) || declinedHiddenSet.has(partnerId))) || blockedPartnerIds.has(partnerId)) continue;
+    // 2026-12-16 連続スイープ 2141 #19: 境界 (hiddenBeforeAt) 以前に
+    // 相手が発信した通話はプレビューに出さない。従来はメッセージ・
+    // 未読・不在着信数には境界があったのに通話プレビューだけ素通り
+    // し、却下前の不在着信が一覧に漏れた (自分の発信分は対象外)。
+    if (c.fromId === partnerId) {
+      const hiddenBefore = hiddenBeforeByPartner.get(partnerId);
+      if (hiddenBefore && c.startedAt <= hiddenBefore) continue;
+    }
     const activityAt = c.endedAt || c.startedAt;
     const existing = map.get(partnerId);
     if (existing && new Date(existing.lastMessage.createdAt) >= new Date(activityAt)) continue;

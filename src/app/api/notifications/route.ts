@@ -297,11 +297,14 @@ async function cleanupStaleNotifications(me: string): Promise<void> {
     where: { recipientId: me, type: { not: "comment" } },
     orderBy: { createdAt: "desc" },
     take: 500,
-    select: { id: true, type: true, entityId: true, actorId: true, serverId: true },
+    select: { id: true, type: true, entityId: true, actorId: true, serverId: true, messageId: true },
   });
   if (recent.length === 0) return;
   const POST_LINKED = new Set(["like", "reaction", "repost", "mention", "post", "announcement"]);
-  const GROUP_TYPES = new Set(["group_invite", "group_admin_promoted", "group_admin_demoted", "group_owner_transferred"]);
+  // 2026-12-16 連続スイープ 2141 #9: group_message (メンション通知行) も
+  // 掃除対象にする。従来は対象外で、メッセージ削除・キック・退出後も
+  // 本文プレビューと死リンクが残った。
+  const GROUP_TYPES = new Set(["group_invite", "group_admin_promoted", "group_admin_demoted", "group_owner_transferred", "group_message"]);
   const isPostLinked = (n: { type: string; entityId: string | null; serverId: string | null }) =>
     POST_LINKED.has(n.type) && !!n.entityId && !(n.type === "mention" && n.serverId);
   const postIds = Array.from(new Set(recent.filter(isPostLinked).map((n) => n.entityId as string)));
@@ -309,7 +312,10 @@ async function cleanupStaleNotifications(me: string): Promise<void> {
   const groupIds = Array.from(new Set(recent.filter((n) => GROUP_TYPES.has(n.type) && n.entityId).map((n) => n.entityId as string)));
   const likeReactionNotifs = recent.filter((n) => (n.type === "like" || n.type === "reaction") && n.actorId && n.entityId);
   const repostNotifs = recent.filter((n) => n.type === "repost" && n.actorId && n.entityId);
-  const [posts, games, groups, reactionRows, repostRows] = await Promise.all([
+  const groupMessageIds = Array.from(
+    new Set(recent.filter((n) => n.type === "group_message" && n.messageId).map((n) => n.messageId as string))
+  );
+  const [posts, games, groups, groupMemberships, groupMessages, reactionRows, repostRows] = await Promise.all([
     postIds.length
       ? prisma.post.findMany({ where: { id: { in: postIds } }, select: { id: true, authorId: true, quotePostId: true } })
       : [],
@@ -318,6 +324,18 @@ async function cleanupStaleNotifications(me: string): Promise<void> {
       : [],
     groupIds.length
       ? prisma.groupConversation.findMany({ where: { id: { in: groupIds } }, select: { id: true } })
+      : [],
+    // #9: グループが残っていても、本人がもうメンバーでなければ開けない
+    // (キック/退出の掃除と通知作成が競合した場合の取りこぼし回収)。
+    groupIds.length
+      ? prisma.groupMember.findMany({
+          where: { userId: me, conversationId: { in: groupIds } },
+          select: { conversationId: true },
+        })
+      : [],
+    // #9: メンション先メッセージ自体が消えていれば死リンクなので消す。
+    groupMessageIds.length
+      ? prisma.groupMessage.findMany({ where: { id: { in: groupMessageIds } }, select: { id: true } })
       : [],
     likeReactionNotifs.length
       ? prisma.postReaction.findMany({
@@ -341,12 +359,18 @@ async function cleanupStaleNotifications(me: string): Promise<void> {
   const postById = new Map(posts.map((p) => [p.id, p] as [string, typeof p]));
   const gameById = new Map(games.map((g) => [g.id, g] as [string, typeof g]));
   const groupIdSet = new Set(groups.map((g) => g.id));
+  const myGroupIdSet = new Set(groupMemberships.map((m) => m.conversationId));
+  const groupMessageIdSet = new Set(groupMessages.map((m) => m.id));
   const heartSet = new Set(reactionRows.filter((r) => r.emoji === "❤️").map((r) => `${r.userId}:${r.postId}`));
   const otherReactionSet = new Set(reactionRows.filter((r) => r.emoji !== "❤️").map((r) => `${r.userId}:${r.postId}`));
   const repostSet = new Set(repostRows.map((r) => `${r.userId}:${r.postId}`));
   const staleIds = recent
     .filter((n) => {
-      if (GROUP_TYPES.has(n.type) && n.entityId) return !groupIdSet.has(n.entityId);
+      if (GROUP_TYPES.has(n.type) && n.entityId) {
+        if (!groupIdSet.has(n.entityId) || !myGroupIdSet.has(n.entityId)) return true;
+        if (n.type === "group_message" && n.messageId && !groupMessageIdSet.has(n.messageId)) return true;
+        return false;
+      }
       if (n.type === "game_hosted" && n.entityId) {
         const g = gameById.get(n.entityId);
         return !g || g.status === "finished" || g.status === "cancelled";

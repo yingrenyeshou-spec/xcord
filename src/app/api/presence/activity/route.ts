@@ -18,6 +18,25 @@ import { pushActivityUpdate } from "@/lib/realtimeNotify";
 // 非フォロワーには空を返す。従来はログイン検査のみで、ブロックした相手や
 // 鍵アカの非フォロワーにも今何をしているかが丸見えだった。
 
+// 2141 通話 #3: 通話中アクティビティのラベルを汎用表記に寄せる
+// (POST 側と、修正前に保存された残存エントリの GET 側の両方)。
+function genericVoiceActivities<T extends { type: string; label: string; detail?: string }>(
+  items: T[],
+): T[] {
+  return items.map((item) =>
+    item.type === "voice"
+      ? {
+          ...item,
+          label:
+            item.label === "DM通話" || item.label === "グループ通話"
+              ? item.label
+              : "ボイスチャンネル",
+          detail: undefined,
+        }
+      : item,
+  );
+}
+
 export async function GET(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
@@ -72,12 +91,12 @@ export async function GET(req: Request) {
     // （POST 側で破棄するが、設定直前の残存エントリもここで落とす）。
     if (u.hideActivity) continue;
     if (id === meId || isLiveAdmin) {
-      out[id] = raw[id];
+      out[id] = genericVoiceActivities(raw[id]);
       continue;
     }
     if (blockedByThem.has(id)) continue;
     if (u.isPrivate && !following.has(id)) continue;
-    out[id] = raw[id];
+    out[id] = genericVoiceActivities(raw[id]);
   }
   return NextResponse.json({ activities: out });
 }
@@ -97,8 +116,13 @@ export async function POST(req: Request) {
     if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "too_large" }, { status: 413 });
     return NextResponse.json({ error: "bad_json" }, { status: 400 });
   }
-  const items = sanitizeActivities((body as { activities?: unknown } | null)?.activities);
-  if (items === null) return NextResponse.json({ error: "bad_activities" }, { status: 400 });
+  const sanitized = sanitizeActivities((body as { activities?: unknown } | null)?.activities);
+  if (sanitized === null) return NextResponse.json({ error: "bad_activities" }, { status: 400 });
+  // 2026-12-16 連続スイープ 2141 通話 #3: 通話中アクティビティに
+  // 非公開チャンネル名・グループ名を載せない。閲覧ゲートは鍵アカ／
+  // ブロックのみで、非メンバーにも名前が配信されていた。クライアント
+  // 側も汎用表記にするが、改変クライアント対策にサーバーでも寄せる。
+  const items = genericVoiceActivities(sanitized);
   // 2026-12-10 連続スイープ 1541 #1: hideActivity 設定中は投稿を破棄する。
   // クライアントは localStorage でも送信を止めるが、他端末（設定を知らない
   // 端末）のハートビート投稿もここで止める。残存エントリも消す。

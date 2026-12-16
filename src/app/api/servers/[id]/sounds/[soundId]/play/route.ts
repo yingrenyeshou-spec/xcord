@@ -30,8 +30,16 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const server = await prisma.server.findUnique({ where: { id: params.id } });
   if (!server) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
 
-  const member = await prisma.serverMember.findUnique({ where: { userId_serverId: { userId: me, serverId: params.id } } });
+  const member = await prisma.serverMember.findUnique({
+    where: { userId_serverId: { userId: me, serverId: params.id } },
+    select: { id: true, timeoutUntil: true },
+  });
   if (!member) return NextResponse.json({ error: "このサーバーのメンバーではありません" }, { status: 403 });
+  // 2026-12-16 連続スイープ 2141 通話 #5: タイムアウト中は鳴らせない
+  // (発言と同等の音声出力。従来は timeoutUntil を見ていなかった)。
+  if (member.timeoutUntil && new Date(member.timeoutUntil) > new Date()) {
+    return NextResponse.json({ error: "タイムアウト中はサウンドボードを使えません" }, { status: 403 });
+  }
 
   const sound = await prisma.serverSound.findUnique({ where: { id: params.soundId } });
   if (!sound || sound.serverId !== params.id) {
@@ -81,6 +89,14 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   }
   if (!joinedChannelId) {
     return NextResponse.json({ error: "ボイスチャンネルに参加していません" }, { status: 403 });
+  }
+
+  // 2141 通話 #5: サーバーミュート中も鳴らせない (server.js の状態)。
+  const isVoiceServerMuted = (global as any)._isVoiceServerMuted as
+    | ((channelId: string, userId: string) => boolean)
+    | undefined;
+  if (typeof isVoiceServerMuted === "function" && isVoiceServerMuted(joinedChannelId, me)) {
+    return NextResponse.json({ error: "ミュート中はサウンドボードを使えません" }, { status: 403 });
   }
 
   // 2026-12-12 連続スイープ 2141 通話 #18: ステージの聴衆は鳴らせない。

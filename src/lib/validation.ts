@@ -114,16 +114,28 @@ export function dmAttachmentsOwnedBy(urls: (string | null | undefined)[], userId
     if (!url) return true;
     let segments: string[];
     try {
-      segments = new URL(url).pathname.split("/").filter(Boolean);
+      // 2026-12-16 連続スイープ 2141 #18: imagekitUrl.ts の
+      // hasDisallowedPrivateFolder と同じくセグメントをデコード
+      // してから判定する。従来は生セグメント比較のため %64m
+      // (="dm") 等のエンコード済みフォルダ名で所有権チェックを
+      // 迂回できた (CDN がデコードして解決する場合)。デコード
+      // 結果に区切り文字が含まれる形 (%64m%2f<file> 等) も
+      // 分割して同じ判定に載せる。
+      segments = new URL(url).pathname
+        .split("/")
+        .filter(Boolean)
+        .flatMap((seg) => {
+          let decoded = seg;
+          try { decoded = decodeURIComponent(seg); } catch {}
+          return decoded.split(/[\\/]/).filter(Boolean);
+        });
     } catch {
       return false;
     }
     const dmIndex = segments.findIndex((seg) => seg.toLowerCase() === "dm");
     if (dmIndex === -1) return true;
     const fileName = segments[dmIndex + 1] || "";
-    let decoded = fileName;
-    try { decoded = decodeURIComponent(fileName); } catch {}
-    return decoded.startsWith(`${userId}-`);
+    return fileName.startsWith(`${userId}-`);
   });
 }
 // 2026-12-16 連続スイープ 0941 #7: 今ログ/BeReal は画像か動画だけ。

@@ -10,8 +10,8 @@ import { usePeerVolume } from "@/hooks/usePeerVolume";
 import { callMediaErrorMessage } from "@/lib/callMediaError";
 import { setDmCallAudioState, setDmCallDeafenedState } from "@/components/GlobalCallManager";
 import CallDeviceSettings from "@/components/CallDeviceSettings";
-import { applyCallSpeaker, CALL_DEVICE_CHANGED_EVENT } from "@/lib/callDevices";
-import { applyPeerVolume } from "@/lib/peerVolumeAudio";
+import { applyCallSpeaker, CALL_DEVICE_CHANGED_EVENT, registerActiveVideoTrack, unregisterActiveVideoTrack } from "@/lib/callDevices";
+import { applyPeerVolume, applyPeerVolumeSink } from "@/lib/peerVolumeAudio";
 import { formatCallDuration } from "@/lib/voiceFormat";
 
 interface CallModalProps {
@@ -83,7 +83,12 @@ function RemoteAudio({ stream, volume, deafened }: { stream: MediaStream | null;
   // 2026-12-10 連続スイープ 0541 通話 #15: 選択した出力先を付ける。
   // setSinkId 非対応ブラウザでは何もしない（OS 既定のまま）。
   useEffect(() => {
-    const apply = () => { if (ref.current) void applyCallSpeaker(ref.current); };
+    // 2141 通話 #4: GainNode 経由 (100%超) の要素は ctx.setSinkId 側も付け直す。
+    const apply = () => {
+      if (!ref.current) return;
+      void applyCallSpeaker(ref.current);
+      applyPeerVolumeSink(ref.current);
+    };
     void apply();
     // 2026-12-13 連続スイープ 0541 #30: スピーカー選択が非対応・失敗
     // でも無言だった。ユーザーが明示的に選んだときだけ知らせる
@@ -91,6 +96,7 @@ function RemoteAudio({ stream, volume, deafened }: { stream: MediaStream | null;
     const onDeviceChanged = (e: Event) => {
       const d = (e as CustomEvent<{ kind?: string; deviceId?: string | null }>).detail;
       if (!ref.current) return;
+      applyPeerVolumeSink(ref.current);
       void applyCallSpeaker(ref.current).then((ok) => {
         if (!ok && d?.kind === "audiooutput" && d?.deviceId) {
           window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "このブラウザではスピーカーを切り替えられませんでした（OSの既定出力のままです）" } }));
@@ -148,6 +154,12 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
   // (#11 の muted と同じ系統の不具合。)
   const localVideoRef = useCallback((el: HTMLVideoElement | null) => {
     if (el && localStream) el.srcObject = localStream;
+  }, [localStream]);
+  // 2141 通話 #7: 外カメ/内カメ切替が現在トラック基準で選べるよう登録する。
+  useEffect(() => {
+    const track = localStream?.getVideoTracks()[0] ?? null;
+    registerActiveVideoTrack(track);
+    return () => unregisterActiveVideoTrack(track);
   }, [localStream]);
   // 2026-12-13 連続スイープ 0541 #30: PiP 用に要素自体も保持する。
   const remoteVideoElRef = useRef<HTMLVideoElement | null>(null);

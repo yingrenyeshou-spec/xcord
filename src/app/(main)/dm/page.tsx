@@ -95,20 +95,31 @@ export default function DMListPage() {
   const [extraDmsHasMore, setExtraDmsHasMore] = useState<boolean | null>(null);
   const [loadingMoreDms, setLoadingMoreDms] = useState(false);
   const dmsGenerationRef = useRef(0);
-  const allDms = useMemo(() => {
+  const baseDms = useMemo(() => {
     const first = Array.isArray(data) ? data : [];
     const seen = new Set(first.map((c: any) => c.partner.id));
     return [...first, ...extraDms.filter((c: any) => !seen.has(c.partner.id))];
   }, [data, extraDms]);
-  const dmHasMore = extraDmsHasMore ?? (allDms.filter((c: any) => !c.isPinned).length >= 200);
+  // 2026-12-16 連続スイープ 2141 #21: 検索中はサーバー検索
+  // (/api/dm?q=) の結果を別枠で合流させる。extraDms に混ぜると
+  // 「さらに表示」の offset (読み込み済み件数) がずれてページを
+  // 飛ばすため、baseDms と分けて持ち、表示用 allDms でのみ合流。
+  const [searchDms, setSearchDms] = useState<any[]>([]);
+  const allDms = useMemo(() => {
+    const seen = new Set(baseDms.map((c: any) => c.partner.id));
+    return [...baseDms, ...searchDms.filter((c: any) => !seen.has(c.partner.id))];
+  }, [baseDms, searchDms]);
+  const dmHasMore = extraDmsHasMore ?? (baseDms.filter((c: any) => !c.isPinned).length >= 200);
   // 2026-12-16 連続スイープ 0541 #21: 追加ページ分 (extraDms) も
   // ピン・既読操作で更新する (mutate は1ページ目だけのため)。
   const updateExtraDm = (partnerId: string, patch: (c: any) => any) => {
     setExtraDms((prev) => prev.map((c: any) => (c.partner?.id === partnerId ? patch(c) : c)));
+    // #21: サーバー検索で合流した行も同じく更新する。
+    setSearchDms((prev) => prev.map((c: any) => (c.partner?.id === partnerId ? patch(c) : c)));
   };
   const loadMoreDms = async () => {
     if (loadingMoreDms || !dmHasMore) return;
-    const offset = allDms.filter((c: any) => !c.isPinned).length;
+    const offset = baseDms.filter((c: any) => !c.isPinned).length;
     const generation = dmsGenerationRef.current;
     setLoadingMoreDms(true);
     try {
@@ -196,6 +207,27 @@ export default function DMListPage() {
   // 検索欄は既存の会話の絞り込み専用 (D-U4)。新規DMのユーザー検索は
   // 「＋ 新規DM」ボタンから開く NewDmModal が担う。
   const [q, setQ] = useState("");
+  // #21: 検索語が入ったら 300ms デバウンスでサーバー検索し、
+  // 読み込み済みページ外の相手も候補に入れる。遅延応答は世代で捨てる。
+  // 失敗時は読み込み済み分のローカル絞り込みだけにフォールバックする。
+  const searchGenerationRef = useRef(0);
+  useEffect(() => {
+    const needle = q.trim();
+    const generation = ++searchGenerationRef.current;
+    if (!needle) {
+      setSearchDms([]);
+      return;
+    }
+    const timer = setTimeout(async () => {
+      try {
+        const r = await fetch(`/api/dm?limit=200&q=${encodeURIComponent(needle)}`);
+        const d = await r.json().catch(() => null);
+        if (generation !== searchGenerationRef.current) return;
+        if (r.ok && Array.isArray(d)) setSearchDms(d);
+      } catch {}
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [q]);
   const [showNewDm, setShowNewDm] = useState(false);
   const [showNewGroup, setShowNewGroup] = useState(false);
   const [pinBusy, setPinBusy] = useState<string | null>(null);
@@ -411,7 +443,6 @@ export default function DMListPage() {
   const router = useRouter();
   const [menu, setMenu] = useState<{ x: number; y: number; item: any } | null>(null);
   const [menuDmLevel, setMenuDmLevel] = useState<string | null>(null);
-  const menuDmLevelCache = useRef(new Map<string, string>());
   // 2026-12-11 連続スイープ 2141 グループ #10: 退出の送信中ガード (ID単位の Set)。
   // ガードが無いとダブルクリックで 2回目の DELETE が 403 になり、退出成功なのに
   // 「退出に失敗しました」トーストが出た。メニューはクリックで閉じるため
@@ -441,15 +472,16 @@ export default function DMListPage() {
     menuItemIdRef.current = item.id;
     if (item.kind === "dm") {
       // DM のミュート状態は一覧のレスポンスに含まれないため、開くときに取得する。
-      const cached = menuDmLevelCache.current.get(item.id);
-      setMenuDmLevel(cached ?? null);
+      // 2026-12-16 連続スイープ 2141 #22: 前回値キャッシュで即時
+      // 有効化しない。従来は古いキャッシュ表示のまま早押しでき、
+      // 他タブ等で変わっていた場合に逆操作になった。再取得完了
+      // (menuDmLevel が非 null) までボタンは無効のままにする。
+      setMenuDmLevel(null);
       fetch(`/api/dm/${item.id}/notifications`).then((r) => r.json()).then((d) => {
         const level = typeof d?.level === "string" ? d.level : "all";
-        menuDmLevelCache.current.set(item.id, level);
         // 2026-11-29 2141 #14: 取得中に別の会話のメニューを開いていたら、
         // 遅れて届いたこの結果を適用しない (A のミュート状態が B の
-        // メニューに表示される競合を防ぐ)。キャッシュへの保存は
-        // item 単位のため無条件でよい。
+        // メニューに表示される競合を防ぐ)。
         if (menuItemIdRef.current === item.id) setMenuDmLevel(level);
       }).catch(() => {});
     }
@@ -497,8 +529,9 @@ export default function DMListPage() {
     // 2026-12-09 日次 #10: ミュート状態の取得前は無操作にする (ボタン側でも
     // 無効化済み。取得前の "all" 決め打ちだと、ミュート済みの早押しが
     // 状態を変えずにラベルだけ変わる)。
-    if (!menuDmLevelCache.current.has(item.id) && menuDmLevel === null) return;
-    const current = menuDmLevelCache.current.get(item.id) ?? menuDmLevel ?? "all";
+    // #22: 判定は今回開いたメニューの再取得結果だけを使う。
+    if (menuDmLevel === null || menuItemIdRef.current !== item.id) return;
+    const current = menuDmLevel;
     const next = current === "none" ? "all" : "none";
     // 2026-11-17 13:41 #3: 失敗時に無言にしない (05:41 #4 と同じトースト方式)。
     const notifyFailed = () => {
@@ -511,7 +544,6 @@ export default function DMListPage() {
         body: JSON.stringify({ level: next }),
       });
       if (res.ok) {
-        menuDmLevelCache.current.set(item.id, next);
         setMenuDmLevel(next);
         if (next === "none") updateExtraDm(item.id, (c) => ({ ...c, unreadCount: 0 }));
         mutate();

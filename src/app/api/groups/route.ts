@@ -11,6 +11,7 @@ import { pushGroupMemberAdded, pushNotification } from "@/lib/realtimeNotify";
 import { filterNotifiable, getNotifyExcludedRecipientIds } from "@/lib/notifyPrefs";
 import { computeGroupMemberHash } from "@/lib/groupMemberHash";
 import { getBidirectionalBlockedIds } from "@/lib/blockPairLock";
+import { hasActiveTimeout } from "@/lib/timeout";
 
 const userSelect = { id: true, username: true, displayName: true, avatarUrl: true } as const;
 
@@ -140,6 +141,11 @@ export async function POST(req: Request) {
   // だけにする (検証失敗・既存返却・ブロック等で枠を消費しない)。
   if (checkRateLimited(`group-create:${session.user.id}`, 5, 60 * 60 * 1000)) {
     return NextResponse.json({ error: "グループの作成が多すぎます。しばらく待ってください" }, { status: 429 });
+  }
+  // 2026-12-16 連続スイープ 2141 #13: タイムアウト中は新規作成も不可
+  // (招待・設定変更等と同じくサイト全体の書き込み停止)。
+  if (await hasActiveTimeout(session.user.id)) {
+    return NextResponse.json({ error: "タイムアウト中はグループを作成できません" }, { status: 403 });
   }
 
   let body;

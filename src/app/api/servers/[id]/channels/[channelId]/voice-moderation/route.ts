@@ -7,9 +7,14 @@ import { isRateLimited } from "@/lib/rateLimit";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 // 2026-12-16 日次 #21: モデレーターによるボイス参加者の切断・
-// サーバーミュート。server.js は他班担当のため、権限確認後に本人へ
-// voice:moderation を送り、VoiceCallContext が参加中チャンネル一致時に
-// leave() / forceMuteAudio() する協調方式。
+// サーバーミュート。
+// 2026-12-16 連続スイープ 2141 通話 #1: 協調方式 (本人へ emit するだけ)
+// では即時再参加・即時解除・改変クライアント無視が可能で、不在でも
+// ok:true だった。server.js の global._applyVoiceModeration で
+// サーバー側状態 (切断クールダウン60秒・サーバーミュート10分) を持ち、
+// 在室確認のうえで強制する。ミュート/解除は本人へも voice:moderation
+// を送り、クライアントがマイクを閉じて音声方向を recvonly にする
+// (切断は server.js の voice:join-denied reason=moderation で抜ける)。
 export async function POST(
   req: Request,
   context: { params: Promise<{ id: string; channelId: string }> }
@@ -26,7 +31,10 @@ export async function POST(
     return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
   }
   const targetUserId = typeof body?.userId === "string" ? body.userId : "";
-  const action = body?.action === "disconnect" || body?.action === "mute" ? body.action : null;
+  const action =
+    body?.action === "disconnect" || body?.action === "mute" || body?.action === "unmute"
+      ? body.action
+      : null;
   if (!targetUserId || !action) return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
   if (targetUserId === session.user.id) {
     return NextResponse.json({ error: "自分自身は対象にできません" }, { status: 400 });
@@ -76,7 +84,31 @@ export async function POST(
     }
   }
 
-  const io = (globalThis as any)._io;
-  io?.to(`user:${targetUserId}`).emit("voice:moderation", { channelId: params.channelId, action });
+  const applyVoiceModeration = (globalThis as any)._applyVoiceModeration as
+    | ((userId: string, channelId: string, action: string) => Promise<{
+        present: boolean;
+        cleared?: boolean;
+        mutedUntil?: number;
+        cooldownUntil?: number;
+      }>)
+    | undefined;
+  if (typeof applyVoiceModeration !== "function") {
+    return NextResponse.json({ error: "ボイスサーバーが利用できません" }, { status: 503 });
+  }
+  const result = await applyVoiceModeration(targetUserId, params.channelId, action);
+  if (!result.present && !(action === "unmute" && result.cleared)) {
+    return NextResponse.json(
+      { error: "対象はこのボイスチャンネルに参加していません" },
+      { status: 404 },
+    );
+  }
+  if (action === "mute" || action === "unmute") {
+    const io = (globalThis as any)._io;
+    io?.to(`user:${targetUserId}`).emit("voice:moderation", {
+      channelId: params.channelId,
+      action,
+      ...(result.mutedUntil ? { mutedUntil: new Date(result.mutedUntil).toISOString() } : {}),
+    });
+  }
   return NextResponse.json({ ok: true });
 }
