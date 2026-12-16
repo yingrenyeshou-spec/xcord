@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, Fragment } from "react";
 import useSWR from "swr";
 import Link from "next/link";
 import { Heart, Repeat2, UserPlus, MessageCircle, Mail, AtSign, Smile, Hash, Megaphone, Bell, Gamepad2, Shield, Users, Crown, Flag, ChevronDown, Phone, BadgeCheck, KeyRound, Trash2 } from "lucide-react";
@@ -216,9 +216,22 @@ export default function NotificationsPage() {
     ? dedupList([...baseItems, ...extraItems]).filter((n: any) => !n.read && unreadKeys?.has(rowKey(n)))
     : dedupList([...baseItems, ...extraItems])
   ).filter((n: any) => !hiddenKeys.has(hiddenKey(n)));
+  // 追加読み込みで順番が前後するので、API と同じ基準で新しい順にそろえる。
+  const timeOf = (n: any) => new Date(n.lastSeenAt || n.createdAt).getTime();
+  list.sort((a: any, b: any) => timeOf(b) - timeOf(a));
 
   // 追加ページの読み込み。窓の境界で割れたいいね/リアクショングループは
   // 同じキー (type:entityId) で束ね直す。重複行は rowKey で弾く。
+  // 日付の見出し。並びが前後しても同じ見出しは二度出さない。
+  const today = new Date().setHours(0, 0, 0, 0);
+  let lastBucket = -1;
+  const dateHeadings = list.map((n: any) => {
+    const t = timeOf(n);
+    const bucket = t >= today ? 0 : t >= today - 86400000 ? 1 : t >= today - 6 * 86400000 ? 2 : 3;
+    if (bucket <= lastBucket) return null;
+    lastBucket = bucket;
+    return ["今日", "昨日", "過去7日間", "それ以前"][bucket];
+  });
   const loadMore = async () => {
     if (loadingMore || !hasMore) return;
     // 2026-12-10 連続スイープ 1541 #8: 開始時の swrKey を捕捉し、取得中に
@@ -530,6 +543,7 @@ export default function NotificationsPage() {
         </div>
       )}
       {list.map((n: any, i: number) => {
+        const heading = dateHeadings[i];
         const actors = n.actors || [n.actor];
         const primaryActor = n.actor || actors[0];
         const others = actors.length - 1;
@@ -611,10 +625,15 @@ export default function NotificationsPage() {
         // 2026-11-28 日次 #4: 行き先の無い通知（report_resolved）は Link にせず
         // div で描画する（タップしても /home へ飛ばない）。
         const href = linkFor(n);
-        return href ? (
-          <Link key={n.id || `${n.type}-${i}`} href={href} onClick={() => markOneRead(n)}>{content}</Link>
-        ) : (
-          <div key={n.id || `${n.type}-${i}`} onClick={() => markOneRead(n)}>{content}</div>
+        return (
+          <Fragment key={n.id || `${n.type}-${i}`}>
+            {heading && <h2 className="px-4 pt-4 pb-1 text-sm font-bold text-muted">{heading}</h2>}
+            {href ? (
+              <Link href={href} onClick={() => markOneRead(n)}>{content}</Link>
+            ) : (
+              <div onClick={() => markOneRead(n)}>{content}</div>
+            )}
+          </Fragment>
         );
       })}
       {data && hasMore && (

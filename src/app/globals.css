@@ -6752,28 +6752,6 @@ main > *{ animation:xcPageIn .32s var(--motion-spring) both; }
   margin-left: 0;
   margin-right: 0;
 }
-@media (min-width: 1100px) {
-  .profile-shell .profile-banner { height: 240px; }
-  .profile-shell > header {
-    max-width: none;
-    width: min(1180px, calc(100% - 48px));
-    margin-left: auto;
-    margin-right: auto;
-  }
-  .profile-body {
-    width: min(1180px, calc(100% - 48px));
-    display: grid;
-    grid-template-columns: 340px minmax(0, 1fr);
-    column-gap: 40px;
-    align-items: start;
-  }
-  .profile-side { min-width: 0; }
-  .profile-maincol { min-width: 0; }
-  /* 右カラムのタブはヘッダー直下に張り付く (従来の sticky を維持) */
-  .profile-maincol .profile-tabs { margin-top: 0; }
-  /* メディアは右カラム幅に合わせて4列 */
-  .profile-maincol .grid.grid-cols-3 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-}
 
 /* =========================================================
    トーナメント表 作り直し (2026-12-15)
@@ -7181,3 +7159,15 @@ main > *{ animation:xcPageIn .32s var(--motion-spring) both; }
   }
 }
 
+/* 表示切り替え */
+.tn-view-toggle { display: inline-flex; gap: 2px; padding: 3px; margin-bottom: 10px; border-radius: 10px; background: var(--bg-tertiary); }
+.tn-view-toggle button { padding: 6px 14px; border-radius: 8px; font-size: 13px; font-weight: 700; color: var(--text-secondary); }
+.tn-view-toggle button[aria-pressed="true"] { background: var(--accent); color: #fff; }
+/* ラウンド別: 線と絶対配置をやめ、試合カードを並べる (横スクロールなし) */
+.tn-list .tn-panel { min-width: 0; padding: 12px; }
+.tn-list .tn-board { display: block; }
+.tn-list .tn-col[hidden] { display: none; }
+.tn-list .tn-col { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); align-items: start; }
+.tn-list .tn-round-head { grid-column: 1 / -1; }
+.tn-list .tn-slot, .tn-list .tn-empty { position: static; transform: none; }
+.tn-list .tn-link, .tn-list .tn-link-v { display: none; }

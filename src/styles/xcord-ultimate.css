@@ -2358,3 +2358,19 @@ select:focus-visible,
     scroll-behavior: auto !important;
   }
 }
+
+/* プロフィール: 1カラムに統一。バナー・本文・タブ・投稿の幅をそろえる。
+   2カラムは画面幅で切り替えていたため、サイドバーがあると右列が潰れた。 */
+html .profile-shell .profile-banner { width: min(900px, 100%); margin-left: auto !important; margin-right: auto !important; }
+html .profile-shell .profile-body { display: block; width: min(900px, 100%); margin: 0 auto; }
+html .profile-shell .profile-body .profile-inner,
+html .profile-shell .profile-body .profile-tabs,
+html .profile-shell .profile-body .profile-posts { width: auto !important; max-width: none !important; margin-left: 0 !important; margin-right: 0 !important; }
+html .profile-shell .profile-body .profile-inner { padding-left: 16px !important; padding-right: 16px !important; }
+/* アイコンは外枠 (88px / 132px) に合わせる。固定値だと中間の幅で枠からはみ出す。 */
+html .profile-shell .profile-avatar { width: 100% !important; height: 100% !important; }
+/* タブ4つは等分。狭い画面でも横にはみ出さない。 */
+html .profile-shell .profile-tabs button { flex: 1 1 0 !important; min-width: 0; padding-left: 4px !important; padding-right: 4px !important; }
+/* Xモードは従来どおり600px */
+html[data-ui-mode="x"] .profile-shell .profile-banner,
+html[data-ui-mode="x"] .profile-shell .profile-body { width: min(600px, 100%); }

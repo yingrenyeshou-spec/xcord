@@ -104,6 +104,9 @@ export default function SettingsPage() {
     if (me?.id && !meValidating && !meError) setMeValidatedId(me.id);
   }, [me, meValidating, meError]);
   const [tab, setTab] = useState<SettingsTabId>("profile");
+  const [tabQuery, setTabQuery] = useState("");
+  const tabHit = (id: string) => TAB_KEYWORDS[id].toLowerCase().includes(tabQuery.trim().toLowerCase());
+  const noTabHit = !Object.keys(TAB_KEYWORDS).some(tabHit);
   const mainScrollRef = useRef<HTMLElement>(null);
   // D4: Esc で設定を閉じる（閉じるボタンの ESC 表示どおり。/home へ戻る）。
   // 入力欄での Esc はブラウザ既定のままにするため、入力要素に
@@ -1406,22 +1409,25 @@ export default function SettingsPage() {
       </Suspense>
       <aside className="settings-page-sidebar">
         <div className="settings-page-sidebar-title">ユーザー設定</div>
+        <input type="search" className="input mb-3 w-full" placeholder="設定を検索" aria-label="設定を検索"
+          value={tabQuery} onChange={(e) => setTabQuery(e.target.value)} />
+        {noTabHit && <p className="text-xs text-muted px-2" role="status">一致する設定がありません</p>}
         <div className="settings-page-sidebar-group">
-          <div className="settings-page-sidebar-label">アカウント</div>
-          <TabBtn active={tab === "profile"} onClick={() => goTab("profile")}>プロフィール</TabBtn>
-          <TabBtn active={tab === "appearance"} onClick={() => goTab("appearance")}>外観・テーマ</TabBtn>
-          <TabBtn active={tab === "uimode"} onClick={() => goTab("uimode")}>UIモード</TabBtn>
-          <TabBtn active={tab === "password"} onClick={() => goTab("password")}>パスワード</TabBtn>
-          <TabBtn active={tab === "trash"} onClick={() => goTab("trash")}>ゴミ箱</TabBtn>
+          {["profile", "appearance", "uimode", "password", "trash"].some(tabHit) && <div className="settings-page-sidebar-label">アカウント</div>}
+          <TabBtn hidden={!tabHit("profile")} active={tab === "profile"} onClick={() => goTab("profile")}>プロフィール</TabBtn>
+          <TabBtn hidden={!tabHit("appearance")} active={tab === "appearance"} onClick={() => goTab("appearance")}>外観・テーマ</TabBtn>
+          <TabBtn hidden={!tabHit("uimode")} active={tab === "uimode"} onClick={() => goTab("uimode")}>UIモード</TabBtn>
+          <TabBtn hidden={!tabHit("password")} active={tab === "password"} onClick={() => goTab("password")}>パスワード</TabBtn>
+          <TabBtn hidden={!tabHit("trash")} active={tab === "trash"} onClick={() => goTab("trash")}>ゴミ箱</TabBtn>
         </div>
         <div className="settings-page-sidebar-group">
-          <div className="settings-page-sidebar-label">アプリ設定</div>
-          <TabBtn active={tab === "notifications"} onClick={() => goTab("notifications")}>通知</TabBtn>
-          <TabBtn active={tab === "privacy"} onClick={() => goTab("privacy")}>プライバシー</TabBtn>
-          <TabBtn active={tab === "devices"} onClick={() => goTab("devices")}>端末</TabBtn>
-          <TabBtn active={tab === "accounts"} onClick={() => goTab("accounts")}>アカウント管理</TabBtn>
-          <TabBtn active={tab === "ai"} onClick={() => goTab("ai")}>AIデータ</TabBtn>
-          <TabBtn active={tab === "support"} onClick={() => goTab("support")}>サポート</TabBtn>
+          {["notifications", "privacy", "devices", "accounts", "ai", "support"].some(tabHit) && <div className="settings-page-sidebar-label">アプリ設定</div>}
+          <TabBtn hidden={!tabHit("notifications")} active={tab === "notifications"} onClick={() => goTab("notifications")}>通知</TabBtn>
+          <TabBtn hidden={!tabHit("privacy")} active={tab === "privacy"} onClick={() => goTab("privacy")}>プライバシー</TabBtn>
+          <TabBtn hidden={!tabHit("devices")} active={tab === "devices"} onClick={() => goTab("devices")}>端末</TabBtn>
+          <TabBtn hidden={!tabHit("accounts")} active={tab === "accounts"} onClick={() => goTab("accounts")}>アカウント管理</TabBtn>
+          <TabBtn hidden={!tabHit("ai")} active={tab === "ai"} onClick={() => goTab("ai")}>AIデータ</TabBtn>
+          <TabBtn hidden={!tabHit("support")} active={tab === "support"} onClick={() => goTab("support")}>サポート</TabBtn>
         </div>
       </aside>
       <section ref={mainScrollRef} className="settings-page-main">
@@ -1441,17 +1447,20 @@ export default function SettingsPage() {
   .settings-mobile-tabs.settings-mobile-tabs-vertical .settings-tab.is-active { border-left-color: var(--accent); }
 }`}</style>
           <nav className="settings-mobile-tabs settings-mobile-tabs-vertical" aria-label="設定タブ">
-            <TabBtn active={tab === "profile"} onClick={() => goTab("profile")}>プロフィール</TabBtn>
-            <TabBtn active={tab === "appearance"} onClick={() => goTab("appearance")}>外観・テーマ</TabBtn>
-            <TabBtn active={tab === "uimode"} onClick={() => goTab("uimode")}>UIモード</TabBtn>
-            <TabBtn active={tab === "password"} onClick={() => goTab("password")}>パスワード</TabBtn>
-            <TabBtn active={tab === "trash"} onClick={() => goTab("trash")}>ゴミ箱</TabBtn>
-            <TabBtn active={tab === "notifications"} onClick={() => goTab("notifications")}>通知</TabBtn>
-            <TabBtn active={tab === "privacy"} onClick={() => goTab("privacy")}>プライバシー</TabBtn>
-            <TabBtn active={tab === "devices"} onClick={() => goTab("devices")}>端末</TabBtn>
-            <TabBtn active={tab === "accounts"} onClick={() => goTab("accounts")}>アカウント管理</TabBtn>
-            <TabBtn active={tab === "ai"} onClick={() => goTab("ai")}>AIデータ</TabBtn>
-            <TabBtn active={tab === "support"} onClick={() => goTab("support")}>サポート</TabBtn>
+            <input type="search" className="input w-full" placeholder="設定を検索" aria-label="設定を検索"
+              value={tabQuery} onChange={(e) => setTabQuery(e.target.value)} />
+            {noTabHit && <p className="text-xs text-muted px-2" role="status">一致する設定がありません</p>}
+            <TabBtn hidden={!tabHit("profile")} active={tab === "profile"} onClick={() => goTab("profile")}>プロフィール</TabBtn>
+            <TabBtn hidden={!tabHit("appearance")} active={tab === "appearance"} onClick={() => goTab("appearance")}>外観・テーマ</TabBtn>
+            <TabBtn hidden={!tabHit("uimode")} active={tab === "uimode"} onClick={() => goTab("uimode")}>UIモード</TabBtn>
+            <TabBtn hidden={!tabHit("password")} active={tab === "password"} onClick={() => goTab("password")}>パスワード</TabBtn>
+            <TabBtn hidden={!tabHit("trash")} active={tab === "trash"} onClick={() => goTab("trash")}>ゴミ箱</TabBtn>
+            <TabBtn hidden={!tabHit("notifications")} active={tab === "notifications"} onClick={() => goTab("notifications")}>通知</TabBtn>
+            <TabBtn hidden={!tabHit("privacy")} active={tab === "privacy"} onClick={() => goTab("privacy")}>プライバシー</TabBtn>
+            <TabBtn hidden={!tabHit("devices")} active={tab === "devices"} onClick={() => goTab("devices")}>端末</TabBtn>
+            <TabBtn hidden={!tabHit("accounts")} active={tab === "accounts"} onClick={() => goTab("accounts")}>アカウント管理</TabBtn>
+            <TabBtn hidden={!tabHit("ai")} active={tab === "ai"} onClick={() => goTab("ai")}>AIデータ</TabBtn>
+            <TabBtn hidden={!tabHit("support")} active={tab === "support"} onClick={() => goTab("support")}>サポート</TabBtn>
           </nav>
           <div className="settings-page-title-row">
             <div>
@@ -2044,7 +2053,23 @@ function normalizeSocialHandle(value?: string | null) {
     .slice(0, 50);
 }
 
-function TabBtn({ active, children, onClick }: any) {
+// 設定の検索用。項目名と、中にある設定を思い出すための言葉。
+const TAB_KEYWORDS: Record<string, string> = {
+  profile: "プロフィール 名前 表示名 自己紹介 アイコン アバター ヘッダー バナー",
+  appearance: "外観 テーマ 色 ダーク ライト アクセント カラー",
+  uimode: "uiモード レイアウト 画面",
+  password: "パスワード ログイン セキュリティ",
+  trash: "ゴミ箱 削除 復元",
+  notifications: "通知 プッシュ 音",
+  privacy: "プライバシー ブロック ミュート 非公開 鍵 親しい友達",
+  devices: "端末 デバイス ログイン中 セッション ログアウト",
+  accounts: "アカウント管理 切り替え ログアウト",
+  ai: "aiデータ 学習",
+  support: "サポート ヘルプ 問い合わせ",
+};
+
+function TabBtn({ active, children, onClick, hidden }: any) {
+  if (hidden) return null;
   return (
     <button onClick={onClick} className={`settings-tab px-3 py-2.5 text-sm border-b-2 transition-colors whitespace-nowrap ${active ? "is-active border-[var(--accent)] text-primary" : "border-transparent text-muted hover:text-primary"}`}>
       {children}

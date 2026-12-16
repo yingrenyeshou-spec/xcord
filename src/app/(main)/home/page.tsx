@@ -2,7 +2,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
-import { Sparkles, RefreshCw, Pin, TrendingUp, Hash, Clapperboard, MoreHorizontal, Users, X, BookOpen } from "lucide-react";
+import { Sparkles, RefreshCw, Pin, TrendingUp, Hash, Clapperboard, MoreHorizontal, Users, X, BookOpen, ArrowUp } from "lucide-react";
 import PostComposer from "@/components/PostComposer";
 import PostCard from "@/components/PostCard";
 import StoriesBar from "@/components/StoriesBar";
@@ -2449,7 +2449,14 @@ export default function HomePage() {
   }, [scope, refresh]);
 
   return (
-    <div className="flex-1 overflow-hidden flex justify-center bg-primary min-w-0">
+    <div className="relative flex-1 overflow-hidden flex justify-center bg-primary min-w-0">
+      {timelineScrollTop > 1200 && (
+        <button type="button" aria-label="一番上へ戻る" title="一番上へ戻る"
+          onClick={() => scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" })}
+          className="absolute bottom-24 md:bottom-6 left-4 z-20 rounded-full border border-app bg-secondary p-3 text-primary shadow-lg">
+          <ArrowUp size={18} aria-hidden />
+        </button>
+      )}
       <div
         ref={scrollRef}
         className="timeline-shell flex-1 overflow-y-auto min-w-0"

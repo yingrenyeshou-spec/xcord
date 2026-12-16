@@ -348,6 +348,25 @@ export default function DMChatPage() {
     // 初回に otherId が未確定→確定しただけの遷移では入力を消さない。
     if (prevId !== undefined) setText(otherId ? draftsRef.current.get(otherId) ?? "" : "");
   }, [otherId]);
+  // 再読み込みしても下書きを残す。DMの平文なのでタブを閉じると消える sessionStorage を使う。
+  // 復元を保存より先に宣言すること (初回の空文字で消す前に読み出す)。
+  const draftMeId = (session?.user as any)?.id as string | undefined;
+  useEffect(() => {
+    if (!draftMeId || !otherId) return;
+    try {
+      const saved = sessionStorage.getItem(`dm-draft:${draftMeId}:${otherId}`);
+      if (saved) setText((prev) => prev || saved);
+    } catch {}
+  }, [draftMeId, otherId]);
+  useEffect(() => {
+    const to = draftOtherIdRef.current;
+    if (!draftMeId || !to) return;
+    try {
+      const key = `dm-draft:${draftMeId}:${to}`;
+      if (text) sessionStorage.setItem(key, text);
+      else sessionStorage.removeItem(key);
+    } catch {}
+  }, [text, draftMeId]);
   const [showGif, setShowGif] = useState(false);
 
   // GIF ピッカーで選んだ GIF を画像添付として追加する（最大4件）。
@@ -1453,6 +1472,11 @@ export default function DMChatPage() {
         // 送信済みの下書きは保存分からも消す (往復中に切替していた
         // 場合、戻ったときに送信済み本文が復元されないように)。
         if (sentOtherId) draftsRef.current.delete(sentOtherId);
+        // 送信中に画面を離れても、送った本文が下書きとして復活しないようにする。
+        try {
+          const key = `dm-draft:${(session?.user as any)?.id}:${sentOtherId}`;
+          if (sessionStorage.getItem(key) === sentText) sessionStorage.removeItem(key);
+        } catch {}
         // 送信時点から変わっていないものだけクリアする（往復中に
         // 打ち始めた次の本文・追加した添付は残す）。往復中に会話を
         // 切り替えていたら切替先の入力・添付・返信先は触らない。

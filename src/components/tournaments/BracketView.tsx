@@ -11,7 +11,7 @@
 // - 名前は2行まで折り返して省略しない。得票は塗りバー+票数+%で見せる。
 // スタイルは globals.css の tn- クラス群。
 "use client";
-import { useRef, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Check, Crown, Flame } from "lucide-react";
 import type { TournamentCandidate, TournamentMatch, TournamentSettings } from "@/lib/tournamentTypes";
 import {
@@ -62,6 +62,21 @@ export default function BracketView({
   const scrollRef = useRef<HTMLDivElement>(null);
   const colRefs = useRef<(HTMLElement | null)[]>([]);
   const [activeCol, setActiveCol] = useState(0);
+  // 表示方法: list=ラウンドごとの一覧 / board=トーナメント表全体。
+  // 未選択ならスマホ幅は一覧、それ以外は表。
+  const [view, setView] = useState<"list" | "board">("board");
+  const [listCol, setListCol] = useState<number | null>(null);
+  useEffect(() => {
+    let saved: string | null = null;
+    try { saved = localStorage.getItem("tn-view"); } catch {}
+    if (saved === "list" || saved === "board") setView(saved);
+    else if (window.innerWidth < 768) setView("list");
+  }, []);
+  const chooseView = (v: "list" | "board") => {
+    setView(v);
+    setActiveCol(0);
+    try { localStorage.setItem("tn-view", v); } catch {}
+  };
 
   const showLiveCounts = settings?.showLiveCounts !== false;
   const groups = groupMatchesByRound(matches);
@@ -112,7 +127,18 @@ export default function BracketView({
     HEADER_H + (position - 0.5) * 2 ** (round - 1) * slotH;
   const middleY = HEADER_H + (slots * slotH) / 2;
 
+  // 一覧の初期表示: 投票受付中 → 未決着 → 優勝 の順に選ぶ。
+  const openIdx = columns.findIndex((c) => c.type === "round" && votingOpen && c.matches.some((m) => isVoteOpen(m, now)));
+  const pendingIdx = columns.findIndex((c) => c.type === "round" && c.matches.some((m) => m.status !== "decided"));
+  const fallbackIdx = openIdx >= 0 ? openIdx : pendingIdx >= 0 ? pendingIdx : columns.findIndex((c) => c.type === "champion");
+  const shownCol = listCol !== null && listCol < columns.length ? listCol : fallbackIdx;
+  const selectedCol = view === "list" ? shownCol : activeCol;
+
   const scrollToCol = (i: number) => {
+    if (view === "list") {
+      setListCol(i);
+      return;
+    }
     const scroller = scrollRef.current;
     const col = colRefs.current[i];
     if (!scroller || !col) return;
@@ -138,6 +164,10 @@ export default function BracketView({
   return (
     <div>
       {/* ラウンド移動チップ (モバイルで横スクロールの現在地が分かる) */}
+      <div className="tn-view-toggle" role="group" aria-label="表示方法">
+        <button type="button" aria-pressed={view === "list"} onClick={() => chooseView("list")}>ラウンド別</button>
+        <button type="button" aria-pressed={view === "board"} onClick={() => chooseView("board")}>トーナメント表</button>
+      </div>
       <div className="tn-chips" role="tablist" aria-label="ラウンド">
         {columns.map((c, i) => {
           const hasOpen =
@@ -147,9 +177,9 @@ export default function BracketView({
               key={c.key}
               type="button"
               role="tab"
-              aria-selected={activeCol === i}
+              aria-selected={selectedCol === i}
               onClick={() => scrollToCol(i)}
-              className={`tn-chip ${activeCol === i ? "tn-chip-active" : ""} ${
+              className={`tn-chip ${selectedCol === i ? "tn-chip-active" : ""} ${
                 c.type === "champion" ? "tn-chip-champion" : ""
               }`}
             >
@@ -164,13 +194,13 @@ export default function BracketView({
       <div
         ref={scrollRef}
         onScroll={onScroll}
-        className="tn-scroll -mx-4 px-4 sm:-mx-6 sm:px-6 xl:-mx-10 xl:px-10"
+        className={`tn-scroll ${view === "list" ? "tn-list" : ""} -mx-4 px-4 sm:-mx-6 sm:px-6 xl:-mx-10 xl:px-10`}
       >
         <div
           className="tn-panel"
           style={{ "--tn-cols": columns.length } as CSSProperties}
         >
-          <div className="tn-board" style={{ height: boardH }}>
+          <div className="tn-board" style={{ height: view === "list" ? undefined : boardH }}>
             {columns.map((c, gi) => {
               const isFinal = c.type === "round" && c.kind === "main" && c.round === totalRounds;
               const isSemi = c.type === "round" && c.label === "準決勝";
@@ -178,6 +208,7 @@ export default function BracketView({
                 c.type === "round" && votingOpen && c.matches.some((m) => isVoteOpen(m, now));
               return (
                 <section
+                  hidden={view === "list" && gi !== shownCol}
                   key={c.key}
                   ref={(el) => {
                     colRefs.current[gi] = el;
