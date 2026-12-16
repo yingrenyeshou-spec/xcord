@@ -2,11 +2,12 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { canViewLiveStream } from "@/lib/liveStreamAccess";
+import { canViewLiveArchive, canViewLiveStream } from "@/lib/liveStreamAccess";
 import { broadcastLiveEvent, deleteObsIngress, liveKitRoomService } from "@/lib/liveKitServer";
 import { parseLiveSettings } from "@/lib/liveSettings";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import { isRateLimited } from "@/lib/rateLimit";
+import { ensureLiveArchiveStarted, stopLiveArchiveForStream } from "@/lib/liveArchive";
 import { countLiveViewers, liveSharePath, shouldEndHostAbsentStream, shouldPromoteObsStream } from "@/lib/liveStreamState";
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -15,14 +16,17 @@ const creatorSelect = { id: true, username: true, displayName: true, avatarUrl: 
 export async function GET(_req: Request, context: Ctx) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
-  // 2026-12-16 連続スイープ 0941 #6: 詳細 GET は LiveKit 照会 + DB
-  // 多クエリのためユーザー単位 60回/分 (視聴画面のポーリングは収まる)。
   if (isRateLimited(`live-room-detail:${session.user.id}`, 60, 60_000)) {
     return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
   }
   const { id } = await context.params;
   const stream = await prisma.liveStream.findUnique({ where: { id }, include: { creator: { select: creatorSelect } } });
-  if (!stream || !(await canViewLiveStream(stream, session.user.id))) return NextResponse.json({ error: "配信が見つかりません" }, { status: 404 });
+  const canView = stream
+    ? stream.status === "ended"
+      ? await canViewLiveArchive(stream, session.user.id)
+      : await canViewLiveStream(stream, session.user.id)
+    : false;
+  if (!stream || !canView) return NextResponse.json({ error: "配信が見つかりません" }, { status: 404 });
   let viewerCount = 0;
   const service = liveKitRoomService();
   if (service && stream.status !== "ended") {
@@ -38,8 +42,10 @@ export async function GET(_req: Request, context: Ctx) {
           where: { id, status: "starting" },
           data: { status: "live", startedAt: stream.startedAt },
         }).catch(() => undefined);
+        void ensureLiveArchiveStarted(id).catch(() => undefined);
       } else if (shouldEndHostAbsentStream(id, stream.status, identities, stream.creatorId)) {
-        // 配信者が居ないまま猶予を超えたら終了扱い（終了後も残るバグ対策）
+        // 配信者が居ないまま猶予を超えたら録画も停止して終了扱いにする。
+        await stopLiveArchiveForStream(id);
         stream.status = "ended";
         await prisma.liveStream.updateMany({
           where: { id, status: "live" },
@@ -91,6 +97,8 @@ export async function GET(_req: Request, context: Ctx) {
     status: stream.status, creatorId: stream.creatorId,
     creator: { id: stream.creator.id, username: stream.creator.username, displayName: stream.creator.displayName, avatarUrl: stream.creator.avatarUrl, isVerified: stream.creator.isVerified },
     createdAt: stream.createdAt, startedAt: stream.startedAt, viewerCount, isHost: stream.creatorId === session.user.id,
+    archiveEnabled: stream.archiveEnabled, archiveStatus: stream.archiveStatus, archiveError: stream.archiveError,
+    archiveReadyAt: stream.archiveReadyAt,
     sharePath: liveSharePath(stream.id),
   }, { headers: { "Cache-Control": "no-store" } });
 }
@@ -99,11 +107,9 @@ export async function PATCH(req: Request, context: Ctx) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const { id } = await context.params;
-  const stream = await prisma.liveStream.findUnique({ where: { id }, select: { id: true, roomName: true, creatorId: true, status: true, ingressId: true } });
+  const stream = await prisma.liveStream.findUnique({ where: { id }, select: { id: true, roomName: true, creatorId: true, status: true, ingressId: true, archiveEnabled: true } });
   if (!stream) return NextResponse.json({ error: "配信が見つかりません" }, { status: 404 });
   if (stream.creatorId !== session.user.id) return NextResponse.json({ error: "配信者のみ操作できます" }, { status: 403 });
-  // 2026-12-16 連続スイープ 0941 #5: 状態変更全体に RL (従来は
-  // settings 分岐のみで、終了/削除の連打で LiveKit 外部 API を毎回叩けた)。
   if (isRateLimited(`live-room-mutate:${session.user.id}`, 30, 60_000)) {
     return NextResponse.json({ error: "操作が速すぎます。少し待ってください" }, { status: 429 });
   }
@@ -118,6 +124,9 @@ export async function PATCH(req: Request, context: Ctx) {
     const parsed = parseLiveSettings(body.settings);
     if (parsed.ok === false) return NextResponse.json({ error: parsed.error }, { status: 400 });
     const settings = parsed.value;
+    if (stream.status !== "starting" && settings.archiveEnabled !== stream.archiveEnabled) {
+      return NextResponse.json({ error: "アーカイブ設定は配信開始前のみ変更できます" }, { status: 409 });
+    }
     if (settings.thumbnailUrl && !isAllowedPostImageUrl(settings.thumbnailUrl, { requireImageExtension: true })) {
       return NextResponse.json({ error: "サムネイルはアップロードした画像だけ使えます" }, { status: 400 });
     }
@@ -128,10 +137,18 @@ export async function PATCH(req: Request, context: Ctx) {
         visibility: settings.visibility, category: settings.category,
         thumbnailUrl: settings.thumbnailUrl, tags: settings.tags,
         chatEnabled: settings.chatEnabled, captionsDefault: settings.captionsDefault,
+        // Metadata edits during LIVE must not reset an active Egress recording to "waiting".
+        ...(stream.status === "starting"
+          ? {
+              archiveEnabled: settings.archiveEnabled,
+              archiveStatus: settings.archiveEnabled ? "waiting" : "disabled",
+            }
+          : {}),
       },
       select: {
         id: true, title: true, description: true, visibility: true, category: true,
         thumbnailUrl: true, tags: true, chatEnabled: true, captionsDefault: true,
+        archiveEnabled: true, archiveStatus: true,
       },
     });
     // 視聴中の画面にも即反映する
@@ -146,20 +163,21 @@ export async function PATCH(req: Request, context: Ctx) {
       data: { status: "live", startedAt: stream.status === "starting" ? new Date() : undefined },
       select: { id: true, status: true, startedAt: true },
     });
+    void ensureLiveArchiveStarted(id).catch(() => undefined);
     return NextResponse.json(updated);
   }
   if (body?.status === "ended") {
-    // 終了済みなら外部クリーンアップを再実行せず即返す (#5)。
-    if (stream.status === "ended") {
-      return NextResponse.json({ id: stream.id, status: "ended" });
-    }
+    if (stream.status === "ended") return NextResponse.json({ id: stream.id, status: "ended" });
+    await stopLiveArchiveForStream(id);
     const updated = await prisma.liveStream.update({
       where: { id },
       data: { status: "ended", endedAt: new Date() },
       select: { id: true, status: true, endedAt: true },
     });
     const service = liveKitRoomService();
-    if (service) void deleteObsIngress(stream.ingressId); void service.deleteRoom(stream.roomName).catch((err) => console.error("[live.end] room cleanup failed", err));
+    if (service) {
+      void deleteObsIngress(stream.ingressId); void service.deleteRoom(stream.roomName).catch((err) => console.error("[live.end] room cleanup failed", err));
+    }
     return NextResponse.json(updated);
   }
   return NextResponse.json({ error: "状態が不正です" }, { status: 400 });
@@ -175,10 +193,12 @@ export async function DELETE(_req: Request, context: Ctx) {
   if (isRateLimited(`live-room-mutate:${session.user.id}`, 30, 60_000)) {
     return NextResponse.json({ error: "操作が速すぎます。少し待ってください" }, { status: 429 });
   }
-  // 終了済みなら外部クリーンアップを再実行せず即返す (#5)。
   if (stream.status === "ended") return NextResponse.json({ ok: true });
+  await stopLiveArchiveForStream(id);
   await prisma.liveStream.update({ where: { id }, data: { status: "ended", endedAt: new Date() } });
   const service = liveKitRoomService();
-  if (service) void deleteObsIngress(stream.ingressId); void service.deleteRoom(stream.roomName).catch((err) => console.error("[live.end] room cleanup failed", err));
+  if (service) {
+    void deleteObsIngress(stream.ingressId); void service.deleteRoom(stream.roomName).catch((err) => console.error("[live.end] room cleanup failed", err));
+  }
   return NextResponse.json({ ok: true });
 }

@@ -130,7 +130,7 @@ export default function LiveIndex() {
           </button>
         </h2>
         <LiveSettingsForm
-          initial={{ title: "", description: "", category: "雑談", thumbnailUrl: null, tags: [], visibility: "public", chatEnabled: true, captionsDefault: true }}
+          initial={{ title: "", description: "", category: "雑談", thumbnailUrl: null, tags: [], visibility: "public", chatEnabled: true, captionsDefault: true, archiveEnabled: true }}
           submitLabel="配信ルームを作成"
           busy={creating}
           onSubmit={(v) => void createStream(v)}

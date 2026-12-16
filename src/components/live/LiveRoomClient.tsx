@@ -3,11 +3,11 @@
 import Link from "next/link";
 import { FormEvent, memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AudioPresets, Room, RoomEvent, Track, VideoPreset, type RemoteTrackPublication, type RemoteVideoTrack } from "livekit-client";
-import { ArrowLeft, BadgeCheck, Bell, BellOff, Camera, CameraOff, Captions, CaptionsOff, Check, Copy, Eye, Gauge, Heart, Mic, MicOff, Radio, RefreshCw, Send, Settings2, Share2, UserCheck, UserPlus, Users, Monitor, X } from "lucide-react";
+import { ArrowLeft, BadgeCheck, Bell, BellOff, Camera, CameraOff, Captions, CaptionsOff, Check, Copy, Eye, Gauge, Heart, Maximize2, Minimize2, Mic, MicOff, Radio, RefreshCw, Send, Settings2, Share2, UserCheck, UserPlus, Users, Monitor, X } from "lucide-react";
 import LiveSettingsForm, { type LiveSettingsValues } from "@/components/live/LiveSettingsForm";
 import LiveObsDockPanel from "@/components/live/LiveObsDockPanel";
 import { formatLiveElapsed, liveNameColor } from "@/lib/liveSettings";
-import { CAPTION_SIZES, captionDisplayMs, chooseBestCaptionAlternative, cleanCaptionText, dedupeCaptionOverlap, normalizeCaptionNameHints, splitCaptionLines, stabilizeInterim, type CaptionSizeId } from "@/lib/liveCaptions";
+import { CAPTION_SIZES, buildCaptionRecognitionHints, captionDisplayMs, chooseBestCaptionAlternative, cleanCaptionText, dedupeCaptionOverlap, normalizeCaptionNameHints, splitCaptionLines, stabilizeInterim, type CaptionSizeId } from "@/lib/liveCaptions";
 import { getCallDeviceId, setCallDeviceId } from "@/lib/callDevices";
 import { liveSharePath } from "@/lib/liveStreamState";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
@@ -30,17 +30,16 @@ type Stream = {
   chatEnabled?: boolean; captionsDefault?: boolean; likeCount?: number; likedByMe?: boolean;
   isFollowingCreator?: boolean; followerCount?: number; messageCount?: number;
   startedAt?: string | null; related?: RelatedStream[]; sharePath?: string;
+  archiveEnabled?: boolean; archiveStatus?: string; archiveError?: string | null; archiveReadyAt?: string | null;
   creator: { id: string; username: string; displayName: string | null; avatarUrl?: string | null; isVerified?: boolean };
 };
 // 色は明示指定（shadcn系ユーティリティは無く、bg-primaryは背景色を指すため同化する）
 const btnClass = "inline-flex items-center gap-2 rounded-xl border-2 border-[color-mix(in_srgb,var(--text-primary)_28%,transparent)] bg-[var(--bg-secondary)] px-3.5 py-2 text-sm font-bold text-[var(--text-primary)] transition hover:border-rose-500";
 const primaryBtnClass = "inline-flex items-center gap-2 rounded-xl bg-rose-600 px-5 py-2.5 font-extrabold text-white shadow-lg shadow-rose-600/30 transition hover:bg-rose-500 disabled:opacity-50";
 
-// 配信画質（2026-12-15）。従来は SDK 既定のカメラ720p/1.7Mbps・
-// 画面共有1080p15fps/2.5Mbpsで、画質不足とカクつきの主因だった。
-// 1080p30を上限に simulcast 3層（360/720/1080）を出し、dynacast で
-// 見られていない層の送信を止める。カメラが720pまでしか無い場合は
-// ブラウザがその解像度で出す（無理に引き伸ばさない）。
+// 高画質配信: カメラと画面共有は360/720/1080pの3層を送信し、
+// 視聴側は表示サイズ/DPRに応じて必要なレイヤーを選択する。
+// カメラ入力が1080p対応なら1080p30、画面共有は1080p60を上限にする。
 const CAMERA_CAPTURE = { resolution: { width: 1920, height: 1080, frameRate: 30 } };
 const CAMERA_CAPTURE_FALLBACK = { resolution: { width: 1280, height: 720, frameRate: 30 } };
 const CAMERA_PUBLISH = {
@@ -51,24 +50,42 @@ const CAMERA_PUBLISH = {
   videoSimulcastLayers: [
     new VideoPreset(640, 360, 600_000, 30),
     new VideoPreset(1280, 720, 2_200_000, 30),
+    new VideoPreset(1920, 1080, 4_000_000, 30),
   ],
   degradationPreference: "balanced" as const,
 };
 const SCREEN_CAPTURE = {
-  resolution: { width: 1920, height: 1080, frameRate: 30 },
-  contentHint: "detail" as const,
+  resolution: { width: 1920, height: 1080, frameRate: 60 },
+  contentHint: "motion" as const,
 };
 const SCREEN_PUBLISH = {
   simulcast: true,
   videoCodec: "h264" as const,
   backupCodec: { codec: "vp8" as const },
-  screenShareEncoding: { maxBitrate: 6_000_000, maxFramerate: 30, priority: "high" as const },
+  screenShareEncoding: { maxBitrate: 8_000_000, maxFramerate: 60, priority: "high" as const },
   screenShareSimulcastLayers: [
-    new VideoPreset(640, 360, 600_000, 15),
-    new VideoPreset(1280, 720, 2_200_000, 30),
+    new VideoPreset(640, 360, 800_000, 30),
+    new VideoPreset(1280, 720, 3_000_000, 60),
+    new VideoPreset(1920, 1080, 7_000_000, 60),
   ],
   degradationPreference: "maintain-resolution" as const,
 };
+
+// LiveKitの受信ジッターバッファを短めに固定し、長時間視聴で遅延が
+// 積み上がりにくいようにする。非対応ブラウザではSDK側の既定動作を使う。
+// 音声・映像に同じ値を適用してA/V同期の崩れを避ける。
+const LIVE_PLAYOUT_DELAY_SECONDS = 0.15;
+function setLivePlayoutDelay(track: Track | undefined): void {
+  if (!track) return;
+  const remoteTrack = track as Track & {
+    setPlayoutDelay?: (delayInSeconds: number) => void;
+  };
+  try {
+    remoteTrack.setPlayoutDelay?.(LIVE_PLAYOUT_DELAY_SECONDS);
+  } catch {
+    // ブラウザがプライオラウト遅延ヒントに対応しない場合も視聴を続ける。
+  }
+}
 
 
 // 字幕表示だけを外部ストアで更新する。interimが頻繁に来ても
@@ -152,98 +169,6 @@ const CaptionOverlay = memo(function CaptionOverlay({ captionsOn, captionSize }:
   );
 });
 
-// コメント欄（2026-12-16）。以前は入力1文字ごと・視聴者数更新ごとに
-// 最大100件の行が全部描き直され、行ごとに toLocaleTimeString（毎回
-// Intl を作るため重い）を呼んでいた。行を memo 化し、時刻フォーマッタは
-// 使い回し、入力欄の state は専用コンポーネントに閉じ込める。
-let chatTimeFormatter: Intl.DateTimeFormat | null = null;
-function formatChatTime(iso: string): string {
-  try {
-    if (!chatTimeFormatter) chatTimeFormatter = new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit" });
-    return chatTimeFormatter.format(new Date(iso));
-  } catch {
-    return ""; // 不正な日時でも描画は落とさない
-  }
-}
-
-const LiveFollowRow = memo(function LiveFollowRow({ event }: { event: FollowEvent }) {
-  return (
-    <article className="flex items-center gap-2.5 rounded-xl bg-gradient-to-r from-rose-600/35 to-indigo-600/25 px-2.5 py-2 ring-1 ring-rose-400/50">
-      {event.follower.avatarUrl && isAllowedPostImageUrl(event.follower.avatarUrl, { requireImageExtension: true }) ? (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img src={event.follower.avatarUrl} alt="" className="h-7 w-7 shrink-0 rounded-full object-cover ring-2 ring-rose-400" />
-      ) : (
-        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-rose-600 text-xs font-black text-white ring-2 ring-rose-400">
-          {(event.follower.displayName || event.follower.username).slice(0, 1)}
-        </span>
-      )}
-      <p className="min-w-0 flex-1 text-sm leading-snug" style={{ textShadow: "0 1px 2px rgba(0,0,0,.7)" }}>
-        <UserPlus size={14} className="mr-1 inline text-rose-300" />
-        <strong className="font-black text-rose-100">{event.follower.displayName || event.follower.username}</strong>
-        {event.follower.isVerified && <BadgeCheck size={13} className="ml-0.5 inline text-sky-400" />}
-        <span className="font-extrabold text-white"> さんがフォローしました</span>
-        <span className="ml-1.5 text-[11px] font-semibold text-white/50">{formatChatTime(event.createdAt)}</span>
-      </p>
-    </article>
-  );
-});
-
-const LiveChatMessageRow = memo(function LiveChatMessageRow({ message: m, isStreamer }: { message: Message; isStreamer: boolean }) {
-  return (
-    <article className="flex items-start gap-2.5 rounded-xl px-2 py-1.5 transition hover:bg-white/[0.06]">
-      {m.user.avatarUrl && isAllowedPostImageUrl(m.user.avatarUrl, { requireImageExtension: true }) ? (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img src={m.user.avatarUrl} alt="" className={`mt-0.5 h-7 w-7 shrink-0 rounded-full object-cover ${isStreamer ? "ring-2 ring-rose-500" : "ring-1 ring-white/25"}`} />
-      ) : (
-        <span className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-black text-white ${isStreamer ? "bg-rose-600 ring-2 ring-rose-400" : "bg-neutral-600 ring-1 ring-white/25"}`}>
-          {(m.user.displayName || m.user.username).slice(0, 1)}
-        </span>
-      )}
-      <p className="min-w-0 flex-1 text-[15px] leading-relaxed">
-        <span className="mr-1.5 inline-flex items-center gap-1 align-middle">
-          {isStreamer && <span className="rounded bg-rose-600 px-1.5 py-px text-[10px] font-black tracking-wide text-white">配信者</span>}
-          <strong className="font-extrabold" style={{ color: isStreamer ? "#fda4af" : liveNameColor(m.user.username), textShadow: "0 1px 2px rgba(0,0,0,.8)" }}>
-            {m.user.displayName || m.user.username}
-          </strong>
-          {m.user.isVerified && <BadgeCheck size={14} className="text-sky-400" />}
-          <span className="text-[11px] font-semibold text-white/45">{formatChatTime(m.createdAt)}</span>
-        </span>
-        <span className="break-words font-semibold text-white" style={{ textShadow: "0 1px 2px rgba(0,0,0,.7)" }}>{m.content}</span>
-      </p>
-    </article>
-  );
-});
-
-const LiveChatInput = memo(function LiveChatInput({ placeholder, onSend }: { placeholder: string; onSend: (body: string) => Promise<boolean> }) {
-  const [chat, setChat] = useState("");
-  const [sending, setSending] = useState(false);
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const body = chat.trim();
-    if (!body || sending) return;
-    setSending(true);
-    try {
-      const ok = await onSend(body);
-      // 送信中に打ち足した分は消さない。
-      if (ok) setChat(current => current.trim() === body ? "" : current);
-    } finally { setSending(false); }
-  }
-  return (
-    <form onSubmit={submit} className="border-t border-white/15 bg-white/[0.04] p-3">
-      <div className="flex items-center gap-2">
-        <input value={chat} onChange={e => setChat(e.target.value)} maxLength={500}
-          className="min-w-0 flex-1 rounded-full border-2 border-white/30 bg-white/10 px-4 py-2.5 text-[15px] font-semibold text-white outline-none transition placeholder:font-semibold placeholder:text-white/55 focus:border-rose-400 focus:bg-white/[0.14] focus:ring-4 focus:ring-rose-500/25"
-          placeholder={placeholder} aria-label="コメント" />
-        <button disabled={!chat.trim() || sending} aria-label="送信"
-          className="shrink-0 rounded-full bg-rose-600 p-3 text-white shadow-lg shadow-rose-600/40 transition hover:bg-rose-500 disabled:opacity-40">
-          <Send size={17} />
-        </button>
-      </div>
-      <p className="mt-1.5 px-1 text-right text-[11px] font-semibold text-white/40">{chat.length}/500</p>
-    </form>
-  );
-});
-
 // 経過時間だけを毎秒更新する。以前はページ全体が毎秒再描画され、
 // コメント一覧まで描き直されてカクつきの一因になっていた。
 function LiveElapsed({ startedAt }: { startedAt: string }) {
@@ -257,9 +182,11 @@ function LiveElapsed({ startedAt }: { startedAt: string }) {
 
 export default function LiveRoomClient({ streamId }: { streamId: string }) {
   const videoRef = useRef<HTMLDivElement>(null);
+  const [videoFullscreen, setVideoFullscreen] = useState(false);
   const roomRef = useRef<Room | null>(null);
   const [stream, setStream] = useState<Stream | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
+  const [chat, setChat] = useState("");
   const [isHost, setIsHost] = useState(false);
   const [connected, setConnected] = useState(false);
   const [cameraOn, setCameraOn] = useState(false);
@@ -269,9 +196,11 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   const [error, setError] = useState("");
   const [loadSlow, setLoadSlow] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [archiveRetryBusy, setArchiveRetryBusy] = useState(false);
   const [captionsOn, setCaptionsOn] = useState(true);
   const [captionSize, setCaptionSize] = useState<CaptionSizeId>("m");
   const [captioning, setCaptioning] = useState(false);
+  const [captionHintCount, setCaptionHintCount] = useState(0);
   const [obs, setObs] = useState<{ url: string | null; streamKey: string | null } | null>(null);
   const [obsBusy, setObsBusy] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -292,17 +221,13 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   const chatPinnedRef = useRef(true);
   const captionsDefaultAppliedRef = useRef(false);
   const recognitionRef = useRef<any>(null);
+  const captionPreferredTermsRef = useRef<string[]>([]);
   const lastCaptionFinalRef = useRef("");
   const lastCaptionInterimRef = useRef("");
   const captionSeqRef = useRef(0);
   const lastCaptionSeqRef = useRef(0);
   const lastInterimSentRef = useRef(0);
-  // 途中字幕の送信は100ms間隔に間引くが、間引いた最新分は取りこぼさず後から送る。
-  const interimFlushRef = useRef<{ timer: number | null; text: string }>({ timer: null, text: "" });
-  // startedAt: 直近の認識開始時刻。短時間で落ちたときだけ再開間隔を伸ばすために使う。
-  const recognitionRestartRef = useRef<{ timer: number | null; failures: number; startedAt: number }>({ timer: null, failures: 0, startedAt: 0 });
-  const messagesRef = useRef<Message[]>([]);
-  const streamRef = useRef<Stream | null>(null);
+  const recognitionRestartRef = useRef<{ timer: number | null; failures: number }>({ timer: null, failures: 0 });
   const [quality, setQuality] = useState<LiveQualityId>("auto");
   const [qualityMenuOpen, setQualityMenuOpen] = useState(false);
   const [hasRemoteVideo, setHasRemoteVideo] = useState(false);
@@ -315,9 +240,39 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   const pollStreamKeyRef = useRef("");
   const pollChatKeyRef = useRef("");
 
+  useEffect(() => {
+    const syncFullscreen = () => {
+      const doc = document as Document & { webkitFullscreenElement?: Element | null };
+      setVideoFullscreen(doc.fullscreenElement === videoRef.current || doc.webkitFullscreenElement === videoRef.current);
+    };
+    document.addEventListener("fullscreenchange", syncFullscreen);
+    document.addEventListener("webkitfullscreenchange", syncFullscreen as EventListener);
+    return () => {
+      document.removeEventListener("fullscreenchange", syncFullscreen);
+      document.removeEventListener("webkitfullscreenchange", syncFullscreen as EventListener);
+    };
+  }, []);
+
+  // iOS Safariなど要素Fullscreenが使えない環境ではCSS全画面へフォールバック。
+  useEffect(() => {
+    if (!videoFullscreen) return;
+    const doc = document as Document & { fullscreenElement?: Element | null; webkitFullscreenElement?: Element | null };
+    const nativeFullscreen = doc.fullscreenElement === videoRef.current || doc.webkitFullscreenElement === videoRef.current;
+    const previousOverflow = document.body.style.overflow;
+    if (!nativeFullscreen) document.body.style.overflow = "hidden";
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !doc.fullscreenElement && !doc.webkitFullscreenElement) {
+        setVideoFullscreen(false);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      if (!nativeFullscreen) document.body.style.overflow = previousOverflow;
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [videoFullscreen]);
+
   useEffect(() => { isHostRef.current = isHost; }, [isHost]);
-  useEffect(() => { messagesRef.current = messages; }, [messages]);
-  useEffect(() => { streamRef.current = stream; }, [stream]);
   useEffect(() => {
     followSoundOnRef.current = followSoundOn;
     window.localStorage.setItem("xcord-live-follow-sound", followSoundOn ? "on" : "off");
@@ -331,6 +286,42 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     if (isLiveQualityId(savedQuality)) { setQuality(savedQuality); qualityRef.current = savedQuality; }
     qualityLoadedRef.current = true;
   }, []);
+
+  // 配信者本人・最近のチャット参加者・フォロー通知・現在のLiveKit参加者を
+  // 字幕の固有名詞候補にする。新しいコメントや参加者が来たら認識中のヒントも更新する。
+  useEffect(() => {
+    const room = roomRef.current;
+    const participantNames = room
+      ? [...room.remoteParticipants.values()].map((participant) => participant.name)
+      : [];
+    const ownName = room?.localParticipant?.name;
+    const names = normalizeCaptionNameHints([
+      stream?.creator.displayName,
+      stream?.creator.username,
+      ownName,
+      ...participantNames,
+      ...messages.slice(-30).flatMap((message) => [message.user.displayName, message.user.username]),
+      ...followEvents.slice(-12).flatMap((event) => [event.follower.displayName, event.follower.username]),
+    ]);
+    captionPreferredTermsRef.current = names;
+
+    const rec = recognitionRef.current;
+    const PhraseCtor = (window as any).SpeechRecognitionPhrase;
+    if (!rec || !PhraseCtor || !("phrases" in rec)) return;
+    const allTerms = normalizeCaptionNameHints([
+      ...names,
+      stream?.title,
+      stream?.category,
+      ...(stream?.tags || []),
+    ]);
+    const hints = buildCaptionRecognitionHints(allTerms, 260);
+    try {
+      rec.phrases = hints.map((hint) => new PhraseCtor(hint.phrase, hint.boost));
+      setCaptionHintCount(hints.length);
+    } catch {
+      // phrasesは実験的API。未対応ブラウザでもローカル候補選択・辞書補正は継続する。
+    }
+  }, [stream, messages, followEvents, connected]);
 
   // コメントは下に張り付いているときだけ自動スクロール（読み返し中は邪魔しない）
   useEffect(() => {
@@ -438,10 +429,13 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
         pub.setVideoDimensions(manualQualityDimensions(height));
       } else {
         const el = videoRef.current;
+        // 自動はCSS上の見た目サイズではなく最大2倍のピクセル密度で要求する。
+        // 例: 506px高のプレイヤーでも1080pレイヤーを要求し、回線が厳しい時だけ
+        // LiveKitのAdaptive Stream / congestion controlに下げてもらう。
         pub.setVideoDimensions(autoQualityDimensions(
           el?.clientWidth || 1280,
           el?.clientHeight || 720,
-          window.devicePixelRatio || 1,
+          2,
         ));
       }
       pub.setVideoFPS(60); // OBS 1080p60入力を視聴側で潰さない
@@ -626,7 +620,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
         }
       })();
     }, 30000);
-    return () => { alive = false; window.clearInterval(poll); if (recognitionRestartRef.current.timer) window.clearTimeout(recognitionRestartRef.current.timer); recognitionRestartRef.current.timer = null; if (interimFlushRef.current.timer) window.clearTimeout(interimFlushRef.current.timer); interimFlushRef.current.timer = null; clearCaptionSnapshot(); recognitionRef.current?.stop(); recognitionRef.current = null; roomRef.current?.disconnect(); roomRef.current = null; };
+    return () => { alive = false; window.clearInterval(poll); if (recognitionRestartRef.current.timer) window.clearTimeout(recognitionRestartRef.current.timer); recognitionRestartRef.current.timer = null; clearCaptionSnapshot(); recognitionRef.current?.stop(); recognitionRef.current = null; roomRef.current?.disconnect(); roomRef.current = null; };
   }, [load, loadChat]);
 
   async function join(mode: "browser" | "obs" = "browser") {
@@ -640,7 +634,8 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
       roomRef.current?.disconnect(); roomRef.current = null;
       videoRef.current?.querySelectorAll("video, audio").forEach(el => el.remove());
       const room = new Room({
-        adaptiveStream: { pixelDensity: Math.min(2, window.devicePixelRatio || 1), pauseVideoInBackground: true },
+        // ブラウザのDPRが1でも高精細レイヤーを要求。ネットワーク制御が必要時のみ下げる。
+        adaptiveStream: { pixelDensity: 2, pauseVideoInBackground: true },
         dynacast: true,
         videoCaptureDefaults: CAMERA_CAPTURE,
         publishDefaults: {
@@ -656,6 +651,8 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
         refreshObsPresent(room);
       });
       room.on(RoomEvent.TrackSubscribed, (track, publication, participant) => {
+        // LiveKit receiverのジッターバッファを短く保ち、音声・映像の遅延を抑える。
+        setLivePlayoutDelay(track);
         registerRemotePublication(publication, participant.identity);
         attachTrackElement(track, publication.trackSid, participant.identity, publication.isMuted);
         refreshObsPresent(room);
@@ -740,7 +737,10 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
       });
       await room.connect(tokenData.url, tokenData.token);
       room.remoteParticipants.forEach(participant => {
-        participant.trackPublications.forEach(publication => registerRemotePublication(publication, participant.identity));
+        participant.trackPublications.forEach(publication => {
+          setLivePlayoutDelay(publication.track);
+          registerRemotePublication(publication, participant.identity);
+        });
       });
       refreshObsPresent(room);
       setConnected(true);
@@ -840,43 +840,12 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     void roomRef.current?.localParticipant.publishData(payload, { reliable, topic: "xcord-live-caption" }).catch(() => undefined);
   }
 
-  function cancelInterimFlush() {
-    const flush = interimFlushRef.current;
-    if (flush.timer) window.clearTimeout(flush.timer);
-    flush.timer = null; flush.text = "";
-  }
-
-  // 途中字幕を100ms間隔に間引いて送る。間引かれた最新の文は、間隔が
-  // 空いた時点で送る（以前は捨てていて、話し終わりの途中字幕が視聴者側で
-  // 古いまま止まり、確定字幕が来るまで遅れて見えた）。
-  function publishInterimThrottled(text: string) {
-    const flush = interimFlushRef.current;
-    const wait = 100 - (Date.now() - lastInterimSentRef.current);
-    if (wait <= 0) {
-      cancelInterimFlush();
-      lastInterimSentRef.current = Date.now();
-      publishCaption("", text, false);
-      return;
-    }
-    flush.text = text;
-    if (flush.timer) return; // 予約済み。送る内容だけ最新に差し替える。
-    flush.timer = window.setTimeout(() => {
-      flush.timer = null;
-      const latest = flush.text;
-      flush.text = "";
-      if (!latest || !recognitionRef.current) return;
-      lastInterimSentRef.current = Date.now();
-      publishCaption("", latest, false);
-    }, wait);
-  }
-
   function stopCaptions() {
     const restart = recognitionRestartRef.current;
     if (restart.timer) window.clearTimeout(restart.timer);
     restart.timer = null; restart.failures = 0;
-    cancelInterimFlush();
     recognitionRef.current?.stop(); recognitionRef.current = null;
-    setCaptioning(false); lastCaptionInterimRef.current = ""; clearCaptionInterim();
+    setCaptioning(false); setCaptionHintCount(0); lastCaptionInterimRef.current = ""; clearCaptionInterim();
     // 視聴者側に残った途中字幕も消す。確定字幕は表示時間が終わるまで残す。
     publishCaption("", "", true);
   }
@@ -890,34 +859,53 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     if (!roomRef.current) { setError("字幕を送るための接続ができませんでした。先に配信へ接続してください。"); return; }
     const rec = new Ctor();
     rec.lang = "ja-JP"; rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 5;
+    const room = roomRef.current;
+    const participantNames = room
+      ? [...room.remoteParticipants.values()].map((participant) => participant.name)
+      : [];
+    const preferredNames = normalizeCaptionNameHints([
+      stream?.creator.displayName,
+      stream?.creator.username,
+      room?.localParticipant?.name,
+      ...participantNames,
+      ...messages.slice(-30).flatMap((message) => [message.user.displayName, message.user.username]),
+      ...followEvents.slice(-12).flatMap((event) => [event.follower.displayName, event.follower.username]),
+    ]);
+    captionPreferredTermsRef.current = preferredNames;
+    const contextualTerms = normalizeCaptionNameHints([
+      ...preferredNames,
+      stream?.title,
+      stream?.category,
+      ...(stream?.tags || []),
+    ]);
+    const recognitionHints = buildCaptionRecognitionHints(contextualTerms, 260);
+    setCaptionHintCount(recognitionHints.length);
+    const PhraseCtor = (window as any).SpeechRecognitionPhrase;
+    if (PhraseCtor && "phrases" in rec) {
+      try {
+        rec.phrases = recognitionHints.map((hint) => new PhraseCtor(hint.phrase, hint.boost));
+      } catch {
+        // Web Speech contextual phrases非対応でも、下の候補再順位付けはそのまま動作する。
+      }
+    }
     rec.onresult = (ev: any) => {
       recognitionRestartRef.current.failures = 0;
       let finalRaw = ""; let interimRaw = ""; let confidence: number | undefined;
       let finalCount = 0;
-      let preferredTerms: string[] | null = null;
       for (let i = ev.resultIndex; i < ev.results.length; i++) {
         const result = ev.results[i];
-        if (!result.isFinal) {
-          // 途中結果は1秒に何度も来る。候補の採点（辞書置換を候補数だけ回す）は
-          // 確定時だけにして、途中は第1候補をそのまま使い字幕の遅れと負荷を抑える。
-          interimRaw += result[0]?.transcript ?? "";
-          continue;
-        }
-        // 信頼度だけでなく、既知用語・直前の文脈・ノイズらしさ・配信者名や
-        // コメント投稿者名で候補を選ぶ
-        if (!preferredTerms) {
-          const creator = streamRef.current?.creator;
-          preferredTerms = normalizeCaptionNameHints([
-            creator?.displayName, creator?.username,
-            ...messagesRef.current.slice(-20).flatMap(m => [m.user.displayName, m.user.username]),
-          ]);
-        }
+        // 信頼度だけでなく、既知用語・直前の文脈・ノイズらしさで候補を選ぶ
         const alternatives = Array.from({ length: result.length }, (_, j) => ({
           transcript: result[j].transcript as string,
           confidence: result[j].confidence as number | undefined,
         }));
-        const best = chooseBestCaptionAlternative(alternatives, lastCaptionFinalRef.current, preferredTerms);
-        finalRaw += best.transcript; confidence = best.confidence; finalCount++;
+        const best = chooseBestCaptionAlternative(
+          alternatives,
+          lastCaptionFinalRef.current,
+          captionPreferredTermsRef.current,
+        );
+        if (result.isFinal) { finalRaw += best.transcript; confidence = best.confidence; finalCount++; }
+        else interimRaw += best.transcript;
       }
       // 複数の確定結果を結合した場合、最後の断片の信頼度を文全体に適用しない。
       const cleanedFinal = cleanCaptionText(finalRaw, { final: true, confidence: finalCount === 1 ? confidence : undefined });
@@ -930,14 +918,16 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
       const interimChanged = interimText !== lastCaptionInterimRef.current;
       showCaption(finalText, interimText);
       if (finalText) {
-        cancelInterimFlush(); // 確定が来たので、予約済みの古い途中字幕は送らない
         publishCaption(finalText, interimText, true);
-      } else if (interimChanged) {
-        // 途中結果は送りすぎない（100ms間隔・変化したときだけ。間引いた最新分は後で送る）
-        publishInterimThrottled(interimText);
+      } else {
+        // 途中結果は送りすぎない（100ms間隔・変化したときだけ）
+        const now = Date.now();
+        if (interimChanged && now - lastInterimSentRef.current >= 100) {
+          lastInterimSentRef.current = now;
+          publishCaption("", interimText, false);
+        }
       }
     };
-    rec.onstart = () => { recognitionRestartRef.current.startedAt = Date.now(); };
     rec.onerror = (ev: any) => {
       if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
         setError("マイク許可がないため字幕を出せません。ブラウザのマイク許可を確認してください。字幕はOSの既定マイクを使います。");
@@ -949,25 +939,49 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     };
     rec.onend = () => {
       if (recognitionRef.current !== rec) return;
-      // 無音や一時的な切断で止まらないよう、すぐ再開する。
-      // 数秒以上動いてから落ちたのは正常終了（Chromeは無音や一定時間で
-      // 自動終了する）。以前は無音が続くほど待ち時間が4秒まで伸びて、
-      // 話し始めの数秒が字幕にならなかったため、正常終了は待たずに再開する。
-      // 開始直後に落ち続ける異常時だけ間隔を伸ばす。
+      // 無音や一時的な切断で止まらないよう、少し待って再開する。
+      // 短時間に何度も落ちる場合は間隔を伸ばす。
       const restart = recognitionRestartRef.current;
-      const ranFor = restart.startedAt ? Date.now() - restart.startedAt : 0;
-      restart.startedAt = 0; // 開始イベントなしで落ち続けても「正常終了」と誤判定しない
-      if (ranFor >= 3000) restart.failures = 0; else restart.failures += 1;
-      const delay = restart.failures === 0 ? 50 : Math.min(4000, 200 * restart.failures);
+      restart.failures += 1;
+      const delay = Math.min(4000, 200 * restart.failures);
       restart.timer = window.setTimeout(() => {
         if (recognitionRef.current !== rec) return;
-        restart.startedAt = Date.now();
         try { rec.start(); } catch { /* 次のonendで再試行 */ }
       }, delay);
     };
     recognitionRef.current = rec;
-    recognitionRestartRef.current.startedAt = Date.now();
     try { rec.start(); setCaptioning(true); setError(""); } catch { setError("字幕を開始できませんでした。"); recognitionRef.current = null; }
+  }
+
+  async function toggleVideoFullscreen() {
+    const element = videoRef.current;
+    if (!element) return;
+    if (videoFullscreen) {
+      const doc = document as Document & { webkitFullscreenElement?: Element | null; webkitExitFullscreen?: () => void };
+      try {
+        if (document.fullscreenElement && document.exitFullscreen) await document.exitFullscreen();
+        else if (doc.webkitFullscreenElement && doc.webkitExitFullscreen) doc.webkitExitFullscreen();
+        else setVideoFullscreen(false);
+      } catch {
+        setVideoFullscreen(false);
+      }
+      return;
+    }
+
+    try {
+      const target = element as HTMLDivElement & { webkitRequestFullscreen?: () => void };
+      if (element.requestFullscreen) {
+        await element.requestFullscreen();
+        return;
+      }
+      if (target.webkitRequestFullscreen) {
+        target.webkitRequestFullscreen();
+        return;
+      }
+    } catch {
+      // Safariの制約などでネイティブFullscreenに失敗した場合はCSS方式へ。
+    }
+    setVideoFullscreen(true);
   }
 
   async function endStream() {
@@ -979,6 +993,22 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
       roomRef.current?.disconnect(); roomRef.current = null; setConnected(false); setObsPresent(false); setCameraOn(false); setScreenShareOn(false); setStream(s => s ? { ...s, status: "ended" } : s);
     } catch (e) { setError(e instanceof Error ? e.message : "配信を終了できませんでした"); }
     finally { setBusy(false); }
+  }
+
+  async function retryArchive() {
+    if (archiveRetryBusy) return;
+    setArchiveRetryBusy(true);
+    try {
+      const response = await fetch(`/api/live/rooms/${streamId}/archive/retry`, { method: "POST" });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || "アーカイブを再試行できませんでした");
+      setStream(current => current ? { ...current, archiveStatus: data.archiveStatus, archiveError: data.archiveError } : current);
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "アーカイブを再試行できませんでした");
+    } finally {
+      setArchiveRetryBusy(false);
+    }
   }
 
   async function toggleLike() {
@@ -1051,20 +1081,16 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     finally { setSettingsBusy(false); }
   }
 
-  // 入力欄コンポーネントへ渡すため参照を固定する（memo を効かせる）。
-  // 成功なら true を返し、入力欄側が自分の state を空にする。
-  const sendChat = useCallback(async (body: string): Promise<boolean> => {
-    try {
-      const res = await fetch(`/api/live/rooms/${streamId}/chat`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: body }) });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.message) { setError(data.error || "コメントを送信できませんでした"); return false; }
-      setMessages(prev => prev.some(m => m.id === data.message.id) ? prev : [...prev, data.message].slice(-100));
-      return true;
-    } catch {
-      setError("コメントを送信できませんでした");
-      return false;
-    }
-  }, [streamId]);
+  async function sendChat(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const body = chat.trim();
+    if (!body) return;
+    const res = await fetch(`/api/live/rooms/${streamId}/chat`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: body }) });
+    const data = await res.json();
+    if (!res.ok) { setError(data.error || "コメントを送信できませんでした"); return; }
+    setMessages(prev => prev.some(m => m.id === data.message.id) ? prev : [...prev, data.message].slice(-100));
+    setChat("");
+  }
 
   // hooksは早期returnより前で毎回同じ順序で呼ぶこと。
   // 以前は読み込み中の早期returnの後にuseMemoがあり、stream取得後に
@@ -1083,7 +1109,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   }
 
   if (!stream) return (
-    <main className="mx-auto max-w-7xl px-4 py-6">
+    <main className="xcord-live-room mx-auto max-w-7xl px-4 py-6">
       <Link href="/live" className="mb-5 inline-flex items-center gap-2 rounded-full border-2 border-[color-mix(in_srgb,var(--text-primary)_25%,transparent)] bg-[var(--bg-secondary)] px-3.5 py-1.5 text-sm font-extrabold text-[var(--text-primary)] transition hover:border-rose-500"><ArrowLeft size={16}/>配信一覧</Link>
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_360px]">
         <section className="min-w-0">
@@ -1118,7 +1144,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
 
   const chatEnabled = stream.chatEnabled !== false;
   const currentFollowAlert = followAlertQueue[0] || null;
-  return <main className="mx-auto max-w-7xl px-4 py-6">
+  return <main className="xcord-live-room mx-auto max-w-7xl px-4 py-6">
     <style>{`
       @keyframes liveFollowPop {
         0% { opacity: 0; transform: translateY(-14px) scale(.94); }
@@ -1135,14 +1161,39 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     <Link href="/live" className="mb-5 inline-flex items-center gap-2 rounded-full border-2 border-[color-mix(in_srgb,var(--text-primary)_25%,transparent)] bg-[var(--bg-secondary)] px-3.5 py-1.5 text-sm font-extrabold text-[var(--text-primary)] transition hover:border-rose-500"><ArrowLeft size={16}/>配信一覧</Link>
     <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_360px]">
       <section className="min-w-0">
-        <div ref={videoRef} className="relative flex aspect-video items-center justify-center overflow-hidden rounded-2xl bg-black text-center text-white shadow-2xl ring-1 ring-white/10">
+        <div ref={videoRef} className={`xcord-live-stage relative flex items-center justify-center overflow-hidden bg-black text-center text-white shadow-2xl ring-1 ring-white/10 ${videoFullscreen ? "!fixed !inset-0 !z-[9999] !h-[100dvh] !w-screen !max-w-none !aspect-auto !rounded-none" : "aspect-video rounded-2xl"}`}>
           {!connected && stream.thumbnailUrl && isAllowedPostImageUrl(stream.thumbnailUrl, { requireImageExtension: true }) && stream.status !== "ended" && (
             // eslint-disable-next-line @next/next/no-img-element
             <img src={stream.thumbnailUrl} alt="" className="absolute inset-0 h-full w-full object-cover opacity-60" />
           )}
-          {!connected && <div className="relative z-10 rounded-2xl bg-black/70 px-6 py-5 backdrop-blur-sm"><Radio className="mx-auto mb-3 text-rose-500" size={40}/><p className="font-extrabold">{stream.status === "ended" ? "この配信は終了しました" : stream.status === "starting" && !isHost ? "まもなく開始します。このまま待ってね" : "ライブ映像は接続後に表示されます"}</p></div>}
+          {!connected && stream.status === "ended" && stream.archiveStatus === "ready" && (
+            <video
+              controls
+              playsInline
+              preload="metadata"
+              src={`/api/live/rooms/${encodeURIComponent(streamId)}/archive`}
+              className="absolute inset-0 z-10 h-full w-full bg-black object-contain"
+              aria-label={`${stream.title} の配信アーカイブ`}
+            />
+          )}
+          {!connected && !(stream.status === "ended" && stream.archiveStatus === "ready") && (
+            <div className="relative z-10 rounded-2xl bg-black/70 px-6 py-5 backdrop-blur-sm">
+              <Radio className="mx-auto mb-3 text-rose-500" size={40}/>
+              <p className="font-extrabold">{stream.status === "ended" ? "この配信は終了しました" : stream.status === "starting" && !isHost ? "まもなく開始します。このまま待ってね" : "ライブ映像は接続後に表示されます"}</p>
+            </div>
+          )}
           {stream.status === "live" && <span className="absolute left-3 top-3 z-20 inline-flex items-center gap-1.5 rounded-md bg-rose-600 px-2.5 py-1 text-xs font-black tracking-wider text-white shadow-lg"><span className="h-1.5 w-1.5 animate-pulse rounded-full bg-white"/>LIVE</span>}
           {stream.status === "live" && <span className="absolute right-3 top-3 z-20 inline-flex items-center gap-3 rounded-md bg-black/75 px-2.5 py-1 text-xs font-extrabold text-white"><span className="inline-flex items-center gap-1"><Eye size={13}/>{stream.viewerCount}</span>{stream.startedAt && <LiveElapsed startedAt={stream.startedAt} />}</span>}
+          <div className="absolute bottom-3 right-3 z-40">
+            <button type="button" onClick={() => void toggleVideoFullscreen()}
+              aria-label={videoFullscreen ? "全画面表示を終了" : "全画面表示"}
+              aria-pressed={videoFullscreen}
+              title={videoFullscreen ? "全画面表示を終了（Esc）" : "全画面表示"}
+              className="inline-flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-xl border border-white/30 bg-black/85 px-3 py-2.5 text-white shadow-lg backdrop-blur-sm transition hover:bg-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400">
+              {videoFullscreen ? <Minimize2 size={20}/> : <Maximize2 size={20}/>}
+              <span className="text-xs font-extrabold">{videoFullscreen ? "閉じる" : "全画面"}</span>
+            </button>
+          </div>
           {isHost && currentFollowAlert && (
             <div key={currentFollowAlert.id} role="status" aria-live="polite"
               className="live-follow-alert pointer-events-none absolute inset-x-0 top-12 z-30 flex justify-center px-3 sm:top-14">
@@ -1266,20 +1317,78 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
               <button onClick={() => setSettingsOpen(false)} aria-label="設定を閉じる" className="rounded-full bg-[color-mix(in_srgb,var(--text-primary)_12%,transparent)] p-1.5 text-[var(--text-primary)]"><X size={16}/></button>
             </div>
             <LiveSettingsForm
-              key={`${stream.title}-${stream.category}-${stream.chatEnabled}`}
+              key={`${stream.title}-${stream.category}-${stream.chatEnabled}-${stream.archiveEnabled}`}
               initial={{
                 title: stream.title, description: stream.description || "",
                 category: stream.category || "雑談", thumbnailUrl: stream.thumbnailUrl || null,
                 tags: stream.tags || [], visibility: stream.visibility === "followers" ? "followers" : "public",
                 chatEnabled, captionsDefault: stream.captionsDefault !== false,
+                archiveEnabled: stream.archiveEnabled !== false,
               }}
               submitLabel="設定を保存"
               busy={settingsBusy}
+              archiveEditable={stream.status === "starting"}
               onSubmit={(v) => void saveSettings(v)}
             />
           </section>
         )}
         {error && <p role="alert" className="mt-3 text-sm font-bold text-rose-500">{error}</p>}
+        {isHost && (
+          <section className="mt-4 rounded-2xl border border-app bg-[var(--bg-secondary)] p-4 shadow-sm" aria-label="配信アーカイブ">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h2 className="font-black text-[var(--text-primary)]">配信アーカイブ</h2>
+                <p className="mt-1 text-sm font-semibold text-[color-mix(in_srgb,var(--text-primary)_70%,transparent)]">
+                  {stream.status === "ended"
+                    ? stream.archiveStatus === "ready"
+                      ? "保存完了。自分のアーカイブ一覧から再生できます。"
+                      : stream.archiveStatus === "processing"
+                        ? "動画を作成中です。完了するとアーカイブ一覧に表示されます。"
+                        : stream.archiveStatus === "failed"
+                          ? "録画に失敗し、この配信のアーカイブは作成されませんでした。"
+                          : stream.archiveStatus === "unavailable"
+                            ? "録画保存先が未設定だったため、この配信は保存されていません。"
+                            : "アーカイブの状態を確認中です。"
+                    : !stream.archiveEnabled || stream.archiveStatus === "disabled"
+                      ? "この配信ではアーカイブを保存しない設定です。"
+                      : stream.archiveStatus === "recording"
+                      ? "自動録画中です。配信終了後にMP4として保存します。"
+                      : stream.archiveStatus === "starting"
+                        ? "アーカイブ録画を準備しています。"
+                        : stream.archiveStatus === "unavailable"
+                          ? "保存先が未設定です。管理者によるアーカイブストレージ設定が必要です。"
+                          : stream.archiveStatus === "failed"
+                            ? "自動録画に失敗しました。配信中なら再試行できます。"
+                            : "配信がLIVEになると自動で録画を開始します。"}
+                </p>
+                {stream.archiveError && stream.archiveStatus !== "unavailable" && (
+                  <p className="mt-1 break-words text-xs font-semibold text-rose-500">{stream.archiveError}</p>
+                )}
+              </div>
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
+                {stream.archiveStatus === "recording" && stream.status !== "ended" && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-3 py-1.5 text-xs font-extrabold text-emerald-600">
+                    <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" />録画中
+                  </span>
+                )}
+                {stream.archiveStatus === "ready" && (
+                  <Link href="/live/archives" className="inline-flex min-h-10 items-center rounded-xl bg-rose-600 px-3.5 py-2 text-sm font-extrabold text-white hover:bg-rose-500">
+                    アーカイブを再生
+                  </Link>
+                )}
+                {(stream.archiveStatus === "failed" || stream.archiveStatus === "unavailable") && stream.status !== "ended" && (
+                  <button type="button" disabled={archiveRetryBusy} onClick={() => void retryArchive()}
+                    className="inline-flex min-h-10 items-center rounded-xl border border-app bg-[var(--bg-primary)] px-3.5 py-2 text-sm font-extrabold text-[var(--text-primary)] disabled:opacity-50">
+                    {archiveRetryBusy ? "再試行中…" : "録画を再試行"}
+                  </button>
+                )}
+                <Link href="/live/archives" className="inline-flex min-h-10 items-center rounded-xl border border-app bg-[var(--bg-primary)] px-3.5 py-2 text-sm font-extrabold text-[var(--text-primary)] hover:border-rose-500">
+                  アーカイブ一覧
+                </Link>
+              </div>
+            </div>
+          </section>
+        )}
         <div className="mt-5 flex flex-wrap gap-2">
           {!connected && stream.status !== "ended" && (isHost || stream.status === "live") && <button disabled={busy} onClick={() => void join()} className={primaryBtnClass}>{busy ? "接続中…" : isHost ? "カメラとマイクを開始" : "視聴する"}</button>}
           <button onClick={() => { issueShareLink(); }} className={btnClass}><Share2 size={16}/>配信リンクを発行</button>
@@ -1290,6 +1399,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
             {CAPTION_SIZES.map(s => <button key={s.id} aria-pressed={captionSize === s.id} onClick={() => { setCaptionSize(s.id); window.localStorage.setItem("xcord-live-caption-size", s.id); }} className={`rounded-lg border-2 px-2.5 py-2 text-sm font-bold ${captionSize === s.id ? "border-rose-600 bg-rose-600 text-white" : "border-[color-mix(in_srgb,var(--text-primary)_28%,transparent)] bg-[var(--bg-secondary)] text-[var(--text-primary)]"}`}>{s.label}</button>)}
           </span>}
           {isHost && stream.status !== "ended" && !connected && <button onClick={() => void toggleCaptions()} aria-pressed={captioning} className={btnClass}><Captions size={16}/>{captioning ? "字幕を止める" : "リアルタイム字幕（OBSでも可）"}</button>}
+          {captioning && <span role="status" className="inline-flex items-center rounded-lg border border-[color-mix(in_srgb,var(--text-primary)_18%,transparent)] bg-[var(--bg-secondary)] px-2.5 py-2 text-xs font-bold text-[color-mix(in_srgb,var(--text-primary)_78%,transparent)]">認識補助語彙 {captionHintCount}件</span>}
           {connected && isHost && <>
             <button onClick={() => void toggleCamera()} aria-pressed={cameraOn} className={btnClass}>{cameraOn ? <Camera size={16}/> : <CameraOff size={16}/>}カメラ{cameraOn ? "ON" : "OFF"}</button>
             {obsPresent && (cameraOn || screenShareOn) && (
@@ -1391,7 +1501,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
           </section>
         )}
       </section>
-      <aside className="flex min-h-[480px] flex-col overflow-hidden rounded-2xl bg-[#0b0f17] text-white shadow-2xl ring-1 ring-white/15 lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)]">
+      <aside className="xcord-live-chat flex min-h-[480px] flex-col overflow-hidden rounded-2xl bg-[#0b0f17] text-white shadow-2xl ring-1 ring-white/15 lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)]">
         <h2 className="flex items-center gap-2 border-b border-white/15 bg-white/[0.04] px-4 py-3.5 text-[15px] font-black">
           ライブチャット
           <span className="rounded-full bg-rose-600 px-2 py-px text-xs font-black">{messages.length}</span>
@@ -1441,10 +1551,57 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
         <div ref={chatScrollRef}
           onScroll={(e) => { const el = e.currentTarget; chatPinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}
           className="flex-1 space-y-1 overflow-y-auto px-3 py-3" aria-live="polite">
-          {chatItems.map(item => item.kind === "follow"
-            ? <LiveFollowRow key={item.event.id} event={item.event} />
-            : <LiveChatMessageRow key={item.message.id} message={item.message} isStreamer={item.message.user.id === stream.creator.id} />
-          )}
+          {chatItems.map(item => {
+            if (item.kind === "follow") {
+              const event = item.event;
+              return (
+                <article key={event.id} className="flex items-center gap-2.5 rounded-xl bg-gradient-to-r from-rose-600/35 to-indigo-600/25 px-2.5 py-2 ring-1 ring-rose-400/50">
+                  {event.follower.avatarUrl && isAllowedPostImageUrl(event.follower.avatarUrl, { requireImageExtension: true }) ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={event.follower.avatarUrl} alt="" className="h-7 w-7 shrink-0 rounded-full object-cover ring-2 ring-rose-400" />
+                  ) : (
+                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-rose-600 text-xs font-black text-white ring-2 ring-rose-400">
+                      {(event.follower.displayName || event.follower.username).slice(0, 1)}
+                    </span>
+                  )}
+                  <p className="min-w-0 flex-1 text-sm leading-snug" style={{ textShadow: "0 1px 2px rgba(0,0,0,.7)" }}>
+                    <UserPlus size={14} className="mr-1 inline text-rose-300" />
+                    <strong className="font-black text-rose-100">{event.follower.displayName || event.follower.username}</strong>
+                    {event.follower.isVerified && <BadgeCheck size={13} className="ml-0.5 inline text-sky-400" />}
+                    <span className="font-extrabold text-white"> さんがフォローしました</span>
+                    <span className="ml-1.5 text-[11px] font-semibold text-white/50">
+                      {new Date(event.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                    </span>
+                  </p>
+                </article>
+              );
+            }
+            const m = item.message;
+            const isStreamer = m.user.id === stream.creator.id;
+            return (
+              <article key={m.id} className="flex items-start gap-2.5 rounded-xl px-2 py-1.5 transition hover:bg-white/[0.06]">
+                {m.user.avatarUrl && isAllowedPostImageUrl(m.user.avatarUrl, { requireImageExtension: true }) ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={m.user.avatarUrl} alt="" className={`mt-0.5 h-7 w-7 shrink-0 rounded-full object-cover ${isStreamer ? "ring-2 ring-rose-500" : "ring-1 ring-white/25"}`} />
+                ) : (
+                  <span className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-black text-white ${isStreamer ? "bg-rose-600 ring-2 ring-rose-400" : "bg-neutral-600 ring-1 ring-white/25"}`}>
+                    {(m.user.displayName || m.user.username).slice(0, 1)}
+                  </span>
+                )}
+                <p className="min-w-0 flex-1 text-[15px] leading-relaxed">
+                  <span className="mr-1.5 inline-flex items-center gap-1 align-middle">
+                    {isStreamer && <span className="rounded bg-rose-600 px-1.5 py-px text-[10px] font-black tracking-wide text-white">配信者</span>}
+                    <strong className="font-extrabold" style={{ color: isStreamer ? "#fda4af" : liveNameColor(m.user.username), textShadow: "0 1px 2px rgba(0,0,0,.8)" }}>
+                      {m.user.displayName || m.user.username}
+                    </strong>
+                    {m.user.isVerified && <BadgeCheck size={14} className="text-sky-400" />}
+                    <span className="text-[11px] font-semibold text-white/45">{new Date(m.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
+                  </span>
+                  <span className="break-words font-semibold text-white" style={{ textShadow: "0 1px 2px rgba(0,0,0,.7)" }}>{m.content}</span>
+                </p>
+              </article>
+            );
+          })}
           {chatItems.length === 0 && (
             <div className="px-2 py-10 text-center">
               <Radio size={30} className="mx-auto mb-2 text-rose-400" />
@@ -1454,7 +1611,18 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
           )}
         </div>
         {chatEnabled || isHost ? (
-          <LiveChatInput placeholder={stream.status === "live" ? "コメントを書く…" : "配信が始まるとコメントできます"} onSend={sendChat} />
+          <form onSubmit={sendChat} className="border-t border-white/15 bg-white/[0.04] p-3">
+            <div className="flex items-center gap-2">
+              <input value={chat} onChange={e => setChat(e.target.value)} maxLength={500}
+                className="min-w-0 flex-1 rounded-full border-2 border-white/30 bg-white/10 px-4 py-2.5 text-[15px] font-semibold text-white outline-none transition placeholder:font-semibold placeholder:text-white/55 focus:border-rose-400 focus:bg-white/[0.14] focus:ring-4 focus:ring-rose-500/25"
+                placeholder={stream.status === "live" ? "コメントを書く…" : "配信が始まるとコメントできます"} aria-label="コメント" />
+              <button disabled={!chat.trim()} aria-label="送信"
+                className="shrink-0 rounded-full bg-rose-600 p-3 text-white shadow-lg shadow-rose-600/40 transition hover:bg-rose-500 disabled:opacity-40">
+                <Send size={17} />
+              </button>
+            </div>
+            <p className="mt-1.5 px-1 text-right text-[11px] font-semibold text-white/40">{chat.length}/500</p>
+          </form>
         ) : (
           <p className="border-t border-white/15 bg-white/[0.04] px-4 py-4 text-center text-sm font-extrabold text-white/75">
             この配信はコメントがオフになっています
