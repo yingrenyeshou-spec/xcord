@@ -2908,7 +2908,9 @@ async function startIllitAudioEl(song: IllitSong): Promise<void> {
   }
   const el = new Audio(url);
   el.preload = "auto";
-  el.volume = illitVolume;
+  // フェードイン開始前の一瞬だけフル音量で鳴らないよう 0 から始める
+  // (attachIllitFade が 50ms 以内に正しい音量へ戻す。短い音源も同様)。
+  el.volume = 0;
   attachIllitFade(el);
   // 進捗の購読者へ通知する (ミニプレイヤーの timeupdate 駆動用)。
   el.addEventListener("timeupdate", emitIllitPlayerProgress);
@@ -2965,6 +2967,10 @@ function restartIllitAudioEl(): void {
   if (!illitAudioEl || illitSuspended) return;
   try {
     illitAudioEl.currentTime = 0;
+    // ended でフェード用 interval が自己停止し、音量 ≈0 のまま
+    // 無音リピートになる競合を防ぐため、付け直して頭から絞る。
+    illitAudioEl.volume = 0;
+    attachIllitFade(illitAudioEl);
     playIllitAudioEl(illitAudioEl);
   } catch {
     /* 再生できなくても進む */
