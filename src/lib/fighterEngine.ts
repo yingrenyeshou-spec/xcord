@@ -6180,7 +6180,10 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
           const sf = 5 + i * 2;
           const fixedKb = sf <= 9 ? 115 : sf <= 25 ? 70 : undefined;
           // 〆 (F27-28) は 70° (C-SA13。UFD。旧は角度未設定で実効約 40-45°)。
-          return { damage: 1, startupF: sf, activeF: 2, ...(fixedKb != null ? { fixedKb } : {}), ...(sf === 27 ? { angleDeg: 70, baseKb: 524, growthKb: 2.72 } : {}) };
+          // C-2906-NEW506: shieldBonus +3 は〆段のみ (旧: def 全体に付き
+          // 多段全段に乗って最大 +36 削りになっていた。本家の段別値は
+          // 未確認のため、総量が従来想定の +3 を超えない形に留める)。
+          return { damage: 1, startupF: sf, activeF: 2, ...(fixedKb != null ? { fixedKb } : {}), ...(sf === 27 ? { angleDeg: 70, baseKb: 524, growthKb: 2.72, shieldBonus: 3 } : { shieldBonus: 0 }) };
         });
       } else {
         // 地上版の多段 (MOVE_ASSIGN P0-9。本家 UFD): 初段 3.0% (F4-6)＋多段
@@ -6193,7 +6196,7 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
             { damage: 1.0, startupF: 7, activeF: 5 },
             { damage: 1.0, startupF: 12, activeF: 3 },
             { damage: 1.0, startupF: 15, activeF: 10 },
-            { damage: 2.0, startupF: 25, activeF: 2 },
+            { damage: 2.0, startupF: 25, activeF: 2, shieldBonus: 3 },
           ];
         }
       }
@@ -7095,6 +7098,9 @@ function tryGrabConnect(f: FighterState, state: MatchState): boolean {
   victim.grabElapsed = 0;
   victim.attack = null;
   victim.smashCharge = null;
+  // C-2906-NEW501/505: つかまれたらサムスのため状態・モーフボール状態を
+  // 解除する (ため量は保持。被弾経路を通らないため個別に消す)。
+  victim.samusCharging = false; victim.samusPreChargeT = 0; victim.samusBallT = 0;
   victim.grabStartup = 0;
   victim.tumble = false;
   victim.tumbleT = 0;
@@ -7650,6 +7656,9 @@ function tryCommandGrabConnect(f: FighterState, state: MatchState, range: number
   victim.grabElapsed = 0;
   victim.attack = null;
   victim.smashCharge = null;
+  // C-2906-NEW501/505: つかまれたらサムスのため状態・モーフボール状態を
+  // 解除する (ため量は保持。被弾経路を通らないため個別に消す)。
+  victim.samusCharging = false; victim.samusPreChargeT = 0; victim.samusBallT = 0;
   victim.grabStartup = 0;
   victim.tumble = false;
   victim.tumbleT = 0;
@@ -9887,6 +9896,8 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     victim.samusCharging = false;
     victim.samusCharge = 0;
   }
+  // C-2906-NEW505: 被弾でモーフボール状態も解除する。
+  victim.samusBallT = 0;
   // リンクの弓矢のため (C-L3): 被弾でため量が消える (サムスのチャージショットと同型)。
   if (victim.linkBowCharging) {
     victim.linkBowCharging = false;
@@ -10646,11 +10657,22 @@ function spawnProjectile(
 ) {
   const cap = PROJECTILE_CAPS[kind];
   if (cap != null) {
-    const n = state.projectiles.filter((p) => p.owner === owner.id && p.kind === kind).length;
-    if (n >= cap) return;
+    const mine = state.projectiles.filter((p) => p.owner === owner.id && p.kind === kind);
+    if (mine.length >= cap) {
+      // C-2906-NEW508: サムスのボムは上限到達時に最古のボムを消して置く
+      // (旧: 無言不発で硬直だけ消費。本家の同時数は 2 個説・3 個説が
+      // あり未確認のため上限 3 個は維持し、不発だけ解消する)。
+      if (kind === "bomb" && owner.charId === "samus") {
+        const oldest = mine[0];
+        oldest.life = 0;
+      } else return;
+    }
   }
   const cx = owner.x + owner.w / 2;
-  const cy = owner.y + owner.h * 0.42;
+  // C-2906-NEW508: サムスのボムは足元に置く (旧: 体中心から落下)。
+  const cy = kind === "bomb" && owner.charId === "samus"
+    ? owner.y + owner.h - spec.radius
+    : owner.y + owner.h * 0.42;
   state.projectiles.push({
     id: state.projId++, owner: owner.id, kind,
     x: cx, y: cy, vx: spec.vx, vy: spec.vy ?? 0,
@@ -10721,10 +10743,16 @@ function explodeBomb(state: MatchState, p: Projectile) {
   // 最低角度 44.7° (SmashWiki Samus/Down special。R-NEW265) でクランプする。
   // 真上 (odx=0) は 90°。速度 520px/s は近似値のまま (初速 1.9 との換算・
   // 検知サイズ 7.4 と 140px の対応は未確認のため変えない)。
-  if (owner.charId === "samus") {
+  // C-2906-NEW504: ボムジャンプはシールド・回避・攻撃動作中は不発
+  // (日本語Wiki。R-NEW1355)。吹っ飛び中・崖・つかまれ中・リスポーン中も
+  // 速度を書き換えない。検知は爆風と同じ円 vs ボックス (半径 blastR) に
+  // 統一する (旧: 中心間 140px で爆風 110px と基準不一致)。
+  if (owner.charId === "samus" && owner.hitstun <= 0 && !owner.tumble && !owner.ledge &&
+      owner.grabbedBy == null && !owner.shielding && !owner.attack &&
+      owner.respawn <= 0 && owner.stocks > 0 && circleHitsBox(p.x, p.y, blastR, owner)) {
     const odx = owner.x + owner.w / 2 - p.x;
     const ody = owner.y + owner.h / 2 - p.y;
-    if (Math.hypot(odx, ody) < 140) {
+    {
       const angDeg = odx === 0 ? 90
         : Math.min(90, Math.max(44.7, Math.atan2(-ody, Math.abs(odx)) * 180 / Math.PI));
       const rad = angDeg * Math.PI / 180;
@@ -11894,8 +11922,15 @@ function updateProjectiles(state: MatchState) {
       p.homeT = (p.homeT ?? 0) - STEP;
       let best: FighterState | null = null;
       let bestD = Infinity;
+      const ownerF = state.fighters.find((o) => o.id === p.owner);
       for (const o of state.fighters) {
         if (o.id === p.owner || o.respawn > 0 || o.stocks <= 0) continue;
+        // C-2906-NEW509: 味方 (チーム戦・味方攻撃オフ)・無敵中・弾の後方は
+        // 追尾対象にしない (旧: 無差別に最寄りを選択。本家のチーム戦挙動は
+        // 未確認のため、味方を狙わない一般仕様に合わせる)。
+        if (o.invuln > 0) continue;
+        if (state.teamMode && !state.teamAttack && ownerF && ownerF.team >= 0 && o.team === ownerF.team) continue;
+        if ((o.x + o.w / 2 - p.x) * Math.sign(p.vx || 1) < 0) continue;
         const dd = Math.hypot(o.x + o.w / 2 - p.x, o.y + o.h / 2 - p.y);
         if (dd < bestD) { bestD = dd; best = o; }
       }
@@ -11972,6 +12007,27 @@ function updateProjectiles(state: MatchState) {
           p.vy = 0;
           p.landed = true;
           p.life = Math.min(p.life, 0.5);
+          break;
+        }
+      }
+    }
+    // C-2906-NEW503: ミサイルは地形 (固体足場) に当たると消える
+    // (旧: 床・壁をすり抜けて飛び続けた)。
+    if ((p.kind === "homingMissile" || p.kind === "superMissile") && p.life > 0) {
+      for (const pl of state.platforms) {
+        if (pl.oneWay) continue;
+        if (p.x > pl.x - p.radius && p.x < pl.x + pl.w + p.radius &&
+            p.y > pl.y - p.radius && p.y < pl.y + pl.h + p.radius) { p.life = 0; break; }
+      }
+      if (p.life <= 0) continue;
+    }
+    // C-2906-NEW508: サムスのボムは足場の上面で静止する (旧: 地形判定が
+    // なく床下へ沈み続けた)。リンクのリモートボム (bombOwnerId 付き) は対象外。
+    if (p.kind === "bomb" && p.bombOwnerId == null && !p.landed && p.vy >= 0) {
+      for (const pl of state.platforms) {
+        if (p.x > pl.x && p.x < pl.x + pl.w && prevY + p.radius <= pl.y + 1 && p.y + p.radius >= pl.y) {
+          p.y = pl.y - p.radius;
+          p.vx = 0; p.vy = 0; p.gravity = 0; p.landed = true;
           break;
         }
       }
@@ -16443,6 +16499,10 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
 
     // ---- がけつかまり ----
     if (f.ledge) {
+      // C-2906-NEW501/505: 崖中はため進行ブロックに到達しないため、ここで
+      // サムスのため状態・モーフボール状態を解除する (ため量は保持)。
+      if (f.samusCharging) { f.samusCharging = false; f.samusPreChargeT = 0; }
+      f.samusBallT = 0;
       f.ledge.t += STEP;
       const inward = f.ledge.side === -1 ? 1 : -1;
       // 崖つかみアニメ (19F) の間は崖アクションが出せない (GAME_FEEL §4)。
@@ -18184,20 +18244,27 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
     }
 
     // ---- サムスのチャージショットのため (NEW_CHARS N10) ----
-    // B 長押しでため続け、離すと発射する。シールド・つかみ・ジャンプ・方向の
-    // 入力でキャンセルでき、ため量は保持される。再度 B で途中から再開できる。
+    // B 長押しでため続け、離すと発射する。シールド・つかみ・ジャンプの
+    // 入力でキャンセルでき (4F の隙)、ため量は保持される。再度 B で再開できる。
     // フルチャージは 125F (約 2.08 秒)。ため中は移動できない。
     // ため状態に入るまで 13F の前ラグがある (C-SA8。本家: 13F かかる)。
     // C-2906-NEW404: 前ラグ 13F + ため 112F = フルまで 125F (SmashWiki
     // Samus/Neutral special。R-NEW263。旧分母 125 は 138F だった)。
     if (f.charId === "samus" && f.samusCharging) {
+      // C-2906-NEW501: 崖・つかまれ中はためを保持したまま解除する (孤児化防止。
+      // 崖で B を離しても ledge 付きで発射しない)。ため量は保持される。
+      // C-2906-NEW502: キャンセル手段は本家通りシールド (ロール・その場回避
+      // 含む)・つかみ・ジャンプのみで、方向単独では解除されない。キャンセル
+      // には 4F の隙がある (SmashWiki Charge Shot。R-NEW1345)。
       const cancel =
-        (input.shield && !f.prevShield) || (input.grab && !f.prevGrab) || (input.jump && !f.prevJump) ||
-        (input.left && !f.prevLeft) || (input.right && !f.prevRight) ||
-        (input.up && !f.prevUp) || (input.down && !f.prevDown);
-      if (cancel) {
+        (input.shield && !f.prevShield) || (input.grab && !f.prevGrab) || (input.jump && !f.prevJump);
+      if (f.ledge || f.grabbedBy != null) {
         f.samusCharging = false;
         f.samusPreChargeT = 0;
+      } else if (cancel) {
+        f.samusCharging = false;
+        f.samusPreChargeT = 0;
+        f.punchCancelT = Math.max(f.punchCancelT, 4 / 60);
       } else if (input.special) {
         // ため前ラグ中はため量が増えない (DK のためパンチと同型)。
         if (f.samusPreChargeT <= 0) {
@@ -20086,11 +20153,13 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       // 地上 3–6F / 空中 3–4F、ドルフィンは地上 4–5F / 空中 1–5F)。
       if (beh === "screwAttack") {
         const inv = atk.grounded ? [3, 6] : [3, 4];
-        if (frame >= inv[0] - 1 && frame <= inv[1]) f.invuln = Math.max(f.invuln, STEP * 2);
+        // C-2906-NEW507: 終端は < (実F A は frame∈[A-1,A) のため <= だと
+        // 1F 長い。ジョーカー反逆の翼と同方式に統一)。
+        if (frame >= inv[0] - 1 && frame < inv[1]) f.invuln = Math.max(f.invuln, STEP * 2);
       }
       if (beh === "dolphinSlash") {
         const inv = atk.grounded ? [4, 5] : [1, 5];
-        if (frame >= inv[0] - 1 && frame <= inv[1]) f.invuln = Math.max(f.invuln, STEP * 2);
+        if (frame >= inv[0] - 1 && frame < inv[1]) f.invuln = Math.max(f.invuln, STEP * 2);
       }
       // F.L.U.D.D. の水流 (C-MA1。本家): 判定中、正面の相手を水で押し出す。
       // ダメージ 0・固定ふっとび 70・角度 0°。0.12 秒ごとに押し直す。
@@ -21787,7 +21856,8 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
             spawnProjectile(state, f, "superMissile", {
               damage: 12, baseKb: 305, growthKb: 3.44, lift: 120,
               vx: f.facing * 900, radius: 18, life: 87 / 60, gravity: 0,
-              shieldBonus: 5, staleKind: "sideB",
+              // C-2906-NEW503: スーパーミサイル角度 65° (Dragdown。R-NEW1347)。
+              shieldBonus: 5, staleKind: "sideB", angleDeg: 65,
             });
           } else if (spec.behavior === "homingMissile") {
             // ホーミングミサイル (NEW_CHARS N8): 8%、速度 520、85F まで操舵する。
@@ -21796,7 +21866,8 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
             spawnProjectile(state, f, "homingMissile", {
               damage: 8, baseKb: 164, growthKb: 0.94, lift: 120,
               vx: f.facing * 520, radius: 14, life: 118 / 60, gravity: 0,
-              homeT: 85 / 60, shieldBonus: 1, staleKind: "sideB",
+              // C-2906-NEW503: ホーミングミサイル角度 0° (Dragdown。R-NEW1346)。
+              homeT: 85 / 60, shieldBonus: 1, staleKind: "sideB", angleDeg: 0,
             });
           } else if (spec.behavior === "samusBomb") {
             // ボム (NEW_CHARS N12): 83F で自動爆発。爆発 5%・60°・BKB 40/KBG 30
@@ -21808,7 +21879,10 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
               // S-SH6: ボムのシールド削りは +6 (本家 Shield damage 表)。
               fuse: 83 / 60, staleKind: "downB", shieldBonus: 6, angleDeg: 60,
             });
-            f.samusBallT = 47 / 60;
+            // C-2906-NEW505: モーフボール状態は技の残りフレーム分だけ
+            // (生成 F11、総 47F 地上/48F 空中)。旧 47F 固定は技終了後
+            // 約 10F 残留していた。
+            f.samusBallT = ((atk.grounded ?? f.grounded) ? 36 : 37) / 60;
           } else if (spec.behavior === "eggThrow") {
             // タマゴ投げ (NEW_CHARS N6): 角度は上 90° / 下 18° / それ以外 58°。
             // 速度 700px/s、重力 900、寿命 46F は近似値（未確認）。
@@ -23768,6 +23842,8 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
     // ---- 着地 ----
     if (justLanded) {
       f.fastFall = false;
+      // C-2906-NEW505: 着地でモーフボール状態を解除する (技終了後の残留防止)。
+      f.samusBallT = 0;
       // 着地隙中のしゃがみ時間 (K-CD1): 着地でリセットする。
       f.landCrouchT = 0;
       // 地面バウンド (本家 §1 / P1): 受け身が成立すればバウンドしない。
@@ -24372,6 +24448,9 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           // (蓄積型でないため。attack・smashCharge・パンチ/ハンマーためと同規約。
           // 旧: 凍結保持され崖上がり直後に発射しえた)。
           f.chromFlareCharging = false; f.chromFlareChargeF = 0; f.chromFlarePreChargeT = 0; f.chromFlareTurnT = 0; f.chromFlareTurnCd = 0;
+          // C-2906-NEW501/505: 崖つかみでサムスのため状態・モーフボール状態を
+          // 解除する (ため量は保持。旧: 崖に残留し孤児化した)。
+          f.samusCharging = false; f.samusPreChargeT = 0; f.samusBallT = 0;
           f.hammerCharge = 0;
           f.hammerChargeF = 0;
           f.hammerReleased = false;
