@@ -472,6 +472,38 @@ section("字幕ロジック");
     /captionPreferredTermsRef/.test(room));
   ok("Web Speech context phrasesは対応ブラウザのみで利用",
     /SpeechRecognitionPhrase/.test(room) && /phrases/.test(room) && /非対応ブラウザ/.test(room));
+  // 2026-12-17「字幕: 再開中…で一生出ない」対策: 認識ライフサイクルは
+  // CaptionRecognitionController に集約し、エラー原因表示・失敗上限・
+  // ウォッチドッグ・手動再開ボタンがあること。
+  ok("字幕認識コントローラ＋手動再開ボタンあり",
+    room.includes("CaptionRecognitionController") && room.includes("字幕を再開") &&
+    room.includes("マイクを許可して"));
+  try {
+    const rsrc = read("src/lib/liveCaptionRecognition.ts");
+    const rjs = ts.transpileModule(rsrc, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText;
+    const rmod = { exports: {} };
+    new Function("module", "exports", rjs)(rmod, rmod.exports);
+    let now = 0, seq = 0; const timers = new Map(); const recs = []; const statuses = []; const giveUps = [];
+    const ctl = new rmod.exports.CaptionRecognitionController({
+      createRecognition: () => { const r = { start() {}, stop() {}, abort() {} }; recs.push(r); return r; },
+      onResult: () => {},
+      onStatus: (st) => statuses.push(st),
+      onGiveUp: (st) => giveUps.push(st),
+      now: () => now,
+      setTimer: (fn, ms) => { const id = ++seq; timers.set(id, { fn, at: now + ms }); return id; },
+      clearTimer: (id) => timers.delete(id),
+    });
+    ctl.start();
+    for (let i = 0; i < 10 && giveUps.length === 0; i++) {
+      const r = recs[recs.length - 1];
+      r.onerror({ error: "network" }); r.onend();
+      const target = now + Math.min(8000, 400 * 2 ** i) + 10;
+      for (;;) { let best = null; for (const [id, t] of timers) if (t.at <= target && (!best || t.at < best.t.at)) best = { id, t }; if (!best) break; timers.delete(best.id); now = best.t.at; best.t.fn(); }
+      now = target;
+    }
+    ok("字幕network即死ループは上限で止まり原因表示",
+      giveUps[0] === "network" && recs.length === 6 && statuses[statuses.length - 1] === "network");
+  } catch (e) { ok("liveCaptionRecognition ロジック実行", false, String(e && e.message || e)); }
 }
 
 /* ---------- 5. 状態遷移の存在確認 ---------- */

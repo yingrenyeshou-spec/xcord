@@ -15,6 +15,7 @@ import {
   pruneCaptionSpeakers, visibleCaptionSpeakers, type CaptionSpeaker,
 } from "@/lib/liveCaptionSpeakers";
 import { liveSpeakerOrder } from "@/lib/liveCoHosts";
+import { CaptionRecognitionController, isTerminalCaptionStatus, type CaptionRecognitionStatus } from "@/lib/liveCaptionRecognition";
 import { CallAudioMixer } from "@/lib/callAudioMixer";
 import { useVoiceCall } from "@/contexts/VoiceCallContext";
 import LiveCoHostPanel, { type LiveCoHost } from "@/components/live/LiveCoHostPanel";
@@ -185,8 +186,11 @@ const CAPTION_STATUS_LABEL: Record<string, { text: string; cls: string }> = {
   starting: { text: "字幕: 起動中…", cls: "bg-amber-500/20 text-amber-500" },
   listening: { text: "字幕: 聞き取り中", cls: "bg-emerald-500/20 text-emerald-500" },
   restarting: { text: "字幕: 再開中…", cls: "bg-amber-500/20 text-amber-500" },
-  blocked: { text: "字幕: マイク許可が必要", cls: "bg-rose-500/20 text-rose-500" },
+  blocked: { text: "字幕: マイクを許可して", cls: "bg-rose-500/20 text-rose-500" },
   network: { text: "字幕: 認識サーバーに接続できません", cls: "bg-rose-500/20 text-rose-500" },
+  audio: { text: "字幕: マイクが見つかりません", cls: "bg-rose-500/20 text-rose-500" },
+  unsupported: { text: "字幕: このブラウザは非対応（Chromeで開いて）", cls: "bg-rose-500/20 text-rose-500" },
+  error: { text: "字幕: 認識エラー", cls: "bg-rose-500/20 text-rose-500" },
   idle: { text: "字幕: 未開始", cls: "bg-amber-500/20 text-amber-500" },
 };
 function CaptionStatusChip({ status }: { status: string }) {
@@ -232,7 +236,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   const callPubRef = useRef<{ track?: unknown } | null>(null);
   const callPublishingRef = useRef(false);
   const canBroadcast = isHost || isCoHost;
-  const [captionStatus, setCaptionStatus] = useState<"off" | "starting" | "listening" | "restarting" | "blocked" | "network" | "idle">("off");
+  const [captionStatus, setCaptionStatus] = useState<CaptionRecognitionStatus | "idle">("off");
   const captionAutoStartedRef = useRef(false);
   const captionIntentRef = useRef(false);
   const reconnectBannerTimerRef = useRef<number | null>(null);
@@ -275,17 +279,16 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   const chatScrollRef = useRef<HTMLDivElement>(null);
   const chatPinnedRef = useRef(true);
   const captionsDefaultAppliedRef = useRef(false);
-  const recognitionRef = useRef<any>(null);
+  const captionControllerRef = useRef<CaptionRecognitionController | null>(null);
+  const captionStartingRef = useRef(false);
   const captionPreferredTermsRef = useRef<string[]>([]);
   const lastCaptionFinalRef = useRef("");
   const lastCaptionInterimRef = useRef("");
   const captionSeqRef = useRef(0);
   const captionSessionRef = useRef(Math.random().toString(36).slice(2));
   const speakerSessionRef = useRef(new Map<string, string>());
-  const captionNetworkErrorsRef = useRef(0);
   const autoJoinAttemptedRef = useRef(false);
   const lastInterimSentRef = useRef(0);
-  const recognitionRestartRef = useRef<{ timer: number | null; failures: number; startedAt: number }>({ timer: null, failures: 0, startedAt: 0 });
   const [quality, setQuality] = useState<LiveQualityId>("auto");
   const [qualityMenuOpen, setQualityMenuOpen] = useState(false);
   const [hasRemoteVideo, setHasRemoteVideo] = useState(false);
@@ -403,7 +406,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   }, [isHost, connected, busy, stream]);
   useEffect(() => {
     if (!connected || !canBroadcast || !captionsDefaultOn || captionAutoStartedRef.current) return;
-    if (!((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition)) return;
+    if (!((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition)) { setCaptionStatus("unsupported"); return; }
     captionAutoStartedRef.current = true;
     void toggleCaptionsRef.current();
   }, [connected, canBroadcast, captionsDefaultOn]);
@@ -449,22 +452,15 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     ]);
     captionPreferredTermsRef.current = names;
 
-    const rec = recognitionRef.current;
-    const PhraseCtor = (window as any).SpeechRecognitionPhrase;
-    if (!rec || !PhraseCtor || !("phrases" in rec)) return;
+    // phrases は認識開始時に付ける（実験的APIのため、失敗したら phrases 無しで再試行する）。
+    // ここでは補助語彙の件数だけ更新する。
     const allTerms = normalizeCaptionNameHints([
       ...names,
       stream?.title,
       stream?.category,
       ...(stream?.tags || []),
     ]);
-    const hints = buildCaptionRecognitionHints(allTerms, 260);
-    try {
-      rec.phrases = hints.map((hint) => new PhraseCtor(hint.phrase, hint.boost));
-      setCaptionHintCount(hints.length);
-    } catch {
-      // phrasesは実験的API。未対応ブラウザでもローカル候補選択・辞書補正は継続する。
-    }
+    setCaptionHintCount(buildCaptionRecognitionHints(allTerms, 260).length);
   }, [stream, messages, followEvents, connected]);
 
   // コメントは下に張り付いているときだけ自動スクロール（読み返し中は邪魔しない）
@@ -807,7 +803,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
         }
       })();
     }, 30000);
-    return () => { alive = false; window.clearInterval(poll); if (recognitionRestartRef.current.timer) window.clearTimeout(recognitionRestartRef.current.timer); recognitionRestartRef.current.timer = null; clearCaptionSnapshot(); speakerTextRef.current.clear(); speakerSeqRef.current.clear(); recognitionRef.current?.stop(); recognitionRef.current = null; if (rejoinTimerRef.current) { window.clearTimeout(rejoinTimerRef.current); rejoinTimerRef.current = null; } closeRoom(intentionalRef.current, roomRef.current); roomRef.current = null; };
+    return () => { alive = false; window.clearInterval(poll); clearCaptionSnapshot(); speakerTextRef.current.clear(); speakerSeqRef.current.clear(); captionControllerRef.current?.stop(); captionControllerRef.current = null; if (rejoinTimerRef.current) { window.clearTimeout(rejoinTimerRef.current); rejoinTimerRef.current = null; } closeRoom(intentionalRef.current, roomRef.current); roomRef.current = null; };
   }, [load, loadChat]);
 
   // ネットワークの出入り: オフラインを知らせ、戻ったら待たずに再接続する。
@@ -991,7 +987,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
         if (reconnectBannerTimerRef.current) { window.clearTimeout(reconnectBannerTimerRef.current); reconnectBannerTimerRef.current = null; }
         setConnState("ok"); setConnNotice(null);
         // 字幕を使っていたら再接続後も続ける（認識が止まっていたら再開）
-        if (captionIntentRef.current && !recognitionRef.current) void toggleCaptionsRef.current();
+        if (captionIntentRef.current && !captionControllerRef.current?.active) void toggleCaptionsRef.current();
         rejoinAttemptRef.current = 0; setRejoinAttempt(0);
         // 戻った直後にチャットと配信状態を取り直す (切れていた間の取りこぼし対策)
         void load().then((st) => { if (st.status === "live") return loadChat(); }).catch(() => {});
@@ -1246,10 +1242,8 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
 
   function stopCaptions() {
     captionIntentRef.current = false;
-    const restart = recognitionRestartRef.current;
-    if (restart.timer) window.clearTimeout(restart.timer);
-    restart.timer = null; restart.failures = 0; restart.startedAt = 0;
-    recognitionRef.current?.stop(); recognitionRef.current = null;
+    captionControllerRef.current?.stop();
+    captionControllerRef.current = null;
     setCaptioning(false); setCaptionHintCount(0); setCaptionStatus("off"); lastCaptionInterimRef.current = "";
     clearCaptionInterim(captionSpeakerKey(roomRef.current?.localParticipant.identity ?? ""));
     // 視聴者側に残った途中字幕も消す。確定字幕は表示時間が終わるまで残す。
@@ -1258,129 +1252,121 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
 
   async function toggleCaptions() {
     captionAutoStartedRef.current = true; // 手動操作後は自動開始しない
-    if (captioning) { stopCaptions(); return; }
+    if (captioning || captionControllerRef.current?.active) { stopCaptions(); return; }
+    if (captionStartingRef.current) return; // 接続待ち中の二重開始を防ぐ
     const Ctor = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (!Ctor) { setError("このブラウザは音声認識（リアルタイム字幕）に対応していません。Chromeで開いてください。"); return; }
-    // OBS配信でも字幕を出せるよう、未接続なら字幕送信用に接続する
-    if (!roomRef.current) await join("obs");
-    if (!roomRef.current) { setError("字幕を送るための接続ができませんでした。先に配信へ接続してください。"); return; }
-    const rec = new Ctor();
-    rec.lang = "ja-JP"; rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 2;
-    const selfId = () => captionSpeakerKey(roomRef.current?.localParticipant.identity ?? "");
-    const selfName = () => roomRef.current?.localParticipant.name || "";
-    setCaptionStatus("starting");
-    rec.onstart = () => { recognitionRestartRef.current.startedAt = Date.now(); setCaptionStatus("listening"); };
-    const room = roomRef.current;
-    const participantNames = room
-      ? [...room.remoteParticipants.values()].map((participant) => participant.name)
-      : [];
-    const preferredNames = normalizeCaptionNameHints([
-      stream?.creator.displayName,
-      stream?.creator.username,
-      room?.localParticipant?.name,
-      ...participantNames,
-      ...messages.slice(-30).flatMap((message) => [message.user.displayName, message.user.username]),
-      ...followEvents.slice(-12).flatMap((event) => [event.follower.displayName, event.follower.username]),
-    ]);
-    captionPreferredTermsRef.current = preferredNames;
-    const contextualTerms = normalizeCaptionNameHints([
-      ...preferredNames,
-      stream?.title,
-      stream?.category,
-      ...(stream?.tags || []),
-    ]);
-    const recognitionHints = buildCaptionRecognitionHints(contextualTerms, 260);
-    setCaptionHintCount(recognitionHints.length);
-    const PhraseCtor = (window as any).SpeechRecognitionPhrase;
-    if (PhraseCtor && "phrases" in rec) {
-      try {
-        rec.phrases = recognitionHints.map((hint) => new PhraseCtor(hint.phrase, hint.boost));
-      } catch {
-        // Web Speech contextual phrases非対応でも、下の候補再順位付けはそのまま動作する。
-      }
+    if (!Ctor) {
+      setCaptionStatus("unsupported");
+      setError("このブラウザは音声認識（リアルタイム字幕）に対応していません。Chromeで開いてください。");
+      return;
     }
-    rec.onresult = (ev: any) => {
-      recognitionRestartRef.current.failures = 0;
-      captionNetworkErrorsRef.current = 0;
-      setCaptionStatus("listening");
-      let finalRaw = ""; let interimRaw = ""; let confidence: number | undefined;
-      let finalCount = 0;
-      for (let i = ev.resultIndex; i < ev.results.length; i++) {
-        const result = ev.results[i];
-        // 信頼度だけでなく、既知用語・直前の文脈・ノイズらしさで候補を選ぶ
-        const alternatives = Array.from({ length: result.length }, (_, j) => ({
-          transcript: result[j].transcript as string,
-          confidence: result[j].confidence as number | undefined,
-        }));
-        const best = chooseBestCaptionAlternative(
-          alternatives,
-          lastCaptionFinalRef.current,
-          captionPreferredTermsRef.current,
-        );
-        if (result.isFinal) { finalRaw += best.transcript; confidence = best.confidence; finalCount++; }
-        else interimRaw += best.transcript;
-      }
-      // 複数の確定結果を結合した場合、最後の断片の信頼度を文全体に適用しない。
-      const cleanedFinal = cleanCaptionText(finalRaw, { final: true, confidence: finalCount === 1 ? confidence : undefined });
-      const finalText = cleanedFinal ? dedupeCaptionOverlap(lastCaptionFinalRef.current, cleanedFinal) : "";
-      const interimText = stabilizeInterim(
-        lastCaptionInterimRef.current,
-        cleanCaptionText(interimRaw, { final: false }),
-      );
-      if (!finalText && !interimText) return;
-      const interimChanged = interimText !== lastCaptionInterimRef.current;
-      showCaption(selfId(), selfName(), finalText, interimText);
-      if (finalText) {
-        publishCaption(finalText, interimText, true);
-      } else {
-        // 途中結果は送りすぎない（100ms間隔・変化したときだけ）
-        const now = Date.now();
-        if (interimChanged && now - lastInterimSentRef.current >= 100) {
-          lastInterimSentRef.current = now;
-          publishCaption("", interimText, false);
-        }
-      }
-    };
-    rec.onerror = (ev: any) => {
-      if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
-        setError("マイク許可がないため字幕を出せません。ブラウザのマイク許可を確認してください。字幕はOSの既定マイクを使います。");
-        stopCaptions();
-        setCaptionStatus("blocked");
-      } else if (ev.error === "network") {
-        captionNetworkErrorsRef.current += 1;
-        if (captionNetworkErrorsRef.current >= 3) setCaptionStatus("network");
-      } else if (ev.error === "audio-capture") {
-        setError("字幕用マイクが見つかりません。OSの既定マイクを確認してください。再接続を試みます。");
-      }
-      // no-speech / network / audio-capture は onend 側で再開する
-    };
-    rec.onend = () => {
-      if (recognitionRef.current !== rec) return;
-      // 無音や一時的な切断で止まらないよう、少し待って再開する。
-      // 5秒以上正常に動いたあとの終了（無音タイムアウト等）は「失敗」に数えず即再開する。
-      // 従来は発話が無いと failures が積み上がり、再開が最大4秒遅れて冒頭の字幕が欠けた。
-      const restart = recognitionRestartRef.current;
-      const ranMs = restart.startedAt ? Date.now() - restart.startedAt : 0;
-      if (ranMs >= 5000) restart.failures = 0;
-      restart.failures += 1;
-      setCaptionStatus("restarting");
-      const attempt = (retry: number) => {
-        const delay = retry === 0 ? Math.min(4000, restart.failures <= 1 ? 120 : 300 * restart.failures) : Math.min(4000, 600 * retry);
-        restart.timer = window.setTimeout(() => {
-          if (recognitionRef.current !== rec) return;
-          try { rec.start(); }
-          catch (e) {
-            // 既に開始済みなら何もしない。それ以外は onend が来ないので自前で再試行する。
-            if ((e as { name?: string })?.name === "InvalidStateError") { setCaptionStatus("listening"); return; }
-            if (retry < 8) attempt(retry + 1);
-            else { setCaptionStatus("blocked"); setError("字幕の音声認識を再開できませんでした。「リアルタイム字幕」をもう一度押してください。"); }
+    captionStartingRef.current = true;
+    try {
+      // OBS配信でも字幕を出せるよう、未接続なら字幕送信用に接続する
+      if (!roomRef.current) await join("obs");
+      if (!roomRef.current) { setError("字幕を送るための接続ができませんでした。先に配信へ接続してください。"); return; }
+      const selfId = () => captionSpeakerKey(roomRef.current?.localParticipant.identity ?? "");
+      const selfName = () => roomRef.current?.localParticipant.name || "";
+      const room = roomRef.current;
+      const participantNames = room
+        ? [...room.remoteParticipants.values()].map((participant) => participant.name)
+        : [];
+      const preferredNames = normalizeCaptionNameHints([
+        stream?.creator.displayName,
+        stream?.creator.username,
+        room?.localParticipant?.name,
+        ...participantNames,
+        ...messages.slice(-30).flatMap((message) => [message.user.displayName, message.user.username]),
+        ...followEvents.slice(-12).flatMap((event) => [event.follower.displayName, event.follower.username]),
+      ]);
+      captionPreferredTermsRef.current = preferredNames;
+      const contextualTerms = normalizeCaptionNameHints([
+        ...preferredNames,
+        stream?.title,
+        stream?.category,
+        ...(stream?.tags || []),
+      ]);
+      const recognitionHints = buildCaptionRecognitionHints(contextualTerms, 260);
+      setCaptionHintCount(recognitionHints.length);
+      const PhraseCtor = (window as any).SpeechRecognitionPhrase;
+
+      const controller = new CaptionRecognitionController({
+        createRecognition: (usePhrases) => {
+          const rec = new Ctor();
+          rec.lang = "ja-JP"; rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 2;
+          if (usePhrases && PhraseCtor && "phrases" in rec) {
+            try {
+              rec.phrases = recognitionHints.map((hint: { phrase: string; boost: number }) => new PhraseCtor(hint.phrase, hint.boost));
+            } catch {
+              // Web Speech contextual phrases非対応でも、候補再順位付けはそのまま動作する。
+            }
           }
-        }, delay);
-      };
-      attempt(0);
-    };
-    recognitionRef.current = rec;
-    try { rec.start(); captionIntentRef.current = true; setCaptioning(true); setError(""); } catch { setError("字幕を開始できませんでした。"); recognitionRef.current = null; setCaptionStatus("off"); }
+          return rec;
+        },
+        onStatus: (status) => { setCaptionStatus(status); },
+        onGiveUp: (status, code) => {
+          // 「再開中…」のまま止まらない。原因を出して、手動再開ボタンへ誘導する。
+          captionIntentRef.current = false;
+          setCaptioning(false);
+          setCaptionStatus(status);
+          setError(
+            status === "blocked"
+              ? "マイク許可がないため字幕を出せません。ブラウザのアドレスバーのマイク許可を確認して、「字幕を再開」を押してください。字幕はOSの既定マイクを使います。"
+              : status === "network"
+                ? "字幕の認識サーバーに接続できませんでした。回線を確認して「字幕を再開」を押してください。"
+                : status === "audio"
+                  ? "字幕用マイクが見つかりません。OSの既定マイクを確認して「字幕を再開」を押してください。"
+                  : `字幕の音声認識が止まりました（${code}）。「字幕を再開」を押してください。`,
+          );
+        },
+        onResult: (ev: any) => {
+          let finalRaw = ""; let interimRaw = ""; let confidence: number | undefined;
+          let finalCount = 0;
+          for (let i = ev.resultIndex; i < ev.results.length; i++) {
+            const result = ev.results[i];
+            // 信頼度だけでなく、既知用語・直前の文脈・ノイズらしさで候補を選ぶ
+            const alternatives = Array.from({ length: result.length }, (_, j) => ({
+              transcript: result[j].transcript as string,
+              confidence: result[j].confidence as number | undefined,
+            }));
+            const best = chooseBestCaptionAlternative(
+              alternatives,
+              lastCaptionFinalRef.current,
+              captionPreferredTermsRef.current,
+            );
+            if (result.isFinal) { finalRaw += best.transcript; confidence = best.confidence; finalCount++; }
+            else interimRaw += best.transcript;
+          }
+          // 複数の確定結果を結合した場合、最後の断片の信頼度を文全体に適用しない。
+          const cleanedFinal = cleanCaptionText(finalRaw, { final: true, confidence: finalCount === 1 ? confidence : undefined });
+          const finalText = cleanedFinal ? dedupeCaptionOverlap(lastCaptionFinalRef.current, cleanedFinal) : "";
+          const interimText = stabilizeInterim(
+            lastCaptionInterimRef.current,
+            cleanCaptionText(interimRaw, { final: false }),
+          );
+          if (!finalText && !interimText) return;
+          const interimChanged = interimText !== lastCaptionInterimRef.current;
+          showCaption(selfId(), selfName(), finalText, interimText);
+          if (finalText) {
+            publishCaption(finalText, interimText, true);
+          } else {
+            // 途中結果は送りすぎない（100ms間隔・変化したときだけ）
+            const now = Date.now();
+            if (interimChanged && now - lastInterimSentRef.current >= 100) {
+              lastInterimSentRef.current = now;
+              publishCaption("", interimText, false);
+            }
+          }
+        },
+      });
+      captionControllerRef.current = controller;
+      captionIntentRef.current = true;
+      setCaptioning(true);
+      setError("");
+      controller.start();
+    } finally {
+      captionStartingRef.current = false;
+    }
   }
 
   toggleCaptionsRef.current = toggleCaptions;
@@ -1960,6 +1946,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
           </span>}
           {isHost && stream.status !== "ended" && stream.status !== "scheduled" && !connected && <button onClick={() => void toggleCaptions()} aria-pressed={captioning} className={btnClass}><Captions size={16}/>{captioning ? "字幕を止める" : "リアルタイム字幕（OBSでも可）"}</button>}
           {canBroadcast && <CaptionStatusChip status={captioning ? captionStatus : captionStatus === "off" ? "idle" : captionStatus} />}
+          {canBroadcast && !captioning && isTerminalCaptionStatus(captionStatus as CaptionRecognitionStatus) && captionStatus !== "unsupported" && <button onClick={() => void toggleCaptions()} className={btnClass}><Captions size={16}/>字幕を再開</button>}
           {captioning && <span role="status" className="inline-flex items-center rounded-lg border border-[color-mix(in_srgb,var(--text-primary)_18%,transparent)] bg-[var(--bg-secondary)] px-2.5 py-2 text-xs font-bold text-[color-mix(in_srgb,var(--text-primary)_78%,transparent)]">認識補助語彙 {captionHintCount}件</span>}
           {connected && isHost && <>
             <button onClick={() => setCallMixOn(v => !v)} aria-pressed={callMixOn} disabled={!voiceCall.joined && !callMixOn} title={voiceCall.joined ? "通話相手の声を配信に流す" : "先にxcordの通話に参加してください"} className={`${btnClass} disabled:opacity-50`}><PhoneCall size={16}/>通話音声を配信に{callMixActive ? "入れている" : callMixOn ? "（通話待ち）" : voiceCall.joined ? "入れる" : "（通話に参加すると使える）"}</button>
