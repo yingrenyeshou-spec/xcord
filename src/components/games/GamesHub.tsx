@@ -832,7 +832,7 @@ export default function GamesHub() {
               <span>PLAY · COMPETE · REPEAT</span>
             </div>
             <div className="games-editorial-actions">
-              <button type="button" className="games-editorial-primary" onClick={() => switchTab("play")}>
+              <button type="button" className="games-editorial-primary" onClick={() => document.getElementById("games-catalog")?.scrollIntoView({ behavior: "smooth", block: "start" })}>
                 <Play size={16} fill="currentColor" /> ゲームを探す
               </button>
               <button type="button" className="games-editorial-secondary" onClick={() => switchTab("ranking")}>
@@ -868,7 +868,7 @@ export default function GamesHub() {
       </div>
 
       {tab === "play" && (
-        <div key="play" className="game-pop space-y-4">
+        <div id="games-catalog" key="play" className="game-pop space-y-4">
           <GameCatalog
             games={CATALOG_GAMES}
             stats={stats}
