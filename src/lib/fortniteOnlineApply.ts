@@ -29,7 +29,7 @@ export interface OnlineLocalInput {
   jump: boolean;
   sprint: boolean;
   reload: boolean;
-  aiming: boolean;
+  aiming?: boolean;
   crouchHeld?: boolean;
   /** 1..6 の武器切替パルス（オンラインは 1..2 だけ有効。0 = 変更なし）。 */
   slot: number;
@@ -49,6 +49,25 @@ export function buildOnlineInput(local: OnlineLocalInput): FortniteOnlineInput {
     crouchHeld: local.crouchHeld,
     slot: local.slot === 1 || local.slot === 2 ? local.slot : 0,
   };
+}
+
+/** Keep one-shot controls until the next successful 20 Hz send. Level inputs
+ * (movement, aim, fire) still reflect the newest frame, not stale values. */
+export class FortniteOnlineInputBuffer {
+  private reload = false;
+  private slot = 0;
+
+  sample(local: OnlineLocalInput): FortniteOnlineInput {
+    const input = buildOnlineInput(local);
+    this.reload ||= input.reload;
+    if (input.slot !== 0) this.slot = input.slot;
+    return { ...input, reload: this.reload, slot: this.slot };
+  }
+
+  clear(): void {
+    this.reload = false;
+    this.slot = 0;
+  }
 }
 
 /** スナップショット1人分をローカルの FighterState へ写す。 */

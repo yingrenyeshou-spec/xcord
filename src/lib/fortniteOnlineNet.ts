@@ -184,11 +184,12 @@ export function sendOnlineReady() {
 }
 
 /** 自分の入力を送る（20Hz で呼ぶ。fire-and-forget）。 */
-export function sendOnlineInput(input: FortniteOnlineInput) {
-  if (!roomId) return;
+export function sendOnlineInput(input: FortniteOnlineInput): boolean {
+  if (!roomId) return false;
   const socket = getSocket();
-  if (!socket.connected) return;
+  if (!socket.connected) return false;
   socket.emit("fortnite:input", { roomId, input });
+  return true;
 }
 
 /** 部屋から抜ける（明示的な退出。切断とは別）。 */

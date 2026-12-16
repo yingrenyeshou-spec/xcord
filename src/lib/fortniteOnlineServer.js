@@ -312,10 +312,18 @@ function validateOnlineInput(raw) {
   };
 }
 
-/** 最新の入力を保持する（ティックが読む。古い入力は上書きされる）。 */
+/** 移動などは最新状態で上書きし、単発操作だけ次の対戦ティックまで保持。 */
 function applyOnlineInput(match, slotIndex, rawInput) {
   const input = validateOnlineInput(rawInput);
   if (!input) return false;
+  const previous = match.inputs[slotIndex];
+  if (match.phase === "fighting") {
+    input.reload ||= previous?.reload ?? false;
+    input.slot ||= previous?.slot ?? 0;
+  } else {
+    input.reload = false;
+    input.slot = 0;
+  }
   match.inputs[slotIndex] = input;
   match.lastActive = Date.now();
   return true;
@@ -614,6 +622,13 @@ function stepOnlineMatch(match, dt) {
   // 発射（撃破で phase が変わったらもう一方の発射は止める）。
   if (f0.alive) tryFire(match, f0, f1, match.inputs[0] || {}, nowSec);
   if (match.phase === "fighting" && f1.alive) tryFire(match, f1, f0, match.inputs[1] || {}, nowSec);
+  // 受信が途切れても単発操作を次のティックで繰り返さない。
+  for (const input of match.inputs) {
+    if (input) {
+      input.reload = false;
+      input.slot = 0;
+    }
+  }
   // リロード完了の後処理（発射しなかった側も進める）。
   for (const f of [f0, f1]) {
     if (f.alive) completeReloadIfDue(f, nowSec);

@@ -69,7 +69,8 @@ import { DUEL_WIN_VCOINS, DUEL_WIN_XP, startDuel } from "@/lib/fortniteDuel";
 // 入力送信（fortniteOnlineNet.ts）＋スナップショット反映（fortniteOnlineApply.ts）。
 // オンライン中はローカルの updateGame を回さず、20Hz のスナップショットだけ
 // で state.player / state.bots[0] を動かす（描画・カメラ・HUD は既存経路）。
-import { applyOnlineSnapshot, buildOnlineInput } from "@/lib/fortniteOnlineApply";
+import { applyOnlineSnapshot, FortniteOnlineInputBuffer } from "@/lib/fortniteOnlineApply";
+import { FortniteFramePacer } from "@/lib/fortniteFramePacer";
 import {
   leaveOnlineRoom,
   offOnlineError,
@@ -1277,7 +1278,8 @@ export default function FortniteGame() {
   /** 適用済みの最新スナップショット seq（古いスナップショットの再適用防止）。 */
   const onlineLastSeqRef = useRef(-1);
   /** 入力を最後に送った時刻（performance.now・ms。20Hz スロットル用）。 */
-  const onlineLastInputAtRef = useRef(0);
+  const onlineLastInputAtRef = useRef(-Infinity);
+  const onlineInputBufferRef = useRef(new FortniteOnlineInputBuffer());
   /** Spaceキーの前回押下時刻（ms。クリエのフライ二回押し判定用）。 */
   const lastJumpPressAtRef = useRef(0);
   /** クリエ：島設定（My Island・簡易版。ポーズ画面のパネルで変える）。 */
@@ -1336,7 +1338,6 @@ export default function FortniteGame() {
   const [fps, setFps] = useState(0);
   const fpsFramesRef = useRef(0);
   const fpsWindowStartRef = useRef(0);
-  const fpsLastFrameAtRef = useRef(0);
   /** 開封音を鳴らし済みの宝箱 id（新しい試合でリセットする）。 */
   const openedChestIdsRef = useRef<Set<number>>(new Set());
   /** 前フレームのフェーズ（Moments イントロ用。bus→playing の遷移で検出する）。 */
@@ -3230,7 +3231,8 @@ export default function FortniteGame() {
         }
         onlineSnapRef.current = null;
         onlineLastSeqRef.current = -1;
-        onlineLastInputAtRef.current = 0;
+        onlineLastInputAtRef.current = -Infinity;
+        onlineInputBufferRef.current.clear();
         setOnlineHud({
           active: true,
           peerName: online.peerName,
@@ -3491,6 +3493,7 @@ export default function FortniteGame() {
   useEffect(() => {
     let raf = 0;
     let last = performance.now();
+    const framePacer = new FortniteFramePacer();
     let disposed = false;
     // K-77＋E-41：ゲームパッドのエモートホイール操作。playing/bus の
     // 入力組立と victory の視点専用ブロックの両方から毎フレーム呼ぶ。
@@ -3570,21 +3573,8 @@ export default function FortniteGame() {
     const loop = (now: number) => {
       if (disposed) return;
       raf = requestAnimationFrame(loop);
-      // フレームレート上限（B-B2。settings.fpsLimit。0＝無制限）。
-      // 上限を超えるフレームは描画・更新を飛ばす（RAF 自体は回し続ける）。
-      const fpsLimit = settingsRef.current.fpsLimit;
-      if (fpsLimit > 0 && now - fpsLastFrameAtRef.current < 1000 / fpsLimit) return;
-      fpsLastFrameAtRef.current = now;
-      // FPS 計測（B-B2。showFps がオンのときだけ state へ出す。500ms 窓）。
-      if (fpsWindowStartRef.current === 0) fpsWindowStartRef.current = now;
-      fpsFramesRef.current += 1;
-      if (now - fpsWindowStartRef.current >= 500) {
-        const v = Math.round((fpsFramesRef.current * 1000) / Math.max(1, now - fpsWindowStartRef.current));
-        fpsFramesRef.current = 0;
-        fpsWindowStartRef.current = now;
-        if (settingsRef.current.showFps) setFps(v);
-      }
-      const rawDt = (now - last) / 1000;
+      // FPS 上限は描画だけに適用する。入力・物理・通信は RAF ごとに更新。
+      const rawDt = Math.max(0, now - last) / 1000;
       last = now;
       const dt = Math.min(rawDt, 0.05); // dt は 0.05 秒でクランプ
       const state = stateRef.current;
@@ -4011,26 +4001,16 @@ export default function FortniteGame() {
         // オンライン 1v1（Plan B）：組み立てた入力を 20Hz でサーバーへ送る。
         // 位置・体力・スコアは送らない（サーバー権威。スナップショットで受ける）。
         // 建築・回復などの Plan B 対象外の入力は buildOnlineInput が落とす。
-        if (isOnlineDuel && now - onlineLastInputAtRef.current >= 50) {
-          onlineLastInputAtRef.current = now;
-          try {
-            sendOnlineInput(
-              buildOnlineInput({
-                moveX: p.input.moveX,
-                moveZ: p.input.moveZ,
-                yaw: p.input.yaw,
-                pitch: p.input.pitch,
-                firing: p.input.firing,
-                jump: p.input.jump,
-                sprint: p.input.sprint,
-                reload: p.input.reload,
-                aiming: p.input.aiming,
-                crouchHeld: p.input.crouchHeld,
-                slot: p.input.slot,
-              }),
-            );
-          } catch {
-            // 送信失敗は次フレームで送り直す（入力は毎フレーム作り直すため）
+        if (isOnlineDuel) {
+          const buffer = onlineInputBufferRef.current;
+          const input = buffer.sample(p.input);
+          if (now - onlineLastInputAtRef.current + 1e-6 >= 50) {
+            onlineLastInputAtRef.current = now;
+            try {
+              if (sendOnlineInput(input)) buffer.clear();
+            } catch {
+              // 未送信のリロード・武器切替は次の送信機会まで保持する。
+            }
           }
         }
         // バス降下: ジャンプキーで降下（設定で変えられる。デフォルト Space）。
@@ -6124,7 +6104,18 @@ export default function FortniteGame() {
         }
       }
 
-      ctx.renderer.render(ctx.scene, ctx.camera);
+      if (framePacer.shouldDraw(now, settingsRef.current.fpsLimit)) {
+        ctx.renderer.render(ctx.scene, ctx.camera);
+        // FPS 表示は入力ループではなく実際の描画回数を数える。
+        if (fpsWindowStartRef.current === 0) fpsWindowStartRef.current = now;
+        else fpsFramesRef.current += 1;
+        if (now - fpsWindowStartRef.current >= 500) {
+          const v = Math.round((fpsFramesRef.current * 1000) / (now - fpsWindowStartRef.current));
+          fpsFramesRef.current = 0;
+          fpsWindowStartRef.current = now;
+          if (settingsRef.current.showFps) setFps(v);
+        }
+      }
 
       // HUD スナップショット（約 10Hz）
       if (now - lastHudAtRef.current > 100) {
