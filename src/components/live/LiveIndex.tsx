@@ -22,6 +22,24 @@ type Stream = {
 const panelClass =
   "rounded-2xl border-2 border-[color-mix(in_srgb,var(--text-primary)_16%,transparent)] bg-[var(--bg-secondary)] shadow-xl";
 
+// 経過時間だけを小さな子コンポーネントに閉じ込める。
+// 以前は一覧ページ全体を毎秒再描画し、配信カード・画像・操作ボタンまで
+// まとめて更新していた。10秒ごとの更新で表示精度を保ちながら負荷を分離する。
+function LiveElapsed({ startedAt }: { startedAt: string }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const tick = () => setNow(Date.now());
+    const timer = window.setInterval(tick, 10_000);
+    const onVisibility = () => { if (!document.hidden) tick(); };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
+  return <span className="tabular-nums">{formatLiveElapsed(startedAt, now)}</span>;
+}
+
 export default function LiveIndex() {
   const [streams, setStreams] = useState<Stream[]>([]);
   const [filter, setFilter] = useState<string>("すべて");
@@ -31,7 +49,6 @@ export default function LiveIndex() {
   const [createOpen, setCreateOpen] = useState(false);
   const [error, setError] = useState("");
   const [missingEnv, setMissingEnv] = useState<string[]>([]);
-  const [now, setNow] = useState(() => Date.now());
 
   const refresh = useCallback(async () => {
     try {
@@ -45,9 +62,10 @@ export default function LiveIndex() {
 
   useEffect(() => {
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 30000);
-    const tick = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => { window.clearInterval(timer); window.clearInterval(tick); };
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void refresh();
+    }, 30000);
+    return () => window.clearInterval(timer);
   }, [refresh]);
 
   // 「配信中」は開始済みのものだけ数える (status が starting のものは自分の開始前ルーム)。
@@ -197,7 +215,7 @@ export default function LiveIndex() {
                   </span>
                   {stream.startedAt && (
                     <span className="absolute bottom-2.5 right-2.5 rounded-md bg-black/75 px-2 py-0.5 text-xs font-extrabold tabular-nums text-white">
-                      {formatLiveElapsed(stream.startedAt, now)}
+                      <LiveElapsed startedAt={stream.startedAt} />
                     </span>
                   )}
                 </div>
