@@ -22,7 +22,7 @@ import { TEAM_COLORS, fighterDisplayColor } from "@/lib/fighterColors";
 import { FighterQualityScaler, loadFighterLowPower, saveFighterLowPower } from "@/lib/fighterPerf";
 import {
   ARENA_CANNED_MESSAGES, ARENA_ROTATION_LABELS, ARENA_ROTATION_OPTIONS_SOLO, ARENA_ROTATION_OPTIONS_TEAM, ARENA_TYPE_LABELS, ARENA_TYPE_OPTIONS, ARENA_BGM_OPTIONS, arenaBgmLabel, arenaTypeHasGate, resolveArenaBgm, sanitizeArenaBgm, adoptArenaMatch, buildStageWishes, cancelQuickplay, createArena, createMatch, fetchMyRatings, FIGHTER_REPORT_REASONS, fighterSpectatorEntries, getArenaInfo, getMatchId, getMySlot, getSpectatorCount, isSocketConnected, joinArenaByCode, joinArenaQueue, joinMatch, joinQuickplay, kickFromArena,
-  clearFighterNetCallbacks, leaveArenaQueue, leaveMatch, leaveSpectate, listArenas, onArenaJoinedRing, onArenaLeftRing, onArenaMatchVoided, onArenaMessage, onArenaQueueBlocked, onArenaRotation, onArenaRulesChanged, onArenaUpdate, onCpuReturn, onCpuTakeover, onDelay, onDesync, onEnd, onError, onKicked, onLobby, onNetStats, onOpponentDisconnected, onOpponentLeft, onOpponentReconnected, onRoomClosed, onSpecState, onSyncStall,
+  clearFighterNetCallbacks, leaveArenaQueue, leaveMatch, leaveSpectate, listArenas, onArenaJoinedRing, onArenaLeftRing, onArenaQueuePosition, onArenaMatchVoided, onArenaMessage, onArenaQueueBlocked, onArenaRotation, onArenaRulesChanged, onArenaUpdate, onCpuReturn, onCpuTakeover, onDelay, onDesync, onEnd, onError, onKicked, onLobby, onNetStats, onOpponentDisconnected, onOpponentLeft, onOpponentReconnected, onRoomClosed, onSpecState, onSyncStall,
   onPaused, onPauseRejected, onQuickplayRemoved, onQuickplayStatus, onRematchDeclined, onRematchRequest, onResumed, onResync, onStart, onState, recoverMatch, reportPlayer, requestPause, requestRematch, requestResume,
   requestShareStock, respondRematch, sendArenaMessage, sendFighterReady, sendInput, setCoopActive, setCoopInput, fetchMatchReplayInputs, queryPenaltyGate, setFighterScreenActive, spectateMatch, startArenaMatch, updateArenaRules,
   onFighterReadyWait, onFighterReadyDone, onTauntMessage, sampleOnlineDisplay, getOnlinePerf, sendTauntMessage, TAUNT_MESSAGES_START, TAUNT_MESSAGES_END, sanitizeTauntSettings, tauntMessageText, uploadFighterReplay, fetchSharedReplayList, fetchSharedReplayById, deleteSharedReplay, toggleSharedReplayYeah, reportSharedReplay,
@@ -8108,6 +8108,13 @@ function packFighterInput(input: FighterInput): number {
   for (let i = 0; i < REPLAY_INPUT_BITS.length; i++) {
     if ((input as unknown as Record<string, unknown>)[REPLAY_INPUT_BITS[i]]) n |= 1 << i;
   }
+  // DI/LSI のアナログ倒し量 (stickX/stickY) も 15 段階量子化で載せる
+  // (fighterNet のビットパックと同じ配置: stickX=ビット14-18、
+  // stickY=ビット19-23。先頭ビットが有無。旧リプレイは有無ビットが
+  // 立たないため二値入力として再生される)。
+  const quantizeStick = (v: number) => Math.round(Math.max(-1, Math.min(1, v)) * 7) + 7;
+  if (input.stickX != null) n |= (1 << 14) | (quantizeStick(input.stickX) << 15);
+  if (input.stickY != null) n |= (1 << 19) | (quantizeStick(input.stickY) << 20);
   return n;
 }
 function unpackFighterInput(n: number): FighterInput {
@@ -8115,6 +8122,8 @@ function unpackFighterInput(n: number): FighterInput {
   for (let i = 0; i < REPLAY_INPUT_BITS.length; i++) {
     if (n & (1 << i)) (out as unknown as Record<string, boolean>)[REPLAY_INPUT_BITS[i]] = true;
   }
+  if (n & (1 << 14)) out.stickX = (((n >> 15) & 15) - 7) / 7;
+  if (n & (1 << 19)) out.stickY = (((n >> 20) & 15) - 7) / 7;
   return out;
 }
 type FighterReplayFrame = { i1: number; i2: number; n: number };
@@ -15384,7 +15393,8 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
       if (typeof info.rules.fsMeterOn === "boolean") setArenaFsMeterOn(info.rules.fsMeterOn);
       if (typeof info.rules.launchRate === "number") setArenaLaunchRate(info.rules.launchRate);
       if (typeof info.rules.hazardsOn === "boolean") setArenaHazardsOn(info.rules.hazardsOn);
-      showOnlineToast(`${info.byName} がルールを変更しました`);
+      // O-NEW171: 保留分 (次の試合から) は内訳をそのまま知らせる。
+      showOnlineToast(info.deferred && info.text ? info.text : `${info.byName} がルールを変更しました`);
     });
     // N-2306-NEW8: 切断者の CPU 交代 / 復帰。
     onCpuTakeover((info: FighterCpuTakeoverInfo) => {
@@ -15435,6 +15445,11 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
           }
         }).catch(() => { setRematchState("idle"); });
       }
+    });
+    // O-NEW172: 再接続時の待機列再送で確定した順番を表示へ反映する
+    // (null なら待機列表示を消す。順番だけ消えて表示が残るのを防ぐ)。
+    onArenaQueuePosition((position) => {
+      setMyQueuePosition(position);
     });
     // N-2306-NEW1: ローテーションで待機列に移動した (リングから外れた)。
     // 結果画面に残るとリマッチボタンが押せてしまうため、ロビーへ戻す。
@@ -17140,6 +17155,10 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
       const has = (list: string[]) => list.some((c) => keys.has(c) || edges.has(c));
       // コントローラー (未接続なら常に無入力。キーボードと同じ FighterInput を送る)。
       const pad = readPadInput(padMappingRef.current);
+      // DI/LSI のアナログ倒し量: キーボード/タッチ方向が入っていれば
+      // フル倒し (±1)、無ければパッドのスティック生値を使う。
+      const kbStickX = (has(KEY_RIGHT) || touch.right ? 1 : 0) - (has(KEY_LEFT) || touch.left ? 1 : 0);
+      const kbStickY = (has(KEY_DOWN) || touch.down ? 1 : 0) - (has(KEY_UP) || touch.up ? 1 : 0);
       // V-2417-NEW1: コントローラーの Start ボタン (pause 割り当て。既定 9番) の
       // 立ち上がりでポーズをトグルする (本家の + ボタン相当)。
       if (pad.pause && !padPausePrevRef.current) toggleOnlinePause();
@@ -17159,8 +17178,10 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
         // S-2106-18: カズヤの挑発方向。tauntDir はネット送信に含める
         // (fighterNet.ts の 12 ビットパックのビット 10-11。古いクライアント・
         // サーバーは上位ビットを無視し、エンジン側は side フォールバックで動く)。
-        // stickY はローカルでだけ使う (ネット送信には含めない)。
-        stickY: pad.input.stickY,
+        // stickX/stickY は fighterNet のビットパックで量子化して送る
+        // (DI/LSI のアナログ比例。サーバー未対応時は二値に戻る)。
+        stickY: kbStickY !== 0 ? kbStickY : pad.input.stickY,
+        stickX: kbStickX !== 0 ? kbStickX : pad.input.stickX,
         tauntDir: (has(KEY_UP) || touch.up || pad.input.up) ? "up" : (has(KEY_DOWN) || touch.down || pad.input.down) ? "down" : "side",
       };
       // O-NEW92: キーボード Cスティック (ローカルと同じ挙動・同じモード)。

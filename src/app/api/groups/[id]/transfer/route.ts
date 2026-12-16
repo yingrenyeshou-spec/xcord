@@ -85,8 +85,11 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   }
   const target = await prisma.groupMember.findUnique({
     where: { conversationId_userId: { conversationId: params.id, userId: targetUserId } },
+    select: { userId: true, notifyLevel: true, user: { select: { isBot: true } } },
   });
   if (!target) return NextResponse.json({ error: "譲渡先はグループのメンバーである必要があります" }, { status: 404 });
+  // 2026-12-16 日次 #6: Bot へ譲渡すると管理不能で凍結する (サーバー譲渡と揃える)。
+  if (target.user.isBot) return NextResponse.json({ error: "Botにはオーナーを譲渡できません" }, { status: 400 });
 
   // creatorId の書き換えと両者の isAdmin を同じトランザクションに包む。
   // updateMany の members.some 条件で、譲渡先がこの間に退出していたら
@@ -108,7 +111,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     // 指す並走が残る (退出・キック側も同じロックを取る)。
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"group-creator:" + params.id}))`;
     const res = await tx.groupConversation.updateMany({
-      where: { id: params.id, creatorId: session.user.id, members: { some: { userId: targetUserId } } },
+      where: { id: params.id, creatorId: session.user.id, members: { some: { userId: targetUserId, user: { isBot: false } } } },
       data: { creatorId: targetUserId },
     });
     if (res.count === 0) return false;
@@ -144,17 +147,25 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const excluded = await getNotifyExcludedRecipientIds(session.user.id, [targetUserId]);
   // 2026-12-13 連続スイープ 1541 #13: グループ内ミュート (notifyLevel "none") を見る。
   if (target.notifyLevel !== "none" && !excluded.has(targetUserId) && (await shouldNotify(targetUserId, "group_owner_transferred"))) {
-    prisma.notification.create({
-      data: {
-        type: "group_owner_transferred",
-        recipientId: targetUserId,
-        actorId: session.user.id,
-        entityId: params.id,
-        contextLabel: conversation.name || "グループ",
-        preview: "グループのオーナーになりました",
-      },
-    }).catch(() => {});
-    pushNotification({
+    // 2026-12-16 連続スイープ 0741 #11: 作成を await し、成功したときだけ
+    // バナー/Push を送る (作成失敗時の push だけ・幽霊行を防ぐ)。
+    let transferNotifCreated = false;
+    try {
+      await prisma.notification.create({
+        data: {
+          type: "group_owner_transferred",
+          recipientId: targetUserId,
+          actorId: session.user.id,
+          entityId: params.id,
+          contextLabel: conversation.name || "グループ",
+          preview: "グループのオーナーになりました",
+        },
+      });
+      transferNotifCreated = true;
+    } catch {
+      // 通知行が作れなければ push も送らない (譲渡自体は成立している)。
+    }
+    if (transferNotifCreated) pushNotification({
       recipientId: targetUserId,
       type: "group_owner_transferred",
       actorId: session.user.id,

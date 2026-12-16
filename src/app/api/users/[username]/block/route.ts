@@ -75,6 +75,18 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
     return NextResponse.json({ blocked: false });
   }
   if (!existing) {
+    // 2026-12-16 連続スイープ 0741 #6: ブロック作成件数に上限を付ける
+    // (返却上限 take:10000 と同じ値。既存ユーザーを壊さない緩い上限で、
+    // 解除・既存ブロックへの再送は対象外)。作成者単位のロックで
+    // 別相手への並走作成でも上限を超えないようにする。
+    await prisma.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"block-create:" + session.user.id}))`;
+    const blockCount = await prisma.block.count({ where: { blockerId: session.user.id } });
+    if (blockCount >= 10000) {
+      return NextResponse.json(
+        { error: "ブロックできる人数の上限（10000人）に達しています。不要なブロックを解除してください" },
+        { status: 400 }
+      );
+    }
     // アドバイザリロックで直列化済みのため、ここで P2002 にはならない
     // (ブロック行を作る経路はこのルートだけ)。
     await prisma.block.create({ data: { blockerId: session.user.id, blockedId: target.id } });

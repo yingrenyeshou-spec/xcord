@@ -356,7 +356,8 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
       // 譲渡が空振りしたら次の後継者を選び直す (最大で残り人数分まで試す)。
       for (let attempt = 0; attempt < remaining; attempt++) {
         const successor = await tx.groupMember.findFirst({
-          where: { conversationId: params.id },
+          // 2026-12-16 日次 #6: 自動後継者に Bot を選ばない。
+          where: { conversationId: params.id, user: { isBot: false } },
           orderBy: [{ isAdmin: "desc" }, { joinedAt: "asc" }],
           select: { userId: true },
         });
@@ -433,17 +434,25 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
       select: { notifyLevel: true },
     });
     if (successorMember?.notifyLevel !== "none" && !excluded.has(successorId) && (await shouldNotify(successorId, "group_owner_transferred"))) {
-      prisma.notification.create({
-        data: {
-          type: "group_owner_transferred",
-          recipientId: successorId,
-          actorId: session.user.id,
-          entityId: params.id,
-          contextLabel: conversation.name || "グループ",
-          preview: "グループのオーナーになりました",
-        },
-      }).catch(() => {});
-      pushNotification({
+      // 2026-12-16 連続スイープ 0741 #11: 作成を await し、成功したときだけ
+      // バナー/Push を送る (作成失敗時の push だけ・幽霊行を防ぐ)。
+      let successorNotifCreated = false;
+      try {
+        await prisma.notification.create({
+          data: {
+            type: "group_owner_transferred",
+            recipientId: successorId,
+            actorId: session.user.id,
+            entityId: params.id,
+            contextLabel: conversation.name || "グループ",
+            preview: "グループのオーナーになりました",
+          },
+        });
+        successorNotifCreated = true;
+      } catch {
+        // 通知行が作れなければ push も送らない (譲渡自体は成立している)。
+      }
+      if (successorNotifCreated) pushNotification({
         recipientId: successorId,
         type: "group_owner_transferred",
         actorId: session.user.id,

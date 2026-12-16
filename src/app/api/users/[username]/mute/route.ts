@@ -59,10 +59,16 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
         if (existing) {
           await tx.mute.deleteMany({ where: { id: existing.id } });
         }
-        return { muted: false, cleaned: false };
+        return { muted: false, cleaned: false, limit: false };
       }
       let newlyCreated = false;
       if (!existing) {
+        // 2026-12-16 連続スイープ 0741 #6: ミュート作成件数に上限を付ける
+        // (返却上限 take:10000 と同じ値。解除・既存ミュートへの再送は
+        // 対象外)。作成者単位のロックで並走作成でも超えないようにする。
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"mute-create:" + session.user.id}))`;
+        const muteCount = await tx.mute.count({ where: { muterId: session.user.id } });
+        if (muteCount >= 10000) return { muted: false, cleaned: false, limit: true };
         await tx.mute.create({ data: { muterId: session.user.id, mutedId: target.id } });
         newlyCreated = true;
       }
@@ -72,7 +78,7 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
         where: { muterId_mutedId: { muterId: session.user.id, mutedId: target.id } },
         select: { id: true },
       });
-      if (!stillMuted) return { muted: false, cleaned: false };
+      if (!stillMuted) return { muted: false, cleaned: false, limit: false };
       // 2026-12-11 連続スイープ 1541 #2: ミュートしても既存の通知行・
       // 返信グループが残るのを防ぐ (ブロック時と同じ掃除を自分宛ての
       // 相手 actor 行だけに行う)。
@@ -172,12 +178,19 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
           }
         }
       }
-      return { muted: true, cleaned: true };
+      return { muted: true, cleaned: true, limit: false };
     },
     { maxWait: 10_000, timeout: 60_000 },
   );
   // 2026-12-13 連続スイープ 0741 #23: 掃除で消えた分のバッジを
   // 即更新する (Tx コミット後)。
   if (result.cleaned) notifyNotificationsRemoved([session.user.id]);
+  // 0741 #6: 上限到達は成功に見せず 400 で知らせる。
+  if (result.limit) {
+    return NextResponse.json(
+      { error: "ミュートできる人数の上限（10000人）に達しています。不要なミュートを解除してください" },
+      { status: 400 }
+    );
+  }
   return NextResponse.json({ muted: result.muted });
 }

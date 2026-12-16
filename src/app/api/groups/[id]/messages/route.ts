@@ -5,7 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { pushNotification, pushGroupMessage, pushUnreadChanged } from "@/lib/realtimeNotify";
 import { extractMentions } from "@/lib/mentions";
-import { dmPrivateCreateSchema } from "@/lib/validation";
+import { dmPrivateCreateSchema, dmAttachmentsOwnedBy } from "@/lib/validation";
 import { hasActiveTimeout } from "@/lib/timeout";
 import { encrypt } from "@/lib/dmCrypto";
 import { decryptMessages, notExpiredWhere } from "@/lib/dmPrivacy";
@@ -13,6 +13,7 @@ import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { getBidirectionalBlockedIds } from "@/lib/blockPairLock";
 import { getClientIp } from "@/lib/clientIp";
 import { attachAggregatedGroupReactions } from "@/lib/groupReactionAggregate";
+import { filterNotifiable } from "@/lib/notifyPrefs";
 
 const userSelect = { id: true, username: true, displayName: true, avatarUrl: true } as const;
 // 引用元 (replyTo) にも期限切れフィルタを付ける (1:1 DM の V-M5 と同じ)。
@@ -233,6 +234,10 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   // 従来は imageUrl を読まず、{ content: "", imageUrl } が 400 になり、
   // { content, imageUrl } は画像だけ黙って捨てていた。
   if (!content && images.length === 0 && !parsed.data.imageUrl) return NextResponse.json({ error: "内容が空です" }, { status: 400 });
+  // 2026-12-16 日次 #8: 他人の dm/ 添付 URL の再投稿 (消える添付の恒久化) を拒否する。
+  if (!dmAttachmentsOwnedBy([...images, parsed.data.imageUrl], session.user.id)) {
+    return NextResponse.json({ error: "この添付ファイルは送信できません" }, { status: 403 });
+  }
 
   let safeReplyToId: string | null = null;
   // 2026-12-13 連続スイープ 0541 #15: 返信先の送信者は下の通知判定で
@@ -380,11 +385,43 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   // 自体は削らない)。Web Push は realtimeNotify 側で group_message
   // を対象外にするが、本文でメンションされたメンバーだけは
   // forceWebPush で従来通り届ける (メンション通知の維持)。
+  // 2026-12-16 連続スイープ 0741 #10: 全体の「@メンション」設定
+  // (notifyMentions) をグループDMのメンション/返信にも効かせる。
+  // メンションで通知される分 (notifyLevel "mentions" の宛先と
+  // forceWebPush) だけを絞り、notifyLevel "all" の通常通知は止めない。
+  const mentionedIds = notifyTargets
+    .filter((m) => mentionedUsernames.has(m.user.username.toLowerCase()))
+    .map((m) => m.userId);
+  const mentionAllowedIds = new Set(await filterNotifiable(mentionedIds, "mention"));
   const groupNotifyList = notifyTargets.filter((m) => {
     if (m.notifyLevel === "none") return false;
-    if (m.notifyLevel === "mentions") return mentionedUsernames.has(m.user.username.toLowerCase());
+    if (m.notifyLevel === "mentions") return mentionAllowedIds.has(m.userId);
     return true; // "all"(デフォルト)
   });
+  // 2026-12-16 日次 #9: メンション宛だけ DB 通知行を作る (オフライン時に
+  // 通知一覧へ残し、messageId で該当メッセージへ直行できるようにする)。
+  const mentionedTargets = groupNotifyList.filter((m) =>
+    mentionedUsernames.has(m.user.username.toLowerCase())
+  );
+  const notifyPreview =
+    expiresAt || (conversation?.members || []).some((sm) => sm.screenshotProtection)
+      ? "新しいメッセージが届きました"
+      : content
+        ? content.slice(0, 140)
+        : null;
+  if (mentionedTargets.length > 0) {
+    await prisma.notification.createMany({
+      data: mentionedTargets.map((m) => ({
+        type: "group_message",
+        recipientId: m.userId,
+        actorId: session.user.id,
+        entityId: params.id,
+        messageId: msg.id,
+        contextLabel: conversation?.name || "グループ",
+        preview: notifyPreview,
+      })),
+    }).catch((err) => console.error("[group mention notification] failed", err));
+  }
   for (let ci = 0; ci < groupNotifyList.length; ci += 100) {
     const chunk = groupNotifyList.slice(ci, ci + 100);
     await Promise.all(
@@ -393,6 +430,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
           recipientId: m.userId,
           type: "group_message",
           actorId: session.user.id,
+          messageId: mentionedUsernames.has(m.user.username.toLowerCase()) ? msg.id : null,
           // 2026-12-13 連続スイープ 1541 #17: actor を渡し受信者ごとのDB照会を無くす。
           actor: msg.sender,
           entityId: params.id,
@@ -410,7 +448,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
               : content
                 ? content.slice(0, 140)
                 : null,
-          forceWebPush: mentionedUsernames.has(m.user.username.toLowerCase()),
+          forceWebPush: mentionAllowedIds.has(m.userId),
         })
       )
     );

@@ -127,7 +127,7 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
     !notifyExcluded.has(target.id) && (await shouldNotify(target.id, "follow_request"));
   const shouldSendFollowNotice =
     !notifyExcluded.has(target.id) && (await shouldNotify(target.id, "follow"));
-  let outcome: "followed" | "requested" | "already-following" | "already-requested" | "blocked" | "cooldown";
+  let outcome: "followed" | "requested" | "already-following" | "already-requested" | "blocked" | "cooldown" | "limit";
   try {
     outcome = await prisma.$transaction(async (tx) => {
       await lockBlockPair(tx, session.user.id, target.id);
@@ -142,6 +142,26 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
         select: { id: true },
       });
       if (freshExisting) return "already-following" as const;
+      // 申請中の再送は上限判定より先に冪等に返す (申請中も上限に数えるため、
+      // 上限到達後の再送が limit になってしまうのを防ぐ)。
+      if (freshTarget.isPrivate) {
+        const freshPending0 = await tx.followRequest.findFirst({
+          where: { requesterId: session.user.id, targetId: target.id, status: "pending" },
+          select: { id: true },
+        });
+        if (freshPending0) return "already-requested" as const;
+      }
+      // 2026-12-16 連続スイープ 0741 #6: フォロー作成件数に上限を付ける
+      // (following-ids 返却上限 take:10000 と同じ値。解除・既フォロー
+      // 再送は対象外)。申請中も数えることで、承認経路 (follow-requests /
+      // 鍵解除一括承認) で上限を超えて増えない。作成者単位のロックで
+      // 別相手への並走作成でも超えないようにする。
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"follow-create:" + session.user.id}))`;
+      const [followCount, pendingCount] = await Promise.all([
+        tx.follow.count({ where: { followerId: session.user.id } }),
+        tx.followRequest.count({ where: { requesterId: session.user.id, status: "pending" } }),
+      ]);
+      if (followCount + pendingCount >= 10000) return "limit" as const;
       if (freshTarget.isPrivate) {
         // 鍵アカウントは申請 (FollowRequest) を作り、承認まで Follow は作らない。
         const freshPending = await tx.followRequest.findFirst({
@@ -202,6 +222,12 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
       return NextResponse.json({ following: false, requested: true });
     }
     throw e;
+  }
+  if (outcome === "limit") {
+    return NextResponse.json(
+      { error: "フォローできる人数の上限（10000人）に達しています。不要なフォローを解除してください" },
+      { status: 400 }
+    );
   }
   if (outcome === "blocked") {
     return NextResponse.json({ error: "ブロック関係のためフォローできません" }, { status: 403 });

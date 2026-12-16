@@ -17,6 +17,7 @@ import { hasActiveTimeout } from "@/lib/timeout";
 import { pushDmMessage, pushGroupMessage, pushNotification, pushUnreadChanged } from "@/lib/realtimeNotify";
 import { extractMentions } from "@/lib/mentions";
 import { isBlockedPair, lockBlockPair } from "@/lib/blockPairLock";
+import { filterNotifiable } from "@/lib/notifyPrefs";
 
 // 転送前に制御文字を除去する（チャンネル転送 2026-11-17 #22 と同じ文字種）。
 export function stripForwardControlChars(content: string): string {
@@ -227,10 +228,17 @@ export async function forwardToGroup(
     for (const m of mutes) mutedUserIds.add(m.muterId);
   }
   const mentionedUsernames = new Set(extractMentions(validated.content, { specialMentionsEnabled: false }) /* 0541 #13: グループ転送も通常メンション扱い */);
+  // 2026-12-16 連続スイープ 0741 #10: 全体の「@メンション」設定
+  // (notifyMentions) を転送のメンションにも効かせる (通常送信と同じ。
+  // notifyLevel "all" の通常通知は止めず、メンション分だけ絞る)。
+  const mentionedIds = recipients
+    .filter((m) => mentionedUsernames.has(m.user.username.toLowerCase()))
+    .map((m) => m.userId);
+  const mentionAllowedIds = new Set(await filterNotifiable(mentionedIds, "mention"));
   const notifyTargets = recipients.filter((m) => {
     if (blockedUserIds.has(m.userId) || mutedUserIds.has(m.userId)) return false;
     if (m.notifyLevel === "none") return false;
-    if (m.notifyLevel === "mentions") return mentionedUsernames.has(m.user.username.toLowerCase());
+    if (m.notifyLevel === "mentions") return mentionAllowedIds.has(m.userId);
     return true;
   });
   const unreadTargets = recipients.filter((m) => !blockedUserIds.has(m.userId));
@@ -258,7 +266,7 @@ export async function forwardToGroup(
               : validated.content
                 ? validated.content.slice(0, 140)
                 : null,
-          forceWebPush: mentionedUsernames.has(m.user.username.toLowerCase()),
+          forceWebPush: mentionAllowedIds.has(m.userId),
         })
       )
     );

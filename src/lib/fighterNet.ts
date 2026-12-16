@@ -558,6 +558,8 @@ export type FighterArenaInfo = {
   /** O-NEW121: 観戦者・観戦待ち (fighter:arena-info の応答)。 */
   spectators?: FighterSpectatorEntry[];
   pendingSpectators?: FighterSpectatorEntry[];
+  /** O-NEW171: 保留中ルール (次の試合から適用)。 */
+  pendingRules?: { teamMode?: boolean; firstTo?: number; rotation?: string; maxSpectators?: number } | null;
 };
 
 /** O-NEW121: 観戦者・観戦待ちの1人分。userId はホストのキック送信に使う。 */
@@ -590,6 +592,8 @@ export type FighterArenaUpdate = {
   voiceEnabled?: boolean;
   /** O-NEW121: 観戦待ち (次試合から観戦) の一覧。 */
   pendingSpectators?: FighterSpectatorEntry[];
+  /** O-NEW171: 保留中ルール (次の試合から適用)。 */
+  pendingRules?: { teamMode?: boolean; firstTo?: number; rotation?: string; maxSpectators?: number } | null;
 };
 
 /** N-2306-NEW3: アリーナの定型文メッセージ (fighter:arena-message)。 */
@@ -619,6 +623,9 @@ export type FighterArenaRulesChangedInfo = {
   rules: FighterArenaRules;
   byName: string;
   text: string;
+  /** O-NEW171: 保留中ルール (次の試合から適用)。deferred のとき text に内訳が入る。 */
+  pendingRules?: { teamMode?: boolean; firstTo?: number; rotation?: string; maxSpectators?: number } | null;
+  deferred?: boolean;
 };
 
 /** N-2306-NEW8: 切断者の CPU 交代 (fighter:cpu-takeover) /
@@ -1254,6 +1261,11 @@ let cpuReturnCb: ((info: FighterCpuTakeoverInfo) => void) | null = null;
 // N-2306-NEW1/4: ローテーションでリングに入った・抜けた本人への直接通知。
 let arenaJoinedRingCb: ((info: FighterArenaJoinedRingInfo) => void) | null = null;
 let arenaLeftRingCb: ((info: FighterArenaLeftRingInfo) => void) | null = null;
+// O-NEW172: 待機列在籍の記録。再接続時に fighter:arena-join-queue を
+// 再送して順番を継続し (サーバーは切断猶予中なら同じ順番を返す)、
+// 位置を画面へ通知する。従来は再接続で順番だけ消え表示が残っていた。
+let arenaQueuePayload: Record<string, unknown> | null = null;
+let arenaQueuePositionCb: ((position: number | null) => void) | null = null;
 let listenersBound = false;
 // オンライン軽量化: 補間用スナップショットバッファ (fighterPredict.ts)。
 // fighter:state 受信時に積み、描画側が sampleOnlineDisplay で引く。
@@ -1597,19 +1609,30 @@ export function packFighterInput(input: FighterInput): number {
   // N-2207-TAUNTDIR: 挑発の方向 (tauntDir) をビット 10-11 に載せる。
   if (input.tauntDir === "up") bits |= 1024;
   else if (input.tauntDir === "down") bits |= 2048;
+  // DI/LSI のアナログ倒し量 (stickX/stickY) を 15 段階量子化で載せる
+  // (stickX=ビット14-18、stickY=ビット19-23。先頭ビットが有無。
+  // ビット12/13 はポーズ/再開要求のため空ける)。旧サーバーは 0xfff
+  // マスクで上位ビットを落とすため二値入力として安全に動く。サーバー側
+  // 展開 (server.js の bits 展開) が対応して初めてアナログが効く。
+  const quantizeStick = (v: number) => Math.round(Math.max(-1, Math.min(1, v)) * 7) + 7;
+  if (input.stickX != null) bits |= (1 << 14) | (quantizeStick(input.stickX) << 15);
+  if (input.stickY != null) bits |= (1 << 19) | (quantizeStick(input.stickY) << 20);
   return bits;
 }
 
 /** P1-2: ビットパックされた入力を10項目の真偽値に戻す (検証・互換用)。
  * N-2207-TAUNTDIR: ビット 10-11 から tauntDir も戻す (無ければ "side")。 */
 export function unpackFighterInput(bits: number): FighterInput {
-  const b = Math.floor(bits) & 0xfff;
+  // ビット12/13 (ポーズ/再開) を除き、アナログ分 (ビット14-23) まで読む。
+  const b = Math.floor(bits) & 0xffcfff;
   const tauntDirBits = (b >> 10) & 3;
   return {
     left: !!(b & 1), right: !!(b & 2), jump: !!(b & 4), attack: !!(b & 8),
     down: !!(b & 16), shield: !!(b & 32), up: !!(b & 64), special: !!(b & 128),
     grab: !!(b & 256), taunt: !!(b & 512),
     tauntDir: tauntDirBits === 1 ? "up" : tauntDirBits === 2 ? "down" : "side",
+    ...(b & (1 << 14) ? { stickX: (((b >> 15) & 15) - 7) / 7 } : {}),
+    ...(b & (1 << 19) ? { stickY: (((b >> 20) & 15) - 7) / 7 } : {}),
   };
 }
 
@@ -1892,6 +1915,7 @@ function bindListeners() {
     if (typeof info.quickplay === "boolean") matchQuickplay = info.quickplay;
     // P1-1: マッチしたのでキュー待機は終わり (再接続時の入り直し不要)。
     qpQueued = false;
+    arenaQueuePayload = null; // O-NEW172
     stopQuickplayPingLoop();
     mySlot = info.you;
     // P0-D: 新しい試合は simTick が 0 から始まるため推定を初期化する。
@@ -2081,12 +2105,15 @@ function bindListeners() {
   // サーバーがその人のソケットへだけ送るため、matchId の照合は要らない。
   socket.on("fighter:arena-joined-ring", (info: FighterArenaJoinedRingInfo) => {
     if (!info || typeof info.slot !== "number") return;
+    arenaQueuePayload = null; // O-NEW172: リング入りで待機列は終わり
     safeCall(arenaJoinedRingCb, info);
   });
   // N-2306-NEW1: ローテーションで待機列に移動した本人への直接通知
   // (サーバーがその人のソケットへだけ送るため、照合は要らない)。
   socket.on("fighter:arena-left-ring", (info: FighterArenaLeftRingInfo) => {
     if (!info) return;
+    // O-NEW172: ローテーションで待機列へ移った分も再接続再送の対象にする。
+    if (info.matchId) arenaQueuePayload = { matchId: info.matchId };
     safeCall(arenaLeftRingCb, info);
   });
   // N-0706-NEW7: アリーナのボイスチャット (A班契約)。
@@ -2126,6 +2153,25 @@ function bindListeners() {
   });
   // 切断から復帰したら同じ対戦に自動で戻る (サーバー側が同一ユーザーとして復帰させる)。
   socket.on("connect", () => {
+    // O-NEW172: 待機列在籍中なら再送して順番を継続する。サーバーは
+    // 切断猶予 (30秒) 中なら同じ順番、猶予切れなら最後尾で受け付け、
+    // どちらでも位置を返すため表示と実態が食い違わない。失敗したら
+    // 位置表示を消す (rate-limited 等の一時失敗では記録を残す)。
+    const resendArenaQueue = () => {
+      if (!arenaQueuePayload) return;
+      const payload = arenaQueuePayload;
+      socket.emit("fighter:arena-join-queue", payload, (res: FighterAck & { action?: string; position?: number }) => {
+        if (res && res.ok && (res.action === "queued" || res.action === "already-queued")) {
+          safeCall(arenaQueuePositionCb, typeof res.position === "number" ? res.position : null);
+        } else if (res && res.ok && res.action === "join-ring") {
+          arenaQueuePayload = null;
+          safeCall(arenaQueuePositionCb, null);
+        } else if (res && !res.ok && res.error !== "rate-limited" && res.error !== "timeout") {
+          arenaQueuePayload = null;
+          safeCall(arenaQueuePositionCb, null);
+        }
+      });
+    };
     // N-ARENA: 観戦中の切断復帰は観戦を送り直す (サーバーが観戦ルームへ
     // 戻し、spec-state が再開する。対戦者用の fighter:join は送らない)。
     if (spectating && spectateCode) {
@@ -2133,12 +2179,23 @@ function bindListeners() {
         if (res && res.ok && res.matchId) {
           spectateMatchId = res.matchId;
           if (typeof res.spectatorCount === "number") spectatorCount = res.spectatorCount;
+          resendArenaQueue();
         } else if (res) {
           // LOAD-C: 観戦復帰に失敗したら無言で固まらせず知らせる
           // (従来は ack を捨て、spec-state が来ないまま画面が止まっていた)。
           reportAckError(res);
+          if (res.error === "not-found" || res.error === "kicked") {
+            arenaQueuePayload = null;
+            safeCall(arenaQueuePositionCb, null);
+          }
         }
       });
+      return;
+    }
+    // O-NEW172: 観戦でない待機列在籍 (ローテーションで待機列へ移った等)
+    // は fighter:join ではなく待機列再送で復帰する。
+    if (arenaQueuePayload && (!matchId || arenaQueuePayload.matchId === matchId)) {
+      resendArenaQueue();
       return;
     }
     if (!matchId) {
@@ -2411,6 +2468,7 @@ export async function fetchMyRatings(): Promise<{ ratings: FighterRatingEntry[];
 
 /** 対戦から抜ける (途中なら不戦敗になる)。 */
 export function leaveMatch() {
+  arenaQueuePayload = null; // O-NEW172: ロビーへ戻るので再接続で入り直さない
   // N-0706-NEW7: アリーナのボイスに入っていたら必ず抜ける (ピア切断・マイク停止)。
   leaveArenaVoice();
   if (matchId) {
@@ -2554,6 +2612,9 @@ export function sendInput(input: FighterInput) {
     // N-2207-TAUNTDIR: 挑発の方向も送る (12ビットパックのビット 10-11)。
     // 古いサーバーは上位ビットを無視し、エンジン側は side フォールバックで動く。
     tauntDir: input.tauntDir,
+    // DI/LSI のアナログ倒し量も送る (ビットパックで量子化される)。
+    stickX: input.stickX,
+    stickY: input.stickY,
   };
   currentInput = full;
   if (!matchId) return;
@@ -2675,6 +2736,7 @@ export function clearFighterNetCallbacks(): void {
   cpuReturnCb = null;
   arenaJoinedRingCb = null;
   arenaLeftRingCb = null;
+  arenaQueuePositionCb = null;
   voicePeersCb = null;
   voiceStreamCb = null;
 }
@@ -2849,6 +2911,7 @@ export async function spectateMatch(code: string, password?: string): Promise<Fi
 /** N-ARENA: 観戦をやめる (fighter:unspectate)。fighter:leave も観戦解除に
  * 使えるが、こちらは観戦専用の明示的な解除。 */
 export function leaveSpectate() {
+  arenaQueuePayload = null; // O-NEW172
   if (!spectating) return;
   // N-0706-NEW7: アリーナのボイスに入っていたら必ず抜ける (ピア切断・マイク停止)。
   leaveArenaVoice();
@@ -3044,12 +3107,17 @@ export async function joinArenaQueue(
   if (typeof opts?.color === "number") payload.color = Math.max(0, Math.min(7, Math.floor(opts.color)));
   // O-NEW109: 待機列にも自分の操作設定を送る (昇格時に引き継ぐ)。
   applyCtlToPayload(payload, opts?.ctl);
-  return emitWithAck("fighter:arena-join-queue", payload);
+  const res = (await emitWithAck("fighter:arena-join-queue", payload)) as FighterAck & { action?: "join-ring" | "queued" | "already-queued"; position?: number };
+  // O-NEW172: 在籍が確定したら再接続再送用に記録する。
+  if (res.ok && (res.action === "queued" || res.action === "already-queued")) arenaQueuePayload = payload;
+  else if (res.ok && res.action === "join-ring") arenaQueuePayload = null;
+  return res;
 }
 
 /** N-2306-NEW4: 待機列から抜ける。 */
 export async function leaveArenaQueue(): Promise<FighterAck> {
   bindListeners();
+  arenaQueuePayload = null; // O-NEW172: 再接続で入り直さない
   if (!spectateMatchId && !matchId) return { ok: false, error: "failed" };
   return emitWithAck("fighter:arena-leave-queue", { matchId: spectateMatchId ?? matchId });
 }
@@ -3060,6 +3128,7 @@ export async function leaveArenaQueue(): Promise<FighterAck> {
  * (以降の spec-state は無視され、再接続時は fighter:join で復帰する)。
  * 次の fighter:start でも module の matchId / mySlot は同じ値で上書きされる。 */
 export function adoptArenaMatch(matchIdArg: string, slot: number) {
+  arenaQueuePayload = null; // O-NEW172
   matchId = matchIdArg;
   mySlot = slot;
   spectating = false;
@@ -3118,6 +3187,8 @@ export function onCpuReturn(cb: (info: FighterCpuTakeoverInfo) => void) { cpuRet
 export function onArenaJoinedRing(cb: (info: FighterArenaJoinedRingInfo) => void) { arenaJoinedRingCb = cb; }
 /** N-2306-NEW1: ローテーションで待機列に移動した本人への通知を受け取る。 */
 export function onArenaLeftRing(cb: (info: FighterArenaLeftRingInfo) => void) { arenaLeftRingCb = cb; }
+/** O-NEW172: 再接続時の待機列再送で確定した順番 (null = 待機列にいない) を受け取る。 */
+export function onArenaQueuePosition(cb: (position: number | null) => void) { arenaQueuePositionCb = cb; }
 
 /* ================= N-0706-NEW7: アリーナ内のボイスチャット =================
  * A班との契約 (サーバー側が実装する中継):

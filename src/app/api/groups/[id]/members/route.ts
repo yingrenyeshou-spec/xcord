@@ -109,8 +109,10 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
 
   // 存在しない userId の招待は upsert が FK 違反 (P2003) で 500 になるため、
   // 事前に存在確認して 404 を返す。
-  const targetUser = await prisma.user.findUnique({ where: { id: userId }, select: { id: true, displayName: true } });
+  const targetUser = await prisma.user.findUnique({ where: { id: userId }, select: { id: true, displayName: true, isBot: true } });
   if (!targetUser) return NextResponse.json({ error: "ユーザーが見つかりません" }, { status: 404 });
+  // 2026-12-16 日次 #6: Bot 招待を拒否する (作成・譲渡と揃える)。
+  if (targetUser.isBot) return NextResponse.json({ error: "Botはグループに追加できません" }, { status: 400 });
 
   // 2026-11-19 13:41 #14: 招待前に既存メンバーか確認する。
   // upsert({update:{}}) だけだと既存メンバーでも {ok:true} になり
@@ -233,16 +235,25 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const inviteExcluded = await getNotifyExcludedRecipientIds(session.user.id, [userId]);
   const inviteNotifiable =
     !inviteExcluded.has(userId) && (await shouldNotify(userId, "group_invite"));
+  // 2026-12-16 連続スイープ 0741 #11: 通知行の作成を await し、成功した
+  // ときだけバナー/Push を送る (従来は作成失敗でも push だけ届き、
+  // キック/退出の掃除より後に行が作られると幽霊行も残りえた)。
+  let inviteNotifCreated = false;
   if (inviteNotifiable) {
-    prisma.notification.create({
-      data: {
-        type: "group_invite",
-        recipientId: userId,
-        actorId: session.user.id,
-        entityId: params.id,
-        contextLabel: conversation.name || "グループ",
-      },
-    }).catch(() => {});
+    try {
+      await prisma.notification.create({
+        data: {
+          type: "group_invite",
+          recipientId: userId,
+          actorId: session.user.id,
+          entityId: params.id,
+          contextLabel: conversation.name || "グループ",
+        },
+      });
+      inviteNotifCreated = true;
+    } catch {
+      // 通知行が作れなければ push も送らない (招待自体は成立している)。
+    }
   }
   // 2026-11-19 13:41 #4: 招待をグループ部屋の全員へ即時反映し、
   // 招待された本人へ通知を送る (キック時の pushGroupMemberRemoved や
@@ -258,7 +269,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     session.user.id,
     `${actor?.displayName || "誰か"}さんが${targetUser.displayName || "誰か"}さんをグループに追加しました`
   );
-  if (inviteNotifiable) {
+  if (inviteNotifCreated) {
     pushNotification({
       recipientId: userId,
       type: "group_invite",

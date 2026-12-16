@@ -181,17 +181,25 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   }
   if (adminNotifiable) {
     // 2026-11-22 2341 #11: 任命／解任も DB の通知行に残す (招待と同じ理由)。
-    prisma.notification.create({
-      data: {
-        type: adminNotifType,
-        recipientId: params.userId,
-        actorId: session.user.id,
-        entityId: params.id,
-        contextLabel: conversation.name || "グループ",
-        preview: body.isAdmin ? "管理人に任命されました" : "管理人を解任されました",
-      },
-    }).catch(() => {});
-    pushNotification({
+    // 2026-12-16 連続スイープ 0741 #11: 作成を await し、成功したときだけ
+    // バナー/Push を送る (作成失敗時の push だけ・幽霊行を防ぐ)。
+    let adminNotifCreated = false;
+    try {
+      await prisma.notification.create({
+        data: {
+          type: adminNotifType,
+          recipientId: params.userId,
+          actorId: session.user.id,
+          entityId: params.id,
+          contextLabel: conversation.name || "グループ",
+          preview: body.isAdmin ? "管理人に任命されました" : "管理人を解任されました",
+        },
+      });
+      adminNotifCreated = true;
+    } catch {
+      // 通知行が作れなければ push も送らない (任命/解任自体は成立している)。
+    }
+    if (adminNotifCreated) pushNotification({
       recipientId: params.userId,
       type: adminNotifType,
       actorId: session.user.id,

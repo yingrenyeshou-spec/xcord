@@ -63,6 +63,10 @@ export async function GET() {
   };
   const isMutedPost = (p: any): boolean => {
     if (mutedWords.length === 0) return false;
+    // 2026-12-16 連続スイープ 0741 #17: 自分の投稿は自分のミュートワードで
+    // 隠さない (一覧 scope=bookmarks の isMutedPost と同じ例外。件数だけ
+    // 少なく出ていた)。
+    if (p.authorId === meId) return false;
     const pollText = p.poll
       ? `${p.poll.question || ""} ${(p.poll.options || []).map((o: any) => o.label || "").join(" ")}`
       : "";

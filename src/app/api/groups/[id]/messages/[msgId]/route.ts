@@ -11,6 +11,7 @@ import { pushGroupMessageDeleted, pushGroupMessageEdited, pushNotification } fro
 import { extractMentions } from "@/lib/mentions";
 import { deleteImageKitAttachments } from "@/lib/imagekit-server";
 import { isRateLimited } from "@/lib/rateLimit";
+import { filterNotifiable } from "@/lib/notifyPrefs";
 
 // D-P1-1: 送信・リアクション・既読と同じメンバー確認。キック／退出した
 // 元メンバーが自分の過去メッセージを書き換え・削除できないようにする。
@@ -164,9 +165,27 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
         ]);
         const excluded = new Set<string>(mutes.map((m) => m.muterId));
         for (const b of blocks) excluded.add(b.blockerId === session.user.id ? b.blockedId : b.blockerId);
+        // 2026-12-16 連続スイープ 0741 #10: 編集で追加されたメンションも
+        // 全体の「@メンション」設定 (notifyMentions) OFF の相手には送らない。
+        const mentionAllowedIds = new Set(await filterNotifiable(addedIds, "mention"));
+        for (const id of addedIds) if (!mentionAllowedIds.has(id)) excluded.add(id);
         // 2026-12-14 連続スイープ 2141 #5: 誰か1人でもONなら定型文。
         const senderScreenshot = (conversation?.members || []).some((m) => m.screenshotProtection);
         const targets = addedMembers.filter((m) => !excluded.has(m.userId));
+        // 2026-12-16 日次 #9: 編集で追加されたメンションも DB 通知行を作る。
+        if (targets.length > 0) {
+          await prisma.notification.createMany({
+            data: targets.map((m) => ({
+              type: "group_message",
+              recipientId: m.userId,
+              actorId: session.user.id,
+              entityId: params.id,
+              messageId: params.msgId,
+              contextLabel: conversation?.name || "グループ",
+              preview: msg.expiresAt || senderScreenshot ? "新しいメッセージが届きました" : newContent.slice(0, 140),
+            })),
+          }).catch(() => {});
+        }
         for (let ci = 0; ci < targets.length; ci += 100) {
           const chunk = targets.slice(ci, ci + 100);
           await Promise.all(
@@ -177,6 +196,7 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
                 actorId: session.user.id,
                 actor,
                 entityId: params.id,
+                messageId: params.msgId,
                 contextLabel: conversation?.name || "グループ",
                 preview: msg.expiresAt || m.screenshotProtection || senderScreenshot
                   ? "新しいメッセージが届きました"

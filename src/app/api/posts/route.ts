@@ -268,7 +268,10 @@ function extractQuotedPhrases(input) {
     if (p.trim()) phrases.push(p);
     return " ";
   });
-  rest = rest.replace(/(^|\s)'([^']+?)'(?=\s|$)/g, (_m, _sp, p) => {
+  // 2026-12-16 連続スイープ 0741 #19: 語中のアポストロフィを含む
+  // 'don't stop' も1フレーズとして受ける (従来は閉じ引用符なし扱いで
+  // 400)。英数字に挟まれた ' は閉じとみなさない。
+  rest = rest.replace(/(^|\s)'((?:[^']|(?<=[A-Za-z0-9])'(?=[A-Za-z0-9]))+?)'(?=\s|$)/g, (_m, _sp, p) => {
     if (p.trim()) phrases.push(p);
     return " ";
   });
@@ -788,11 +791,13 @@ export async function GET(req: Request) {
       if (hm) { hasSet.add(hm[1].toLowerCase()); continue; }
       const hum = t.match(/^has:(.+)$/i);
       if (hum) { unknownHas.push(t); continue; }
-      const sm = t.match(/^since:(\d{4}-\d{2}-\d{2})$/);
+      // 2026-12-16 連続スイープ 0741 #19: Since:/UNTIL: も from:/has: と
+      // 同じく大小文字を問わず受ける (従来は未対応演算子エラー)。
+      const sm = t.match(/^since:(\d{4}-\d{2}-\d{2})$/i);
       // 2026-11-21 B2: 日付境界は JST (+09:00) で解釈する。UTC だと
       // since: は当日 0〜9 時の投稿を拾わず、until: は翌日 9 時まで含みすぎる。
       if (sm) { if (since !== null) return NextResponse.json({ error: `since: は1つまで指定できます: ${t}` }, { status: 400 }); const d = parseJstDate(sm[1], false); if (!d) return NextResponse.json({ error: `日付が正しくありません: ${sm[1]}` }, { status: 400 }); since = d; continue; }
-      const um = t.match(/^until:(\d{4}-\d{2}-\d{2})$/);
+      const um = t.match(/^until:(\d{4}-\d{2}-\d{2})$/i);
       if (um) { if (until !== null) return NextResponse.json({ error: `until: は1つまで指定できます: ${t}` }, { status: 400 }); const d = parseJstDate(um[1], true); if (!d) return NextResponse.json({ error: `日付が正しくありません: ${um[1]}` }, { status: 400 }); until = d; continue; }
       // 2026-11-23 設定班 0741 #9: 0埋めなしの日付 (since:2026-1-5 等) は
       // 従来は正規表現に合わずリテラル検索に落ちていた。日付形式が
@@ -955,7 +960,10 @@ export async function GET(req: Request) {
     const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const tagRes = tags.map(
       // 2026-11-22 0741 #27: 全角 ＃ のタグも境界付きで判定する。
-      (t) => new RegExp(`[#＃]${escapeRegExp(t)}(?![\\p{L}\\p{N}_-])`, "iu")
+      // 2026-12-16 連続スイープ 0741 #16: 前境界も抽出側
+      // (mentions.ts HASHTAG_RE) と同じ否定後読みを付ける (C#cat や
+      // URL フラグメント内の #tag に当たっていた)。
+      (t) => new RegExp(`(?<![A-Za-z0-9_/#＃])[#＃]${escapeRegExp(t)}(?![\\p{L}\\p{N}_-])`, "iu")
     );
     const tagOk = (p: any) => {
       // 2026-12-07 連続スイープ 2341 #20: 引用先の本文の #タグも見る。
@@ -1095,7 +1103,9 @@ export async function GET(req: Request) {
       ...(hashtagNotAuthors.length > 0 ? { authorId: { notIn: hashtagNotAuthors } } : {}),
       ...(hashtagHiddenPostIds.length > 0 ? { id: { notIn: hashtagHiddenPostIds } } : {}),
     };
-    const tagRe = new RegExp(`[#＃]${tag}(?![\\p{L}\\p{N}_])`, "iu");
+    // 2026-12-16 連続スイープ 0741 #16: 前境界も抽出側 (mentions.ts
+    // HASHTAG_RE) と同じ否定後読みを付ける (C#cat・URL断片の誤ヒット防止)。
+    const tagRe = new RegExp(`(?<![A-Za-z0-9_/#＃])[#＃]${tag}(?![\\p{L}\\p{N}_])`, "iu");
     // 複合カーソル (createdAt, id) + 正規表現フィルタで弾かれる分を補うため、
     // 50 件集まるまで繰り返し取得する (生の取得位置でカーソルを進める)。
     const PAGE_SIZE = 50;
@@ -1355,9 +1365,18 @@ export async function GET(req: Request) {
         ...(mutedWords.length > 0
           ? [
               {
-                NOT: mutedWords
-                  .slice(0, 100)
-                  .map((w) => ({ content: { contains: escapeLikePattern(w), mode: "insensitive" as const } })),
+                // 2026-12-16 連続スイープ 0741 #17: 自分の投稿は自分の
+                // ミュートワードで隠さない (isMutedPost の例外を DB 条件
+                // にも入れる。従来は DB 側で一律除外され、自分の投稿の
+                // ブックマークだけ消えていた)。
+                OR: [
+                  { authorId: meId },
+                  {
+                    NOT: mutedWords
+                      .slice(0, 100)
+                      .map((w) => ({ content: { contains: escapeLikePattern(w), mode: "insensitive" as const } })),
+                  },
+                ],
               },
             ]
           : []),
@@ -2095,6 +2114,12 @@ export async function GET(req: Request) {
   // 5 バッチ打ち切りで返却件数だけ見ると、ミュートワードで弾かれた分だけ
   // hasMore が消えて奥の投稿に到達できなくなる。
   let genericExhausted = false;
+  // 2026-12-16 連続スイープ 0741 #14: 走査した生の最古位置 (投稿/リポスト
+  // 別)。余りが無く未枯渇のときは表示ページ末尾ではなくこの生カーソルを
+  // 返し、ミュート区間を次回再走査しない (検索・ハッシュタグと同じ方式)。
+  // 表示0件でも未枯渇なら hasMore=true で奥へ到達できる。
+  let genericRawPostCursor: { createdAt: Date; id: string } | null = null;
+  let genericRawRepostCursor: { createdAt: Date; id: string } | null = null;
   // 2026-12-14 連続スイープ 1941 #23: 先頭ブースト分は次ページ
   // カーソルの境界計算から除く (おすすめ分岐と同じ理由)。
   let genericBoostedCount = 0;
@@ -2165,8 +2190,8 @@ export async function GET(req: Request) {
       }
       const batchMerged = foundReposts.length > 0 ? mergeFeedPosts(found, foundReposts) : found;
       const split = advanceSplitCursors(found, foundReposts);
-      if (split.post) postCursor = split.post;
-      if (split.repost) repostCursor = split.repost;
+      if (split.post) { postCursor = split.post; genericRawPostCursor = split.post; }
+      if (split.repost) { repostCursor = split.repost; genericRawRepostCursor = split.repost; }
       dedupeIntoCollected(collected, seenCollectedIds, notMuted(batchMerged));
       if (found.length < BATCH_SIZE && foundReposts.length < BATCH_SIZE) {
         genericExhausted = true;
@@ -2235,8 +2260,8 @@ export async function GET(req: Request) {
       }
       const batchMerged = foundReposts.length > 0 ? mergeFeedPosts(fill, foundReposts) : fill;
       const split = advanceSplitCursors(fill, foundReposts);
-      if (split.post) postCursor = split.post;
-      if (split.repost) repostCursor = split.repost;
+      if (split.post) { postCursor = split.post; genericRawPostCursor = split.post; }
+      if (split.repost) { repostCursor = split.repost; genericRawRepostCursor = split.repost; }
       dedupeIntoCollected(collected, seenCollectedIds, notMuted(batchMerged));
       if (fill.length < BATCH_SIZE && foundReposts.length < BATCH_SIZE) {
         genericExhausted = true;
@@ -2267,21 +2292,56 @@ export async function GET(req: Request) {
     // 境界時刻に表示された各種別の最小 id)。all/close はリポストを
     // 混ぜないため従来通り素の投稿 id を返す。
     const chronologicalPage = page.slice(Math.min(genericBoostedCount, page.length));
+    // 2026-12-16 連続スイープ 0741 #14: 余り (51件目) があるときだけ表示
+    // ページ末尾をカーソルにする (生カーソルだと余りが消える)。余りが無く
+    // 未枯渇なら生カーソルを返し、表示0件でも hasMore=true で前進させる
+    // (従来は0件で hasMore=false、少数表示でもミュート区間を再走査した)。
+    const genericHasSurplus = posts.length > PAGE_SIZE;
+    const genericHasMore = genericHasSurplus || !genericExhausted;
+    const genericUseRawCursor = !genericHasSurplus && !genericExhausted && !!genericRawPostCursor;
+    // following の生カーソル境界時刻は投稿/リポストの古い方に合わせる
+    // (走査済み区間は表示済みかミュート済みのため飛ばしてよい)。
+    const genericRawBoundary =
+      genericRawPostCursor && genericRawRepostCursor
+        ? genericRawPostCursor.createdAt <= genericRawRepostCursor.createdAt
+          ? genericRawPostCursor.createdAt
+          : genericRawRepostCursor.createdAt
+        : genericRawPostCursor?.createdAt ?? genericRawRepostCursor?.createdAt ?? null;
     return NextResponse.json({
       items: page.map(shape),
       // 2026-12-09 連続スイープ 1941 #1: 5 バッチで打ち切られても未枯渇なら
       // hasMore を true にする (おすすめ分岐・検索・ハッシュタグと同じ形)。
-      hasMore: page.length > 0 && (posts.length > PAGE_SIZE || !genericExhausted),
-      nextCursor: last ? new Date(last._sortAt || last.createdAt).toISOString() : null,
-      nextCursorId: !last
-        ? null
-        : withReposts
-          ? encodeFeedCursorId(
-              chronologicalPage.length > 0
-                ? feedCursorIdsAt(chronologicalPage, last._sortAt || last.createdAt)
-                : { postId: last.id, repostId: "" }
-            )
-          : last.repostId || last.id,
+      hasMore: genericHasMore,
+      nextCursor: genericUseRawCursor && genericRawBoundary
+        ? genericRawBoundary.toISOString()
+        : last
+          ? new Date(last._sortAt || last.createdAt).toISOString()
+          : null,
+      nextCursorId: genericUseRawCursor
+        ? withReposts
+          ? encodeFeedCursorId({
+              // 境界時刻と一致する種別だけ id を付け排他的に辿る。新しい側は
+              // id 空 (= 境界時刻を lte で含める) にしないと、境界時刻の
+              // 未走査行が id 比較で半分飛んでしまう。
+              postId:
+                genericRawPostCursor && genericRawBoundary && genericRawPostCursor.createdAt.getTime() === genericRawBoundary.getTime()
+                  ? genericRawPostCursor.id
+                  : "",
+              repostId:
+                genericRawRepostCursor && genericRawBoundary && genericRawRepostCursor.createdAt.getTime() === genericRawBoundary.getTime()
+                  ? genericRawRepostCursor.id
+                  : "",
+            })
+          : genericRawPostCursor?.id ?? null
+        : !last
+          ? null
+          : withReposts
+            ? encodeFeedCursorId(
+                chronologicalPage.length > 0
+                  ? feedCursorIdsAt(chronologicalPage, last._sortAt || last.createdAt)
+                  : { postId: last.id, repostId: "" }
+              )
+            : last.repostId || last.id,
     });
   }
   return NextResponse.json(page.map(shape));
