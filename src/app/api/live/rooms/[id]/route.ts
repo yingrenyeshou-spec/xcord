@@ -3,9 +3,10 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { canViewLiveArchive, canViewLiveStream } from "@/lib/liveStreamAccess";
-import { broadcastLiveEvent, deleteObsIngress, liveKitRoomService } from "@/lib/liveKitServer";
+import { broadcastLiveEvent, liveKitRoomService } from "@/lib/liveKitServer";
 import { parseLiveSettings } from "@/lib/liveSettings";
 import { normalizeSlowMode } from "@/lib/liveChatRules";
+import { isLiveCoHost, normalizeCoHostIds } from "@/lib/liveCoHosts";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import { isRateLimited } from "@/lib/rateLimit";
 import { ensureLiveArchiveStarted, stopLiveArchiveForStream } from "@/lib/liveArchive";
@@ -34,7 +35,7 @@ export async function GET(_req: Request, context: Ctx) {
     try {
       const participants = await service.listParticipants(stream.roomName);
       const identities = participants.map((p) => p.identity);
-      viewerCount = countLiveViewers(identities, stream.creatorId);
+      viewerCount = countLiveViewers(identities, stream.creatorId, stream.coHostIds);
       // OBS映像が届いているのに webhook 未着で starting のままなら昇格させる
       if (shouldPromoteObsStream(stream.status, identities, stream.creatorId)) {
         stream.status = "live";
@@ -56,6 +57,10 @@ export async function GET(_req: Request, context: Ctx) {
     } catch { /* LiveKit一時障害でもページを表示する */ }
   }
   const viewerId = session.user.id;
+  const coHostRows = stream.coHostIds.length
+    ? await prisma.user.findMany({ where: { id: { in: stream.coHostIds } }, select: { id: true, username: true, displayName: true, avatarUrl: true } })
+    : [];
+  const coHosts = stream.coHostIds.map((cid) => coHostRows.find((u) => u.id === cid)).filter((u): u is NonNullable<typeof u> => !!u);
   const [liked, following, followerCount, messageCount, relatedRows] = await Promise.all([
     prisma.liveStreamLike.findUnique({ where: { streamId_userId: { streamId: id, userId: viewerId } }, select: { id: true } }),
     stream.creatorId === viewerId
@@ -95,7 +100,8 @@ export async function GET(_req: Request, context: Ctx) {
     chatEnabled: stream.chatEnabled, chatSlowModeSec: stream.chatSlowModeSec, captionsDefault: stream.captionsDefault,
     likeCount: stream.likeCount, likedByMe: Boolean(liked),
     isFollowingCreator: Boolean(following), followerCount, messageCount, related,
-    status: stream.status, creatorId: stream.creatorId,
+    status: stream.status, creatorId: stream.creatorId, coHosts,
+    isCoHost: isLiveCoHost(stream.coHostIds, viewerId),
     creator: { id: stream.creator.id, username: stream.creator.username, displayName: stream.creator.displayName, avatarUrl: stream.creator.avatarUrl, isVerified: stream.creator.isVerified },
     scheduledAt: stream.scheduledAt,
     pinnedMessage: stream.pinnedMessageId ? await prisma.liveStreamMessage.findFirst({
@@ -113,7 +119,7 @@ export async function PATCH(req: Request, context: Ctx) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const { id } = await context.params;
-  const stream = await prisma.liveStream.findUnique({ where: { id }, select: { id: true, roomName: true, creatorId: true, status: true, ingressId: true, archiveEnabled: true } });
+  const stream = await prisma.liveStream.findUnique({ where: { id }, select: { id: true, roomName: true, creatorId: true, status: true, ingressId: true, coHostIds: true, archiveEnabled: true } });
   if (!stream) return NextResponse.json({ error: "配信が見つかりません" }, { status: 404 });
   if (stream.creatorId !== session.user.id) return NextResponse.json({ error: "配信者のみ操作できます" }, { status: 403 });
   if (isRateLimited(`live-room-mutate:${session.user.id}`, 30, 60_000)) {
@@ -121,6 +127,37 @@ export async function PATCH(req: Request, context: Ctx) {
   }
   let body: any;
   try { body = await req.json(); } catch { return NextResponse.json({ error: "入力が不正です" }, { status: 400 }); }
+  // 共同配信者の更新（配信者のみ・終了後は不可）。設定フォームとは別経路にして
+  // 既存の設定保存を壊さない。
+  if (body?.coHostIds !== undefined) {
+    if (stream.status === "ended") return NextResponse.json({ error: "終了済みの配信は編集できません" }, { status: 409 });
+    const ids = normalizeCoHostIds(body.coHostIds, stream.creatorId);
+    const users = ids.length
+      ? await prisma.user.findMany({ where: { id: { in: ids } }, select: { id: true, username: true, displayName: true, avatarUrl: true } })
+      : [];
+    const found = new Set(users.map((u) => u.id));
+    if (ids.some((cid) => !found.has(cid))) return NextResponse.json({ error: "存在しないユーザーが含まれています" }, { status: 400 });
+    if (ids.length) {
+      const blocks = await prisma.block.findFirst({
+        where: { OR: [{ blockerId: stream.creatorId, blockedId: { in: ids } }, { blockerId: { in: ids }, blockedId: stream.creatorId }] },
+        select: { id: true },
+      });
+      if (blocks) return NextResponse.json({ error: "ブロック関係のユーザーは共同配信者にできません" }, { status: 400 });
+    }
+    await prisma.liveStream.update({ where: { id }, data: { coHostIds: ids } });
+    const coHosts = ids.map((cid) => users.find((u) => u.id === cid)!);
+    // 外された人の送信権限は現トークンの期限まで残るため、接続中なら一度切断する（再接続時は視聴者権限になる）
+    const removed = (stream.coHostIds ?? []).filter((cid) => !ids.includes(cid));
+    const service = liveKitRoomService();
+    if (service && removed.length) {
+      await Promise.all(removed.map((cid) =>
+        service.removeParticipant(stream.roomName, cid)
+          .catch(() => undefined)));
+    }
+    void broadcastLiveEvent(stream.roomName, { type: "settings", settings: { coHosts } })
+      .catch((err) => console.error("[live.cohosts.broadcast] failed", err));
+    return NextResponse.json({ coHosts }, { headers: { "Cache-Control": "no-store" } });
+  }
   // ライブ詳細設定の更新（配信前・配信中どちらでも可。終了後は不可）
   if (body?.settings !== undefined) {
     if (stream.status === "ended") return NextResponse.json({ error: "終了済みの配信は編集できません" }, { status: 409 });
@@ -212,7 +249,7 @@ export async function PATCH(req: Request, context: Ctx) {
     });
     const service = liveKitRoomService();
     if (service) {
-      void deleteObsIngress(stream.ingressId); void service.deleteRoom(stream.roomName).catch((err) => console.error("[live.end] room cleanup failed", err));
+      void service.deleteRoom(stream.roomName).catch((err) => console.error("[live.end] room cleanup failed", err));
     }
     return NextResponse.json(updated);
   }
@@ -234,7 +271,7 @@ export async function DELETE(_req: Request, context: Ctx) {
   await prisma.liveStream.update({ where: { id }, data: { status: "ended", endedAt: new Date() } });
   const service = liveKitRoomService();
   if (service) {
-    void deleteObsIngress(stream.ingressId); void service.deleteRoom(stream.roomName).catch((err) => console.error("[live.end] room cleanup failed", err));
+    void service.deleteRoom(stream.roomName).catch((err) => console.error("[live.end] room cleanup failed", err));
   }
   return NextResponse.json({ ok: true });
 }

@@ -331,7 +331,7 @@ section("ライブアーカイブ / 全画面 / モバイル");
   ok("アーカイブは既定ON・配信前にOFF可能",
     /archiveEnabled: body\?\.archiveEnabled !== false/.test(settings) && /アーカイブを残す/.test(form));
   ok("録画設定は配信前のみ変更可能",
-    /archiveEditable=\{stream\.status === "starting"\}/.test(room) && /アーカイブ設定は配信開始前のみ変更できます/.test(update));
+    /archiveEditable=\{stream\.status === "starting"( \|\| stream\.status === "scheduled")?\}/.test(room) && /アーカイブ設定は配信開始前のみ変更できます/.test(update));
   ok("録画設定を新規配信で保存",
     /archiveEnabled: settings\.archiveEnabled/.test(create) && /archiveStatus: settings\.archiveEnabled \? "waiting" : "disabled"/.test(create));
   ok("配信中の詳細変更が録画状態をリセットしない",
@@ -439,12 +439,15 @@ section("字幕ロジック");
   const room = read("src/components/live/LiveRoomClient.tsx");
   ok("字幕候補5件・候補選択あり", /maxAlternatives = 5/.test(room) && /chooseBestCaptionAlternative/.test(room));
   ok("字幕表示は外部ストアで再描画を閉じる", /useSyncExternalStore/.test(room) && /CaptionOverlay/.test(room));
+  // 2026-12-16 字幕は話者ごとの純粋ロジック (liveCaptionSpeakers) へ移行。
+  // 途中字幕は CAPTION_INTERIM_MS 後に pruneCaptionSpeakers が独立して消す。
   ok("途中字幕に独立した自動消去タイマーあり",
-    room.includes("captionInterimClearTimer") && room.includes("captionSnapshot.interim !== expectedInterim"));
+    room.includes("scheduleCaptionPrune") && room.includes("pruneCaptionSpeakers") &&
+    /CAPTION_INTERIM_MS\s*=\s*\d+/.test(read("src/lib/liveCaptionSpeakers.ts")));
   ok("字幕停止時に視聴者へクリア通知",
     room.includes('publishCaption("", "", true)') && room.includes("function stopCaptions"));
   ok("画面遷移時に字幕ストアとタイマーをリセット",
-    room.includes("clearCaptionSnapshot();") && room.includes("captionClearTimer = null;"));
+    room.includes("clearCaptionSnapshot();") && room.includes("captionPruneTimer = null;"));
   ok("複数の確定結果で最後の信頼度を文全体に適用しない",
     room.includes("let finalCount = 0;") && room.includes("finalCount === 1 ? confidence : undefined"));
   ok("スマブラのファイター・必殺ワザ・対戦用語を大量登録",

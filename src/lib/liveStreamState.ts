@@ -23,9 +23,13 @@ export function isHostIdentity(identity: string, creatorId: string): boolean {
   return identity === creatorId || identity === obsIdentity(creatorId);
 }
 
-/** 視聴者数（配信者本人と OBS 入力は数えない） */
-export function countLiveViewers(identities: readonly string[], creatorId: string): number {
-  return identities.filter((id) => !isHostIdentity(id, creatorId)).length;
+/** 視聴者数（配信者本人・OBS 入力・共同配信者は数えない） */
+export function countLiveViewers(
+  identities: readonly string[],
+  creatorId: string,
+  coHostIds: readonly string[] = [],
+): number {
+  return identities.filter((id) => !isHostIdentity(id, creatorId) && !coHostIds.includes(id)).length;
 }
 
 export function hasHostParticipant(identities: readonly string[], creatorId: string): boolean {

@@ -8,16 +8,26 @@
 // app:call-devices-changed を受けて setSinkId で付け直す。
 // 通話フロー自体は触らない：切替に失敗しても通話は続く。
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Settings2 } from "lucide-react";
+import { Settings2, SwitchCamera } from "lucide-react";
 import {
   listCallDevices,
   dedupeCallDevices,
   getCallDeviceId,
   setCallDeviceId,
   callAudioConstraints,
+  cameraFacingFromLabel,
+  cameraFacingText,
+  nextCameraDeviceId,
   getUserMediaWithSavedMicFallback,
   type CallDeviceKind,
 } from "@/lib/callDevices";
+
+function deviceLabel(d: MediaDeviceInfo, index: number): string {
+  const base = d.label || fallbackLabel(d.kind, index);
+  if (d.kind !== "videoinput") return base;
+  const hint = cameraFacingText(cameraFacingFromLabel(d.label));
+  return hint && !base.includes(hint) ? `${hint}（${base}）` : base;
+}
 
 function fallbackLabel(kind: MediaDeviceKind, index: number): string {
   if (kind === "audioinput") return `マイク ${index + 1}`;
@@ -59,6 +69,19 @@ export default function CallDeviceSettings({
   const [level, setLevel] = useState(0);
   const [granting, setGranting] = useState(false);
   const testStreamRef = useRef<MediaStream | null>(null);
+  const [camCount, setCamCount] = useState(0);
+  // 外カメ/内カメのワンタップ切替ボタンを出すため、カメラが2台以上あるかを常時見ておく。
+  useEffect(() => {
+    if (micOnly || !onSwitchVideo) return;
+    let alive = true;
+    const count = async () => {
+      const list = await listCallDevices();
+      if (alive) setCamCount(list.filter((d) => d.kind === "videoinput").length);
+    };
+    void count();
+    navigator.mediaDevices?.addEventListener?.("devicechange", count);
+    return () => { alive = false; navigator.mediaDevices?.removeEventListener?.("devicechange", count); };
+  }, [micOnly, onSwitchVideo]);
 
   const refresh = useCallback(async () => {
     const list = dedupeCallDevices(await listCallDevices());
@@ -169,6 +192,15 @@ export default function CallDeviceSettings({
     }
   };
 
+  const flipCamera = async () => {
+    if (switching || !onSwitchVideo) return;
+    setSwitchError("");
+    const list = dedupeCallDevices(await listCallDevices()).filter((d) => d.kind === "videoinput");
+    const next = nextCameraDeviceId(list, getCallDeviceId("videoinput"));
+    if (!next) { setSwitchError("切り替えられるカメラが見つかりません。カメラの許可を確認してください。"); setOpen(true); return; }
+    await pick("videoinput", next, onSwitchVideo);
+  };
+
   const byKind = (kind: MediaDeviceKind) => devices.filter((d) => d.kind === kind);
   const mics = byKind("audioinput");
   const cams = byKind("videoinput");
@@ -183,7 +215,21 @@ export default function CallDeviceSettings({
     ) : null;
 
   return (
-    <div className="relative shrink-0">
+    <div className="relative shrink-0 inline-flex items-center gap-1.5">
+      {!micOnly && onSwitchVideo && camCount >= 2 && (
+        <button
+          type="button"
+          onClick={() => void flipCamera()}
+          disabled={switching}
+          className={compact
+            ? "w-8 h-8 rounded-full flex items-center justify-center bg-tertiary disabled:opacity-50"
+            : "w-10 h-10 rounded-full flex items-center justify-center bg-secondary text-white disabled:opacity-50"}
+          title="外カメ／内カメを切り替え"
+          aria-label="外カメと内カメを切り替える"
+        >
+          <SwitchCamera size={compact ? 14 : 17} />
+        </button>
+      )}
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
@@ -227,7 +273,7 @@ export default function CallDeviceSettings({
               <option value="">既定のデバイス</option>
               {missingOption(camId, cams)}
               {cams.map((d, i) => (
-                <option key={d.deviceId} value={d.deviceId}>{d.label || fallbackLabel(d.kind, i)}</option>
+                <option key={d.deviceId} value={d.deviceId}>{deviceLabel(d, i)}</option>
               ))}
             </select>
           </label>}

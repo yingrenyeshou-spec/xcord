@@ -226,3 +226,43 @@ export async function applyCallSpeaker(
     return false;
   }
 }
+
+// ---- 外カメ/内カメ切替 (2026-12-16) ----
+// スマホは「カメラ 1/2」だけでは前後どちらか分からず、通話中に選び直すのが
+// 面倒だった。ラベルから前面/背面を推定し、ワンタップで反対側へ切り替える。
+
+export type CameraFacing = "front" | "back" | "unknown";
+
+/** ラベルから前面(内カメ)/背面(外カメ)を推定する。ラベルが空なら unknown。 */
+export function cameraFacingFromLabel(label: string | undefined | null): CameraFacing {
+  const l = (label || "").toLowerCase();
+  if (!l) return "unknown";
+  if (/\b(back|rear|environment|world)\b|背面|外側|アウト|リア/.test(l)) return "back";
+  if (/\b(front|user|facetime|selfie)\b|前面|内側|インカメ|フロント/.test(l)) return "front";
+  return "unknown";
+}
+
+export function cameraFacingText(facing: CameraFacing): string {
+  return facing === "back" ? "外カメ" : facing === "front" ? "内カメ" : "";
+}
+
+/**
+ * 今のカメラの「反対側」を選ぶ。前面→背面、背面→前面を優先し、
+ * 判別できないときは一覧の次のカメラへ順送りする。切替先が無ければ null。
+ */
+export function nextCameraDeviceId(
+  cams: ReadonlyArray<{ deviceId: string; label?: string }>,
+  currentId: string | null | undefined,
+): string | null {
+  const list = cams.filter((c) => c.deviceId);
+  if (list.length < 2) return null;
+  const idx = Math.max(0, list.findIndex((c) => c.deviceId === currentId));
+  const cur = list[idx];
+  const curFacing = cameraFacingFromLabel(cur.label);
+  const wanted: CameraFacing | null = curFacing === "front" ? "back" : curFacing === "back" ? "front" : null;
+  if (wanted) {
+    const opposite = list.find((c, i) => i !== idx && cameraFacingFromLabel(c.label) === wanted);
+    if (opposite) return opposite.deviceId;
+  }
+  return list[(idx + 1) % list.length].deviceId;
+}

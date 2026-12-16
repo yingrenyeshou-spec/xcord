@@ -3,14 +3,22 @@
 import Link from "next/link";
 import { FormEvent, memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AudioPresets, DisconnectReason, Room, RoomEvent, Track, VideoPreset, type RemoteTrackPublication, type RemoteVideoTrack } from "livekit-client";
-import { ArrowLeft, BadgeCheck, Bell, BellOff, Camera, CameraOff, Captions, CaptionsOff, Check, Copy, Eye, Activity, Gauge, Heart, Maximize2, Minimize2, Mic, MicOff, PictureInPicture2, Radio, Volume2, VolumeX, WifiOff, RefreshCw, Send, Settings2, Share2, UserCheck, UserPlus, Users, Monitor, X } from "lucide-react";
+import { ArrowLeft, BadgeCheck, Bell, BellOff, Camera, CameraOff, Captions, CaptionsOff, Check, Copy, Eye, Activity, Gauge, Heart, Maximize2, Minimize2, Mic, MicOff, PhoneCall, PictureInPicture2, Radio, SwitchCamera, Volume2, VolumeX, WifiOff, RefreshCw, Send, Settings2, Share2, UserCheck, UserPlus, Users, Monitor, X } from "lucide-react";
 import LiveStatsPanel from "./LiveStatsPanel";
 import LiveModerationList from "./LiveModerationList";
 import LiveSettingsForm, { type LiveSettingsValues } from "@/components/live/LiveSettingsForm";
 import LiveObsDockPanel from "@/components/live/LiveObsDockPanel";
 import { formatLiveElapsed, liveNameColor } from "@/lib/liveSettings";
 import { CAPTION_SIZES, buildCaptionRecognitionHints, captionDisplayMs, chooseBestCaptionAlternative, cleanCaptionText, dedupeCaptionOverlap, normalizeCaptionNameHints, splitCaptionLines, stabilizeInterim, type CaptionSizeId } from "@/lib/liveCaptions";
-import { getCallDeviceId, setCallDeviceId } from "@/lib/callDevices";
+import {
+  applyCaptionPacket, captionSpeakerColor, captionSpeakerKey, captionSpeakerLabel, nextCaptionExpiry,
+  pruneCaptionSpeakers, visibleCaptionSpeakers, type CaptionSpeaker,
+} from "@/lib/liveCaptionSpeakers";
+import { liveSpeakerOrder } from "@/lib/liveCoHosts";
+import { CallAudioMixer } from "@/lib/callAudioMixer";
+import { useVoiceCall } from "@/contexts/VoiceCallContext";
+import LiveCoHostPanel, { type LiveCoHost } from "@/components/live/LiveCoHostPanel";
+import { cameraFacingFromLabel, cameraFacingText, getCallDeviceId, nextCameraDeviceId, setCallDeviceId } from "@/lib/callDevices";
 import { liveSharePath } from "@/lib/liveStreamState";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import CallDeviceSettings from "@/components/CallDeviceSettings";
@@ -39,6 +47,7 @@ type Stream = {
   startedAt?: string | null; related?: RelatedStream[]; sharePath?: string;
   scheduledAt?: string | null;
   pinnedMessage?: { id: string; content: string; user: { username: string; displayName: string | null } } | null;
+  coHosts?: LiveCoHost[]; isCoHost?: boolean; creatorId?: string;
   archiveEnabled?: boolean; archiveStatus?: string; archiveError?: string | null; archiveReadyAt?: string | null;
   creator: { id: string; username: string; displayName: string | null; avatarUrl?: string | null; isVerified?: boolean };
 };
@@ -51,6 +60,12 @@ const primaryBtnClass = "inline-flex items-center gap-2 rounded-xl bg-rose-600 p
 // カメラ入力が1080p対応なら1080p30、画面共有は1080p60を上限にする。
 const CAMERA_CAPTURE = { resolution: { width: 1920, height: 1080, frameRate: 30 } };
 const CAMERA_CAPTURE_FALLBACK = { resolution: { width: 1280, height: 720, frameRate: 30 } };
+// 外カメ/内カメの選択を覚えておき、次に開始するときも同じカメラで始める。
+// 保存したカメラが使えないときは、上の取得失敗→FALLBACK(既定カメラ)に落ちる。
+function cameraCapture() {
+  const id = getCallDeviceId("videoinput");
+  return id ? { ...CAMERA_CAPTURE, deviceId: id } : CAMERA_CAPTURE;
+}
 const CAMERA_PUBLISH = {
   simulcast: true,
   videoCodec: "h264" as const,
@@ -99,84 +114,86 @@ function setLivePlayoutDelay(track: Track | undefined): void {
 
 // 字幕表示だけを外部ストアで更新する。interimが頻繁に来ても
 // ページ全体（コメント・映像まわり）を再描画しないため。
-type CaptionSnapshot = { final: string; interim: string };
-let captionSnapshot: CaptionSnapshot = { final: "", interim: "" };
+// 字幕は話者ごとに保持する（複数人配信で互いの字幕を消さない）。
+// 状態は純粋関数 (liveCaptionSpeakers) で更新し、ここは購読と期限タイマーだけを持つ。
+let captionSpeakers: readonly CaptionSpeaker[] = [];
 const captionListeners = new Set<() => void>();
-let captionClearTimer: number | null = null;
-let captionInterimClearTimer: number | null = null;
+let captionPruneTimer: number | null = null;
 function emitCaption() { captionListeners.forEach((fn) => fn()); }
 function subscribeCaption(fn: () => void) {
   captionListeners.add(fn);
   return () => { captionListeners.delete(fn); };
 }
-function getCaptionSnapshot() { return captionSnapshot; }
-function showCaptionSnapshot(finalText: string, interimText: string) {
-  const nextFinal = finalText || captionSnapshot.final;
-  if (nextFinal === captionSnapshot.final && interimText === captionSnapshot.interim) return;
-  captionSnapshot = { final: nextFinal, interim: interimText };
-  if (finalText) {
-    if (captionClearTimer) window.clearTimeout(captionClearTimer);
-    const expectedFinal = finalText;
-    captionClearTimer = window.setTimeout(() => {
-      captionClearTimer = null;
-      if (captionSnapshot.final !== expectedFinal) return;
-      captionSnapshot = { ...captionSnapshot, final: "" };
-      emitCaption();
-    }, captionDisplayMs(finalText));
-  }
-  // 認識途中の文は、音声が止まったあとも画面に残らないよう独立して消す。
-  if (interimText) {
-    if (captionInterimClearTimer) window.clearTimeout(captionInterimClearTimer);
-    const expectedInterim = interimText;
-    captionInterimClearTimer = window.setTimeout(() => {
-      captionInterimClearTimer = null;
-      if (captionSnapshot.interim !== expectedInterim) return;
-      captionSnapshot = { ...captionSnapshot, interim: "" };
-      emitCaption();
-    }, 1800);
-  } else {
-    if (captionInterimClearTimer) window.clearTimeout(captionInterimClearTimer);
-    captionInterimClearTimer = null;
-  }
-  emitCaption();
+function getCaptionSnapshot() { return captionSpeakers; }
+function scheduleCaptionPrune() {
+  if (captionPruneTimer) window.clearTimeout(captionPruneTimer);
+  captionPruneTimer = null;
+  const next = nextCaptionExpiry(captionSpeakers);
+  if (next === null) return;
+  captionPruneTimer = window.setTimeout(() => {
+    captionPruneTimer = null;
+    const pruned = pruneCaptionSpeakers(captionSpeakers, Date.now());
+    if (pruned !== captionSpeakers) { captionSpeakers = pruned; emitCaption(); }
+    scheduleCaptionPrune();
+  }, Math.max(30, next - Date.now()));
 }
-function clearCaptionInterim() {
-  if (captionInterimClearTimer) window.clearTimeout(captionInterimClearTimer);
-  captionInterimClearTimer = null;
-  if (!captionSnapshot.interim) return;
-  captionSnapshot = { ...captionSnapshot, interim: "" };
-  emitCaption();
+function showCaptionSnapshot(speakerId: string, name: string, finalText: string, interimText: string) {
+  const next = applyCaptionPacket(captionSpeakers, { speakerId, name, final: finalText, interim: interimText }, Date.now(), captionDisplayMs);
+  if (next !== captionSpeakers) { captionSpeakers = next; emitCaption(); }
+  scheduleCaptionPrune();
+}
+function clearCaptionInterim(speakerId: string) {
+  showCaptionSnapshot(speakerId, "", "", "");
 }
 function clearCaptionSnapshot() {
-  if (captionClearTimer) window.clearTimeout(captionClearTimer);
-  if (captionInterimClearTimer) window.clearTimeout(captionInterimClearTimer);
-  captionClearTimer = null;
-  captionInterimClearTimer = null;
-  if (!captionSnapshot.final && !captionSnapshot.interim) return;
-  captionSnapshot = { final: "", interim: "" };
+  if (captionPruneTimer) window.clearTimeout(captionPruneTimer);
+  captionPruneTimer = null;
+  if (!captionSpeakers.length) return;
+  captionSpeakers = [];
   emitCaption();
 }
 
-const CaptionOverlay = memo(function CaptionOverlay({ captionsOn, captionSize }: { captionsOn: boolean; captionSize: CaptionSizeId }) {
-  const { final: captionFinal, interim: captionInterim } = useSyncExternalStore(subscribeCaption, getCaptionSnapshot, getCaptionSnapshot);
-  if (!captionsOn || (!captionFinal && !captionInterim)) return null;
+const CaptionOverlay = memo(function CaptionOverlay({ captionsOn, captionSize, order, names }: { captionsOn: boolean; captionSize: CaptionSizeId; order: string[]; names: Record<string, string> }) {
+  const speakers = useSyncExternalStore(subscribeCaption, getCaptionSnapshot, getCaptionSnapshot);
+  const visible = visibleCaptionSpeakers(speakers, order);
+  if (!captionsOn || visible.length === 0) return null;
   const size = CAPTION_SIZES.find((s) => s.id === captionSize) || CAPTION_SIZES[1];
-  const lines = splitCaptionLines(captionFinal || captionInterim, size.maxChars);
-  const isInterimOnly = !captionFinal;
+  const multi = order.length > 1; // 共同配信者がいるときだけ名前チップ＋色分け
   return (
-    <div className="pointer-events-none absolute inset-x-0 bottom-4 z-20 flex justify-center px-3 sm:bottom-6">
-      <p aria-live="polite" className={`max-w-[94%] rounded-xl bg-black/75 px-4 py-2 text-center font-black leading-snug tracking-wide ${size.className} ${isInterimOnly ? "text-yellow-100" : "text-white"}`}
-        style={{ textShadow: "0 2px 0 #000, 2px 0 0 #000, -2px 0 0 #000, 0 -2px 0 #000, 2px 2px 0 #000, -2px -2px 0 #000, 0 4px 14px rgba(0,0,0,.9)" }}>
-        {lines.map((line, i) => <span key={i} className="block">{line}</span>)}
-        {captionFinal && captionInterim && (
-          <span className="block text-[0.72em] font-bold text-yellow-100/95">
-            {splitCaptionLines(captionInterim, size.maxChars + 6).join(" ")}
-          </span>
-        )}
-      </p>
+    <div className="pointer-events-none absolute inset-x-0 bottom-4 z-20 flex flex-col items-center gap-1.5 px-3 sm:bottom-6">
+      {visible.map((sp) => {
+        const color = captionSpeakerColor(sp.id, order);
+        const isInterimOnly = !sp.final;
+        const label = captionSpeakerLabel(names[sp.id] || sp.name);
+        const textColor = multi ? color.text : isInterimOnly ? "#fef9c3" : "#ffffff";
+        return (
+          <p key={sp.id} aria-live="polite" className={`flex max-w-[94%] items-start gap-2 rounded-xl bg-black/75 px-4 py-2 font-black leading-snug tracking-wide ${size.className}`}
+            style={{ color: textColor, borderLeft: multi ? `6px solid ${color.chip}` : undefined, textShadow: "0 2px 0 #000, 2px 0 0 #000, -2px 0 0 #000, 0 -2px 0 #000, 2px 2px 0 #000, -2px -2px 0 #000, 0 4px 14px rgba(0,0,0,.9)" }}>
+            {multi && label && <span className="mt-[0.2em] shrink-0 rounded-md px-1.5 py-0.5 text-[0.5em] font-black leading-none" style={{ background: color.chip, color: color.chipText, textShadow: "none" }}>{label}</span>}
+            <span className="min-w-0 text-center">
+              {splitCaptionLines(sp.final || sp.interim, size.maxChars).map((line, i) => <span key={i} className="block">{line}</span>)}
+              {sp.final && sp.interim && (
+                <span className="block text-[0.72em] font-bold opacity-90">{splitCaptionLines(sp.interim, size.maxChars + 6).join(" ")}</span>
+              )}
+            </span>
+          </p>
+        );
+      })}
     </div>
   );
 });
+
+const CAPTION_STATUS_LABEL: Record<string, { text: string; cls: string }> = {
+  starting: { text: "字幕: 起動中…", cls: "bg-amber-500/20 text-amber-500" },
+  listening: { text: "字幕: 聞き取り中", cls: "bg-emerald-500/20 text-emerald-500" },
+  restarting: { text: "字幕: 再接続中…", cls: "bg-amber-500/20 text-amber-500" },
+  blocked: { text: "字幕: マイク許可が必要", cls: "bg-rose-500/20 text-rose-500" },
+};
+function CaptionStatusChip({ status }: { status: string }) {
+  const info = CAPTION_STATUS_LABEL[status];
+  if (!info) return null;
+  return <span role="status" className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-black ${info.cls}`}><span className="h-2 w-2 rounded-full bg-current" aria-hidden />{info.text}</span>;
+}
 
 // 経過時間だけを毎秒更新する。以前はページ全体が毎秒再描画され、
 // コメント一覧まで描き直されてカクつきの一因になっていた。
@@ -205,6 +222,22 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [chat, setChat] = useState("");
   const [isHost, setIsHost] = useState(false);
+  const [isCoHost, setIsCoHost] = useState(false);
+  const voiceCall = useVoiceCall();
+  const [callMixOn, setCallMixOn] = useState(false);
+  const [flipBusy, setFlipBusy] = useState(false);
+  const [cameraFacingNote, setCameraFacingNote] = useState("");
+  const [callMixVolume, setCallMixVolume] = useState(1);
+  const mixerRef = useRef<CallAudioMixer | null>(null);
+  const callPubRef = useRef<{ track?: unknown } | null>(null);
+  const callPublishingRef = useRef(false);
+  const canBroadcast = isHost || isCoHost;
+  const [captionStatus, setCaptionStatus] = useState<"off" | "starting" | "listening" | "restarting" | "blocked">("off");
+  const captionAutoStartedRef = useRef(false);
+  const toggleCaptionsRef = useRef<() => Promise<void>>(async () => undefined);
+  const speakerTextRef = useRef<Map<string, { final: string; interim: string }>>(new Map());
+  const speakerSeqRef = useRef<Map<string, number>>(new Map());
+  const speakerOrderRef = useRef<string[]>([]);
   const [connected, setConnected] = useState(false);
   const [cameraOn, setCameraOn] = useState(false);
   const [micOn, setMicOn] = useState(false);
@@ -220,6 +253,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   const [captionHintCount, setCaptionHintCount] = useState(0);
   const [obs, setObs] = useState<{ url: string | null; streamKey: string | null } | null>(null);
   const [obsBusy, setObsBusy] = useState(false);
+  const [obsPreset, setObsPreset] = useState<"" | "high" | "balanced" | "light">("");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsBusy, setSettingsBusy] = useState(false);
   const [likeBusy, setLikeBusy] = useState(false);
@@ -232,6 +266,8 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   const [followSoundOn, setFollowSoundOn] = useState(true);
   const seenFollowEventIdsRef = useRef<Set<string>>(new Set());
   const isHostRef = useRef(false);
+  const hostMonitorRef = useRef(false);
+  const [hostMonitor, setHostMonitor] = useState(false);
   const followSoundOnRef = useRef(true);
   const followAudioRef = useRef<AudioContext | null>(null);
   const chatScrollRef = useRef<HTMLDivElement>(null);
@@ -242,9 +278,8 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   const lastCaptionFinalRef = useRef("");
   const lastCaptionInterimRef = useRef("");
   const captionSeqRef = useRef(0);
-  const lastCaptionSeqRef = useRef(0);
   const lastInterimSentRef = useRef(0);
-  const recognitionRestartRef = useRef<{ timer: number | null; failures: number }>({ timer: null, failures: 0 });
+  const recognitionRestartRef = useRef<{ timer: number | null; failures: number; startedAt: number }>({ timer: null, failures: 0, startedAt: 0 });
   const [quality, setQuality] = useState<LiveQualityId>("auto");
   const [qualityMenuOpen, setQualityMenuOpen] = useState(false);
   const [hasRemoteVideo, setHasRemoteVideo] = useState(false);
@@ -307,6 +342,65 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   }, [videoFullscreen]);
 
   useEffect(() => { isHostRef.current = isHost; }, [isHost]);
+  const speakerOrder = useMemo(
+    () => (stream ? liveSpeakerOrder(stream.creator.id, (stream.coHosts ?? []).map((c) => c.id)) : []),
+    [stream],
+  );
+  useEffect(() => { speakerOrderRef.current = speakerOrder; }, [speakerOrder]);
+  // 通話音声を配信に入れる（配信者のみ）。通話の相手の声だけをミックスして
+  // 「xcord-call」音声トラックとして publish する。自分のマイクは別トラックで送るので混ぜない。
+  const callPeerSources = useMemo(
+    () => voiceCall.peers.filter(p => p.canSpeak !== false).map(p => ({ id: p.socketId, stream: p.stream })),
+    [voiceCall.peers],
+  );
+  const callMixActive = callMixOn && connected && isHost && voiceCall.joined;
+  useEffect(() => {
+    const room = roomRef.current;
+    if (!callMixActive || !room) return;
+    const mixer = mixerRef.current ?? new CallAudioMixer();
+    mixerRef.current = mixer;
+    const track = mixer.ensure();
+    if (!track) { setError("このブラウザでは通話音声のミックスに対応していません。"); setCallMixOn(false); return; }
+    let cancelled = false;
+    if (!callPubRef.current && !callPublishingRef.current) {
+      callPublishingRef.current = true;
+      room.localParticipant.publishTrack(track, { name: "xcord-call", source: Track.Source.Unknown, dtx: true })
+        .then(pub => { if (cancelled) { void room.localParticipant.unpublishTrack(track, false).catch(() => undefined); } else callPubRef.current = pub; })
+        .catch(() => { if (!cancelled) { setError("通話音声を配信に流せませんでした。"); setCallMixOn(false); } })
+        .finally(() => { callPublishingRef.current = false; });
+    }
+    return () => {
+      cancelled = true;
+      const pub = callPubRef.current;
+      callPubRef.current = null;
+      if (pub) void room.localParticipant.unpublishTrack(track, false).catch(() => undefined);
+      mixer.dispose();
+      mixerRef.current = null;
+    };
+  }, [callMixActive]);
+  useEffect(() => {
+    if (!callMixActive) return;
+    mixerRef.current?.sync(callPeerSources);
+    mixerRef.current?.setVolume(callMixVolume);
+  }, [callMixActive, callPeerSources, callMixVolume]);
+
+  // 配信者・共同配信者は接続したら字幕を自動で開始する（従来は毎回ボタンを押さないと
+  // 字幕が一切出ず、「字幕がない」と見えていた）。字幕既定OFFの配信では自動開始しない。
+  const captionsDefaultOn = stream?.captionsDefault !== false;
+  useEffect(() => {
+    if (!connected || !canBroadcast || !captionsDefaultOn || captionAutoStartedRef.current) return;
+    if (!((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition)) return;
+    captionAutoStartedRef.current = true;
+    void toggleCaptionsRef.current();
+  }, [connected, canBroadcast, captionsDefaultOn]);
+  const speakerNames = useMemo(() => {
+    const names: Record<string, string> = {};
+    if (stream) {
+      names[stream.creator.id] = stream.creator.displayName || stream.creator.username;
+      for (const c of stream.coHosts ?? []) names[c.id] = c.displayName || c.username;
+    }
+    return names;
+  }, [stream]);
   useEffect(() => {
     followSoundOnRef.current = followSoundOn;
     window.localStorage.setItem("xcord-live-follow-sound", followSoundOn ? "on" : "off");
@@ -314,6 +408,8 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
 
   useEffect(() => {
     if (window.localStorage.getItem("xcord-live-follow-sound") === "off") setFollowSoundOn(false);
+    const savedPreset = window.localStorage.getItem("xcord-live-obs-preset");
+    if (savedPreset === "high" || savedPreset === "balanced" || savedPreset === "light") setObsPreset(savedPreset);
     const saved = window.localStorage.getItem("xcord-live-caption-size");
     if (saved && CAPTION_SIZES.some(s => s.id === saved)) setCaptionSize(saved as CaptionSizeId);
     const savedQuality = window.localStorage.getItem("xcord-live-quality");
@@ -363,12 +459,21 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     if (el && chatPinnedRef.current) el.scrollTop = el.scrollHeight;
   }, [messages, followEvents]);
 
-  const showCaption = useCallback((finalText: string, interimText: string) => {
-    const dedupedFinal = finalText ? dedupeCaptionOverlap(lastCaptionFinalRef.current, finalText) : "";
-    if (dedupedFinal) lastCaptionFinalRef.current = (lastCaptionFinalRef.current + dedupedFinal).slice(-160);
-    const stableInterim = interimText ? stabilizeInterim(lastCaptionInterimRef.current, interimText) : "";
-    lastCaptionInterimRef.current = stableInterim;
-    showCaptionSnapshot(dedupedFinal, stableInterim);
+  // 話者ごとに重複除去・途中字幕の安定化を行う。自分の認識結果は従来の
+  // lastCaption*Ref にも反映する（候補選択の文脈に使うため）。
+  const showCaption = useCallback((speakerId: string, name: string, finalText: string, interimText: string) => {
+    const key = captionSpeakerKey(speakerId);
+    const mem = speakerTextRef.current.get(key) ?? { final: "", interim: "" };
+    const dedupedFinal = finalText ? dedupeCaptionOverlap(mem.final, finalText) : "";
+    if (dedupedFinal) mem.final = (mem.final + dedupedFinal).slice(-160);
+    const stableInterim = interimText ? stabilizeInterim(mem.interim, interimText) : "";
+    mem.interim = stableInterim;
+    speakerTextRef.current.set(key, mem);
+    if (key === captionSpeakerKey(roomRef.current?.localParticipant.identity ?? "")) {
+      lastCaptionFinalRef.current = mem.final;
+      lastCaptionInterimRef.current = mem.interim;
+    }
+    showCaptionSnapshot(key, name, dedupedFinal, stableInterim);
   }, []);
 
   const playFollowSound = useCallback(() => {
@@ -450,8 +555,17 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     return () => window.clearTimeout(timer);
   }, [stream]);
 
-  const applyQualityToPublication = useCallback((pub: RemoteTrackPublication, selected: LiveQualityId) => {
+  const applyQualityToPublication = useCallback((pub: RemoteTrackPublication, selected: LiveQualityId, identity = "") => {
     try {
+      // 配信者本人のタブは、OBSと同じPCで自分の1080p60映像をデコードしてしまい、
+      // 配信が進むほどPCが重くなる原因になる。既定ではOBS映像の受信を止め、
+      // モニターONのときだけ 360p/30fps の軽い映像を受ける。
+      if (isHostRef.current && identity.endsWith(":obs")) {
+        if (!hostMonitorRef.current) { pub.setEnabled(false); return; }
+        pub.setEnabled(true);
+        pub.setVideoDimensions({ width: 640, height: 360 });
+        return;
+      }
       if (selected === "audio") {
         // 音声のみ: 映像データ自体を止めて帯域とCPUを下げる。
         pub.setEnabled(false);
@@ -477,7 +591,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   }, []);
 
   const applyQualityToAll = useCallback((selected: LiveQualityId) => {
-    remoteVideoPubsRef.current.forEach(({ pub }) => applyQualityToPublication(pub, selected));
+    remoteVideoPubsRef.current.forEach(({ pub, identity }) => applyQualityToPublication(pub, selected, identity));
   }, [applyQualityToPublication]);
 
   const refreshRemoteVideoInfo = useCallback(() => {
@@ -491,7 +605,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     if (pub.kind !== Track.Kind.Video) return;
     remoteVideoPubsRef.current.set(pub.trackSid, { pub, identity });
     refreshRemoteVideoInfo();
-    applyQualityToPublication(pub, qualityRef.current);
+    applyQualityToPublication(pub, qualityRef.current, identity);
   }, [applyQualityToPublication, refreshRemoteVideoInfo]);
 
   useEffect(() => {
@@ -500,6 +614,11 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     applyQualityToAll(quality);
     if (quality === "audio") setEffectiveQuality("音声のみ");
   }, [quality, applyQualityToAll]);
+
+  useEffect(() => {
+    hostMonitorRef.current = hostMonitor;
+    applyQualityToAll(qualityRef.current);
+  }, [hostMonitor, applyQualityToAll]);
 
   // 自動画質は表示領域の大きさに追従する（全画面化・リサイズ含む）。
   useEffect(() => {
@@ -618,6 +737,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
       setStream(data);
     }
     setIsHost(Boolean(data.isHost));
+    setIsCoHost(Boolean(data.isCoHost));
     if (!captionsDefaultAppliedRef.current) {
       captionsDefaultAppliedRef.current = true;
       if (data.captionsDefault === false) setCaptionsOn(false);
@@ -655,7 +775,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
         }
       })();
     }, 30000);
-    return () => { alive = false; window.clearInterval(poll); if (recognitionRestartRef.current.timer) window.clearTimeout(recognitionRestartRef.current.timer); recognitionRestartRef.current.timer = null; clearCaptionSnapshot(); recognitionRef.current?.stop(); recognitionRef.current = null; if (rejoinTimerRef.current) { window.clearTimeout(rejoinTimerRef.current); rejoinTimerRef.current = null; } closeRoom(intentionalRef.current, roomRef.current); roomRef.current = null; };
+    return () => { alive = false; window.clearInterval(poll); if (recognitionRestartRef.current.timer) window.clearTimeout(recognitionRestartRef.current.timer); recognitionRestartRef.current.timer = null; clearCaptionSnapshot(); speakerTextRef.current.clear(); speakerSeqRef.current.clear(); recognitionRef.current?.stop(); recognitionRef.current = null; if (rejoinTimerRef.current) { window.clearTimeout(rejoinTimerRef.current); rejoinTimerRef.current = null; } closeRoom(intentionalRef.current, roomRef.current); roomRef.current = null; };
   }, [load, loadChat]);
 
   // ネットワークの出入り: オフラインを知らせ、戻ったら待たずに再接続する。
@@ -898,7 +1018,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
         if (publication.source === Track.Source.Camera) setCameraOn(false);
         if (publication.source === Track.Source.Microphone) setMicOn(false);
       });
-      room.on(RoomEvent.DataReceived, (payload) => {
+      room.on(RoomEvent.DataReceived, (payload, participant) => {
         try {
           const event = JSON.parse(new TextDecoder().decode(payload));
           if (event.type === "chat" && event.message?.deleted) setMessages(prev => prev.filter(m => m.id !== event.message.id));
@@ -908,22 +1028,29 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
           if (event.type === "settings" && event.settings) setStream(prev => prev ? { ...prev, ...event.settings } : prev);
           if (event.type === "like" && typeof event.likeCount === "number") setStream(prev => prev ? { ...prev, likeCount: event.likeCount } : prev);
           if (event.type === "caption") {
-            // 順序が入れ替わった古い字幕は捨てる
+            // 話者は送信者の identity で決める（パケット内の自己申告は信用しない）。
+            // 配信者・共同配信者以外からの字幕は捨てる。
+            if (!participant) return;
+            const speakerId = captionSpeakerKey(participant.identity);
+            if (!speakerOrderRef.current.includes(speakerId)) return;
+            // 順序が入れ替わった古い字幕は捨てる（seq は話者ごとに独立）
             const seq = typeof event.seq === "number" ? event.seq : 0;
-            if (seq && seq < lastCaptionSeqRef.current) return;
-            if (seq) lastCaptionSeqRef.current = seq;
+            const lastSeq = speakerSeqRef.current.get(speakerId) ?? 0;
+            if (seq && seq < lastSeq) return;
+            if (seq) speakerSeqRef.current.set(speakerId, seq);
             const finalText = typeof event.final === "string" ? event.final.slice(0, 200) : (typeof event.text === "string" ? event.text.slice(0, 200) : "");
             const interimText = typeof event.interim === "string" ? event.interim.slice(0, 200) : "";
-            showCaption(finalText, interimText);
+            showCaption(speakerId, participant.name || "", finalText, interimText);
           }
         } catch { /* ignore malformed realtime packet */ }
       });
       const recountViewers = () => setStream(s => {
         if (!s) return s;
         const hostId = s.creator.id;
-        const remotes = [...room.remoteParticipants.values()].filter(p => p.identity !== hostId && p.identity !== `${hostId}:obs`).length;
+        const coIds = (s.coHosts ?? []).map(c => c.id);
+        const remotes = [...room.remoteParticipants.values()].filter(p => p.identity !== hostId && p.identity !== `${hostId}:obs` && !coIds.includes(p.identity)).length;
         // 自分が視聴者なら自分の分を足す（remoteParticipants には自分が入らない）
-        return { ...s, viewerCount: remotes + (isHost ? 0 : 1) };
+        return { ...s, viewerCount: remotes + (isHost || isCoHost ? 0 : 1) };
       });
       room.on(RoomEvent.ParticipantConnected, () => { recountViewers(); refreshObsPresent(room); });
       room.on(RoomEvent.ParticipantDisconnected, (participant) => {
@@ -949,7 +1076,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
         // Camera/mic denial must not kill the stream: fall back step by step.
         let cam = false, mic = false; const notes: string[] = [];
         try {
-          try { await room.localParticipant.setCameraEnabled(true, CAMERA_CAPTURE, CAMERA_PUBLISH); }
+          try { await room.localParticipant.setCameraEnabled(true, cameraCapture(), CAMERA_PUBLISH); }
           catch { await room.localParticipant.setCameraEnabled(true, CAMERA_CAPTURE_FALLBACK, CAMERA_PUBLISH); }
           cam = true;
         } catch { notes.push("カメラを使えませんでした"); }
@@ -974,6 +1101,15 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
         if (!statusResponse.ok) throw new Error(statusData.error || "配信を開始できませんでした");
         setStream(s => s ? { ...s, status: "live" } : s);
       }
+      if (isCoHost && !isHost) {
+        // 共同配信者: マイクだけ開始（カメラ・配信状態の変更は配信者のみ）
+        try {
+          const savedMic = getCallDeviceId("audioinput");
+          try { await room.localParticipant.setMicrophoneEnabled(true, savedMic ? { deviceId: { exact: savedMic } } : undefined); }
+          catch (e) { if (!savedMic) throw e; setCallDeviceId("audioinput", null); await room.localParticipant.setMicrophoneEnabled(true); }
+          setMicOn(true);
+        } catch { setError("マイクを使えませんでした。ブラウザのマイク許可を確認してください。"); }
+      }
       if (!isHost) { try { await room.startAudio(); } catch { /* button remains */ } }
     } catch (e) { closeRoom(intentionalRef.current, roomRef.current); roomRef.current = null; setConnected(false); setError(e instanceof Error ? e.message : "接続に失敗しました"); }
     finally { setBusy(false); }
@@ -989,7 +1125,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     const next = !cameraOn;
     try {
       if (next) {
-        try { await room.localParticipant.setCameraEnabled(true, CAMERA_CAPTURE, CAMERA_PUBLISH); }
+        try { await room.localParticipant.setCameraEnabled(true, cameraCapture(), CAMERA_PUBLISH); }
         catch { await room.localParticipant.setCameraEnabled(true, CAMERA_CAPTURE_FALLBACK, CAMERA_PUBLISH); }
         const pub = room.localParticipant.getTrackPublication(Track.Source.Camera);
         if (pub?.track) attachTrackElement(pub.track, pub.trackSid, room.localParticipant.identity, pub.isMuted);
@@ -1028,10 +1164,11 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   async function fetchObsKey(regenerate = false) {
     setObsBusy(true); setError("");
     try {
-      const res = await fetch(`/api/live/rooms/${streamId}/ingress`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ regenerate }) });
+      const res = await fetch(`/api/live/rooms/${streamId}/ingress`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ regenerate, preset: obsPreset || undefined }) });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "OBS用配信キーを発行できませんでした");
       setObs({ url: data.url, streamKey: data.streamKey });
+      if (data.presetApplied === false) setError("OBSが配信中のため、画質プリセットは反映できませんでした。OBSの配信を止めてからもう一度取得してください。");
     } catch (e) { setError(e instanceof Error ? e.message : "OBS用配信キーを発行できませんでした"); }
     finally { setObsBusy(false); }
   }
@@ -1045,14 +1182,16 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   function stopCaptions() {
     const restart = recognitionRestartRef.current;
     if (restart.timer) window.clearTimeout(restart.timer);
-    restart.timer = null; restart.failures = 0;
+    restart.timer = null; restart.failures = 0; restart.startedAt = 0;
     recognitionRef.current?.stop(); recognitionRef.current = null;
-    setCaptioning(false); setCaptionHintCount(0); lastCaptionInterimRef.current = ""; clearCaptionInterim();
+    setCaptioning(false); setCaptionHintCount(0); setCaptionStatus("off"); lastCaptionInterimRef.current = "";
+    clearCaptionInterim(captionSpeakerKey(roomRef.current?.localParticipant.identity ?? ""));
     // 視聴者側に残った途中字幕も消す。確定字幕は表示時間が終わるまで残す。
     publishCaption("", "", true);
   }
 
   async function toggleCaptions() {
+    captionAutoStartedRef.current = true; // 手動操作後は自動開始しない
     if (captioning) { stopCaptions(); return; }
     const Ctor = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!Ctor) { setError("このブラウザは音声認識（リアルタイム字幕）に対応していません。Chromeで開いてください。"); return; }
@@ -1061,6 +1200,10 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     if (!roomRef.current) { setError("字幕を送るための接続ができませんでした。先に配信へ接続してください。"); return; }
     const rec = new Ctor();
     rec.lang = "ja-JP"; rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 5;
+    const selfId = () => captionSpeakerKey(roomRef.current?.localParticipant.identity ?? "");
+    const selfName = () => roomRef.current?.localParticipant.name || "";
+    setCaptionStatus("starting");
+    rec.onstart = () => { recognitionRestartRef.current.startedAt = Date.now(); setCaptionStatus("listening"); };
     const room = roomRef.current;
     const participantNames = room
       ? [...room.remoteParticipants.values()].map((participant) => participant.name)
@@ -1092,6 +1235,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     }
     rec.onresult = (ev: any) => {
       recognitionRestartRef.current.failures = 0;
+      setCaptionStatus("listening");
       let finalRaw = ""; let interimRaw = ""; let confidence: number | undefined;
       let finalCount = 0;
       for (let i = ev.resultIndex; i < ev.results.length; i++) {
@@ -1118,7 +1262,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
       );
       if (!finalText && !interimText) return;
       const interimChanged = interimText !== lastCaptionInterimRef.current;
-      showCaption(finalText, interimText);
+      showCaption(selfId(), selfName(), finalText, interimText);
       if (finalText) {
         publishCaption(finalText, interimText, true);
       } else {
@@ -1134,6 +1278,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
       if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
         setError("マイク許可がないため字幕を出せません。ブラウザのマイク許可を確認してください。字幕はOSの既定マイクを使います。");
         stopCaptions();
+        setCaptionStatus("blocked");
       } else if (ev.error === "audio-capture") {
         setError("字幕用マイクが見つかりません。OSの既定マイクを確認してください。再接続を試みます。");
       }
@@ -1142,27 +1287,63 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     rec.onend = () => {
       if (recognitionRef.current !== rec) return;
       // 無音や一時的な切断で止まらないよう、少し待って再開する。
-      // 短時間に何度も落ちる場合は間隔を伸ばす。
+      // 5秒以上正常に動いたあとの終了（無音タイムアウト等）は「失敗」に数えず即再開する。
+      // 従来は発話が無いと failures が積み上がり、再開が最大4秒遅れて冒頭の字幕が欠けた。
       const restart = recognitionRestartRef.current;
+      const ranMs = restart.startedAt ? Date.now() - restart.startedAt : 0;
+      if (ranMs >= 5000) restart.failures = 0;
       restart.failures += 1;
-      const delay = Math.min(4000, 200 * restart.failures);
-      restart.timer = window.setTimeout(() => {
-        if (recognitionRef.current !== rec) return;
-        try { rec.start(); } catch { /* 次のonendで再試行 */ }
-      }, delay);
+      setCaptionStatus("restarting");
+      const attempt = (retry: number) => {
+        const delay = retry === 0 ? Math.min(4000, restart.failures <= 1 ? 120 : 300 * restart.failures) : Math.min(4000, 600 * retry);
+        restart.timer = window.setTimeout(() => {
+          if (recognitionRef.current !== rec) return;
+          try { rec.start(); }
+          catch (e) {
+            // 既に開始済みなら何もしない。それ以外は onend が来ないので自前で再試行する。
+            if ((e as { name?: string })?.name === "InvalidStateError") return;
+            if (retry < 8) attempt(retry + 1);
+            else { setCaptionStatus("blocked"); setError("字幕の音声認識を再開できませんでした。「リアルタイム字幕」をもう一度押してください。"); }
+          }
+        }, delay);
+      };
+      attempt(0);
     };
     recognitionRef.current = rec;
-    try { rec.start(); setCaptioning(true); setError(""); } catch { setError("字幕を開始できませんでした。"); recognitionRef.current = null; }
+    try { rec.start(); setCaptioning(true); setError(""); } catch { setError("字幕を開始できませんでした。"); recognitionRef.current = null; setCaptionStatus("off"); }
   }
 
-  // OBSからの配信開始と字幕認識を1回の操作にまとめる。
-  // SpeechRecognitionはOBSのRTMP音声を直接読むのではなく、ブラウザの既定マイクを使う。
-  // OBSへ送っているマイクをOSの既定入力にしておけば、別の字幕操作なしで開始できる。
-  async function startObsWithCaptions() {
-    setCaptionsOn(true);
-    await join("obs");
-    if (!roomRef.current) return;
-    if (!captioning) await toggleCaptions();
+  toggleCaptionsRef.current = toggleCaptions;
+
+  // 外カメ/内カメの切替（配信中のカメラトラックを差し替える）。
+  async function flipCamera() {
+    const room = roomRef.current;
+    if (!room || flipBusy) return;
+    setFlipBusy(true);
+    try {
+      const all = await navigator.mediaDevices.enumerateDevices();
+      const cams = all.filter(d => d.kind === "videoinput" && d.deviceId);
+      const active = room.getActiveDevice("videoinput") || getCallDeviceId("videoinput");
+      const next = nextCameraDeviceId(cams, active);
+      if (!next) { setError("切り替えられるカメラが見つかりません。"); return; }
+      await room.switchActiveDevice("videoinput", next);
+      setCallDeviceId("videoinput", next);
+      const label = cams.find(c => c.deviceId === next)?.label;
+      setCameraFacingNote(cameraFacingText(cameraFacingFromLabel(label)));
+      setError("");
+    } catch { setError("カメラを切り替えられませんでした。カメラの許可と接続を確認してください。"); }
+    finally { setFlipBusy(false); }
+  }
+
+  async function toggleMic() {
+    const room = roomRef.current;
+    if (!room) return;
+    const next = !micOn;
+    const savedMic = getCallDeviceId("audioinput");
+    try {
+      await room.localParticipant.setMicrophoneEnabled(next, next && savedMic ? { deviceId: { exact: savedMic } } : undefined);
+      setMicOn(next);
+    } catch { setError("マイクを切り替えられませんでした。ブラウザのマイク許可を確認してください。"); }
   }
 
   async function toggleVideoFullscreen() {
@@ -1553,7 +1734,12 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
               <p className="rounded-2xl bg-black/70 px-6 py-5 font-extrabold text-white backdrop-blur-sm">音声のみで視聴中</p>
             </div>
           )}
-          <CaptionOverlay captionsOn={captionsOn} captionSize={captionSize} />
+          {isHost && connected && obsPresent && !hostMonitor && !cameraOn && !screenShareOn && (
+            <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-4">
+              <p className="rounded-2xl bg-black/70 px-5 py-4 text-center text-sm font-extrabold text-white backdrop-blur-sm">OBSから配信中です。PCを軽くするため、この画面ではOBS映像を受信していません（映像はOBSのプレビューで確認／下の「OBSモニター」で軽量表示）</p>
+            </div>
+          )}
+          <CaptionOverlay captionsOn={captionsOn} captionSize={captionSize} order={speakerOrder} names={speakerNames} />
         </div>
         <div className="mt-4 flex flex-wrap items-center gap-1.5">
           {stream.category && <span className="rounded-full bg-rose-600 px-3 py-1 text-xs font-black text-white shadow-md shadow-rose-600/30">{stream.category}</span>}
@@ -1624,9 +1810,12 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
               archiveEditable={stream.status === "starting" || stream.status === "scheduled"}
               onSubmit={(v) => void saveSettings(v)}
             />
+            <LiveCoHostPanel streamId={streamId} hostId={stream.creator.id} coHosts={stream.coHosts ?? []}
+              onChange={(next) => setStream(prev => prev ? { ...prev, coHosts: next } : prev)} />
           </section>
         )}
         {error && <p role="alert" className="mt-3 text-sm font-bold text-rose-500">{error}</p>}
+        {callMixActive && <p className="mt-2 text-xs font-bold text-amber-500">通話の相手の声を配信に流しています（あなたのマイクは別に送られます）。通話の相手がこの配信も見ていると、声が二重に聞こえます。相手には配信の音を消してもらってください。</p>}
         {isHost && (
           <section className="mt-4 rounded-2xl border border-app bg-[var(--bg-secondary)] p-4 shadow-sm" aria-label="配信アーカイブ">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1684,21 +1873,28 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
           </section>
         )}
         <div className="mt-5 flex flex-wrap gap-2">
-          {!connected && stream.status !== "ended" && stream.status !== "scheduled" && (isHost || stream.status === "live") && <button disabled={busy} onClick={() => void join()} className={primaryBtnClass}>{busy ? "接続中…" : isHost ? "カメラとマイクを開始" : "視聴する"}</button>}
+          {!connected && stream.status !== "ended" && stream.status !== "scheduled" && (isHost || isCoHost || stream.status === "live") && <button disabled={busy} onClick={() => void join()} className={primaryBtnClass}>{busy ? "接続中…" : isHost ? "カメラとマイクを開始" : isCoHost ? "共同配信者として参加（マイク）" : "視聴する"}</button>}
           <button onClick={() => { issueShareLink(); }} className={btnClass}><Share2 size={16}/>配信リンクを発行</button>
-          {!connected && stream.status !== "ended" && stream.status !== "scheduled" && isHost && <button disabled={busy} onClick={() => void startObsWithCaptions()} className={primaryBtnClass}><Captions size={16}/>OBS接続＋字幕を開始</button>}
+          {!connected && stream.status !== "ended" && stream.status !== "scheduled" && isHost && <button disabled={busy} onClick={() => void join("obs")} className={primaryBtnClass}><Captions size={16}/>OBSで配信する（字幕は自動開始）</button>}
           {!connected && stream.status !== "ended" && stream.status !== "scheduled" && isHost && <CallDeviceSettings micOnly micTest />}
           <button onClick={() => setCaptionsOn(v => !v)} aria-pressed={captionsOn} className={btnClass}>{captionsOn ? <Captions size={16}/> : <CaptionsOff size={16}/>}字幕表示{captionsOn ? "ON" : "OFF"}</button>
           {captionsOn && <span className="inline-flex items-center gap-1" role="group" aria-label="字幕の文字サイズ">
             {CAPTION_SIZES.map(s => <button key={s.id} aria-pressed={captionSize === s.id} onClick={() => { setCaptionSize(s.id); window.localStorage.setItem("xcord-live-caption-size", s.id); }} className={`rounded-lg border-2 px-2.5 py-2 text-sm font-bold ${captionSize === s.id ? "border-rose-600 bg-rose-600 text-white" : "border-[color-mix(in_srgb,var(--text-primary)_28%,transparent)] bg-[var(--bg-secondary)] text-[var(--text-primary)]"}`}>{s.label}</button>)}
           </span>}
+          {isHost && stream.status !== "ended" && stream.status !== "scheduled" && !connected && <button onClick={() => void toggleCaptions()} aria-pressed={captioning} className={btnClass}><Captions size={16}/>{captioning ? "字幕を止める" : "リアルタイム字幕（OBSでも可）"}</button>}
+          {canBroadcast && captionStatus !== "off" && <CaptionStatusChip status={captionStatus} />}
           {captioning && <span role="status" className="inline-flex items-center rounded-lg border border-[color-mix(in_srgb,var(--text-primary)_18%,transparent)] bg-[var(--bg-secondary)] px-2.5 py-2 text-xs font-bold text-[color-mix(in_srgb,var(--text-primary)_78%,transparent)]">認識補助語彙 {captionHintCount}件</span>}
           {connected && isHost && <>
+            <button onClick={() => setCallMixOn(v => !v)} aria-pressed={callMixOn} disabled={!voiceCall.joined && !callMixOn} title={voiceCall.joined ? "通話相手の声を配信に流す" : "先にxcordの通話に参加してください"} className={`${btnClass} disabled:opacity-50`}><PhoneCall size={16}/>通話音声を配信に{callMixActive ? "入れている" : callMixOn ? "（通話待ち）" : voiceCall.joined ? "入れる" : "（通話に参加すると使える）"}</button>
+            {callMixOn && <label className="inline-flex items-center gap-2 text-sm font-bold text-[var(--text-primary)]">通話の音量
+              <input type="range" min={0} max={2} step={0.05} value={callMixVolume} onChange={(e) => setCallMixVolume(Number(e.target.value))} aria-label="配信に流す通話音声の音量" className="w-28 accent-rose-600"/></label>}
+            {cameraOn && <button onClick={() => void flipCamera()} disabled={flipBusy} className={`${btnClass} disabled:opacity-50`} aria-label="外カメと内カメを切り替える"><SwitchCamera size={16}/>外カメ/内カメ{cameraFacingNote ? `（${cameraFacingNote}）` : ""}</button>}
+            {obsPresent && <button onClick={() => setHostMonitor(v => !v)} aria-pressed={hostMonitor} className={btnClass}><Gauge size={16}/>OBSモニター{hostMonitor ? "ON（360p軽量）" : "OFF"}</button>}
             <button onClick={() => void toggleCamera()} aria-pressed={cameraOn} className={btnClass}>{cameraOn ? <Camera size={16}/> : <CameraOff size={16}/>}カメラ{cameraOn ? "ON" : "OFF"}</button>
             {obsPresent && (cameraOn || screenShareOn) && (
               <button onClick={() => void returnToObs()} className={primaryBtnClass}><Radio size={16}/>OBS映像に戻す</button>
             )}
-            <button onClick={async () => { const next = !micOn; const savedMic = getCallDeviceId("audioinput"); await roomRef.current?.localParticipant.setMicrophoneEnabled(next, next && savedMic ? { deviceId: { exact: savedMic } } : undefined); setMicOn(next); }} className={btnClass}>{micOn ? <Mic size={16}/> : <MicOff size={16}/>}マイク</button>
+            <button onClick={() => void toggleMic()} aria-pressed={micOn} className={btnClass}>{micOn ? <Mic size={16}/> : <MicOff size={16}/>}マイク</button>
             <CallDeviceSettings micOnly micTest onSwitchAudio={async (deviceId) => {
               const room = roomRef.current;
               if (!room || !micOn) return true;
@@ -1727,6 +1923,15 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
             }} className={btnClass}><Monitor size={16}/>{screenShareOn ? "画面共有を停止" : "画面を共有"}</button>
             <button onClick={toggleCaptions} aria-pressed={captioning} className={btnClass}><Captions size={16}/>{captioning ? "字幕を止める" : "リアルタイム字幕"}</button>
             <button disabled={busy} onClick={() => void endStream()} className="rounded-xl bg-rose-600 px-5 py-2.5 font-extrabold text-white shadow-lg shadow-rose-600/30 transition hover:bg-rose-500 disabled:opacity-50">配信を終了</button>
+          </>}
+          {connected && isCoHost && !isHost && <>
+            <button onClick={() => void toggleMic()} aria-pressed={micOn} className={btnClass}>{micOn ? <Mic size={16}/> : <MicOff size={16}/>}マイク</button>
+            <CallDeviceSettings micOnly micTest onSwitchAudio={async (deviceId) => {
+              const room = roomRef.current;
+              if (!room || !micOn) return true;
+              try { await room.switchActiveDevice("audioinput", deviceId); return true; } catch { return false; }
+            }} />
+            <button onClick={() => void toggleCaptions()} aria-pressed={captioning} className={btnClass}><Captions size={16}/>{captioning ? "字幕を止める" : "リアルタイム字幕"}</button>
           </>}
           {connected && !isHost && <button onClick={() => { roomRef.current?.startAudio(); }} className={btnClass}>音声を有効にする</button>}
         </div>
@@ -1765,6 +1970,28 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
             <li>画質のおすすめ：OBS出力1920×1080・60fps・映像ビットレート9000kbps前後・キーフレーム間隔2秒。LiveKit側は1080p60（8Mbps）を上限に3層で配信します。OBS側の出力が画質の上限です</li>
             <li>字幕はこの画面で「リアルタイム字幕」を押すと、OBS配信中でもあなたのマイクの声が字幕になります（Chrome推奨）。字幕の音声認識はOSの既定マイクを使うため、外部マイクを使う場合はOS側の既定マイクも合わせてね</li>
           </ol>
+          <div className="mt-3 rounded-xl border-2 border-[color-mix(in_srgb,var(--text-primary)_16%,transparent)] bg-[var(--bg-primary)] p-3">
+            <label className="block text-sm font-black text-[var(--text-primary)]">LiveKit側の画質（重い・カクつくときは軽くする）
+              <select value={obsPreset} onChange={(e) => { const v = e.target.value as typeof obsPreset; setObsPreset(v); try { window.localStorage.setItem("xcord-live-obs-preset", v); } catch { /* 保存できなくても動く */ } }}
+                className="mt-1.5 w-full rounded-lg border-2 border-[color-mix(in_srgb,var(--text-primary)_30%,transparent)] bg-[var(--bg-secondary)] px-3 py-2 text-sm font-bold text-[var(--text-primary)]">
+                <option value="">変更しない（既定: 高画質 1080p60・3層）</option>
+                <option value="high">高画質 1080p60（3層・負荷 大）</option>
+                <option value="balanced">バランス 720p60（2層・負荷 中）</option>
+                <option value="light">軽量 720p30（2層・負荷 小）</option>
+              </select>
+            </label>
+            <p className="mt-2 text-xs font-semibold text-[color-mix(in_srgb,var(--text-primary)_70%,transparent)]">選んだ画質は「OBS接続情報を取得」を押したときに反映されます（OBSの配信を止めた状態で）。OBS側の出力をそれ以上にしても画質は上がりません。</p>
+            <details className="mt-2 text-xs font-semibold text-[var(--text-primary)]">
+              <summary className="cursor-pointer font-black">長時間配信で重くなるときのOBS設定</summary>
+              <ul className="mt-1.5 list-disc space-y-1 pl-5">
+                <li>出力 → エンコーダ: GPUエンコーダ（NVENC / AMF / QuickSync）。x264なら「veryfast」以上に軽く</li>
+                <li>レート制御CBR・キーフレーム間隔2秒・Bフレーム0（LiveKit側の再エンコードと相性が良い）</li>
+                <li>OBSの「統計」でフレーム落ち・描画遅延が出ていたらPC側が限界。上の画質を「バランス」「軽量」へ</li>
+                <li>この配信ページをOBSと同じPCで開くときは「OBSモニター」をOFFのままに（映像のデコードでPCが重くなります）</li>
+                <li>ブラウザ・ゲーム・OBSを同時に動かすなら、OBSのプレビューを閉じるのも有効です</li>
+              </ul>
+            </details>
+          </div>
           <LiveObsDockPanel streamId={streamId} />
           {!obs ? <button disabled={obsBusy} onClick={() => void fetchObsKey()} className={`mt-3 ${primaryBtnClass}`}>{obsBusy ? "取得中…" : "OBS接続情報を取得"}</button> :
           <div className="mt-3 space-y-2 text-sm">

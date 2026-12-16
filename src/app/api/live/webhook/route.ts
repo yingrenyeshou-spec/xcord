@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { getLiveKitConfig } from "@/lib/liveKitServer";
 import { isRateLimited } from "@/lib/rateLimit";
 import { getClientIp } from "@/lib/clientIp";
+import { ensureLiveArchiveStarted, finalizeLiveArchiveEgress, stopLiveArchiveForStream } from "@/lib/liveArchive";
 
 // 2026-12-16 連続スイープ 0941 #1: middleware の公開例外で到達可能に
 // したため、未認証の巨大ボディ受付にならないよう署名検証の前に
@@ -59,8 +60,21 @@ export async function POST(req: Request) {
         where: { roomName: event.ingressInfo.roomName, status: "starting" },
         data: { status: "live", startedAt: new Date() },
       });
+      const stream = await prisma.liveStream.findFirst({
+        where: { roomName: event.ingressInfo.roomName, status: "live" },
+        select: { id: true },
+      });
+      if (stream) await ensureLiveArchiveStarted(stream.id);
+    }
+    if (event.event === "egress_ended" && event.egressInfo) {
+      await finalizeLiveArchiveEgress(event.egressInfo);
     }
     if (event.event === "room_finished" && event.room?.name) {
+      const activeStreams = await prisma.liveStream.findMany({
+        where: { roomName: event.room.name, status: { in: ["starting", "live"] } },
+        select: { id: true },
+      });
+      await Promise.all(activeStreams.map((stream) => stopLiveArchiveForStream(stream.id)));
       await prisma.liveStream.updateMany({
         where: { roomName: event.room.name, status: { in: ["starting", "live"] } },
         data: { status: "ended", endedAt: new Date() },

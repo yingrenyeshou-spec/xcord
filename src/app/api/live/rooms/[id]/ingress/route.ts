@@ -11,6 +11,7 @@ import {
   liveKitIngressClient,
   liveKitMissingEnv,
   updateObsIngress,
+  parseObsQualityPreset,
 } from "@/lib/liveKitServer";
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -29,9 +30,11 @@ export async function POST(req: Request, context: Ctx) {
 
   const { id } = await context.params;
   let regenerate = false;
+  let preset: ReturnType<typeof parseObsQualityPreset> = null;
   try {
     const body = await req.json().catch(() => ({}));
     regenerate = body?.regenerate === true;
+    preset = parseObsQualityPreset(body?.preset);
   } catch { /* empty body ok */ }
 
   const client = liveKitIngressClient();
@@ -77,19 +80,27 @@ export async function POST(req: Request, context: Ctx) {
 
           // Only move an inactive RTMP ingress. LiveKit rejects UpdateIngress while OBS
           // is still publishing, so ask the streamer to stop OBS instead of minting a new key.
-          if (info.roomName !== stream.roomName) {
+          // 画質プリセットが指定されたときは、同じルームでも設定を更新する。
+          // OBS配信中は更新できないので、その場合は設定だけ反映せず接続情報を返す。
+          const roomChanged = info.roomName !== stream.roomName;
+          let presetApplied = !preset;
+          if (roomChanged || preset) {
             try {
               await updateObsIngress(
                 reusableIngressId,
                 stream.roomName,
                 session.user.id,
                 session.user.name || session.user.id,
+                preset ?? "high",
               );
+              presetApplied = true;
             } catch (err) {
               console.warn("[live.ingress] reusable ingress update failed", err instanceof Error ? err.message : err);
-              return NextResponse.json({
-                error: "前回のOBS接続がまだ切断されていません。OBSで「配信終了」を押してから、もう一度取得してください。",
-              }, { status: 409 });
+              if (roomChanged) {
+                return NextResponse.json({
+                  error: "前回のOBS接続がまだ切断されていません。OBSで「配信終了」を押してから、もう一度取得してください。",
+                }, { status: 409 });
+              }
             }
             info = await getObsIngress(reusableIngressId);
           }
@@ -111,12 +122,13 @@ export async function POST(req: Request, context: Ctx) {
             streamKey: info.streamKey,
             keyShownOnce: true,
             reused: true,
+            presetApplied,
           }, { headers: { "Cache-Control": "no-store" } });
         }
       }
 
       // First use, or LiveKit no longer has the previously saved endpoint.
-      const info = await createObsIngress(stream.roomName, session.user.id, session.user.name || session.user.id);
+      const info = await createObsIngress(stream.roomName, session.user.id, session.user.name || session.user.id, preset ?? "high");
       await tx.liveStream.update({
         where: { id },
         data: {

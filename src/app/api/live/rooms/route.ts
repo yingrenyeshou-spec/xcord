@@ -67,7 +67,7 @@ export async function GET() {
       try {
         const participants = await service.listParticipants(s.roomName);
         const identities = participants.map((p) => p.identity);
-        viewerCount = countLiveViewers(identities, s.creatorId);
+        viewerCount = countLiveViewers(identities, s.creatorId, s.coHostIds);
         // OBS映像が届いているのに webhook 未着で starting のままなら昇格させる
         if (shouldPromoteObsStream(status, identities, s.creatorId)) {
           status = "live"; startedAt = startedAt ?? new Date();

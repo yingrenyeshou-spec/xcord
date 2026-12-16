@@ -13,7 +13,7 @@ const authorSelect = { id: true, username: true, displayName: true, avatarUrl: t
 // プロセス内で10秒だけキャッシュする。
 const viewerCountCache = new Map<string, { count: number; at: number }>();
 
-async function viewerCountFor(roomName: string, creatorId: string, status: string): Promise<number> {
+async function viewerCountFor(roomName: string, creatorId: string, status: string, coHostIds: readonly string[] = []): Promise<number> {
   if (status === "ended") return 0;
   const cached = viewerCountCache.get(roomName);
   if (cached && Date.now() - cached.at < 10_000) return cached.count;
@@ -21,7 +21,7 @@ async function viewerCountFor(roomName: string, creatorId: string, status: strin
   if (!service) return cached?.count ?? 0;
   try {
     const participants = await service.listParticipants(roomName);
-    const count = countLiveViewers(participants.map((p) => p.identity), creatorId);
+    const count = countLiveViewers(participants.map((p) => p.identity), creatorId, coHostIds);
     viewerCountCache.set(roomName, { count, at: Date.now() });
     if (viewerCountCache.size > 500) {
       for (const [key, value] of viewerCountCache) {
@@ -108,7 +108,7 @@ export async function GET(req: Request, context: Ctx) {
       include: { follower: { select: authorSelect } },
     }),
     prisma.follow.count({ where: { followingId: stream.creatorId } }),
-    viewerCountFor(stream.roomName, stream.creatorId, stream.status),
+    viewerCountFor(stream.roomName, stream.creatorId, stream.status, stream.coHostIds),
   ]);
 
   return NextResponse.json(

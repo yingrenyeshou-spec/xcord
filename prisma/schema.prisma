@@ -2318,6 +2318,9 @@ model LiveStream {
   likes       LiveStreamLike[]
   scheduledAt DateTime?
   pinnedMessageId String?
+  // 2026-12-16 共同配信者 (配信者本人は含まない・最大 LIVE_COHOST_MAX 人)。
+  // 共同配信者はマイクと字幕を送れる (配信の終了・設定変更・OBSキーは配信者のみ)。
+  coHostIds   String[] @default([])
   createdAt   DateTime @default(now())
   startedAt   DateTime?
   endedAt     DateTime?

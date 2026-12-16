@@ -78,24 +78,46 @@ export function liveKitIngressClient(config = getLiveKitConfig()): IngressClient
 // 注意: VideoQuality は livekit-server-sdk から export されていない
 // （@livekit/protocol 側のみ）ため、quality は数値で指定する
 // （LOW=0 / MEDIUM=1 / HIGH=2）。importするとbuildが落ちる（78352eca）。
-function obsIngressVideoOptions(): IngressVideoOptions {
+//
+// 2026-12-16 プリセット: 1080p60×3層の再エンコードはIngress側の負荷が高く、
+// 長時間配信でOBS→LiveKit間の遅延・カクつきの一因になりうる。配信者が
+// 「軽量」「超軽量」を選べるようにした。既定は従来どおり high。
+export type ObsQualityPreset = "high" | "balanced" | "light";
+export const OBS_QUALITY_PRESETS: readonly ObsQualityPreset[] = ["high", "balanced", "light"];
+export function parseObsQualityPreset(raw: unknown): ObsQualityPreset | null {
+  return typeof raw === "string" && (OBS_QUALITY_PRESETS as readonly string[]).includes(raw) ? (raw as ObsQualityPreset) : null;
+}
+
+// 既定 (high) を先頭に置く。出荷前チェックが先頭の定義を既定として検査する。
+const OBS_SPEC_HIGH = { frameRate: 60, layers: [
+  { quality: 2, width: 1920, height: 1080, bitrate: 8_000_000 },
+  { quality: 1, width: 1280, height: 720, bitrate: 4_000_000 },
+  { quality: 0, width: 640, height: 360, bitrate: 1_000_000 },
+] };
+const OBS_SPEC_BALANCED = { frameRate: 60, layers: [
+  { quality: 2, width: 1280, height: 720, bitrate: 5_000_000 },
+  { quality: 0, width: 640, height: 360, bitrate: 1_000_000 },
+] };
+const OBS_SPEC_LIGHT = { frameRate: 30, layers: [
+  { quality: 2, width: 1280, height: 720, bitrate: 3_000_000 },
+  { quality: 0, width: 640, height: 360, bitrate: 800_000 },
+] };
+
+function obsIngressVideoOptions(preset: ObsQualityPreset = "high"): IngressVideoOptions {
+  const spec = preset === "balanced" ? OBS_SPEC_BALANCED : preset === "light" ? OBS_SPEC_LIGHT : OBS_SPEC_HIGH;
   return new IngressVideoOptions({
     encodingOptions: {
       case: "options",
       value: new IngressVideoEncodingOptions({
         videoCodec: VideoCodec.H264_BASELINE,
-        frameRate: 60,
-        layers: [
-          { quality: 2, width: 1920, height: 1080, bitrate: 8_000_000 },
-          { quality: 1, width: 1280, height: 720, bitrate: 4_000_000 },
-          { quality: 0, width: 640, height: 360, bitrate: 1_000_000 },
-        ],
+        frameRate: spec.frameRate,
+        layers: spec.layers,
       }),
     },
   });
 }
 
-export async function createObsIngress(roomName: string, creatorId: string, name: string) {
+export async function createObsIngress(roomName: string, creatorId: string, name: string, preset: ObsQualityPreset = "high") {
   const client = liveKitIngressClient();
   if (!client) throw new Error("ライブ配信サービスが設定されていません");
   return client.createIngress(IngressInput.RTMP_INPUT, {
@@ -104,7 +126,7 @@ export async function createObsIngress(roomName: string, creatorId: string, name
     participantIdentity: `${creatorId}:obs`,
     participantName: name,
     enableTranscoding: true,
-    video: obsIngressVideoOptions(),
+    video: obsIngressVideoOptions(preset),
   });
 }
 
@@ -125,7 +147,7 @@ export async function getObsIngress(ingressId: string) {
 
 // 既存Ingressを別ルームへ付け替える（キーは維持）。画質設定も
 // 1080p60・3層へ揃えるので、再利用時にも高画質設定が効く。
-export async function updateObsIngress(ingressId: string, roomName: string, creatorId: string, name: string) {
+export async function updateObsIngress(ingressId: string, roomName: string, creatorId: string, name: string, preset: ObsQualityPreset = "high") {
   const client = liveKitIngressClient();
   if (!client) throw new Error("ライブ配信サービスが設定されていません");
   return client.updateIngress(ingressId, {
@@ -134,7 +156,7 @@ export async function updateObsIngress(ingressId: string, roomName: string, crea
     participantIdentity: `${creatorId}:obs`,
     participantName: name,
     enableTranscoding: true,
-    video: obsIngressVideoOptions(),
+    video: obsIngressVideoOptions(preset),
   });
 }
 
