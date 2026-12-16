@@ -96,8 +96,9 @@ export function TrainingSettingsSection(props: {
       </div>
       <div className="flex flex-wrap items-center gap-1.5">
         <span className="text-sm font-bold text-white">速度</span>
-        {[0.25, 0.5, 1, 1.5, 2].map((v) => (
-          <button key={v} type="button" aria-pressed={props.speed === v} onClick={() => props.onSpeed(v)} className={`px-2.5 py-1 rounded-full font-bold ${props.speed === v ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white"}`}>{v}倍</button>
+        {/* S-2911-NEW279: 本家の 2/3倍を追加 (2倍は出典割れのため残す)。 */}
+        {[0.25, 0.5, 2 / 3, 1, 1.5, 2].map((v) => (
+          <button key={v} type="button" aria-pressed={props.speed === v} onClick={() => props.onSpeed(v)} className={`px-2.5 py-1 rounded-full font-bold ${props.speed === v ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white"}`}>{v === 2 / 3 ? "2/3倍" : `${v}倍`}</button>
         ))}
         <button type="button" aria-pressed={props.showGrid} onClick={() => props.onShowGrid(!props.showGrid)} className={`px-2.5 py-1 rounded-full font-bold ${props.showGrid ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white"}`}>グリッド {props.showGrid ? "ON" : "OFF"}</button>
       </div>

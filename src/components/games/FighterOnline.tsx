@@ -12553,7 +12553,7 @@ function StagePreview({ stageId, large, form }: { stageId: string; large?: boole
 const STAGE_MODE_LABEL: Record<FighterStageMode, string> = {
   choice: "各自で選ぶ", random: "ランダム", "random-bf": "戦場化ランダム",
   "random-omega": "終点化ランダム", "random-bf-omega": "戦場化・終点化ランダム",
-  "in-order": "順番に", "take-turns": "交代で選ぶ",
+  "in-order": "順番に", "take-turns": "交代で選ぶ", loser: "敗者が選ぶ",
 };
 
 // O-NEW125: 部屋 status の日本語表示 (未知の値は出さない。英語生表示の防止)。
@@ -17642,7 +17642,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
     setArenaTimeLimit(r.timeLimit);
     // S-2911-NEW154: 保存したルールセットのタイム戦も復元する。
     if (typeof r.timeBattle === "boolean") setArenaTimeBattle(r.timeBattle);
-    if (r.stageMode) setArenaStageMode(r.stageMode);
+    if (r.stageMode && r.stageMode !== "loser") setArenaStageMode(r.stageMode); // S-2911-NEW284: 敗者が選ぶはローカル専用
     if (typeof r.firstTo === "number") setArenaFirstTo(r.firstTo);
     if (Array.isArray(r.handicaps)) setArenaHandicaps([...r.handicaps, 0, 0, 0, 0].slice(0, 4).map((h) => Math.max(0, Math.min(300, Math.floor(h || 0)))));
     // O-NEW118: 人数も適用する (アリーナの選択肢 2/3/4 へクランプ。
@@ -17681,7 +17681,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
     if (typeof r.fsMeterOn === "boolean") setOnlineFsMeterOn(r.fsMeterOn);
     if (typeof r.launchRate === "number") setOnlineLaunchRate(r.launchRate);
     if (typeof r.hazardsOn === "boolean") setOnlineHazardsOn(r.hazardsOn);
-    if (r.stageMode) setOnlineStageMode(r.stageMode);
+    if (r.stageMode && r.stageMode !== "loser") setOnlineStageMode(r.stageMode); // S-2911-NEW284: 敗者が選ぶはローカル専用
     // O-NEW120: コード対戦のハンデは最大8枠分を保持する (表示・送信は人数分)。
     if (Array.isArray(r.handicaps)) setOnlineHandicaps([...r.handicaps, 0, 0, 0, 0, 0, 0, 0, 0].slice(0, 8).map((h) => Math.max(0, Math.min(300, Math.floor(h || 0)))));
     if (typeof r.underdogBoost === "boolean") setOnlineUnderdogBoost(r.underdogBoost);
@@ -19207,7 +19207,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
             {/* N-HOSTSTAGE: アリーナのステージ種別 (本家: 種別のみ選ぶ)。 */}
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
               <span className="text-sm font-bold text-white/85">ステージ</span>
-              {(Object.keys(STAGE_MODE_LABEL) as FighterStageMode[]).map((v) => (
+              {(Object.keys(STAGE_MODE_LABEL) as FighterStageMode[]).filter((v) => v !== "loser").map((v) => (
                 <button
                   key={v}
                   type="button"
@@ -20103,7 +20103,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
               <label className="block text-sm font-bold text-white">
                 ステージ
                 <select value={arenaStageMode} onChange={(e) => setArenaStageMode(e.target.value as FighterStageMode)} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
-                  {(Object.keys(STAGE_MODE_LABEL) as FighterStageMode[]).map((v) => (<option key={v} value={v} className="text-slate-900">{STAGE_MODE_LABEL[v]}</option>))}
+                  {(Object.keys(STAGE_MODE_LABEL) as FighterStageMode[]).filter((v) => v !== "loser").map((v) => (<option key={v} value={v} className="text-slate-900">{STAGE_MODE_LABEL[v]}</option>))}
                 </select>
               </label>
               <label className="block text-sm font-bold text-white">
@@ -20668,7 +20668,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                   <label className="block text-sm font-bold text-white">
                     ステージ
                     <select value={arenaStageMode} onChange={(e) => setArenaStageMode(e.target.value as FighterStageMode)} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
-                      {(Object.keys(STAGE_MODE_LABEL) as FighterStageMode[]).map((v) => (<option key={v} value={v} className="text-slate-900">{STAGE_MODE_LABEL[v]}</option>))}
+                      {(Object.keys(STAGE_MODE_LABEL) as FighterStageMode[]).filter((v) => v !== "loser").map((v) => (<option key={v} value={v} className="text-slate-900">{STAGE_MODE_LABEL[v]}</option>))}
                     </select>
                   </label>
                   <label className="block text-sm font-bold text-white">

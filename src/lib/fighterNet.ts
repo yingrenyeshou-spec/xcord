@@ -89,8 +89,10 @@ export type FighterStageForm = "random" | "nogimmick" | "omega" | "battlefield" 
  * "random-bf-omega" = 戦場化・終点化のどちらかでランダム
  * (本家「Battlefield & Ω」に相当。既存のため新設しない)。
  * R-1906-NEW6: "in-order" = 決まった順番で回す / "take-turns" = P1 から
- * 交代で選ぶ (参加者の希望を参加順に交代で使う)。 */
-export type FighterStageMode = "choice" | "random" | "random-bf" | "random-omega" | "random-bf-omega" | "in-order" | "take-turns";
+ * 交代で選ぶ (参加者の希望を参加順に交代で使う)。
+ * S-2911-NEW284: "loser" = 敗者が選ぶ (ローカル連戦のみ。オンラインの
+ * 選択肢には出さず、サーバーも未知値としてランダムへ丸める)。 */
+export type FighterStageMode = "choice" | "random" | "random-bf" | "random-omega" | "random-bf-omega" | "in-order" | "take-turns" | "loser";
 
 /** O-NEW109: プレイヤー別の操作設定 (タップジャンプ・スティック感度・
  * A+Bスマッシュ)。参加・クイックプレイ・待機列の全経路で各自の設定を送る。 */
@@ -189,7 +191,7 @@ export type FighterArenaRules = {
 export const FIGHTER_STAGE_MODE_LABELS: Record<FighterStageMode, string> = {
   choice: "各自で選ぶ", random: "ランダム", "random-bf": "戦場化ランダム",
   "random-omega": "終点化ランダム", "random-bf-omega": "戦場化・終点化ランダム",
-  "in-order": "順番に", "take-turns": "交代で選ぶ",
+  "in-order": "順番に", "take-turns": "交代で選ぶ", loser: "敗者が選ぶ",
 };
 
 /** R-1906-NEW10: 保存できるルールセット (本家: ルール選択画面でルールセットを
@@ -248,6 +250,17 @@ export type FighterRuleset = {
   trainingFixed?: boolean;
   trainingSpeed?: number;
   showGrid?: boolean;
+  /** S-2911-NEW281: スロット別 CPU レベル (スロット順、null = 共通
+   * cpuLevelNum を使う。旧保存データは未定義 = 全スロット共通)。 */
+  cpuLevelBySlot?: (number | null)[];
+  /** S-2911-NEW282: 詳細ルール (ローカル専用。旧保存データは未定義 =
+   * 全てオンで現行挙動)。 */
+  pauseEnabled?: boolean;
+  scoreDisplay?: boolean;
+  damageDisplay?: boolean;
+  /** S-2911-NEW285: ランダムステージの対象 (ステージ id の一覧。
+   * 旧保存データは未定義 = 全ステージ対象)。 */
+  randomStageIds?: string[];
 };
 export const FIGHTER_RULESETS_KEY = "xcord-fighter-rulesets";
 export function loadFighterRulesets(): FighterRuleset[] {
