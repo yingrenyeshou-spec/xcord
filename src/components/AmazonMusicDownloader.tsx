@@ -1,10 +1,10 @@
 "use client";
-// Amazon Music 検索 → ダウンロード (2026-12-16)。
+// 曲検索 (iTunes) → ダウンロード (2026-12-17 代替経路)。試聴は30秒プレビュー。
 // 1 日上限はサーバー側で判定し、ここでは残り曲数の表示と結果の反映だけ行う。
 // ダウンロード成功時は "music-downloads-changed" を飛ばして
 // DownloadedTracks の一覧を更新させる。
-import { useCallback, useEffect, useState } from "react";
-import { Check, Download, Loader2, Music2, Search } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Check, Download, Loader2, Music2, Pause, Play, Search } from "lucide-react";
 
 export type MusicQuota = { limit: number; used: number; remaining: number; isVerified: boolean };
 
@@ -15,6 +15,7 @@ type SearchResult = {
   album: string | null;
   durationSec: number | null;
   coverUrl: string | null;
+  previewUrl: string | null;
   owned: boolean;
 };
 
@@ -30,6 +31,25 @@ export default function AmazonMusicDownloader() {
   const [downloading, setDownloading] = useState<string | null>(null);
   const [quota, setQuota] = useState<MusicQuota | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [previewing, setPreviewing] = useState<string | null>(null);
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
+
+  const togglePreview = useCallback((track: SearchResult) => {
+    if (!track.previewUrl) return;
+    if (previewing === track.asin) {
+      previewAudioRef.current?.pause();
+      setPreviewing(null);
+      return;
+    }
+    previewAudioRef.current?.pause();
+    const audio = new Audio(track.previewUrl);
+    previewAudioRef.current = audio;
+    audio.onended = () => setPreviewing(null);
+    void audio.play().catch(() => setPreviewing(null));
+    setPreviewing(track.asin);
+  }, [previewing]);
+
+  useEffect(() => () => previewAudioRef.current?.pause(), []);
 
   useEffect(() => {
     let cancelled = false;
@@ -158,6 +178,16 @@ export default function AmazonMusicDownloader() {
                 </div>
               </div>
               <span className="text-xs text-muted tabular-nums shrink-0">{formatDuration(track.durationSec)}</span>
+              {track.previewUrl && (
+                <button
+                  onClick={() => togglePreview(track)}
+                  className="btn !px-2 !py-1 shrink-0"
+                  aria-label={previewing === track.asin ? "試聴を止める" : "試聴する"}
+                  title="試聴"
+                >
+                  {previewing === track.asin ? <Pause size={15} /> : <Play size={15} />}
+                </button>
+              )}
               {track.owned ? (
                 <span className="btn !px-2.5 !py-1 shrink-0 opacity-60 cursor-default" aria-label="追加済み">
                   <Check size={15} /> 追加済み

@@ -1,21 +1,17 @@
-// Amazon Music ダウンロードのサーバー側共通処理 (2026-12-16)。
-// 取得は第三者ゲートウェイ amz.dezalty.com 経由で、トークンは環境変数
-// AMAZON_MUSIC_TOKEN (未設定なら「現在取得できません」を返すだけで、
-// 1 日上限は消費しない)。ゲートウェイのレスポンス形は未検証のため、
-// パースはすべて防御的に行い、直接再生できる音声が得られた場合だけ保存する。
-// Widevine 等で保護された形式は復号せずエラーにし、上限も消費しない。
+// 曲ダウンロードのサーバー側共通処理 (2026-12-17 代替経路)。
+// amz.dezalty.com が停止し Amazon 公式 API も closed beta + Widevine のため、
+// 検索は iTunes Search API (キー不要)、音源は YouTube の公式音源を
+// 長さ照合して取得する。1 日上限 (通常5曲/青バッチ50曲) は従来どおり。
 import { prisma } from "@/lib/prisma";
 import { logger } from "@/lib/logger";
 
 export const MUSIC_DOWNLOAD_LIMIT_NORMAL = 5;
 export const MUSIC_DOWNLOAD_LIMIT_VERIFIED = 50;
 
-const GATEWAY_BASE = "https://amz.dezalty.com";
-const GATEWAY_TIMEOUT_MS = 20_000;
+const ITUNES_TIMEOUT_MS = 15_000;
+const YOUTUBE_TIMEOUT_MS = 15_000;
 const AUDIO_DOWNLOAD_TIMEOUT_MS = 60_000;
-// 1 曲の保存上限 (ロスレスでも収まる大きさ。超えたら保存せず枠を戻す)。
 const MAX_AUDIO_BYTES = 80 * 1024 * 1024;
-const MAX_SEGMENTS = 2_000;
 
 const UNAVAILABLE_MESSAGE = "現在、曲を取得できません。しばらくしてから再度お試しください";
 
@@ -94,8 +90,9 @@ export async function refundMusicDownload(logId: string): Promise<void> {
   }
 }
 
+
 // ---------------------------------------------------------------------------
-// ゲートウェイ呼び出し
+// 検索: iTunes Search API (キー不要)。asin 列には "itunes-<trackId>" を入れる。
 // ---------------------------------------------------------------------------
 
 export class MusicGatewayError extends Error {
@@ -106,96 +103,6 @@ export class MusicGatewayError extends Error {
   }
 }
 
-async function gatewayGet(path: string): Promise<unknown> {
-  const token = process.env.AMAZON_MUSIC_TOKEN;
-  if (!token) throw new MusicGatewayError(503, UNAVAILABLE_MESSAGE);
-  let res: Response;
-  try {
-    res = await fetch(`${GATEWAY_BASE}${path}`, {
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: "application/json",
-        // ゲートウェイ前段の bot 判定 (Cloudflare 1010) 回避用。
-        "User-Agent":
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        "Accept-Language": "ja-JP,ja;q=0.9",
-      },
-      redirect: "manual",
-      signal: AbortSignal.timeout(GATEWAY_TIMEOUT_MS),
-    });
-  } catch (err) {
-    logger.warn("amazon music gateway fetch failed", {
-      path,
-      message: err instanceof Error ? err.message : String(err),
-    });
-    throw new MusicGatewayError(503, UNAVAILABLE_MESSAGE);
-  }
-  if (res.status === 404) throw new MusicGatewayError(404, "曲が見つかりませんでした");
-  if (res.status === 429) {
-    throw new MusicGatewayError(429, "混み合っています。しばらくしてから再度お試しください");
-  }
-  // 401/403 (トークン失効)・5xx (ゲートウェイ停止中) などはすべて
-  // 「現在取得できません」に寄せる。内部事情をユーザーに出さない。
-  if (!res.ok) {
-    logger.warn("amazon music gateway error", { path, status: res.status });
-    throw new MusicGatewayError(503, UNAVAILABLE_MESSAGE);
-  }
-  try {
-    return await res.json();
-  } catch {
-    throw new MusicGatewayError(503, UNAVAILABLE_MESSAGE);
-  }
-}
-
-// ---------------------------------------------------------------------------
-// 防御的パース (レスポンス形が未検証のため、ありそうな形をすべて拾う)
-// ---------------------------------------------------------------------------
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-
-/** { success, data } 形式なら data を剥がす。 */
-function unwrap(v: unknown): unknown {
-  if (isRecord(v) && "data" in v && (v.success === true || isRecord(v.data) || Array.isArray(v.data))) {
-    return v.data;
-  }
-  return v;
-}
-
-function pickString(obj: Record<string, unknown>, keys: string[]): string | null {
-  for (const key of keys) {
-    const v = obj[key];
-    if (typeof v === "string" && v.trim()) return v.trim();
-    // artist: { name } / album: { title } のような入れ子。
-    if (isRecord(v)) {
-      const nested = pickString(v, ["name", "title", "displayName"]);
-      if (nested) return nested;
-    }
-    // artists: ["A", "B"] / artists: [{ name }]
-    if (Array.isArray(v) && v.length > 0) {
-      const names = v
-        .map((item) =>
-          typeof item === "string" ? item : isRecord(item) ? pickString(item, ["name", "title"]) : null
-        )
-        .filter((s): s is string => !!s);
-      if (names.length > 0) return names.join(", ");
-    }
-  }
-  return null;
-}
-
-function pickDurationSec(obj: Record<string, unknown>): number | null {
-  for (const key of ["durationSec", "durationSeconds", "duration", "lengthSec", "length"]) {
-    const v = obj[key];
-    const n = typeof v === "number" ? v : typeof v === "string" ? Number(v) : NaN;
-    if (!Number.isFinite(n) || n <= 0) continue;
-    // ミリ秒で返ってくる形 (1 時間 = 3600 秒を超える値は ms とみなす)。
-    return Math.round(n > 3600 ? n / 1000 : n);
-  }
-  return null;
-}
-
 export type GatewayTrack = {
   asin: string;
   title: string;
@@ -203,284 +110,474 @@ export type GatewayTrack = {
   album: string | null;
   durationSec: number | null;
   coverUrl: string | null;
+  previewUrl: string | null;
 };
 
-function parseTrack(raw: unknown): GatewayTrack | null {
-  const obj = unwrap(raw);
-  if (!isRecord(obj)) return null;
-  const asin = pickString(obj, ["asin", "trackId", "id"]);
-  const title = pickString(obj, ["title", "name", "trackTitle"]);
-  if (!asin || !title) return null;
-  const cover =
-    pickString(obj, ["coverUrl", "cover", "imageUrl", "image", "artworkUrl", "artwork", "thumbnailUrl"]) ??
-    (isRecord(obj.album) ? pickString(obj.album, ["coverUrl", "cover", "imageUrl", "image", "artworkUrl"]) : null);
+type ItunesResult = {
+  trackId?: number;
+  trackName?: string;
+  artistName?: string;
+  collectionName?: string;
+  trackTimeMillis?: number;
+  artworkUrl100?: string;
+  previewUrl?: string;
+  kind?: string;
+};
+
+function parseItunesTrack(r: ItunesResult): GatewayTrack | null {
+  if (!r.trackId || !r.trackName) return null;
+  const cover = r.artworkUrl100
+    ? r.artworkUrl100.replace("100x100bb", "600x600bb")
+    : null;
   return {
-    asin,
-    title,
-    artist: pickString(obj, ["artist", "artists", "artistName", "performer"]) ?? "不明なアーティスト",
-    album: pickString(obj, ["album", "albumTitle", "albumName"]),
-    durationSec: pickDurationSec(obj),
+    asin: `itunes-${r.trackId}`,
+    title: r.trackName,
+    artist: r.artistName ?? "不明なアーティスト",
+    album: r.collectionName ?? null,
+    durationSec: r.trackTimeMillis ? Math.round(r.trackTimeMillis / 1000) : null,
     coverUrl: cover && /^https:\/\//.test(cover) ? cover : null,
+    previewUrl:
+      r.previewUrl && /^https:\/\//.test(r.previewUrl) ? r.previewUrl : null,
   };
 }
 
-/** 検索レスポンスから曲の配列を取り出す (形が複数ありうる)。 */
-function extractTrackList(raw: unknown): unknown[] {
-  const root = unwrap(raw);
-  if (Array.isArray(root)) return root;
-  if (!isRecord(root)) return [];
-  for (const key of ["tracks", "results", "items", "songs"]) {
-    const v = root[key];
-    if (Array.isArray(v)) return v;
-    if (isRecord(v) && Array.isArray(v.items)) return v.items;
+// iTunes Search API は約20回/分制限のため、検索結果を10分キャッシュする。
+const searchCache = new Map<string, { at: number; tracks: GatewayTrack[] }>();
+const SEARCH_CACHE_MS = 10 * 60_000;
+
+async function itunesGet(url: string): Promise<{ results?: ItunesResult[] }> {
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(ITUNES_TIMEOUT_MS),
+    });
+  } catch (err) {
+    logger.warn("itunes fetch failed", {
+      message: err instanceof Error ? err.message : String(err),
+    });
+    throw new MusicGatewayError(503, UNAVAILABLE_MESSAGE);
   }
-  return [];
+  if (res.status === 429) {
+    throw new MusicGatewayError(429, "混み合っています。しばらくしてから再度お試しください");
+  }
+  if (!res.ok) {
+    logger.warn("itunes error", { status: res.status });
+    throw new MusicGatewayError(503, UNAVAILABLE_MESSAGE);
+  }
+  try {
+    return (await res.json()) as { results?: ItunesResult[] };
+  } catch {
+    throw new MusicGatewayError(503, UNAVAILABLE_MESSAGE);
+  }
 }
 
 export async function searchGatewayTracks(query: string, limit = 20): Promise<GatewayTrack[]> {
-  const raw = await gatewayGet(`/search?query=${encodeURIComponent(query)}&limit=${limit}`);
+  const key = query.trim().toLowerCase();
+  const cached = searchCache.get(key);
+  if (cached && Date.now() - cached.at < SEARCH_CACHE_MS) return cached.tracks;
+  const raw = await itunesGet(
+    `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&entity=song&country=JP&limit=${limit}`
+  );
   const seen = new Set<string>();
   const tracks: GatewayTrack[] = [];
-  for (const item of extractTrackList(raw)) {
-    const track = parseTrack(item);
+  for (const item of raw.results ?? []) {
+    if (item.kind && item.kind !== "song") continue;
+    const track = parseItunesTrack(item);
     if (!track || seen.has(track.asin)) continue;
     seen.add(track.asin);
     tracks.push(track);
     if (tracks.length >= limit) break;
   }
+  if (searchCache.size > 200) searchCache.clear();
+  searchCache.set(key, { at: Date.now(), tracks });
   return tracks;
 }
 
 export async function getGatewayTrack(asin: string): Promise<GatewayTrack | null> {
-  const raw = await gatewayGet(`/tracks/${encodeURIComponent(asin)}`);
-  return parseTrack(raw);
+  const m = asin.match(/^itunes-(\d+)$/);
+  if (!m) return null;
+  const raw = await itunesGet(
+    `https://itunes.apple.com/lookup?id=${m[1]}&country=JP`
+  );
+  const first = (raw.results ?? []).find((r) => r.trackId);
+  return first ? parseItunesTrack(first) : null;
 }
 
 // ---------------------------------------------------------------------------
-// ストリーム取得: 直接再生できる音声だけを保存する。
-// 保護 (Widevine/CENC) が検出されたら復号せずエラーにする。
+// 音源取得: YouTube Innertube 検索で同曲の公式音源を探し、長さ照合して
+// 音声のみを取得する。誤った音源を保存するより失敗する (枠は戻る)。
 // ---------------------------------------------------------------------------
 
 export type FetchedAudio = { buffer: Buffer; mime: string; ext: string };
 
-const ENCRYPTED_MESSAGE = "この曲は保護された形式のため、現在取得できません";
+const NOT_FOUND_MESSAGE = "この曲の音源が見つかりませんでした。別の曲でお試しください";
 
-/** JSON のどこかに保護の痕跡があるか (キー名と値の両方を見る)。 */
-function hasEncryptionMarker(value: unknown, depth = 0): boolean {
-  if (depth > 8 || value === null || value === undefined) return false;
-  if (typeof value === "string") {
-    return /widevine|playready|fairplay|urn:mpeg:dash:mp4protection|pssh/i.test(value);
-  }
-  if (Array.isArray(value)) return value.some((v) => hasEncryptionMarker(v, depth + 1));
-  if (!isRecord(value)) return false;
-  for (const [key, v] of Object.entries(value)) {
-    if (/widevine|pssh|cenc|drm|license_?url|key_?id/i.test(key) && v !== null && v !== false && v !== "") {
-      return true;
-    }
-    if (/^encrypt/i.test(key) && v !== null && v !== false && v !== "" && v !== "none") return true;
-    if (hasEncryptionMarker(v, depth + 1)) return true;
-  }
-  return false;
+type YtCandidate = {
+  videoId: string;
+  title: string;
+  channel: string;
+  durationSec: number;
+  officialArtist: boolean;
+  rank: number;
+};
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-/** JSON 内の https URL をすべて集める。 */
-function collectUrls(value: unknown, out: string[] = [], depth = 0): string[] {
-  if (depth > 8 || value === null || value === undefined) return out;
-  if (typeof value === "string") {
-    if (/^https:\/\//.test(value)) out.push(value);
-    return out;
-  }
+/** videoRenderer を再帰的に集める (応答の入れ子構造に依存しない)。 */
+function collectVideoRenderers(value: unknown, out: Record<string, unknown>[], depth = 0): void {
+  if (depth > 14 || value === null || value === undefined) return;
   if (Array.isArray(value)) {
-    for (const v of value) collectUrls(v, out, depth + 1);
-    return out;
+    for (const v of value) collectVideoRenderers(v, out, depth + 1);
+    return;
   }
-  if (isRecord(value)) {
-    for (const v of Object.values(value)) collectUrls(v, out, depth + 1);
-  }
-  return out;
+  if (!isRecord(value)) return;
+  if (isRecord(value.videoRenderer)) out.push(value.videoRenderer);
+  for (const v of Object.values(value)) collectVideoRenderers(v, out, depth + 1);
 }
 
-function urlPath(url: string): string {
-  try {
-    return new URL(url).pathname.toLowerCase();
-  } catch {
-    return "";
+function textOf(v: unknown): string {
+  if (!isRecord(v)) return "";
+  if (typeof v.simpleText === "string") return v.simpleText;
+  if (Array.isArray(v.runs)) {
+    return v.runs
+      .map((r) => (isRecord(r) && typeof r.text === "string" ? r.text : ""))
+      .join("");
   }
+  return "";
 }
 
-const DIRECT_AUDIO_EXT = /\.(m4a|mp3|aac|flac|ogg|opus|wav|mp4|m4s|ts)$/;
+function parseLengthText(text: string): number | null {
+  const parts = text.trim().split(":").map((p) => Number(p));
+  if (parts.length < 2 || parts.length > 3 || parts.some((n) => !Number.isFinite(n))) return null;
+  return parts.reduce((acc, n) => acc * 60 + n, 0);
+}
 
-async function downloadBytes(url: string, maxBytes: number): Promise<Buffer> {
+async function youtubeSearch(query: string): Promise<YtCandidate[]> {
   let res: Response;
   try {
-    res = await fetch(url, {
+    res = await fetch("https://www.youtube.com/youtubei/v1/search?prettyPrint=false", {
+      method: "POST",
       headers: {
+        "Content-Type": "application/json",
         "User-Agent":
           "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        "Accept-Language": "ja-JP,ja;q=0.9",
+        "X-YouTube-Client-Name": "1",
+        "X-YouTube-Client-Version": "2.20241201.01.00",
       },
-      redirect: "follow",
-      signal: AbortSignal.timeout(AUDIO_DOWNLOAD_TIMEOUT_MS),
+      body: JSON.stringify({
+        context: {
+          client: {
+            clientName: "WEB",
+            clientVersion: "2.20241201.01.00",
+            hl: "ja",
+            gl: "JP",
+            utcOffsetMinutes: 540,
+          },
+        },
+        query,
+        params: "EgIQAQ==", // 動画のみ
+      }),
+      signal: AbortSignal.timeout(YOUTUBE_TIMEOUT_MS),
     });
   } catch {
-    throw new MusicGatewayError(503, UNAVAILABLE_MESSAGE);
+    return [];
   }
-  if (!res.ok || !res.body) throw new MusicGatewayError(503, UNAVAILABLE_MESSAGE);
-  const chunks: Buffer[] = [];
-  let total = 0;
-  const reader = res.body.getReader();
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > maxBytes) {
-      await reader.cancel().catch(() => {});
-      throw new MusicGatewayError(422, "この曲はサイズが大きすぎるため取得できません");
-    }
-    chunks.push(Buffer.from(value));
-  }
-  return Buffer.concat(chunks);
+  if (!res.ok) return [];
+  const raw: unknown = await res.json().catch(() => null);
+  const renderers: Record<string, unknown>[] = [];
+  collectVideoRenderers(raw, renderers);
+  const candidates: YtCandidate[] = [];
+  renderers.forEach((r, rank) => {
+    const videoId = typeof r.videoId === "string" ? r.videoId : "";
+    const durationSec = parseLengthText(textOf(r.lengthText));
+    if (!/^[A-Za-z0-9_-]{11}$/.test(videoId) || durationSec === null) return;
+    const badges = Array.isArray(r.ownerBadges) ? r.ownerBadges : [];
+    const officialArtist = badges.some((b) => {
+      const style =
+        isRecord(b) && isRecord(b.metadataBadgeRenderer)
+          ? b.metadataBadgeRenderer.style
+          : null;
+      return style === "BADGE_STYLE_TYPE_VERIFIED_ARTIST";
+    });
+    candidates.push({
+      videoId,
+      title: textOf(r.title),
+      channel: textOf(r.ownerText),
+      durationSec,
+      officialArtist,
+      rank,
+    });
+  });
+  return candidates;
 }
 
-/** 先頭バイトから音声形式を判定する。音声でなければ null (HTML/JSON 等を弾く)。 */
-function sniffAudio(buffer: Buffer): { mime: string; ext: string } | null {
-  if (buffer.length < 12) return null;
-  // ISO BMFF (m4a/mp4): 4 バイト目から "ftyp"
-  if (buffer.toString("ascii", 4, 8) === "ftyp") return { mime: "audio/mp4", ext: "m4a" };
-  if (buffer.toString("ascii", 0, 3) === "ID3" || (buffer[0] === 0xff && (buffer[1] & 0xe0) === 0xe0)) {
-    // ADTS AAC も 0xFFF 同期だが、mp3 として保存してもブラウザは再生できる。
-    return { mime: "audio/mpeg", ext: "mp3" };
-  }
-  if (buffer.toString("ascii", 0, 4) === "fLaC") return { mime: "audio/flac", ext: "flac" };
-  if (buffer.toString("ascii", 0, 4) === "OggS") return { mime: "audio/ogg", ext: "ogg" };
-  if (buffer.toString("ascii", 0, 4) === "RIFF") return { mime: "audio/wav", ext: "wav" };
-  // MPEG-TS (HLS セグメント連結): 同期バイト 0x47 が 188 バイト周期。
-  if (buffer[0] === 0x47 && buffer.length > 376 && buffer[188] === 0x47 && buffer[376] === 0x47) {
-    return { mime: "video/mp2t", ext: "ts" };
+const EXCLUDE_KEYWORDS = [
+  "live", "cover", "karaoke", "instrumental", "sped up", "slowed",
+  "dance practice", "performance", "music video", "lyrics", "歌詞",
+  "1 hour", "loop", "teaser", "preview", "カラオケ", "ライブ",
+];
+
+function normalizeText(s: string): string {
+  return s.toLowerCase().replace(/[\s\-_・,.!！?？'"()（）[\]]+/g, "");
+}
+
+/** 候補を長さ差・公式バッジ・タイトル一致で採点し、良い順に返す。 */
+function rankCandidates(
+  candidates: YtCandidate[],
+  meta: GatewayTrack
+): YtCandidate[] {
+  const targetSec = meta.durationSec ?? 0;
+  const titleNorm = normalizeText(meta.title);
+  const artistNorm = normalizeText(meta.artist);
+  // 曲名自体に含まれる語 (Remix 等) は除外対象から外す。
+  const exclude = EXCLUDE_KEYWORDS.filter(
+    (k) => !meta.title.toLowerCase().includes(k)
+  );
+  const seen = new Set<string>();
+  return candidates
+    .filter((c) => {
+      if (seen.has(c.videoId)) return false;
+      seen.add(c.videoId);
+      if (targetSec > 0 && Math.abs(c.durationSec - targetSec) > 6) return false;
+      const t = c.title.toLowerCase();
+      if (exclude.some((k) => t.includes(k))) return false;
+      if (/\bmv\b/.test(t) && !meta.title.toLowerCase().includes("mv")) return false;
+      return true;
+    })
+    .map((c) => {
+      let score = 0;
+      if (targetSec > 0) score -= Math.abs(c.durationSec - targetSec) * 10;
+      if (c.officialArtist) score += 30;
+      const channelNorm = normalizeText(c.channel);
+      if (channelNorm === artistNorm || channelNorm === `${artistNorm}topic`) score += 30;
+      const candTitleNorm = normalizeText(c.title);
+      if (candTitleNorm.includes(titleNorm)) score += 20;
+      if (candTitleNorm.includes(artistNorm)) score += 10;
+      score -= c.rank;
+      return { c, score };
+    })
+    .sort((a, b) => b.score - a.score)
+    .map((x) => x.c)
+    .slice(0, 5);
+}
+
+type PlayerFormat = {
+  itag?: number;
+  url?: string;
+  mimeType?: string;
+  bitrate?: number;
+  contentLength?: string;
+  approxDurationMs?: string;
+};
+
+const PLAYER_CLIENTS = [
+  {
+    name: "ANDROID",
+    id: "3",
+    ua: "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip",
+    ctx: {
+      clientName: "ANDROID",
+      clientVersion: "20.10.38",
+      androidSdkVersion: 30,
+      hl: "ja",
+      gl: "JP",
+      utcOffsetMinutes: 540,
+    },
+  },
+  {
+    name: "IOS",
+    id: "5",
+    ua: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)",
+    ctx: {
+      clientName: "IOS",
+      clientVersion: "20.10.4",
+      deviceMake: "Apple",
+      deviceModel: "iPhone16,2",
+      osName: "iPhone",
+      osVersion: "18.3.2.22D82",
+      hl: "ja",
+      gl: "JP",
+      utcOffsetMinutes: 540,
+    },
+  },
+] as const;
+
+async function youtubePlayerAudio(
+  videoId: string
+): Promise<{ format: PlayerFormat; userAgent: string; durationMs: number | null } | null> {
+  for (const client of PLAYER_CLIENTS) {
+    try {
+      const res = await fetch("https://www.youtube.com/youtubei/v1/player", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "User-Agent": client.ua,
+          "X-YouTube-Client-Name": client.id,
+          "X-YouTube-Client-Version": client.ctx.clientVersion,
+        },
+        body: JSON.stringify({
+          context: { client: client.ctx },
+          videoId,
+          playbackContext: {
+            contentPlaybackContext: { html5Preference: "HTML5_PREF_WANTS" },
+          },
+          racyCheckOk: true,
+          contentCheckOk: true,
+        }),
+        signal: AbortSignal.timeout(YOUTUBE_TIMEOUT_MS),
+      });
+      if (!res.ok) continue;
+      const raw = (await res.json().catch(() => null)) as {
+        playabilityStatus?: { status?: string };
+        videoDetails?: { lengthSeconds?: string };
+        streamingData?: { adaptiveFormats?: PlayerFormat[] };
+      } | null;
+      if (!raw || raw.playabilityStatus?.status !== "OK") continue;
+      const formats = (raw.streamingData?.adaptiveFormats ?? []).filter(
+        (f) => f.url && (f.mimeType ?? "").startsWith("audio/")
+      );
+      if (formats.length === 0) continue;
+      // mp4a (m4a) 優先、次にビットレート順。ブラウザ再生互換のため。
+      formats.sort((a, b) => {
+        const am = (a.mimeType ?? "").includes("mp4a") ? 0 : 1;
+        const bm = (b.mimeType ?? "").includes("mp4a") ? 0 : 1;
+        return am - bm || (b.bitrate ?? 0) - (a.bitrate ?? 0);
+      });
+      const format = formats[0];
+      const durationMs = format.approxDurationMs
+        ? Number(format.approxDurationMs)
+        : raw.videoDetails?.lengthSeconds
+          ? Number(raw.videoDetails.lengthSeconds) * 1000
+          : null;
+      return { format, userAgent: client.ua, durationMs };
+    } catch {
+      continue;
+    }
   }
   return null;
 }
 
-/** セグメント URL 群を順序付きで連結して 1 ファイルにする。 */
-async function downloadSegments(urls: string[]): Promise<Buffer> {
-  if (urls.length === 0 || urls.length > MAX_SEGMENTS) {
-    throw new MusicGatewayError(422, ENCRYPTED_MESSAGE);
+/** 先頭バイトから音声形式を判定する。音声でなければ null。 */
+function sniffAudio(buffer: Buffer): { mime: string; ext: string } | null {
+  if (buffer.length < 12) return null;
+  if (buffer.toString("ascii", 4, 8) === "ftyp") return { mime: "audio/mp4", ext: "m4a" };
+  if (buffer.toString("ascii", 0, 4) === "OggS") return { mime: "audio/ogg", ext: "ogg" };
+  if (
+    buffer[0] === 0x1a && buffer[1] === 0x45 && buffer[2] === 0xdf && buffer[3] === 0xa3
+  ) {
+    return { mime: "audio/webm", ext: "webm" }; // EBML (opus)
   }
-  const parts: Buffer[] = [];
-  let total = 0;
-  for (const url of urls) {
-    const part = await downloadBytes(url, MAX_AUDIO_BYTES - total);
-    total += part.length;
-    parts.push(part);
-  }
-  return Buffer.concat(parts);
-}
-
-/** セグメント URL をファイル名中の番号で並べ替える (init は先頭)。 */
-function sortSegmentUrls(urls: string[]): string[] {
-  const score = (url: string): [number, number] => {
-    const path = urlPath(url);
-    if (/init/.test(path)) return [0, 0];
-    const nums = path.match(/\d+/g);
-    return [1, nums ? Number(nums[nums.length - 1]) : 0];
-  };
-  return [...urls].sort((a, b) => {
-    const [ga, na] = score(a);
-    const [gb, nb] = score(b);
-    return ga - gb || na - nb;
-  });
-}
-
-/** DASH (.mpd) / HLS (.m3u8) マニフェストからセグメント URL を取り出す。 */
-async function segmentsFromManifest(manifestUrl: string): Promise<string[]> {
-  const text = (await downloadBytes(manifestUrl, 4 * 1024 * 1024)).toString("utf8");
-  if (/ContentProtection|widevine|playready|fairplay|pssh|#EXT-X-KEY/i.test(text)) {
-    throw new MusicGatewayError(422, ENCRYPTED_MESSAGE);
-  }
-  const base = new URL(manifestUrl);
-  const resolve = (u: string) => new URL(u, base).toString();
-  const urls: string[] = [];
-  if (text.includes("#EXTM3U")) {
-    // HLS: #EXT-X-MAP の初期化セグメント + 本体行。
-    for (const line of text.split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      if (trimmed.startsWith("#EXT-X-MAP")) {
-        const m = trimmed.match(/URI="([^"]+)"/);
-        if (m) urls.push(resolve(m[1]));
-      } else if (!trimmed.startsWith("#")) {
-        urls.push(resolve(trimmed));
-      }
-    }
-    return urls;
-  }
-  // DASH: SegmentList の Initialization / SegmentURL。$Number$ テンプレートは
-  // 番号範囲がマニフェストだけでは確定できないため未対応 (エラーにする)。
-  if (/\$Number\$|\$Time\$/.test(text)) throw new MusicGatewayError(422, ENCRYPTED_MESSAGE);
-  const baseUrlMatch = text.match(/<BaseURL>([^<]+)<\/BaseURL>/);
-  const dashBase = baseUrlMatch ? new URL(baseUrlMatch[1].trim(), base) : base;
-  const initMatch = text.match(/<Initialization[^>]*sourceURL="([^"]+)"/);
-  if (initMatch) urls.push(new URL(initMatch[1], dashBase).toString());
-  for (const m of text.matchAll(/<SegmentURL[^>]*media="([^"]+)"/g)) {
-    urls.push(new URL(m[1], dashBase).toString());
-  }
-  return urls;
+  if (buffer.toString("ascii", 0, 3) === "ID3") return { mime: "audio/mpeg", ext: "mp3" };
+  return null;
 }
 
 /**
- * 1 品質分のストリームレスポンスから音声バイト列を取り出す。
- * 直接 URL → セグメント群 → マニフェスト の順に試し、どれも無ければ
- * 保護形式としてエラーにする (上限は呼び出し側で戻す)。
+ * googlevideo から音声全量を取得する。1MiB ずつの Range で順に取り、
+ * 合計が contentLength と一致した場合だけ成功とする。
+ * 途中で 403 等になったら失敗 (呼び出し側で枠が戻る)。
  */
-async function audioFromStreamResponse(raw: unknown): Promise<FetchedAudio> {
-  if (hasEncryptionMarker(raw)) throw new MusicGatewayError(422, ENCRYPTED_MESSAGE);
-  const urls = [...new Set(collectUrls(unwrap(raw)))];
-  const audioUrls = urls.filter((u) => DIRECT_AUDIO_EXT.test(urlPath(u)));
-  const manifestUrls = urls.filter((u) => /\.(mpd|m3u8)$/.test(urlPath(u)));
-
-  // セグメントらしき URL が複数あれば連結、1 本だけなら直接ファイルとみなす。
-  // 「数字だけ違う同型 URL が複数」もセグメント群とみなす (品質違いの
-  // 候補が並ぶ形と区別するため、パス中の数字を伏せて同型かを見る)。
-  const segmentLike = audioUrls.filter((u) => /segment|fragment|chunk|init|\.(m4s|ts)$/.test(urlPath(u)));
-  const shapeOf = (u: string) => urlPath(u).replace(/\d+/g, "#");
-  const sameShape =
-    audioUrls.length >= 2 && audioUrls.every((u) => shapeOf(u) === shapeOf(audioUrls[0]));
-  let buffer: Buffer | null = null;
-  if (segmentLike.length >= 2) {
-    buffer = await downloadSegments(sortSegmentUrls(segmentLike));
-  } else if (sameShape) {
-    buffer = await downloadSegments(sortSegmentUrls(audioUrls));
-  } else if (audioUrls.length >= 1) {
-    buffer = await downloadBytes(audioUrls[0], MAX_AUDIO_BYTES);
-  } else if (manifestUrls.length >= 1) {
-    const segments = await segmentsFromManifest(manifestUrls[0]);
-    buffer = await downloadSegments(segments);
-  }
-  if (!buffer) throw new MusicGatewayError(422, ENCRYPTED_MESSAGE);
-  const sniffed = sniffAudio(buffer);
-  if (!sniffed) throw new MusicGatewayError(422, ENCRYPTED_MESSAGE);
-  return { buffer, ...sniffed };
-}
-
-/**
- * 曲の音声を取得する。品質は High → Max → Master の順に試す
- * (High が最も軽く、ブラウザ再生互換も高い)。全品質で保護形式なら
- * その旨のエラー、ゲートウェイ不通なら 503 を投げる。
- */
-export async function fetchGatewayAudio(asin: string): Promise<FetchedAudio> {
-  let lastError: MusicGatewayError | null = null;
-  for (const quality of ["High", "Max", "Master"]) {
+async function downloadAudioBytes(
+  url: string,
+  userAgent: string,
+  expectedBytes: number | null
+): Promise<Buffer> {
+  const host = (() => {
     try {
-      const raw = await gatewayGet(
-        `/tracks/${encodeURIComponent(asin)}/streams/${quality}`
-      );
-      return await audioFromStreamResponse(raw);
-    } catch (err) {
-      if (!(err instanceof MusicGatewayError)) throw err;
-      // ゲートウェイ不通・混雑・曲なしは他品質でも同じなので即返す。
-      if (err.status === 503 || err.status === 429 || err.status === 404) throw err;
-      lastError = err;
+      return new URL(url).hostname;
+    } catch {
+      return "";
     }
+  })();
+  if (!host.endsWith(".googlevideo.com")) {
+    throw new MusicGatewayError(503, UNAVAILABLE_MESSAGE);
   }
-  throw lastError ?? new MusicGatewayError(422, ENCRYPTED_MESSAGE);
+  const CHUNK = 1024 * 1024;
+  const parts: Buffer[] = [];
+  let offset = 0;
+  for (;;) {
+    const end = offset + CHUNK - 1;
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        headers: { "User-Agent": userAgent, Range: `bytes=${offset}-${end}` },
+        redirect: "follow",
+        signal: AbortSignal.timeout(AUDIO_DOWNLOAD_TIMEOUT_MS),
+      });
+    } catch {
+      throw new MusicGatewayError(503, UNAVAILABLE_MESSAGE);
+    }
+    if (res.status !== 206 && res.status !== 200) {
+      logger.warn("youtube audio download failed", { status: res.status, offset });
+      throw new MusicGatewayError(503, UNAVAILABLE_MESSAGE);
+    }
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length === 0) break;
+    parts.push(buf);
+    offset += buf.length;
+    if (offset > MAX_AUDIO_BYTES) {
+      throw new MusicGatewayError(422, "この曲はサイズが大きすぎるため取得できません");
+    }
+    if (expectedBytes !== null && offset >= expectedBytes) break;
+    if (buf.length < CHUNK) break;
+    if (res.status === 200) break; // Range 非対応で全量が来た場合
+  }
+  const buffer = Buffer.concat(parts);
+  if (expectedBytes !== null && buffer.length !== expectedBytes) {
+    logger.warn("youtube audio size mismatch", {
+      got: buffer.length,
+      expected: expectedBytes,
+    });
+    throw new MusicGatewayError(503, UNAVAILABLE_MESSAGE);
+  }
+  return buffer;
+}
+
+/**
+ * 曲の音声を取得する。iTunes メタデータで YouTube を検索し、
+ * 長さが ±3 秒以内 (公式条件付きで ±5 秒) の候補だけを採用する。
+ */
+export async function fetchGatewayAudio(
+  asin: string,
+  meta?: GatewayTrack | null
+): Promise<FetchedAudio> {
+  const track = meta ?? (await getGatewayTrack(asin));
+  if (!track) throw new MusicGatewayError(404, "曲が見つかりませんでした");
+  const queries = [
+    `${track.artist} ${track.title} official audio`,
+    `${track.artist} ${track.title}`,
+  ];
+  const all: YtCandidate[] = [];
+  for (const q of queries) {
+    all.push(...(await youtubeSearch(q)));
+  }
+  const candidates = rankCandidates(all, track);
+  if (candidates.length === 0) throw new MusicGatewayError(422, NOT_FOUND_MESSAGE);
+
+  const targetMs = track.durationSec ? track.durationSec * 1000 : null;
+  for (const candidate of candidates) {
+    const player = await youtubePlayerAudio(candidate.videoId);
+    if (!player?.format.url) continue;
+    if (targetMs !== null && player.durationMs !== null) {
+      const diff = Math.abs(player.durationMs - targetMs);
+      const official =
+        candidate.officialArtist ||
+        normalizeText(candidate.channel).endsWith("topic");
+      if (diff > 3000 && !(diff <= 5000 && official)) continue;
+    }
+    const expected = player.format.contentLength
+      ? Number(player.format.contentLength)
+      : null;
+    const buffer = await downloadAudioBytes(
+      player.format.url,
+      player.userAgent,
+      expected && Number.isFinite(expected) ? expected : null
+    );
+    const sniffed = sniffAudio(buffer);
+    if (!sniffed) throw new MusicGatewayError(503, UNAVAILABLE_MESSAGE);
+    return { buffer, ...sniffed };
+  }
+  throw new MusicGatewayError(422, NOT_FOUND_MESSAGE);
 }

@@ -87,7 +87,7 @@ export async function POST(req: Request) {
       meta = null;
     }
 
-    const audio = await fetchGatewayAudio(asin);
+    const audio = await fetchGatewayAudio(asin, meta);
 
     const uploaded = await getImageKit().upload({
       file: audio.buffer,
