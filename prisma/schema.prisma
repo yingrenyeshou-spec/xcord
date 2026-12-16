@@ -2300,6 +2300,8 @@ model LiveStream {
   thumbnailUrl String?
   tags        String[] @default([])
   chatEnabled Boolean  @default(true)
+  // スローモード (秒)。0 = オフ。視聴者は前回のコメントからこの秒数あけないと送れない。
+  chatSlowModeSec Int @default(0)
   captionsDefault Boolean @default(true)
   likeCount   Int      @default(0)
   // 配信アーカイブ。動画は非公開S3互換ストレージへ保存し、再生時だけ短期署名URLを発行する。

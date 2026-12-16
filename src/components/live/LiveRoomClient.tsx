@@ -2,8 +2,8 @@
 
 import Link from "next/link";
 import { FormEvent, memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { AudioPresets, Room, RoomEvent, Track, VideoPreset, type RemoteTrackPublication, type RemoteVideoTrack } from "livekit-client";
-import { ArrowLeft, BadgeCheck, Bell, BellOff, Camera, CameraOff, Captions, CaptionsOff, Check, Copy, Eye, Gauge, Heart, Maximize2, Minimize2, Mic, MicOff, Radio, RefreshCw, Send, Settings2, Share2, UserCheck, UserPlus, Users, Monitor, X } from "lucide-react";
+import { AudioPresets, DisconnectReason, Room, RoomEvent, Track, VideoPreset, type RemoteTrackPublication, type RemoteVideoTrack } from "livekit-client";
+import { ArrowLeft, BadgeCheck, Bell, BellOff, Camera, CameraOff, Captions, CaptionsOff, Check, Copy, Eye, Activity, Gauge, Heart, Maximize2, Minimize2, Mic, MicOff, PictureInPicture2, Radio, Volume2, VolumeX, WifiOff, RefreshCw, Send, Settings2, Share2, UserCheck, UserPlus, Users, Monitor, X } from "lucide-react";
 import LiveSettingsForm, { type LiveSettingsValues } from "@/components/live/LiveSettingsForm";
 import LiveObsDockPanel from "@/components/live/LiveObsDockPanel";
 import { formatLiveElapsed, liveNameColor } from "@/lib/liveSettings";
@@ -13,6 +13,11 @@ import { liveSharePath } from "@/lib/liveStreamState";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import CallDeviceSettings from "@/components/CallDeviceSettings";
 import { getSocket } from "@/lib/socket";
+import { LIVE_SLOW_MODE_OPTIONS } from "@/lib/liveChatRules";
+import {
+  bitrateKbps, connectionQualityNotice, liveConnBanner, liveRejoinDelay, packetLossPercent, shouldAutoRejoin,
+  type LiveConnState,
+} from "@/lib/liveReconnect";
 import {
   LIVE_QUALITY_OPTIONS, autoQualityDimensions, formatEffectiveQuality, isLiveQualityDisabled,
   isLiveQualityId, liveQualityHeight, manualQualityDimensions, type LiveQualityId,
@@ -27,7 +32,7 @@ type RelatedStream = { id: string; title: string; category: string; thumbnailUrl
 type Stream = {
   id: string; title: string; description: string | null; status: string; viewerCount: number;
   visibility?: string; category?: string; thumbnailUrl?: string | null; tags?: string[];
-  chatEnabled?: boolean; captionsDefault?: boolean; likeCount?: number; likedByMe?: boolean;
+  chatEnabled?: boolean; chatSlowModeSec?: number; captionsDefault?: boolean; likeCount?: number; likedByMe?: boolean;
   isFollowingCreator?: boolean; followerCount?: number; messageCount?: number;
   startedAt?: string | null; related?: RelatedStream[]; sharePath?: string;
   archiveEnabled?: boolean; archiveStatus?: string; archiveError?: string | null; archiveReadyAt?: string | null;
@@ -180,6 +185,14 @@ function LiveElapsed({ startedAt }: { startedAt: string }) {
   return <span className="tabular-nums">{formatLiveElapsed(startedAt, now)}</span>;
 }
 
+// 自分の意思で切る (退室・終了・入り直し) Room は印を付けてから切る。
+// Disconnected イベントで「勝手に切れた」と見なして自動再接続しないため。
+function closeRoom(marks: WeakSet<Room>, room: Room | null) {
+  if (!room) return;
+  marks.add(room);
+  room.disconnect();
+}
+
 export default function LiveRoomClient({ streamId }: { streamId: string }) {
   const videoRef = useRef<HTMLDivElement>(null);
   const [videoFullscreen, setVideoFullscreen] = useState(false);
@@ -239,6 +252,23 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   const statsPrevRef = useRef<{ sid: string; framesDecoded: number; at: number } | null>(null);
   const pollStreamKeyRef = useRef("");
   const pollChatKeyRef = useRef("");
+  // 接続の健全性 (2026-12-16): 切断→自動再接続、回線品質、オフライン検知。
+  const [connState, setConnState] = useState<LiveConnState>("ok");
+  const [rejoinAttempt, setRejoinAttempt] = useState(0);
+  const [connNotice, setConnNotice] = useState<string | null>(null);
+  const intentionalRef = useRef<WeakSet<Room>>(new WeakSet());
+  const rejoinTimerRef = useRef<number | null>(null);
+  const rejoinAttemptRef = useRef(0);
+  const lastJoinModeRef = useRef<"browser" | "obs">("browser");
+  const joinRef = useRef<(mode?: "browser" | "obs") => Promise<void>>(async () => {});
+  const scheduleRejoinRef = useRef<() => void>(() => {});
+  // 再生コントロール (音量の記憶・PiP・統計)
+  const [volume, setVolume] = useState(1);
+  const [muted, setMuted] = useState(false);
+  const [pipOn, setPipOn] = useState(false);
+  const [statsOpen, setStatsOpen] = useState(false);
+  const [statsText, setStatsText] = useState<string[]>([]);
+  const statsBytesRef = useRef<{ sid: string; bytes: number; recv: number; lost: number; at: number } | null>(null);
 
   useEffect(() => {
     const syncFullscreen = () => {
@@ -560,6 +590,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     }
     element.dataset.liveMuted = muted ? "1" : "0";
     container.appendChild(element);
+    applyVolumeRef.current();
   }, [setTrackElementMuted, videoLayerZ]);
 
   const refreshObsPresent = useCallback((room: Room) => {
@@ -620,18 +651,146 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
         }
       })();
     }, 30000);
-    return () => { alive = false; window.clearInterval(poll); if (recognitionRestartRef.current.timer) window.clearTimeout(recognitionRestartRef.current.timer); recognitionRestartRef.current.timer = null; clearCaptionSnapshot(); recognitionRef.current?.stop(); recognitionRef.current = null; roomRef.current?.disconnect(); roomRef.current = null; };
+    return () => { alive = false; window.clearInterval(poll); if (recognitionRestartRef.current.timer) window.clearTimeout(recognitionRestartRef.current.timer); recognitionRestartRef.current.timer = null; clearCaptionSnapshot(); recognitionRef.current?.stop(); recognitionRef.current = null; if (rejoinTimerRef.current) { window.clearTimeout(rejoinTimerRef.current); rejoinTimerRef.current = null; } closeRoom(intentionalRef.current, roomRef.current); roomRef.current = null; };
   }, [load, loadChat]);
+
+  // ネットワークの出入り: オフラインを知らせ、戻ったら待たずに再接続する。
+  // タブが前面に戻ったときもチャット/状態をすぐ取り直す (バックグラウンド中は
+  // 30秒ポーリングを止めているため、戻った直後に古い表示が残らないように)。
+  useEffect(() => {
+    const onOffline = () => { if (roomRef.current || rejoinTimerRef.current) setConnState("offline"); };
+    const onOnline = () => {
+      setConnState((cur) => (cur === "offline" ? "reconnecting" : cur));
+      if (!roomRef.current && (rejoinTimerRef.current || rejoinAttemptRef.current > 0)) {
+        rejoinAttemptRef.current = 0; setRejoinAttempt(0);
+        if (rejoinTimerRef.current) { window.clearTimeout(rejoinTimerRef.current); rejoinTimerRef.current = null; }
+        scheduleRejoinRef.current();
+      } else if (roomRef.current) {
+        // LiveKit 側が自力で戻す。戻らなければ Disconnected 経由で自動再接続に入る。
+        window.setTimeout(() => setConnState((cur) => (cur === "reconnecting" && roomRef.current?.state === "connected" ? "ok" : cur)), 4000);
+      }
+    };
+    const onVisible = () => {
+      if (document.hidden) return;
+      void load().then((st) => { if (st.status === "live") return loadChat(); }).catch(() => {});
+    };
+    window.addEventListener("offline", onOffline);
+    window.addEventListener("online", onOnline);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.removeEventListener("offline", onOffline);
+      window.removeEventListener("online", onOnline);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [load, loadChat]);
+
+  // 音量・ミュートは端末に記憶し、新しく付いた音声要素にも適用する。
+  useEffect(() => {
+    try {
+      const v = Number(window.localStorage.getItem("xcord-live-volume"));
+      if (Number.isFinite(v) && window.localStorage.getItem("xcord-live-volume") !== null) setVolume(Math.min(1, Math.max(0, v)));
+      if (window.localStorage.getItem("xcord-live-muted") === "1") setMuted(true);
+    } catch { /* 保存できない環境では既定値 */ }
+  }, []);
+  const applyVolumeRef = useRef<() => void>(() => {});
+  applyVolumeRef.current = () => {
+    videoRef.current?.querySelectorAll<HTMLMediaElement>("audio").forEach((el) => {
+      el.volume = volume;
+      el.muted = muted;
+    });
+  };
+  useEffect(() => {
+    applyVolumeRef.current();
+    try {
+      window.localStorage.setItem("xcord-live-volume", String(volume));
+      window.localStorage.setItem("xcord-live-muted", muted ? "1" : "0");
+    } catch { /* ignore */ }
+  }, [volume, muted, connected, hasRemoteVideo]);
+
+  // ピクチャーインピクチャー: 今映っている映像 (重なり順が最上位) を小窓にする。
+  const pipSupported = typeof document !== "undefined" && "pictureInPictureEnabled" in document && (document as Document & { pictureInPictureEnabled?: boolean }).pictureInPictureEnabled === true;
+  async function togglePip() {
+    try {
+      if (document.pictureInPictureElement) { await document.exitPictureInPicture(); return; }
+      const videos = [...(videoRef.current?.querySelectorAll<HTMLVideoElement>("video[data-live-track-sid]") ?? [])]
+        .filter((v) => v.style.display !== "none" && v.readyState >= 2)
+        .sort((a, b) => Number(b.style.zIndex || 0) - Number(a.style.zIndex || 0));
+      if (!videos[0]) { setError("小窓にできる映像がまだありません"); return; }
+      await videos[0].requestPictureInPicture();
+    } catch { setError("この環境では小窓表示を開始できませんでした"); }
+  }
+  useEffect(() => {
+    const on = () => setPipOn(true);
+    const off = () => setPipOn(false);
+    document.addEventListener("enterpictureinpicture", on);
+    document.addEventListener("leavepictureinpicture", off);
+    return () => { document.removeEventListener("enterpictureinpicture", on); document.removeEventListener("leavepictureinpicture", off); };
+  }, []);
+
+  // 統計オーバーレイ (視聴者向け): 解像度・fps・ビットレート・損失率・遅延。1秒ごと。
+  useEffect(() => {
+    if (!statsOpen || !connected) { statsBytesRef.current = null; setStatsText([]); return; }
+    let alive = true;
+    const tick = async () => {
+      const pubs = [...remoteVideoPubsRef.current.values()].map(v => v.pub);
+      const pub = pubs.find(p => p.source === Track.Source.ScreenShare) || pubs[0];
+      const track = pub?.videoTrack as RemoteVideoTrack | undefined;
+      if (!pub || !track) { if (alive) setStatsText(["映像を受信していません"]); return; }
+      try {
+        const st: any = await track.getReceiverStats();
+        if (!alive || !st) return;
+        const now = Date.now();
+        const prev = statsBytesRef.current;
+        const same = prev && prev.sid === pub.trackSid;
+        const kbps = same ? bitrateKbps(prev.bytes, st.bytesReceived ?? 0, now - prev.at) : null;
+        const loss = same ? packetLossPercent({ received: prev.recv, lost: prev.lost }, { received: st.packetsReceived ?? 0, lost: st.packetsLost ?? 0 }) : null;
+        statsBytesRef.current = { sid: pub.trackSid, bytes: st.bytesReceived ?? 0, recv: st.packetsReceived ?? 0, lost: st.packetsLost ?? 0, at: now };
+        const lines = [
+          `解像度 ${st.frameWidth ?? "?"}×${st.frameHeight ?? "?"}${st.framesPerSecond ? `・${Math.round(st.framesPerSecond)}fps` : ""}`,
+          `ビットレート ${kbps === null ? "計測中" : `${kbps} kbps`}`,
+          `パケット損失 ${loss === null ? "計測中" : `${loss}%`}${typeof st.jitter === "number" ? `・ジッター ${Math.round(st.jitter * 1000)}ms` : ""}`,
+          `コーデック ${st.mimeType ?? st.codecId ?? "不明"}`,
+        ];
+        setStatsText(lines);
+      } catch { if (alive) setStatsText(["統計を取得できませんでした"]); }
+    };
+    void tick();
+    const timer = window.setInterval(() => { void tick(); }, 1000);
+    return () => { alive = false; window.clearInterval(timer); };
+  }, [statsOpen, connected, hasRemoteVideo]);
+
+  // 切断後の自動再接続 (指数バックオフ)。成功すれば回数をリセット、
+  // 上限まで失敗したら「接続が切れました」＋手動ボタンにする。
+  function scheduleRejoin() {
+    if (rejoinTimerRef.current) window.clearTimeout(rejoinTimerRef.current);
+    const attempt = rejoinAttemptRef.current;
+    const delay = liveRejoinDelay(attempt);
+    if (delay === null) { setConnState("lost"); return; }
+    rejoinTimerRef.current = window.setTimeout(async () => {
+      rejoinTimerRef.current = null;
+      if (navigator.onLine === false) { setConnState("offline"); return; }
+      rejoinAttemptRef.current = attempt + 1; setRejoinAttempt(attempt + 1);
+      setConnState("reconnecting");
+      await joinRef.current(lastJoinModeRef.current);
+      const r = roomRef.current;
+      if (r && r.state === "connected") { rejoinAttemptRef.current = 0; setRejoinAttempt(0); setConnState("ok"); setError(""); }
+      else scheduleRejoin();
+    }, delay);
+  }
+
+  scheduleRejoinRef.current = scheduleRejoin;
 
   async function join(mode: "browser" | "obs" = "browser") {
     if (busy) return;
+    lastJoinModeRef.current = mode;
+    if (rejoinTimerRef.current) { window.clearTimeout(rejoinTimerRef.current); rejoinTimerRef.current = null; }
     setBusy(true); setError("");
     try {
       const tokenResponse = await fetch(`/api/live/rooms/${streamId}/token`, { method: "POST" });
       const tokenData = await tokenResponse.json();
       if (!tokenResponse.ok) throw new Error(tokenData.error || "配信に接続できませんでした");
       // 再接続時に古い映像要素が残って二重表示・固まった画面にならないようにする
-      roomRef.current?.disconnect(); roomRef.current = null;
+      closeRoom(intentionalRef.current, roomRef.current); roomRef.current = null;
       videoRef.current?.querySelectorAll("video, audio").forEach(el => el.remove());
       const room = new Room({
         // 端末のDPRに合わせて必要な解像度を要求し、回線が厳しい場合は適応的に下げる。
@@ -646,6 +805,42 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
         },
       });
       roomRef.current = room;
+      // --- 接続ライフサイクル ---
+      const cleanupRemoteElements = () => {
+        remoteVideoPubsRef.current.clear();
+        removeTrackElements(() => true);
+        setHasRemoteVideo(false);
+      };
+      room.on(RoomEvent.Reconnecting, () => { if (roomRef.current === room) setConnState("reconnecting"); });
+      room.on(RoomEvent.SignalReconnecting, () => { if (roomRef.current === room) setConnState("reconnecting"); });
+      room.on(RoomEvent.Reconnected, () => {
+        if (roomRef.current !== room) return;
+        setConnState("ok"); setConnNotice(null);
+        rejoinAttemptRef.current = 0; setRejoinAttempt(0);
+        // 戻った直後にチャットと配信状態を取り直す (切れていた間の取りこぼし対策)
+        void load().then((st) => { if (st.status === "live") return loadChat(); }).catch(() => {});
+      });
+      room.on(RoomEvent.ConnectionQualityChanged, (quality, participant) => {
+        if (roomRef.current !== room || participant !== room.localParticipant) return;
+        setConnNotice(connectionQualityNotice(String(quality)));
+      });
+      room.on(RoomEvent.MediaDevicesError, () => {
+        if (roomRef.current === room) setError("カメラ/マイクにアクセスできません。ブラウザの許可と接続を確認してください。");
+      });
+      room.on(RoomEvent.Disconnected, (reason) => {
+        // 自分で切った / 入り直しで置き換えた Room は何もしない。
+        if (intentionalRef.current.has(room) || roomRef.current !== room) return;
+        roomRef.current = null;
+        setConnected(false);
+        cleanupRemoteElements();
+        const name = reason === undefined ? undefined : DisconnectReason[reason];
+        const autoMode = lastJoinModeRef.current;
+        // 配信者のブラウザ配信は、自動で入り直すとカメラ/マイクを勝手に再取得してしまうので手動にする。
+        const canAuto = shouldAutoRejoin(name) && !(isHostRef.current && autoMode === "browser");
+        if (!canAuto) { setConnState("lost"); return; }
+        setConnState("reconnecting");
+        scheduleRejoin();
+      });
       room.on(RoomEvent.TrackPublished, (publication, participant) => {
         registerRemotePublication(publication, participant.identity);
         refreshObsPresent(room);
@@ -744,6 +939,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
       });
       refreshObsPresent(room);
       setConnected(true);
+      setConnState("ok"); setConnNotice(null);
       if (isHost && mode === "browser") {
         // Camera/mic denial must not kill the stream: fall back step by step.
         let cam = false, mic = false; const notes: string[] = [];
@@ -774,10 +970,11 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
         setStream(s => s ? { ...s, status: "live" } : s);
       }
       if (!isHost) { try { await room.startAudio(); } catch { /* button remains */ } }
-    } catch (e) { roomRef.current?.disconnect(); roomRef.current = null; setConnected(false); setError(e instanceof Error ? e.message : "接続に失敗しました"); }
+    } catch (e) { closeRoom(intentionalRef.current, roomRef.current); roomRef.current = null; setConnected(false); setError(e instanceof Error ? e.message : "接続に失敗しました"); }
     finally { setBusy(false); }
   }
 
+  joinRef.current = join;
 
   // カメラON/OFF。OFFはmuteなので、イベント待ちにせず要素を即座に
   // 隠してOBS映像へ戻す。ONで要素が無ければ付け直す。
@@ -1000,7 +1197,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
       const response = await fetch(`/api/live/rooms/${streamId}`, { method: "DELETE" });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error || "配信を終了できませんでした");
-      roomRef.current?.disconnect(); roomRef.current = null; setConnected(false); setObsPresent(false); setCameraOn(false); setScreenShareOn(false); setStream(s => s ? { ...s, status: "ended" } : s);
+      closeRoom(intentionalRef.current, roomRef.current); roomRef.current = null; setConnected(false); setConnState("ok"); setObsPresent(false); setCameraOn(false); setScreenShareOn(false); setStream(s => s ? { ...s, status: "ended" } : s);
     } catch (e) { setError(e instanceof Error ? e.message : "配信を終了できませんでした"); }
     finally { setBusy(false); }
   }
@@ -1091,15 +1288,47 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     finally { setSettingsBusy(false); }
   }
 
+  // スローモード中の待ち秒数 (視聴者のみ)。0 なら送れる。
+  const [chatCooldown, setChatCooldown] = useState(0);
+  useEffect(() => {
+    if (chatCooldown <= 0) return;
+    const t = window.setTimeout(() => setChatCooldown((n) => Math.max(0, n - 1)), 1000);
+    return () => window.clearTimeout(t);
+  }, [chatCooldown]);
+  const chatSendingRef = useRef(false);
+
   async function sendChat(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const body = chat.trim();
-    if (!body) return;
-    const res = await fetch(`/api/live/rooms/${streamId}/chat`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: body }) });
-    const data = await res.json();
-    if (!res.ok) { setError(data.error || "コメントを送信できませんでした"); return; }
-    setMessages(prev => prev.some(m => m.id === data.message.id) ? prev : [...prev, data.message].slice(-100));
-    setChat("");
+    // 二重送信 (Enter連打) と待機中の送信を止める。
+    if (!body || chatSendingRef.current || (chatCooldown > 0 && !isHost)) return;
+    chatSendingRef.current = true;
+    try {
+      const res = await fetch(`/api/live/rooms/${streamId}/chat`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: body }) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (res.status === 429 && typeof data.retryAfter === "number") setChatCooldown(data.retryAfter);
+        setError(data.error || "コメントを送信できませんでした");
+        return;
+      }
+      setMessages(prev => prev.some(m => m.id === data.message.id) ? prev : [...prev, data.message].slice(-100));
+      setChat("");
+      setError("");
+      if (!isHost && (stream?.chatSlowModeSec ?? 0) > 0) setChatCooldown(stream?.chatSlowModeSec ?? 0);
+    } catch {
+      setError("コメントを送信できませんでした。通信を確認してください");
+    } finally {
+      chatSendingRef.current = false;
+    }
+  }
+
+  async function changeSlowMode(sec: number) {
+    try {
+      const res = await fetch(`/api/live/rooms/${streamId}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chatSlowModeSec: sec }) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "スローモードを変更できませんでした");
+      setStream(s => s ? { ...s, chatSlowModeSec: sec } : s);
+    } catch (e) { setError(e instanceof Error ? e.message : "スローモードを変更できませんでした"); }
   }
 
   // hooksは早期returnより前で毎回同じ順序で呼ぶこと。
@@ -1194,7 +1423,48 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
           )}
           {stream.status === "live" && <span className="absolute left-3 top-3 z-20 inline-flex items-center gap-1.5 rounded-md bg-rose-600 px-2.5 py-1 text-xs font-black tracking-wider text-white shadow-lg"><span className="h-1.5 w-1.5 animate-pulse rounded-full bg-white"/>LIVE</span>}
           {stream.status === "live" && <span className="absolute right-3 top-3 z-20 inline-flex items-center gap-3 rounded-md bg-black/75 px-2.5 py-1 text-xs font-extrabold text-white"><span className="inline-flex items-center gap-1"><Eye size={13}/>{stream.viewerCount}</span>{stream.startedAt && <LiveElapsed startedAt={stream.startedAt} />}</span>}
-          <div className="absolute bottom-3 right-3 z-40">
+          {(liveConnBanner(connState, rejoinAttempt) || (connected && connNotice)) && (
+            <div role="status" aria-live="polite" className="absolute inset-x-0 top-14 z-40 flex justify-center px-3">
+              <div className={`flex max-w-full items-center gap-2 rounded-full px-4 py-2 text-xs font-extrabold text-white shadow-lg ring-1 ring-white/25 ${connState === "lost" ? "bg-rose-700/95" : "bg-amber-600/95"}`}>
+                {connState === "ok" ? <Activity size={14} /> : <WifiOff size={14} />}
+                <span className="truncate">{liveConnBanner(connState, rejoinAttempt) ?? connNotice}</span>
+                {(connState === "lost" || connState === "offline") && (
+                  <button type="button" disabled={busy}
+                    onClick={() => { rejoinAttemptRef.current = 0; setRejoinAttempt(0); void joinRef.current(lastJoinModeRef.current); }}
+                    className="shrink-0 rounded-full bg-white px-3 py-1 text-[11px] font-black text-rose-700 disabled:opacity-60">再接続</button>
+                )}
+              </div>
+            </div>
+          )}
+          {statsOpen && connected && statsText.length > 0 && (
+            <div className="pointer-events-none absolute bottom-16 left-3 z-40 rounded-lg bg-black/80 px-3 py-2 text-left font-mono text-[11px] leading-relaxed text-white ring-1 ring-white/20" aria-live="off">
+              {statsText.map((line) => <div key={line}>{line}</div>)}
+            </div>
+          )}
+          <div className="absolute bottom-3 right-3 z-40 flex items-center gap-2">
+            {connected && !isHost && (
+              <div className="inline-flex min-h-11 items-center gap-1 rounded-xl border border-white/30 bg-black/85 px-2 text-white shadow-lg backdrop-blur-sm">
+                <button type="button" onClick={() => setMuted(m => !m)} aria-label={muted || volume === 0 ? "ミュート解除" : "ミュート"} aria-pressed={muted}
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-lg hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400">
+                  {muted || volume === 0 ? <VolumeX size={20}/> : <Volume2 size={20}/>}
+                </button>
+                <input type="range" min={0} max={1} step={0.05} value={muted ? 0 : volume} aria-label="音量"
+                  onChange={(e) => { const v = Number(e.target.value); setVolume(v); setMuted(v === 0); }}
+                  className="hidden w-24 accent-rose-500 sm:block" />
+              </div>
+            )}
+            {connected && hasRemoteVideo && (
+              <button type="button" onClick={() => setStatsOpen(v => !v)} aria-pressed={statsOpen} aria-label="配信の統計情報" title="配信の統計情報"
+                className={`inline-flex min-h-11 min-w-11 items-center justify-center rounded-xl border border-white/30 px-3 text-white shadow-lg backdrop-blur-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400 ${statsOpen ? "bg-rose-600" : "bg-black/85 hover:bg-black"}`}>
+                <Activity size={20}/>
+              </button>
+            )}
+            {pipSupported && connected && hasRemoteVideo && (
+              <button type="button" onClick={() => void togglePip()} aria-pressed={pipOn} aria-label={pipOn ? "小窓表示を終了" : "小窓で見る"} title={pipOn ? "小窓表示を終了" : "小窓で見る (ピクチャーインピクチャー)"}
+                className={`inline-flex min-h-11 min-w-11 items-center justify-center rounded-xl border border-white/30 px-3 text-white shadow-lg backdrop-blur-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400 ${pipOn ? "bg-rose-600" : "bg-black/85 hover:bg-black"}`}>
+                <PictureInPicture2 size={20}/>
+              </button>
+            )}
             <button type="button" onClick={() => void toggleVideoFullscreen()}
               aria-label={videoFullscreen ? "全画面表示を終了" : "全画面表示"}
               aria-pressed={videoFullscreen}
@@ -1625,12 +1895,26 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
               <input value={chat} onChange={e => setChat(e.target.value)} maxLength={500}
                 className="min-w-0 flex-1 rounded-full border-2 border-white/30 bg-white/10 px-4 py-2.5 text-[15px] font-semibold text-white outline-none transition placeholder:font-semibold placeholder:text-white/55 focus:border-rose-400 focus:bg-white/[0.14] focus:ring-4 focus:ring-rose-500/25"
                 placeholder={stream.status === "live" ? "コメントを書く…" : "配信が始まるとコメントできます"} aria-label="コメント" />
-              <button disabled={!chat.trim()} aria-label="送信"
+              <button disabled={!chat.trim() || (!isHost && chatCooldown > 0)} aria-label="送信"
                 className="shrink-0 rounded-full bg-rose-600 p-3 text-white shadow-lg shadow-rose-600/40 transition hover:bg-rose-500 disabled:opacity-40">
                 <Send size={17} />
               </button>
             </div>
-            <p className="mt-1.5 px-1 text-right text-[11px] font-semibold text-white/40">{chat.length}/500</p>
+            <div className="mt-1.5 flex items-center gap-2 px-1 text-[11px] font-semibold text-white/50">
+              {isHost ? (
+                <label className="flex items-center gap-1.5">
+                  スローモード
+                  <select value={stream.chatSlowModeSec ?? 0} onChange={(e) => void changeSlowMode(Number(e.target.value))}
+                    aria-label="スローモード"
+                    className="rounded-md border border-white/25 bg-black/50 px-1.5 py-0.5 text-[11px] font-bold text-white">
+                    {LIVE_SLOW_MODE_OPTIONS.map((sec) => <option key={sec} value={sec}>{sec === 0 ? "オフ" : `${sec}秒`}</option>)}
+                  </select>
+                </label>
+              ) : (stream.chatSlowModeSec ?? 0) > 0 ? (
+                <span aria-live="polite">{chatCooldown > 0 ? `スローモード: あと${chatCooldown}秒` : `スローモード ${stream.chatSlowModeSec}秒`}</span>
+              ) : null}
+              <span className="ml-auto text-white/40">{chat.length}/500</span>
+            </div>
           </form>
         ) : (
           <p className="border-t border-white/15 bg-white/[0.04] px-4 py-4 text-center text-sm font-extrabold text-white/75">
