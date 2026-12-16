@@ -79,6 +79,10 @@ services:
         sync: false
       - key: LIVE_ARCHIVE_S3_ENDPOINT
         sync: false
+      # Shared secret between Render and the Cloudflare archive edge Worker.
+      # Leave unset when using the default Render-proxied playback route.
+      - key: LIVE_ARCHIVE_EDGE_SECRET
+        sync: false
       # WebRTC TURN サーバー（ボイスチャンネル＋DM通話で共通）。
       # 学校など制限の強いネットワークでは STUN のみだと通話が繋がらない場合がある。
       # 値は Render Dashboard → Service → Environment で設定すること。
