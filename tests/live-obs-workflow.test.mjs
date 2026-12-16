@@ -8,7 +8,7 @@ const read = (path) => readFileSync(fileURLToPath(new URL(path, import.meta.url)
 test("OBS publish action starts the room and the configured browser caption flow together", () => {
   const source = read("../src/components/live/LiveRoomClient.tsx");
   assert.match(source, /async function startObsWithCaptions\(\)[\s\S]*?await join\("obs"\)[\s\S]*?if \(!captioning\) await toggleCaptions\(\)/);
-  assert.match(source, /onClick=\{\(\) => void startObsWithCaptions\(\)\}[\s\S]{0,180}OBS配信＋字幕を開始/);
+  assert.match(source, /onClick=\{\(\) => void startObsWithCaptions\(\)\}[\s\S]{0,180}OBS接続＋字幕を開始/);
   assert.match(source, /字幕表示\{captionsOn \? "ON" : "OFF"\}/);
 });
 
