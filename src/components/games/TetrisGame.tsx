@@ -959,25 +959,44 @@ useEffect(() => () => {
 const isNewBestLive = hud.score > 0 && hud.score > best;
 
 // モード選択画面 (ソロ / オンライン対戦)。
+// 入口の見た目だけ: 大きなタイトル + ミノ色の帯 + 大きめの主ボタン
+// (他ゲームの入口と共通の言語。CSS のみで操作感には触らない)。
 if (!versus && mode === "select") {
 return (
-<div className="relative mx-auto w-full max-w-[560px] rounded-2xl bg-slate-900/80 p-4 text-white shadow-xl sm:p-5">
-<h2 className="text-lg font-black">🧱 テトリス</h2>
-{best > 0 && <p className="mt-1 text-xs text-white/75">ベスト: {best}</p>}
-<div className="mt-6 flex flex-col items-center gap-3 pb-4">
+<div className="relative mx-auto w-full max-w-[560px] overflow-hidden rounded-3xl border border-white/10 bg-gradient-to-b from-slate-800/90 via-slate-900/90 to-slate-950/95 px-4 pb-7 pt-8 text-center text-white shadow-2xl sm:px-6">
+<div aria-hidden className="mx-auto mb-5 flex w-fit gap-1">
+{["bg-cyan-400", "bg-yellow-400", "bg-purple-500", "bg-green-400", "bg-red-500", "bg-blue-500", "bg-orange-400"].map((c) => (
+<span key={c} className={`h-3 w-3 rounded-[3px] shadow-[inset_0_2px_0_rgba(255,255,255,0.35)] ${c}`} />
+))}
+</div>
+<h2 className="text-5xl font-black italic leading-none tracking-tight drop-shadow-[0_4px_0_rgba(0,0,0,0.45)] sm:text-6xl">
+<span className="text-cyan-400">T</span>
+<span className="text-yellow-400">E</span>
+<span className="text-purple-400">T</span>
+<span className="text-green-400">R</span>
+<span className="text-red-400">I</span>
+<span className="text-orange-400">S</span>
+</h2>
+<p className="mt-2 text-xs font-black tracking-[0.6em] text-white/70">テトリス</p>
+{best > 0 && (
+<p className="mx-auto mt-4 w-fit rounded-full bg-white/10 px-3.5 py-1 text-xs font-bold text-white/85">
+ベスト <span className="font-black tabular-nums text-amber-300">{best}</span>
+</p>
+)}
+<div className="mt-7 flex flex-col items-center gap-3">
 <button
 type="button"
 onClick={() => setMode("solo")}
-className="w-full max-w-[320px] rounded-full bg-cyan-500 px-6 py-3 text-sm font-black text-white hover:bg-cyan-400"
+className="min-h-[56px] w-full max-w-[340px] rounded-2xl bg-gradient-to-b from-cyan-400 to-sky-600 px-6 text-base font-black text-white shadow-lg shadow-cyan-500/30 transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-cyan-300/70 active:scale-[0.98] motion-safe:hover:-translate-y-0.5"
 >
-ソロ
+▶ ソロ
 </button>
 <button
 type="button"
 onClick={() => setMode("online")}
-className="w-full max-w-[320px] rounded-full bg-white/10 px-6 py-3 text-sm font-bold hover:bg-white/20"
+className="min-h-[56px] w-full max-w-[340px] rounded-2xl border border-white/15 bg-white/10 px-6 text-base font-black text-white transition hover:bg-white/20 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-white/40 active:scale-[0.98] motion-safe:hover:-translate-y-0.5"
 >
-オンライン対戦
+⚔️ オンライン対戦
 </button>
 </div>
 </div>
@@ -1109,20 +1128,35 @@ className="block rounded-xl border border-white/10"
 aria-label="テトリスの画面"
 />
 {phase === "idle" && !versus && (
-<div className="absolute inset-0 flex flex-col items-center gap-3 overflow-y-auto overscroll-contain rounded-xl bg-black/60 p-3 [justify-content:safe_center]">
-<div className="text-4xl">🧱</div>
-<p className="text-sm font-bold">ブロックをそろえて消そう！</p>
-<p className="text-xs text-white/75">4ライン同時消しは「テトリス」で高得点</p>
-<p className="text-xs font-bold text-cyan-300">スコア10000で勝利！デイリー達成になるよ</p>
-{best > 0 && <p className="text-xs text-white/75">ベスト: {best}</p>}
-<ControlsTable bindings={bindings} />
+<div className="absolute inset-0 flex flex-col items-center gap-3 overflow-y-auto overscroll-contain rounded-xl bg-black/65 p-3 [justify-content:safe_center]">
+<p aria-hidden className="text-3xl font-black italic leading-none tracking-tight drop-shadow-[0_3px_0_rgba(0,0,0,0.5)]">
+<span className="text-cyan-400">T</span>
+<span className="text-yellow-400">E</span>
+<span className="text-purple-400">T</span>
+<span className="text-green-400">R</span>
+<span className="text-red-400">I</span>
+<span className="text-orange-400">S</span>
+</p>
+<div className="flex flex-wrap items-center justify-center gap-1.5 text-[11px] font-bold">
+<span className="rounded-full bg-cyan-500/25 px-2.5 py-1 text-cyan-200">目標 {WIN_SCORE.toLocaleString("ja-JP")}</span>
+{best > 0 && (
+<span className="rounded-full bg-white/10 px-2.5 py-1 text-white/85">
+ベスト <span className="font-black tabular-nums text-amber-300">{best}</span>
+</span>
+)}
+</div>
 <button
 type="button"
 onClick={startGame}
-className="rounded-full bg-cyan-500 px-6 py-2 text-sm font-black text-white hover:bg-cyan-400"
+className="min-h-[52px] w-full max-w-[200px] rounded-2xl bg-gradient-to-b from-cyan-400 to-sky-600 px-6 text-base font-black text-white shadow-lg shadow-cyan-500/30 transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-cyan-300/70 active:scale-[0.98] motion-safe:hover:-translate-y-0.5"
 >
-はじめる
+▶ はじめる
 </button>
+{/* 操作説明は開始画面の下側に寄せ、入口ではタイトルと開始を主役にする
+(ポーズ画面・？ヘルプにも同じ表がある)。 */}
+<div className="mt-1 opacity-80">
+<ControlsTable bindings={bindings} />
+</div>
 </div>
 )}
 {phase === "paused" && !versus && (

@@ -1087,10 +1087,13 @@ export default function FortniteLobby({
           flexWrap: "wrap",
         }}
       >
+        {/* 入口の見た目だけ: 大きな斜体タイトル (他ゲームの入口と共通の言語)。
+            クリック回数の裏技 (handleTitleClick) はそのまま。 */}
         <div
           onClick={handleTitleClick}
           title="？"
-          style={{ fontSize: 28, fontWeight: 900, letterSpacing: 2, textShadow: "0 4px 0 rgba(0,0,0,0.4)", cursor: "pointer", userSelect: "none" }}
+          className="-skew-x-3 transition hover:brightness-110 active:scale-[0.98]"
+          style={{ fontSize: "clamp(30px, 5vw, 44px)", fontWeight: 900, fontStyle: "italic", letterSpacing: 1, lineHeight: 1, textShadow: "0 4px 0 rgba(0,0,0,0.45)", cursor: "pointer", userSelect: "none" }}
         >
           FORTNITE <span style={{ color: "#ffd54f" }}>in xcord</span>
         </div>
@@ -1192,8 +1195,12 @@ export default function FortniteLobby({
         style={{
           display: "flex",
           alignItems: "center",
+          alignSelf: "flex-start",
           gap: 8,
-          padding: "10px 18px 0",
+          margin: "12px 18px 0",
+          padding: "6px 14px",
+          borderRadius: 999,
+          background: "rgba(0,0,0,0.28)",
           fontSize: 13,
           flexWrap: "wrap",
         }}
@@ -1241,14 +1248,16 @@ export default function FortniteLobby({
             data-testid={`fortnite-lobby-tab-${t.id}`}
             onClick={() => setTab(t.id)}
             aria-selected={tab === t.id}
+            className="transition hover:brightness-125 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/60 active:scale-[0.97]"
             style={{
-              padding: "8px 18px",
+              minHeight: 44,
+              padding: "10px 20px",
               borderRadius: 999,
               border: tab === t.id ? "2px solid #ffd54f" : "1px solid rgba(255,255,255,0.4)",
-              background: tab === t.id ? "rgba(255,213,79,0.25)" : "transparent",
+              background: tab === t.id ? "rgba(255,213,79,0.25)" : "rgba(0,0,0,0.18)",
               color: "#fff",
               fontSize: 15,
-              fontWeight: tab === t.id ? 800 : 400,
+              fontWeight: tab === t.id ? 900 : 700,
               cursor: "pointer",
             }}
           >
@@ -1389,6 +1398,7 @@ export default function FortniteLobby({
                         disabled={locked}
                         title={locked ? "12月17日開始" : undefined}
                         aria-pressed={selected}
+                        className="transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 active:scale-[0.98]"
                         onClick={() => {
                           setSelectedMode(m.id);
                           saveLastMode(m.id);
@@ -1407,7 +1417,7 @@ export default function FortniteLobby({
                           opacity: locked ? 0.45 : 1,
                           transform: selected ? "translateY(-2px)" : undefined,
                           boxShadow: selected ? "0 10px 24px rgba(0,0,0,0.45)" : "0 4px 12px rgba(0,0,0,0.3)",
-                          transition: "transform 120ms ease, box-shadow 120ms ease",
+                          transition: "transform 120ms ease, box-shadow 120ms ease, filter 120ms ease",
                           textShadow: "0 2px 4px rgba(0,0,0,0.5)",
                         }}
                       >
@@ -1695,18 +1705,20 @@ export default function FortniteLobby({
                 <button
                   data-testid="fortnite-play-button"
                   onClick={handlePlay}
+                  className="-skew-x-6 transition hover:brightness-105 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-200/80 active:scale-[0.98] motion-safe:hover:-translate-y-0.5"
                   style={{
-                    fontSize: 24,
+                    width: "100%",
+                    minHeight: 64,
+                    fontSize: 26,
                     fontWeight: 900,
                     fontStyle: "italic",
                     letterSpacing: 1,
-                    padding: "16px 48px",
-                    borderRadius: 6,
+                    padding: "16px 32px",
+                    borderRadius: 8,
                     border: "none",
                     background: "linear-gradient(180deg,#ffe082 0%,#ffd54f 55%,#ffb300 100%)",
                     color: "#222",
                     cursor: "pointer",
-                    transform: "skewX(-8deg)",
                     boxShadow: "0 8px 24px rgba(0,0,0,0.45)",
                   }}
                 >

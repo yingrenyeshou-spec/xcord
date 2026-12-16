@@ -13,7 +13,7 @@
 //   (prefetchFighterRendersIdle)。全20人の一括プリロードはしない
 //   (§45C の意図: ロビーで全プリロード禁止・未キャッシュは色ドットのまま)。
 // - 読み込み中・失敗時は絵を出さない (ロゴだけの表示に戻る)。
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 
 const RENDER_SRC_CACHE = new Map<string, string>();
 const RENDER_INFLIGHT = new Map<string, Promise<string | null>>();
@@ -138,13 +138,14 @@ export const FIGHTER_PREFETCH_CHARS = [
 ] as const;
 
 // 壁画の各キャラの大きさ・重なり・上下ずらし (中央のマリオが最大)。
+// 奥の2人は少し暗く小さくして前後感を出す (back)。
 const MURAL_LAYOUT = [
-  { width: "21%", marginLeft: "0%", translateY: "6%", z: 1, delay: 600 },
-  { width: "19%", marginLeft: "-5%", translateY: "10%", z: 2, delay: 0 },
-  { width: "27%", marginLeft: "-4%", translateY: "0%", z: 4, delay: 0 },
-  { width: "19%", marginLeft: "-5%", translateY: "12%", z: 3, delay: 150 },
-  { width: "21%", marginLeft: "-5%", translateY: "4%", z: 2, delay: 300 },
-  { width: "20%", marginLeft: "-5%", translateY: "8%", z: 1, delay: 450 },
+  { width: "23%", marginLeft: "0%", translateY: "7%", z: 1, delay: 600, back: true },
+  { width: "20%", marginLeft: "-6%", translateY: "11%", z: 3, delay: 0, back: false },
+  { width: "29%", marginLeft: "-5%", translateY: "0%", z: 5, delay: 0, back: false },
+  { width: "20%", marginLeft: "-6%", translateY: "13%", z: 4, delay: 150, back: false },
+  { width: "23%", marginLeft: "-6%", translateY: "5%", z: 2, delay: 300, back: false },
+  { width: "21%", marginLeft: "-6%", translateY: "9%", z: 1, delay: 450, back: true },
 ] as const;
 
 function FighterMuralChar({ charId, layout }: { charId: string; layout: (typeof MURAL_LAYOUT)[number] }) {
@@ -154,14 +155,24 @@ function FighterMuralChar({ charId, layout }: { charId: string; layout: (typeof 
       className="relative block shrink-0 self-end"
       style={{ width: layout.width, marginLeft: layout.marginLeft, zIndex: layout.z, transform: `translateY(${layout.translateY})` }}
     >
+      {/* 足元の影 (地面に立って見せる) */}
+      <span
+        aria-hidden="true"
+        className="absolute bottom-[1%] left-[12%] right-[12%] block h-[7%] rounded-[50%]"
+        style={{ background: "radial-gradient(50% 50% at 50% 50%, rgba(0,0,0,0.42), transparent 70%)" }}
+      />
       {src ? (
         <img
           src={src}
           alt=""
           draggable={false}
           decoding="async"
-          className="ft-mural-char block h-auto w-full object-contain"
-          style={{ filter: "drop-shadow(0 10px 14px rgba(0,0,0,0.35))" }}
+          className="ft-mural-char relative block h-auto w-full object-contain"
+          style={{
+            filter: layout.back
+              ? "brightness(0.88) saturate(0.85) drop-shadow(0 8px 10px rgba(0,0,0,0.30))"
+              : "drop-shadow(0 12px 16px rgba(0,0,0,0.40))",
+          }}
         />
       ) : (
         // 読み込み前も高さを確保してレイアウトをずらさない。
@@ -196,19 +207,28 @@ export function FighterTileChar({ charId }: { charId: string }) {
       draggable={false}
       decoding="async"
       aria-hidden="true"
-      className="pointer-events-none absolute -right-2 bottom-0 h-[112%] w-auto max-w-[55%] object-contain object-bottom"
-      style={{ filter: "drop-shadow(0 8px 12px rgba(0,0,0,0.4))" }}
+      className="ft-tile-char pointer-events-none absolute -right-3 bottom-0 h-[118%] w-auto max-w-[58%] object-contain object-bottom"
+      style={{ filter: "drop-shadow(0 10px 14px rgba(0,0,0,0.45))" }}
     />
   );
 }
 
-/** スマブラのエンブレム (○に十字。本家のスマブラマーク)。 */
+/**
+ * スマブラのエンブレム (本家のスマブラマーク)。
+ * 円盤を、中心から左上にずれた十字の抜きで4分割した形。
+ */
 export function FighterSmashEmblem({ size, color = "#ffffff", opacity = 0.85 }: { size: number; color?: string; opacity?: number }) {
+  const maskId = useId().replace(/[^a-zA-Z0-9]/g, "");
   return (
     <svg width={size} height={size} viewBox="0 0 100 100" aria-hidden="true" className="shrink-0">
-      <circle cx="50" cy="50" r="44" fill="none" stroke={color} strokeOpacity={opacity} strokeWidth="9" />
-      <rect x="44" y="10" width="12" height="80" fill={color} fillOpacity={opacity} />
-      <rect x="10" y="44" width="80" height="12" fill={color} fillOpacity={opacity} />
+      <defs>
+        <mask id={maskId}>
+          <rect x="0" y="0" width="100" height="100" fill="#ffffff" />
+          <rect x="35" y="0" width="11" height="100" fill="#000000" />
+          <rect x="0" y="35" width="100" height="11" fill="#000000" />
+        </mask>
+      </defs>
+      <circle cx="50" cy="50" r="47" fill={color} fillOpacity={opacity} mask={`url(#${maskId})`} />
     </svg>
   );
 }
