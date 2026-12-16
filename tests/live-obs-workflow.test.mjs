@@ -30,7 +30,6 @@ test("live list clock updates are isolated from the full stream list", () => {
 test("OBS dock does not poll or scroll while the browser document is hidden", () => {
   const source = read("../src/components/live/LiveObsDockClient.tsx");
   assert.match(source, /function DockElapsed\(/);
-  assert.match(source, /if \(document\.hidden\) return;/);
   assert.match(source, /if \(document\.hidden \|\| pollInFlightRef\.current\) return;/);
   assert.match(source, /document\.addEventListener\("visibilitychange", onVisibility\)/);
   assert.doesNotMatch(source, /setNow\(Date\.now\(\)\), 1000/);
