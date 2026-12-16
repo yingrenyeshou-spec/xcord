@@ -40,7 +40,11 @@ function WikiNewPageInner() {
   const searchParams = useSearchParams();
   const { data: me } = useMe();
   const [title, setTitle] = useState(() => searchParams.get("title") ?? "");
-  const [slug, setSlug] = useState("");
+  const [slug, setSlug] = useState(() => {
+    // 赤リンクから来たときは リンク先の slug をそのまま使う。
+    const q = (searchParams.get("slug") ?? "").trim().toLowerCase();
+    return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(q) && q.length <= 100 ? q : "";
+  });
   const [summary, setSummary] = useState("");
   const [content, setContent] = useState("");
   const [tab, setTab] = useState<Tab>("edit");

@@ -3,8 +3,9 @@
 // 1日1回・前後カメラ・投稿するまで友達の今日は見えない)。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
-import { Camera, Plus, Users, Copy, Trash2, LogOut, ChevronLeft, ChevronRight, Video, RefreshCw } from "lucide-react";
+import { Camera, Plus, Users, Copy, Trash2, LogOut, ChevronLeft, ChevronRight, Video, RefreshCw, Play, Pause, X } from "lucide-react";
 import { jstDayKey, jstHour } from "@/lib/dayLog";
+import { BDR_REACTION_EMOJIS } from "@/lib/bdrReactions";
 import { isAllowedPostImageUrl, optimizedImageUrl } from "@/lib/imagekitUrl";
 import { callAudioConstraints, getUserMediaWithSavedMicFallback } from "@/lib/callDevices";
 import CallDeviceSettings from "@/components/CallDeviceSettings";
@@ -118,24 +119,25 @@ function shiftDay(dayKey: string, diff: number): string {
 }
 
 export default function DayLog() {
-  const [tab, setTab] = useState<"log" | "bdr">("log");
+  const [tab, setTab] = useState<"log" | "bdr" | "memo">("log");
   useEffect(() => {
-    if (new URLSearchParams(window.location.search).get("tab") === "bdr") setTab("bdr");
+    const t = new URLSearchParams(window.location.search).get("tab");
+    if (t === "bdr" || t === "memo") setTab(t);
   }, []);
   return (
     <div className="mx-auto w-full max-w-6xl px-4 py-4 sm:px-6">
       <div className="flex items-center gap-3">
         <h1 className="text-xl font-bold">今ログ</h1>
         <div className="ml-auto flex rounded-full border border-app p-1">
-          {(["log", "bdr"] as const).map((t) => (
+          {(["log", "bdr", "memo"] as const).map((t) => (
             <button key={t} type="button" onClick={() => setTab(t)}
               className={`rounded-full px-4 py-1 text-sm font-bold ${tab === t ? "bg-accent text-white" : "text-muted"}`}>
-              {t === "log" ? "ログ" : "BeReal"}
+              {t === "log" ? "ログ" : t === "bdr" ? "BeReal" : "思い出"}
             </button>
           ))}
         </div>
       </div>
-      {tab === "log" ? <LogRooms /> : <Bdr />}
+      {tab === "log" ? <LogRooms /> : tab === "bdr" ? <Bdr /> : <BdrMemories />}
     </div>
   );
 }
@@ -227,6 +229,8 @@ function RoomView({ roomId, onLeft }: { roomId: string; onLeft: () => void }) {
     }
     return [...m.entries()].sort((a, b) => b[0] - a[0]);
   }, [clips]);
+  const [playing, setPlaying] = useState(false);
+  const posters = useMemo(() => new Set(clips.map((c) => c.author?.id)).size, [clips]);
   const myThisHour = clips.some((c) => c.isMine && jstHour(new Date(c.slotAt)) === jstHour(new Date()) && day === today);
 
   const sendClip = async (blob: Blob, mediaType: "video" | "image", caption: string) => {
@@ -275,11 +279,22 @@ function RoomView({ roomId, onLeft }: { roomId: string; onLeft: () => void }) {
         <span className="text-sm font-bold">{day === today ? "今日" : day}</span>
         <button type="button" aria-label="次の日" className="rounded-full border border-app p-1.5 disabled:opacity-40" disabled={day >= today} onClick={() => setDay(shiftDay(day, 1))}><ChevronRight size={16} /></button>
         <span className="flex-1" />
+        {clips.length > 0 && (
+          <button type="button" onClick={() => setPlaying(true)}
+            className="inline-flex items-center gap-1.5 rounded-full border border-app px-3 py-2 text-sm font-bold">
+            <Play size={15} /> まとめて再生
+          </button>
+        )}
         <button type="button" onClick={() => setCapture(true)}
           className="inline-flex items-center gap-1.5 rounded-full bg-accent px-4 py-2 text-sm font-bold text-white">
           <Video size={16} /> {myThisHour ? "今の時間を取り直す" : "2秒撮る"}
         </button>
       </div>
+      {room && clips.length > 0 && (
+        <p className="mt-2 text-xs text-muted">
+          {day === today ? "今日" : day}は {posters}/{room.members?.length ?? posters}人が残した・{clips.length}クリップ
+        </p>
+      )}
       {err && <p className="mt-2 text-sm text-red-500">{err}</p>}
 
       {!data ? <p className="mt-6 text-sm text-muted">読み込み中…</p>
@@ -312,6 +327,7 @@ function RoomView({ roomId, onLeft }: { roomId: string; onLeft: () => void }) {
           </section>
         ))}
 
+      {playing && <DayPlayer clips={clips} onClose={() => setPlaying(false)} />}
       {capture && (
         <ClipCapture
           onClose={() => setCapture(false)}
@@ -336,6 +352,8 @@ function ClipCapture({ onClose, onSend }: { onClose: () => void; onSend: (b: Blo
   const [caption, setCaption] = useState("");
   const [camReady, setCamReady] = useState(false);
   const [sendErr, setSendErr] = useState("");
+  const [facing, setFacing] = useState<"user" | "environment">("environment");
+  const facingRef = useRef<"user" | "environment">("environment");
   const previewUrl = useMemo(() => (blob ? URL.createObjectURL(blob) : null), [blob]);
   useEffect(() => () => { if (previewUrl) URL.revokeObjectURL(previewUrl); }, [previewUrl]);
 
@@ -349,7 +367,7 @@ function ClipCapture({ onClose, onSend }: { onClose: () => void; onSend: (b: Blo
     stopStream();
     try {
       const stream = await getUserMediaWithSavedMicFallback(() =>
-        navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: callAudioConstraints() }),
+        navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: facingRef.current } }, audio: callAudioConstraints() }),
       );
       streamRef.current = stream;
       if (videoRef.current) { videoRef.current.srcObject = stream; await videoRef.current.play().catch(() => {}); }
@@ -368,6 +386,13 @@ function ClipCapture({ onClose, onSend }: { onClose: () => void; onSend: (b: Blo
     void openStream().then((ok) => { if (!ok && !cancelled) setPhase("nocam"); });
     return () => { cancelled = true; stopStream(); };
   }, [openStream, stopStream]);
+  const flip = async () => {
+    const next = facingRef.current === "user" ? "environment" : "user";
+    facingRef.current = next;
+    setFacing(next);
+    setCamReady(false);
+    if (!(await openStream())) setPhase("nocam");
+  };
 
   const record = () => {
     const stream = streamRef.current;
@@ -406,7 +431,10 @@ function ClipCapture({ onClose, onSend }: { onClose: () => void; onSend: (b: Blo
         <button type="button" onClick={() => { stopStream(); onClose(); }} className="rounded-full bg-white/15 px-3 py-1.5 text-sm font-bold">閉じる</button>
         {phase === "recording" && <span className="ml-3 inline-flex items-center gap-1.5 text-sm font-bold"><span className="h-2.5 w-2.5 animate-pulse rounded-full bg-red-500" /> 録画中</span>}
         {phase === "ready" && (
-          <span className="ml-auto">
+          <span className="ml-auto flex items-center gap-2">
+            <button type="button" onClick={flip} aria-label="カメラを切り替える" className="rounded-full bg-white/15 p-2">
+              <RefreshCw size={16} />
+            </button>
             <CallDeviceSettings micOnly compact micTest placement="bottom" onSwitchAudio={async () => openStream()} />
           </span>
         )}
@@ -433,7 +461,13 @@ function ClipCapture({ onClose, onSend }: { onClose: () => void; onSend: (b: Blo
               </div>
             : <>
                 <video ref={videoRef} className="absolute inset-0 h-full w-full object-cover" autoPlay muted playsInline
+                  style={facing === "user" ? { transform: "scaleX(-1)" } : undefined}
                   onPlaying={() => setCamReady(true)} />
+                {phase === "recording" && (
+                  <div className="absolute inset-x-4 top-2 h-1 overflow-hidden rounded-full bg-white/25">
+                    <div className="h-full origin-left animate-[clipbar_2.5s_linear_forwards] bg-red-500" />
+                  </div>
+                )}
                 {!camReady && phase === "ready" && (
                   <div className="absolute inset-0 flex items-center justify-center">
                     <span className="rounded-full bg-black/60 px-4 py-2 text-sm font-bold">カメラ起動中…</span>
@@ -518,8 +552,8 @@ function Bdr() {
           {data.mine ? (
             <>
               <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <BdrCard post={data.mine} onDelete={async () => { await fetch("/api/bdr", { method: "DELETE" }); mutate(); }} />
-                {data.friends.map((p: any) => <BdrCard key={p.id} post={p} />)}
+                <BdrCard post={data.mine} onChanged={() => mutate()} onDelete={async () => { await fetch("/api/bdr", { method: "DELETE" }); mutate(); }} />
+                {data.friends.map((p: any) => <BdrCard key={p.id} post={p} onChanged={() => mutate()} />)}
               </div>
               {data.friends.length === 0 && (
                 <p className="mt-6 text-center text-sm text-muted">
@@ -582,13 +616,59 @@ function Bdr() {
   );
 }
 
-function BdrCard({ post, onDelete }: { post: any; onDelete?: () => void }) {
+function BdrReactions({ post, onChanged }: { post: any; onChanged?: () => void }) {
+  const [counts, setCounts] = useState<Record<string, number>>(post.reactions ?? {});
+  const [mine, setMine] = useState<string | null>(post.myReaction ?? null);
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  // サーバー側の値 (30秒ごとの再取得) に追従する。
+  useEffect(() => { setCounts(post.reactions ?? {}); setMine(post.myReaction ?? null); }, [post.reactions, post.myReaction]);
+  const react = async (emoji: string) => {
+    if (busy) return;
+    const next = mine === emoji ? null : emoji;
+    const prevCounts = counts; const prevMine = mine;
+    // 楽観更新
+    const c = { ...counts };
+    if (mine) { c[mine] = Math.max(0, (c[mine] ?? 1) - 1); if (!c[mine]) delete c[mine]; }
+    if (next) c[next] = (c[next] ?? 0) + 1;
+    setCounts(c); setMine(next); setOpen(false); setBusy(true);
+    try {
+      const j = await fetcherPost(`/api/bdr/${post.id}/react`, { emoji: next });
+      setCounts(j.reactions ?? {}); setMine(j.myReaction ?? null);
+      onChanged?.();
+    } catch { setCounts(prevCounts); setMine(prevMine); }
+    finally { setBusy(false); }
+  };
+  const shown = Object.entries(counts).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]);
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 px-1 pt-2">
+      {shown.map(([emoji, n]) => (
+        <button key={emoji} type="button" onClick={() => react(emoji)} aria-pressed={mine === emoji}
+          className={`rounded-full border px-2.5 py-1 text-sm font-bold ${mine === emoji ? "border-transparent bg-accent text-white" : "border-app"}`}>
+          {emoji} <span className="text-xs">{n}</span>
+        </button>
+      ))}
+      <button type="button" onClick={() => setOpen((v) => !v)} aria-label="リアクションする" aria-expanded={open}
+        className="rounded-full border border-app px-2.5 py-1 text-sm text-muted">＋</button>
+      {open && (
+        <span className="flex gap-1 rounded-full border border-app bg-secondary px-2 py-0.5">
+          {BDR_REACTION_EMOJIS.map((e) => (
+            <button key={e} type="button" onClick={() => react(e)} className="rounded-full px-1 text-xl transition-transform active:scale-125">{e}</button>
+          ))}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function BdrCard({ post, onDelete, onChanged, noReactions }: { post: any; onDelete?: () => void; onChanged?: () => void; noReactions?: boolean }) {
   const [swapped, setSwapped] = useState(false);
   // 裏カメラを左上に小さく表示し、タップで前後を入れ替える
   // (2026-12-15 ユーザー要望)。
   const main = swapped ? post.backUrl : post.frontUrl;
   const sub = swapped ? post.frontUrl : post.backUrl;
   return (
+    <div>
     <figure className="relative overflow-hidden rounded-3xl bg-black">
       <button type="button" className="block w-full" onClick={() => setSwapped(!swapped)} aria-label="前後を入れ替える">
         {isLogMediaUrl(main) ? (
@@ -617,6 +697,8 @@ function BdrCard({ post, onDelete }: { post: any; onDelete?: () => void }) {
         </button>
       )}
     </figure>
+    {!noReactions && <BdrReactions post={post} onChanged={onChanged} />}
+    </div>
   );
 }
 
@@ -643,6 +725,16 @@ function BdrCapture({ onClose, onSend }: { onClose: () => void; onSend: (f: Blob
   const [camErr, setCamErr] = useState("");
   const [sendErr, setSendErr] = useState("");
   const [previewSwapped, setPreviewSwapped] = useState(false);
+  // 実際に開いているカメラの向き。インカメ (user) のライブ映像は鏡像で
+  // 見せる (BeReal と同じ。撮れた写真は反転しない)。
+  const [facing, setFacing] = useState<"user" | "environment">("environment");
+  // 後ろを撮ったら自動で自撮りへ進み、カウントダウン後に自動で撮る
+  // (BeReal の「前後を続けて撮る」感じ)。オフにすると手動シャッター。
+  const [autoFront, setAutoFront] = useState(true);
+  const [countdown, setCountdown] = useState<number | null>(null);
+  useEffect(() => {
+    try { if (localStorage.getItem("bdr.autoFront") === "0") setAutoFront(false); } catch { /* 保存できなくても動く */ }
+  }, []);
   const frontUrl = useMemo(() => (front ? URL.createObjectURL(front) : null), [front]);
   const backUrl = useMemo(() => (back ? URL.createObjectURL(back) : null), [back]);
   useEffect(() => () => { if (frontUrl) URL.revokeObjectURL(frontUrl); if (backUrl) URL.revokeObjectURL(backUrl); }, [frontUrl, backUrl]);
@@ -656,6 +748,8 @@ function BdrCapture({ onClose, onSend }: { onClose: () => void; onSend: (f: Blob
   const openCam = useCallback(async (facing: "user" | "environment"): Promise<boolean> => {
     stopStream();
     setCamErr("");
+    setCountdown(null);
+    setFacing(facing);
     if (!navigator.mediaDevices?.getUserMedia) {
       setCamErr("このブラウザではカメラが使えないよ");
       return false;
@@ -745,13 +839,50 @@ function BdrCapture({ onClose, onSend }: { onClose: () => void; onSend: (f: Blob
     }
   };
 
+  const shootRef = useRef(shoot);
+  shootRef.current = shoot;
+  // 自撮りステップ: カメラが映ったら 3→2→1 で自動撮影。
+  useEffect(() => {
+    if (step !== "front" || !camReady || !autoFront) { setCountdown(null); return; }
+    let n = 3;
+    setCountdown(n);
+    const t = setInterval(() => {
+      n -= 1;
+      if (n <= 0) { clearInterval(t); setCountdown(null); void shootRef.current(); }
+      else setCountdown(n);
+    }, 800);
+    return () => clearInterval(t);
+  }, [step, camReady, autoFront]);
+
+  const flipCamera = async () => {
+    const ok = await openCam(facing === "user" ? "environment" : "user");
+    if (!ok) setStep("nocam");
+  };
+  const toggleAuto = () => {
+    setAutoFront((v) => {
+      try { localStorage.setItem("bdr.autoFront", v ? "0" : "1"); } catch { /* ignore */ }
+      return !v;
+    });
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-black text-white">
-      <div className="flex items-center p-3">
+      <div className="flex items-center gap-2 p-3">
         <button type="button" onClick={() => { stopStream(); onClose(); }} className="rounded-full bg-white/15 px-3 py-1.5 text-sm font-bold">閉じる</button>
-        <span className="ml-3 text-sm font-bold">
+        <span className="ml-1 text-sm font-bold">
           {step === "back" ? "まず目の前" : step === "front" ? "次に自分" : step === "preview" ? "これで投稿" : ""}
         </span>
+        {(step === "back" || step === "front") && (
+          <span className="ml-auto flex items-center gap-2">
+            <button type="button" onClick={toggleAuto} aria-pressed={autoFront}
+              className={`rounded-full px-3 py-1.5 text-xs font-bold ${autoFront ? "bg-white text-black" : "bg-white/15"}`}>
+              自動で自撮り
+            </button>
+            <button type="button" onClick={flipCamera} aria-label="カメラを切り替える" className="rounded-full bg-white/15 p-2">
+              <RefreshCw size={16} />
+            </button>
+          </span>
+        )}
       </div>
       <div className="relative flex-1">
         {(step === "preview" || step === "sending") && frontUrl && backUrl ? (
@@ -786,10 +917,16 @@ function BdrCapture({ onClose, onSend }: { onClose: () => void; onSend: (f: Blob
         ) : (
           <>
             <video ref={videoRef} className="absolute inset-0 h-full w-full object-cover" autoPlay muted playsInline
+              style={facing === "user" ? { transform: "scaleX(-1)" } : undefined}
               onPlaying={() => setCamReady(true)} />
             {!camReady && (
               <div className="absolute inset-0 flex items-center justify-center">
                 <span className="rounded-full bg-black/60 px-4 py-2 text-sm font-bold">カメラ起動中…</span>
+              </div>
+            )}
+            {countdown !== null && (
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                <span className="text-8xl font-black text-white drop-shadow-[0_2px_12px_rgba(0,0,0,0.6)]" aria-live="assertive">{countdown}</span>
               </div>
             )}
             {step === "front" && backUrl && (
@@ -827,6 +964,153 @@ function BdrCapture({ onClose, onSend }: { onClose: () => void; onSend: (f: Blob
             className="mx-auto h-20 w-20 rounded-full border-[6px] border-white bg-white/90 active:scale-95 disabled:opacity-40" aria-label="撮る" />
         ) : step === "sending" ? <span className="text-sm">投稿中…</span> : null}
       </div>
+    </div>
+  );
+}
+
+/* ---------------- まとめて再生 (その日の Vlog) ---------------- */
+
+// その日のクリップを時間順に連続再生する (setlog の「1日が1本の動画になる」感じ)。
+// 上のバーが何本目か、左右タップで前後、中央ボタンで一時停止。
+function DayPlayer({ clips, onClose }: { clips: any[]; onClose: () => void }) {
+  const list = useMemo(
+    () => [...clips].filter((c) => isLogMediaUrl(c.mediaUrl))
+      .sort((a, b) => +new Date(a.slotAt) - +new Date(b.slotAt) || +new Date(a.createdAt) - +new Date(b.createdAt)),
+    [clips],
+  );
+  const [i, setI] = useState(0);
+  const [paused, setPaused] = useState(false);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const cur = list[i];
+  const next = useCallback(() => setI((n) => { if (n + 1 >= list.length) { onClose(); return n; } return n + 1; }), [list.length, onClose]);
+  const prev = useCallback(() => setI((n) => Math.max(0, n - 1)), []);
+
+  useEffect(() => {
+    if (!cur || paused) { videoRef.current?.pause(); return; }
+    videoRef.current?.play().catch(() => {});
+    // 動画は onEnded で進む。終了イベントが来ない場合に備えた保険 (4.5秒)。
+    // 写真は2秒で進む。
+    const t = setTimeout(next, cur.mediaType === "video" ? 4500 : 2000);
+    return () => clearTimeout(t);
+  }, [cur, paused, i, next]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+      else if (e.key === "ArrowRight") next();
+      else if (e.key === "ArrowLeft") prev();
+      else if (e.key === " ") { e.preventDefault(); setPaused((p) => !p); }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [next, prev, onClose]);
+
+  if (!cur) {
+    return (
+      <div className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-black text-white">
+        <p className="text-sm">再生できるクリップがありません</p>
+        <button type="button" onClick={onClose} className="rounded-full bg-white px-4 py-2 text-sm font-bold text-black">閉じる</button>
+      </div>
+    );
+  }
+  const t = new Date(cur.slotAt);
+  return (
+    <div className="fixed inset-0 z-50 flex flex-col bg-black text-white" role="dialog" aria-label="その日のまとめ再生">
+      <div className="flex gap-1 p-3">
+        {list.map((c, n) => (
+          <span key={c.id} className="h-1 flex-1 overflow-hidden rounded-full bg-white/25">
+            <span className={`block h-full bg-white ${n < i ? "w-full" : "w-0"} ${n === i && !paused ? "animate-[clipbar_var(--dur)_linear_forwards]" : ""}`}
+              style={n === i ? ({ "--dur": cur.mediaType === "video" ? "2.5s" : "2s" } as any) : undefined} />
+          </span>
+        ))}
+      </div>
+      <div className="flex items-center gap-2 px-4 pb-2">
+        <span className="text-sm font-bold">{cur.author?.displayName}</span>
+        <span className="text-xs text-white/70">{jstHour(t)}:00</span>
+        <button type="button" onClick={onClose} aria-label="閉じる" className="ml-auto rounded-full bg-white/15 p-2"><X size={16} /></button>
+      </div>
+      <div className="relative flex-1">
+        {cur.mediaType === "video"
+          ? <video key={cur.id} ref={videoRef} src={cur.mediaUrl} className="absolute inset-0 h-full w-full object-contain" autoPlay muted playsInline onEnded={next} />
+          : // eslint-disable-next-line @next/next/no-img-element
+            <img key={cur.id} src={cur.mediaUrl} alt="" className="absolute inset-0 h-full w-full object-contain" />}
+        <button type="button" aria-label="前へ" className="absolute inset-y-0 left-0 w-1/3" onClick={prev} />
+        <button type="button" aria-label="次へ" className="absolute inset-y-0 right-0 w-1/3" onClick={next} />
+        <button type="button" aria-label={paused ? "再生" : "一時停止"} onClick={() => setPaused((p) => !p)}
+          className="absolute bottom-6 left-1/2 -translate-x-1/2 rounded-full bg-white/20 p-3 backdrop-blur">
+          {paused ? <Play size={20} /> : <Pause size={20} />}
+        </button>
+        {cur.caption && <p className="pointer-events-none absolute inset-x-0 bottom-20 px-6 text-center text-base font-bold drop-shadow">{cur.caption}</p>}
+      </div>
+    </div>
+  );
+}
+
+/* ---------------- 思い出 (自分のBeRealカレンダー) ---------------- */
+
+function BdrMemories() {
+  const todayKey = jstDayKey(new Date());
+  const [month, setMonth] = useState(todayKey.slice(0, 7));
+  const { data, error } = useSWR(`/api/bdr/history?month=${month}`, fetcher);
+  const [openPost, setOpenPost] = useState<any | null>(null);
+  const [y, m] = month.split("-").map(Number);
+  const daysInMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const firstDow = new Date(Date.UTC(y, m - 1, 1)).getUTCDay();
+  const byDay = useMemo(() => {
+    const map = new Map<string, any>();
+    for (const p of data?.posts ?? []) map.set(p.dayKey, p);
+    return map;
+  }, [data]);
+  const shiftMonth = (d: number) => {
+    const dt = new Date(Date.UTC(y, m - 1 + d, 1));
+    setMonth(`${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}`);
+  };
+  const isCurrent = month >= todayKey.slice(0, 7);
+  return (
+    <div className="mt-4">
+      <div className="flex items-center gap-2">
+        <button type="button" aria-label="前の月" className="rounded-full border border-app p-1.5" onClick={() => shiftMonth(-1)}><ChevronLeft size={16} /></button>
+        <span className="text-sm font-bold">{y}年{m}月</span>
+        <button type="button" aria-label="次の月" disabled={isCurrent} className="rounded-full border border-app p-1.5 disabled:opacity-40" onClick={() => shiftMonth(1)}><ChevronRight size={16} /></button>
+        <span className="flex-1" />
+        {data && (
+          <span className="text-xs text-muted">
+            {data.posts.length}日分・累計{data.total}日{data.streak > 1 && <span className="ml-2 font-bold text-orange-500">🔥{data.streak}日連続</span>}
+          </span>
+        )}
+      </div>
+      {error ? <p className="mt-4 text-sm text-red-500">{(error as Error).message}</p> : null}
+      <div className="mt-3 grid grid-cols-7 gap-1 text-center text-[11px] text-muted">
+        {["日", "月", "火", "水", "木", "金", "土"].map((d) => <span key={d}>{d}</span>)}
+      </div>
+      <div className="mt-1 grid grid-cols-7 gap-1">
+        {Array.from({ length: firstDow }).map((_, k) => <span key={`b${k}`} />)}
+        {Array.from({ length: daysInMonth }).map((_, k) => {
+          const dayKey = `${month}-${String(k + 1).padStart(2, "0")}`;
+          const post = byDay.get(dayKey);
+          const future = dayKey > todayKey;
+          return (
+            <button key={dayKey} type="button" disabled={!post}
+              onClick={() => post && setOpenPost({ ...post, author: { displayName: "自分" }, onTime: false })}
+              aria-label={`${m}月${k + 1}日${post ? " 投稿あり" : ""}`}
+              className={`relative aspect-[3/4] overflow-hidden rounded-lg text-xs ${post ? "bg-black" : future ? "opacity-30" : "bg-secondary"} ${dayKey === todayKey ? "ring-2 ring-accent" : ""}`}>
+              {post && isLogMediaUrl(post.backUrl) && (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={post.backUrl} alt="" className="absolute inset-0 h-full w-full object-cover" />
+              )}
+              <span className={`absolute left-1 top-0.5 font-bold ${post ? "text-white drop-shadow" : "text-muted"}`}>{k + 1}</span>
+            </button>
+          );
+        })}
+      </div>
+      {data && data.posts.length === 0 && <p className="mt-6 text-center text-sm text-muted">この月の思い出はまだないよ</p>}
+      {openPost && (
+        <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/80 p-4" onClick={() => setOpenPost(null)}>
+          <div className="w-full max-w-sm" onClick={(e) => e.stopPropagation()}>
+            <BdrCard post={openPost} noReactions />
+            <button type="button" onClick={() => setOpenPost(null)} className="mx-auto mt-3 block rounded-full bg-white px-5 py-2 text-sm font-bold text-black">閉じる</button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

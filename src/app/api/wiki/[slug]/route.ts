@@ -137,21 +137,46 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ slug: 
     return NextResponse.json({ error: "保護設定を変更する権限がありません" }, { status: 403 });
   }
 
+  // 公開状態の変更 (下書きへの戻し・公開) は作成者本人・管理者のみ。
+  // 従来は編集できる人なら誰でも published → draft にでき、他人の記事を
+  // 非公開にできてしまっていた。
+  if (
+    parsed.data.status !== undefined &&
+    parsed.data.status !== page.status &&
+    !viewer.isAdmin &&
+    page.createdById !== meId
+  ) {
+    return NextResponse.json({ error: "公開状態を変更する権限がありません" }, { status: 403 });
+  }
+
   // 同時編集の競合検出 (content の有無にかかわらず判定する)。
+  // 409 には最新の内容を添え、クライアントが3-wayマージできるようにする。
+  const conflictResponse = (latest: { title: string; content: string; summary: string | null; updatedAt: Date }) =>
+    NextResponse.json(
+      {
+        error: "他の人がこの記事を更新しました。最新の内容を確認してから保存してください",
+        latest: {
+          title: latest.title,
+          content: latest.content,
+          summary: latest.summary,
+          updatedAt: latest.updatedAt,
+        },
+      },
+      { status: 409 },
+    );
   if (parsed.data.baseUpdatedAt !== undefined) {
     const baseMs = new Date(parsed.data.baseUpdatedAt).getTime();
     if (Number.isNaN(baseMs)) {
       return NextResponse.json({ error: "baseUpdatedAt が不正です" }, { status: 400 });
     }
-    if (baseMs !== page.updatedAt.getTime()) {
-      return NextResponse.json(
-        { error: "他の人がこの記事を更新しました。最新の内容を確認してから保存してください" },
-        { status: 409 },
-      );
-    }
+    if (baseMs !== page.updatedAt.getTime()) return conflictResponse(page);
   }
 
-  const { content } = parsed.data;
+  // 変更のない content は revision を作らない (空編集で履歴が汚れるのを防ぐ)。
+  const content =
+    parsed.data.content !== undefined && parsed.data.content !== page.content
+      ? parsed.data.content
+      : undefined;
   // summary 未指定は現行維持、指定あり (null 含む) は置き換え。
   const summary =
     parsed.data.summary !== undefined ? normalizeWikiSummary(parsed.data.summary) : page.summary;
@@ -170,44 +195,37 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ slug: 
   if (parsed.data.isProtected !== undefined) pageData.isProtected = parsed.data.isProtected;
 
   try {
-    if (content === undefined) {
-      // フィールドだけの更新 (公開・タイトル・保護切替など)。revision は作らない。
-      const updated = await prisma.wikiPage.update({
-        where: { id: page.id },
-        data: pageData,
-        include: {
-          author: { select: wikiAuthorSelect },
-          lastEditor: { select: wikiAuthorSelect },
-        },
-      });
-      return NextResponse.json(toDetail(updated, viewer));
-    }
-
-    const charsAdded = content.length - page.content.length;
+    const include = {
+      author: { select: wikiAuthorSelect },
+      lastEditor: { select: wikiAuthorSelect },
+    };
+    // 比較して書き込む (compare-and-set)。上の baseUpdatedAt 照合と実際の更新の
+    // 間に別の保存が入っても、updatedAt が変わっていれば 0 件更新で検出できる。
     const updated = await prisma.$transaction(async (tx) => {
-      await tx.wikiRevision.create({
-        data: {
-          pageId: page.id,
-          content,
-          summary,
-          editSummary,
-          editorId: meId,
-          charsAdded,
-        },
+      const res = await tx.wikiPage.updateMany({
+        where: { id: page.id, updatedAt: page.updatedAt },
+        data: content === undefined ? pageData : { ...pageData, content, summary },
       });
-      return tx.wikiPage.update({
-        where: { id: page.id },
-        data: {
-          ...pageData,
-          content,
-          summary,
-        },
-        include: {
-          author: { select: wikiAuthorSelect },
-          lastEditor: { select: wikiAuthorSelect },
-        },
-      });
+      if (res.count === 0) return null;
+      if (content !== undefined) {
+        await tx.wikiRevision.create({
+          data: {
+            pageId: page.id,
+            content,
+            summary,
+            editSummary,
+            editorId: meId,
+            charsAdded: content.length - page.content.length,
+          },
+        });
+      }
+      return tx.wikiPage.findUnique({ where: { id: page.id }, include });
     });
+    if (!updated) {
+      const latest = await prisma.wikiPage.findUnique({ where: { id: page.id } });
+      if (!latest || latest.deletedAt) return NextResponse.json({ error: "ページが見つかりません" }, { status: 404 });
+      return conflictResponse(latest);
+    }
     return NextResponse.json(toDetail(updated, viewer));
   } catch (err) {
     return prismaErrorResponse(err, "PATCH /api/wiki/[slug]");

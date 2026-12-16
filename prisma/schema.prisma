@@ -195,6 +195,7 @@ model User {
   logRoomMembers  LogRoomMember[]
   logClips        LogClip[]
   bdrPosts        BdrPost[]
+  bdrReactions    BdrReaction[]
   wikiPages       WikiPage[]     @relation("WikiAuthor")
   wikiPagesEdited WikiPage[]     @relation("WikiLastEditor")
   wikiRevisions   WikiRevision[] @relation("WikiRevisionEditor")
@@ -2234,9 +2235,24 @@ model BdrPost {
   dayKey    String // JST "YYYY-MM-DD"
   isLate    Boolean  @default(false)
   createdAt DateTime @default(now())
+  reactions BdrReaction[]
 
   @@unique([authorId, dayKey])
   @@index([dayKey, createdAt])
+}
+
+// BeReal 風投稿へのリアクション (絵文字1人1つ)。2026-12-16。
+model BdrReaction {
+  id        String   @id @default(cuid())
+  postId    String
+  post      BdrPost  @relation(fields: [postId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  emoji     String   @db.VarChar(16)
+  createdAt DateTime @default(now())
+
+  @@unique([postId, userId])
+  @@index([userId])
 }
 
 

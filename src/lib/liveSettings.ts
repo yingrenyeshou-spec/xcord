@@ -41,13 +41,20 @@ export function normalizeLiveTags(raw: unknown): string[] {
   const seen = new Set<string>();
   const tags: string[] = [];
   for (const part of parts) {
-    const tag = part.trim().replace(/^#+/, "").slice(0, LIVE_TAG_LENGTH_MAX);
+    const tag = sanitizeSingleLine(part).replace(/^[#＃]+/, "").slice(0, LIVE_TAG_LENGTH_MAX);
     if (!tag || seen.has(tag)) continue;
     seen.add(tag);
     tags.push(tag);
     if (tags.length >= LIVE_TAG_MAX) break;
   }
   return tags;
+}
+
+/** 1行入力用: 制御文字・改行を取り除き、連続する空白を1つにまとめる。 */
+export function sanitizeSingleLine(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  // eslint-disable-next-line no-control-regex
+  return raw.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").replace(/\s{2,}/g, " ").trim();
 }
 
 export function normalizeLiveCategory(raw: unknown): LiveCategory {
@@ -63,8 +70,8 @@ export function normalizeLiveCategory(raw: unknown): LiveCategory {
 export function parseLiveSettings(
   body: any,
 ): { ok: true; value: LiveSettingsInput } | { ok: false; error: string } {
-  const title = typeof body?.title === "string" ? body.title.trim() : "";
-  const description = typeof body?.description === "string" ? body.description.trim() : "";
+  const title = sanitizeSingleLine(body?.title);
+  const description = typeof body?.description === "string" ? body.description.replace(/\r\n?/g, "\n").trim() : "";
   if (!title || title.length > 100) return { ok: false, error: "タイトルは1〜100文字で入力してください" };
   if (description.length > 500) return { ok: false, error: "説明は500文字以内で入力してください" };
   const thumbnailRaw = typeof body?.thumbnailUrl === "string" ? body.thumbnailUrl.trim() : "";

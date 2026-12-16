@@ -6,6 +6,7 @@ import { captureScreen, captureGameCanvas } from "@/lib/screenCapture";
 import { acquireCallWakeLock, releaseCallWakeLock } from "@/lib/callWakeLock";
 import { applyVideoSenderBitrate, callAudioConstraints, callVideoConstraints, getUserMediaWithSavedMicFallback, getUserMediaWithSavedVideoFallback, setCallDeviceId } from "@/lib/callDevices";
 import { callMediaErrorMessage, isMediaError } from "@/lib/callMediaError";
+import { classifyCallQuality, type CallQuality } from "@/lib/callQuality";
 
 // DM用 1対1 WebRTC通話フック
 // callId をルームキーとしてP2P接続を確立する(2人専用のシンプルなmesh)
@@ -491,6 +492,62 @@ export function useWebRTCCall() {
       void restartIceForPeer(pc, targetSocketId, callId);
     }
   }, [restartIceForPeer]);
+
+  // 接続品質の計測 (getStats を4秒おき)。RTT は選択中の candidate-pair、
+  // 損失率は受信音声/映像 RTP の packetsLost 差分から求める。
+  const [connectionQuality, setConnectionQuality] = useState<CallQuality | null>(null);
+  useEffect(() => {
+    if (!connected) { setConnectionQuality(null); return; }
+    let stopped = false;
+    let prevLost = 0;
+    let prevRecv = 0;
+    const tick = async () => {
+      const pc = Array.from(pcsRef.current.values()).find((p) => p.connectionState === "connected");
+      if (!pc || typeof pc.getStats !== "function") return;
+      try {
+        const report = await pc.getStats();
+        let rtt: number | null = null;
+        let lost = 0;
+        let recv = 0;
+        report.forEach((r: any) => {
+          if (r.type === "candidate-pair" && (r.nominated || r.state === "succeeded") && typeof r.currentRoundTripTime === "number") {
+            rtt = r.currentRoundTripTime * 1000;
+          } else if (r.type === "inbound-rtp" && !r.isRemote) {
+            lost += r.packetsLost || 0;
+            recv += r.packetsReceived || 0;
+          }
+        });
+        let lossPct: number | null = null;
+        const dLost = lost - prevLost;
+        const dRecv = recv - prevRecv;
+        if (dRecv + dLost > 20 && dLost >= 0) lossPct = (dLost / (dRecv + dLost)) * 100;
+        prevLost = lost;
+        prevRecv = recv;
+        if (!stopped) setConnectionQuality(classifyCallQuality(rtt, lossPct));
+      } catch {}
+    };
+    const id = window.setInterval(() => { void tick(); }, 4000);
+    return () => { stopped = true; window.clearInterval(id); };
+  }, [connected]);
+
+  // ネットワーク復帰 (online) で未接続の PC をすぐ ICE 再開する。
+  // 長い圏外の間に再試行回数 (上限2回) を使い切ると、復帰しても
+  // 通話が二度と戻らなかった。回数と待機をリセットして再開する。
+  useEffect(() => {
+    const onOnline = () => {
+      const callId = callIdRef.current;
+      if (!callId) return;
+      pcsRef.current.forEach((pc, socketId) => {
+        if (pc.connectionState === "connected" || pc.connectionState === "closed" || pc.connectionState === "new") return;
+        iceRestartAttemptsRef.current.delete(socketId);
+        iceRestartInFlightRef.current.delete(socketId);
+        clearIceRecoveryTimer(socketId);
+        handleIceFailure(pc, socketId, callId);
+      });
+    };
+    window.addEventListener("online", onOnline);
+    return () => window.removeEventListener("online", onOnline);
+  }, [handleIceFailure]);
 
   const createPeerConnection = useCallback((targetSocketId: string, callId: string, stream: MediaStream) => {
     const pc = new RTCPeerConnection({ iceServers: getIceServers() });
@@ -1852,5 +1909,5 @@ export function useWebRTCCall() {
 
   useEffect(() => () => cleanup(), []); // eslint-disable-line
 
-  return { localStream, remotePeers, connected, videoEnabled, audioEnabled, screenSharing, localScreenStream, remoteScreenSharing, remoteVideoEnabled, remoteAudioEnabled, startCall, endCall, toggleVideo, toggleAudio, toggleScreenShare, shareGameScreen, switchAudioInput, switchVideoInput };
+  return { connectionQuality, localStream, remotePeers, connected, videoEnabled, audioEnabled, screenSharing, localScreenStream, remoteScreenSharing, remoteVideoEnabled, remoteAudioEnabled, startCall, endCall, toggleVideo, toggleAudio, toggleScreenShare, shareGameScreen, switchAudioInput, switchVideoInput };
 }

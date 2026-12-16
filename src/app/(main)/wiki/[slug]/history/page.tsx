@@ -2,14 +2,14 @@
 // 各版の表示は GET /api/wiki/[slug]/revisions/[id]、
 // 復元は POST /api/wiki/[slug]/revert。
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import useSWR from "swr";
 import { History, RotateCcw, X } from "lucide-react";
 import { renderAiMarkdown } from "@/lib/aiMarkdown";
 import { useMe } from "@/hooks/useSharedData";
-import { diffLines, type DiffLine } from "@/lib/wikiDiff";
+import WikiDiffView from "@/components/wiki/WikiDiffView";
 import {
   formatWikiDateTime,
   wikiFetcher,
@@ -19,67 +19,6 @@ import {
 } from "../../wikiTypes";
 
 const PAGE_LIMIT = 20;
-
-// 長い共通部分は折りたたみ、変更箇所の前後 3行だけ表示する。
-function renderFoldedDiff(lines: DiffLine[]) {
-  const rows: React.ReactNode[] = [];
-  let i = 0;
-  while (i < lines.length) {
-    const line = lines[i];
-    if (line.type === "same") {
-      let j = i;
-      while (j < lines.length && lines[j].type === "same") j++;
-      const run = lines.slice(i, j);
-      if (run.length > 6) {
-        run.slice(0, 3).forEach((l, k) => {
-          rows.push(
-            <div key={`${i}-a${k}`} className="px-2 py-0.5 whitespace-pre-wrap break-words text-muted">
-              {"  "}
-              {l.text || " "}
-            </div>,
-          );
-        });
-        rows.push(
-          <div key={`${i}-fold`} className="px-2 py-0.5 text-xs text-muted">
-            … {run.length - 6}行省略
-          </div>,
-        );
-        run.slice(-3).forEach((l, k) => {
-          rows.push(
-            <div key={`${i}-b${k}`} className="px-2 py-0.5 whitespace-pre-wrap break-words text-muted">
-              {"  "}
-              {l.text || " "}
-            </div>,
-          );
-        });
-      } else {
-        run.forEach((l, k) => {
-          rows.push(
-            <div key={`${i}-${k}`} className="px-2 py-0.5 whitespace-pre-wrap break-words text-muted">
-              {"  "}
-              {l.text || " "}
-            </div>,
-          );
-        });
-      }
-      i = j;
-    } else {
-      const sign = line.type === "add" ? "+" : "−";
-      rows.push(
-        <div
-          key={i}
-          className={`px-2 py-0.5 whitespace-pre-wrap break-words ${
-            line.type === "add" ? "bg-green-500/10 text-ok" : "bg-red-500/10 text-error"
-          }`}
-        >
-          {sign} {line.text || " "}
-        </div>,
-      );
-      i++;
-    }
-  }
-  return <div className="font-mono text-xs leading-relaxed">{rows}</div>;
-}
 
 export default function WikiHistoryPage() {
   const params = useParams();
@@ -114,6 +53,18 @@ export default function WikiHistoryPage() {
   const [confirmRevert, setConfirmRevert] = useState<WikiRevision | null>(null);
   const [revertingId, setRevertingId] = useState<string | null>(null);
   const [revertError, setRevertError] = useState("");
+
+  // Esc でモーダルを閉じる。
+  useEffect(() => {
+    if (!viewing && !confirmRevert) return;
+    const h = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (confirmRevert) setConfirmRevert(null);
+      else closeModal();
+    };
+    window.addEventListener("keydown", h);
+    return () => window.removeEventListener("keydown", h);
+  }, [viewing, confirmRevert]);
 
   const revisions: WikiRevision[] = [
     ...(Array.isArray(data?.revisions) ? data.revisions : []),
@@ -312,6 +263,9 @@ export default function WikiHistoryPage() {
 
       {viewing && (
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="版の内容"
           className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 p-4"
           onClick={closeModal}
         >
@@ -369,7 +323,7 @@ export default function WikiHistoryPage() {
                 ) : prevContent === undefined ? (
                   <p className="text-sm text-muted">差分を読み込み中…</p>
                 ) : (
-                  renderFoldedDiff(diffLines(prevContent, viewing.content))
+                  <WikiDiffView oldText={prevContent} newText={viewing.content} />
                 )}
               </div>
             ) : (

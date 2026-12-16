@@ -1,4 +1,5 @@
 "use client";
+import { CALL_QUALITY_LABEL } from "@/lib/callQuality";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { PhoneOff, Video, VideoOff, Mic, MicOff, ScreenShare, ScreenShareOff, Headphones, Minus, Maximize2, Volume2, PictureInPicture2 } from "lucide-react";
 import { useWebRTCCall } from "@/hooks/useWebRTCCall";
@@ -122,7 +123,7 @@ const formatDuration = formatCallDuration;
 
 // 1:1 通話モーダル。通話時間の表示 / 切断時の DB ログ保存 / 「不在着信」「何分電話したか」の記録を行う
 export default function CallModal({ callId, myUserId, partnerName, video, onEnd, autoStart, partnerUserId, isCaller, floating, onMinimize, onRestoreFullscreen }: CallModalProps) {
-  const { localStream, remotePeers, connected, videoEnabled, audioEnabled, screenSharing, localScreenStream, remoteScreenSharing, remoteVideoEnabled, remoteAudioEnabled, startCall, endCall, toggleVideo, toggleAudio, toggleScreenShare, switchAudioInput, switchVideoInput } = useWebRTCCall();
+  const { connectionQuality, localStream, remotePeers, connected, videoEnabled, audioEnabled, screenSharing, localScreenStream, remoteScreenSharing, remoteVideoEnabled, remoteAudioEnabled, startCall, endCall, toggleVideo, toggleAudio, toggleScreenShare, switchAudioInput, switchVideoInput } = useWebRTCCall();
   // 2026-11-24 0541 #13: 相手映像の表示条件。ストリームの有無だけでは
   // 足りない（音声のみ通話では映像トラックが無く、カメラOFFではトラックが
   // muted、画面共有終了では ended になる。いずれも黒画面・最終フレームに
@@ -902,6 +903,16 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
           <div className="absolute top-3 left-3 z-10 bg-black/50 backdrop-blur px-2.5 py-1 rounded-full text-white text-xs flex items-center gap-2">
             <span className="w-2 h-2 rounded-full bg-green-500 animate-pulse" />
             {formatDuration(elapsed)}
+            {connectionQuality && connectionQuality !== "good" && (
+              <span
+                role="status"
+                title={CALL_QUALITY_LABEL[connectionQuality]}
+                aria-label={CALL_QUALITY_LABEL[connectionQuality]}
+                className={connectionQuality === "poor" ? "text-red-400" : "text-yellow-400"}
+              >
+                ⚠ {connectionQuality === "poor" ? "不安定" : "やや不安定"}
+              </span>
+            )}
           </div>
         )}
         {screenSharing && (
