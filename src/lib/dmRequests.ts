@@ -38,6 +38,29 @@ export async function dmRequestNeeded(fromUserId: string, toUserId: string, clie
 // 却下後24hと同じ）。却下された送信者がメッセージを送っても、この期間内は
 // pending へ復活しない。却下した本人（= 却下行の toUserId）が逆方向から
 // 送る場合は別行のため、ここには来ずクールダウンの対象外になる。
+// 2026-12-16 日次 #7: 編集・リアクション保存前の申請制ゲート。
+// 相手が自分をフォロー中 / どちら向きか承認済み / 自分→相手の申請が
+// pending (承認まで相手に見えない) のときだけ許可する。フォロー中時代の
+// 旧メッセージを、フォロー解除後に編集して新規本文を読ませる迂回を塞ぐ。
+export async function dmInteractionAllowed(actorId: string, partnerId: string): Promise<boolean> {
+  const [partnerFollowsActor, request] = await Promise.all([
+    prisma.follow.findUnique({
+      where: { followerId_followingId: { followerId: partnerId, followingId: actorId } },
+      select: { followerId: true },
+    }),
+    prisma.dMRequest.findFirst({
+      where: {
+        OR: [
+          { fromUserId: actorId, toUserId: partnerId, status: { in: ["accepted", "pending"] } },
+          { fromUserId: partnerId, toUserId: actorId, status: "accepted" },
+        ],
+      },
+      select: { id: true },
+    }),
+  ]);
+  return !!partnerFollowsActor || !!request;
+}
+
 export const DM_DECLINE_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 
 // 2026-12-14 連続スイープ 2141 #19: client に Tx を渡せるようにする。

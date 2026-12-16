@@ -14,7 +14,7 @@ import { baseEmoji, isSuperEmoji, SUPER_DAILY_LIMIT } from "@/lib/superReaction"
 const MAX_REACTION_KINDS = 20;
 import { checkSuperDailyLimit, lockSuperReactionUser, recordSuperReactionUsage } from "@/lib/superReactionServer";
 import { hasActiveTimeout } from "@/lib/timeout";
-import { cancelledHiddenPartnerIds, declinedHiddenPartnerIds, dmHiddenBeforeAt } from "@/lib/dmRequests";
+import { cancelledHiddenPartnerIds, declinedHiddenPartnerIds, dmHiddenBeforeAt, dmInteractionAllowed } from "@/lib/dmRequests";
 
 export async function POST(req: Request, context: { params: Promise<{ userId: string }> }) {
   const params = await context.params;
@@ -110,6 +110,10 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
   }
 
   const existing = await prisma.dMReaction.findUnique({ where: { userId_messageId_emoji: { userId, messageId, emoji } } });
+  // 2026-12-16 日次 #7: 新規リアクションは申請制ゲートを通す (解除は許可)。
+  if (!existing && !(await dmInteractionAllowed(userId, partnerId))) {
+    return NextResponse.json({ error: "メッセージ申請の承認が必要です" }, { status: 403 });
+  }
 
   let reacted: boolean;
   if (existing) {

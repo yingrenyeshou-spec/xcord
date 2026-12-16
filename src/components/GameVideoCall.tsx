@@ -196,11 +196,13 @@ export default function GameVideoCall() {
     fetcher,
   );
 
-  const voiceChannels: { id: string; name: string; serverId: string; serverName: string }[] = (servers ?? []).flatMap(
+  // 2026-12-16 日次 #15: ステージチャンネルも一覧に出す (聴衆判定は
+  // VoiceCallContext.join が stage API で自動確定する)。
+  const voiceChannels: { id: string; name: string; serverId: string; serverName: string; type: string }[] = (servers ?? []).flatMap(
     (s: any) =>
       (s.channels ?? [])
-        .filter((c: any) => c.type === "voice")
-        .map((c: any) => ({ id: c.id, name: c.name, serverId: s.id, serverName: s.name })),
+        .filter((c: any) => c.type === "voice" || c.type === "stage")
+        .map((c: any) => ({ id: c.id, name: c.name, serverId: s.id, serverName: s.name, type: c.type })),
   );
 
   // DM通話が始まったらこのウィンドウは閉じる（フローティングの CallModal が通話画面になる）。
@@ -257,7 +259,7 @@ export default function GameVideoCall() {
           >
             <Video size={15} className="text-muted shrink-0" />
             <span className="flex-1 min-w-0">
-              <span className="block text-sm font-bold truncate">{ch.name}</span>
+              <span className="block text-sm font-bold truncate">{ch.name}{ch.type === "stage" && <span className="ml-1.5 text-[10px] font-bold text-amber-400">ステージ</span>}</span>
               <span className="block text-[11px] text-muted truncate">{ch.serverName}</span>
             </span>
             {joiningChannel === ch.id ? (
@@ -275,6 +277,7 @@ export default function GameVideoCall() {
                 >
                   <Headphones size={13} /> 音声のみ
                 </button>
+                {ch.type !== "stage" && (
                 <button
                   type="button"
                   disabled={voice.dmCallActive || voice.joining}
@@ -284,6 +287,7 @@ export default function GameVideoCall() {
                 >
                   <Video size={13} /> ビデオ
                 </button>
+                )}
               </>
             )}
           </div>
@@ -292,7 +296,8 @@ export default function GameVideoCall() {
     </div>
   );
 
-  const callFriend = async (partner: any) => {
+  // 2026-12-16 日次 #15: DM発信も音声のみ/ビデオを選べる (従来は常時ビデオ)。
+  const callFriend = async (partner: any, withVideo: boolean) => {
     if (!meId || callingUserId) return;
     // 2026-12-14 連続スイープ 2141 次点: DM通話中に別フレンドへ
     // 発信すると startOutgoingCall は既存 callId を返して正常終了
@@ -309,7 +314,7 @@ export default function GameVideoCall() {
     setError("");
     setCallingUserId(partnerId);
     try {
-      await startOutgoingCall(partnerId, partnerName, true, meId, meName);
+      await startOutgoingCall(partnerId, partnerName, withVideo, meId, meName);
       // 成功すれば GlobalCallManager が CallModal（フローティング）を出す。
       // このウィンドウは dmCallActive の effect で閉じる。
     } catch {
@@ -572,12 +577,9 @@ export default function GameVideoCall() {
                       const partner = d.partner ?? {};
                       const partnerName = partner.displayName || partner.username || "フレンド";
                       return (
-                        <button
+                        <div
                           key={partner.id ?? d.id}
-                          type="button"
-                          disabled={callingUserId === partner.id || voice.dmCallActive}
-                          onClick={() => void callFriend(partner)}
-                          className="w-full flex items-center gap-2 px-3 py-2 rounded-xl hover:bg-secondary text-left disabled:opacity-50"
+                          className="w-full flex items-center gap-2 px-3 py-2 rounded-xl hover:bg-secondary text-left"
                         >
                           <Avatar src={partner.avatarUrl} name={partnerName} size={32} />
                           <span className="flex-1 min-w-0 text-sm font-bold truncate">{partnerName}</span>
@@ -586,11 +588,28 @@ export default function GameVideoCall() {
                               <Loader2 size={13} className="animate-spin" /> 呼び出し中…
                             </span>
                           ) : (
-                            <span className="text-xs font-bold accent shrink-0 inline-flex items-center gap-1">
-                              <Video size={13} /> 通話
-                            </span>
+                            <>
+                              <button
+                                type="button"
+                                disabled={voice.dmCallActive}
+                                onClick={() => void callFriend(partner, false)}
+                                className="text-xs font-bold shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-secondary hover:bg-tertiary disabled:opacity-50"
+                                title="音声のみで発信"
+                              >
+                                <Phone size={13} /> 音声
+                              </button>
+                              <button
+                                type="button"
+                                disabled={voice.dmCallActive}
+                                onClick={() => void callFriend(partner, true)}
+                                className="text-xs font-bold accent shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-secondary hover:bg-tertiary disabled:opacity-50"
+                                title="ビデオ付きで発信"
+                              >
+                                <Video size={13} /> ビデオ
+                              </button>
+                            </>
                           )}
-                        </button>
+                        </div>
                       );
                     })
                   )}

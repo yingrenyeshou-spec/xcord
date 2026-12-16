@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Volume2 } from "lucide-react";
 import { useVoiceCall } from "@/contexts/VoiceCallContext";
 import { applyCallSpeaker, CALL_DEVICE_CHANGED_EVENT } from "@/lib/callDevices";
+import { applyPeerVolume } from "@/lib/peerVolumeAudio";
 
 // 2026-12-07 blitz I班 #2: ボイスチャンネル参加中の常駐・隠し音声層。
 // VoiceCallProvider（(main) レイアウト層）に置き、ページを移動しても
@@ -18,7 +19,7 @@ function readPeerVolume(userId: string): number {
   try {
     const map = JSON.parse(localStorage.getItem("xcord.peerVolumes") || "{}");
     const v = map[userId];
-    return typeof v === "number" && v >= 0 && v <= 1 ? v : 1;
+    return typeof v === "number" && v >= 0 && v <= 2 ? v : 1;
   } catch {
     return 1;
   }
@@ -41,7 +42,7 @@ function PeerAudio({ userId, stream, deafened }: { userId: string; stream: Media
     const el = audioRef.current;
     if (!el) return;
     el.srcObject = stream ?? null;
-    el.volume = readPeerVolume(userId);
+    applyPeerVolume(el, readPeerVolume(userId));
     if (stream) tryPlay();
     else setPlayBlocked(false);
   }, [stream, userId, tryPlay]);
@@ -82,7 +83,7 @@ function PeerAudio({ userId, stream, deafened }: { userId: string; stream: Media
       const d = (e as CustomEvent<{ userId?: string; volume?: number }>).detail;
       if (d?.userId !== userId || !audioRef.current) return;
       if (typeof d.volume !== "number" || !Number.isFinite(d.volume)) return;
-      audioRef.current.volume = Math.min(1, Math.max(0, d.volume));
+      applyPeerVolume(audioRef.current, d.volume);
     };
     window.addEventListener("xcord:peer-volume-changed", onVolume);
     return () => window.removeEventListener("xcord:peer-volume-changed", onVolume);
@@ -105,15 +106,16 @@ function PeerAudio({ userId, stream, deafened }: { userId: string; stream: Media
 }
 
 export default function VoiceResidentAudio() {
-  const { peers, deafened } = useVoiceCall();
+  const { peers, deafened, blockedPeerIds } = useVoiceCall();
   return (
     // 再生ブロック時のボタンが見えるよう、ラッパーは隠さない
     // (<audio> 自体は hidden。#45)。
     <div>
       {peers
         .filter((p) => p.stream)
+        // 2026-12-16 日次 #13: ブロック相手はローカルで自動ミュート。
         .map((p) => (
-          <PeerAudio key={p.socketId} userId={p.userId} stream={p.stream ?? null} deafened={deafened} />
+          <PeerAudio key={p.socketId} userId={p.userId} stream={p.stream ?? null} deafened={deafened || blockedPeerIds.has(p.userId)} />
         ))}
     </div>
   );

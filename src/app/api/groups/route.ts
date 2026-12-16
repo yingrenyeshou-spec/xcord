@@ -186,9 +186,14 @@ export async function POST(req: Request) {
   }
   // 2026-11-22 1341 #13: 存在しない memberId は nested create が FK 違反
   // (P2003) で 500 になるため、事前に存在確認して 404 を返す（招待側と同じ方式）。
-  const existingUsers = await prisma.user.findMany({ where: { id: { in: otherMemberIds } }, select: { id: true } });
+  const existingUsers = await prisma.user.findMany({ where: { id: { in: otherMemberIds } }, select: { id: true, isBot: true } });
   if (existingUsers.length !== otherMemberIds.length) {
     return NextResponse.json({ error: "存在しないユーザーが含まれています" }, { status: 404 });
+  }
+  // 2026-12-16 日次 #6: Bot はグループメンバーにできない (譲渡先になると
+  // 誰も管理できない凍結グループになる。サーバー譲渡の Bot 拒否と揃える)。
+  if (existingUsers.some((u) => u.isBot)) {
+    return NextResponse.json({ error: "Botはグループに追加できません" }, { status: 400 });
   }
   // 2026-11-23 2141 #9: メンバー集合が完全一致するグループが既にあれば、
   // 新規作成せず既存のものを返す。無いと同じ人たちで区別の付かない同一

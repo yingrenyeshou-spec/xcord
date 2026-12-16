@@ -60,7 +60,8 @@ function webPushUrlFor(params: {
       ? `/servers/${serverId}/channels/${channelId}?game=${entityId}`
       : "/notifications";
   }
-  if (type.startsWith("group_") && entityId) return `/groups/${entityId}`;
+  // 2026-12-16 日次 #9: グループメンションは該当メッセージへ直行する。
+  if (type.startsWith("group_") && entityId) return messageId ? `/groups/${entityId}?message=${messageId}` : `/groups/${entityId}`;
   return "/notifications";
 }
 
@@ -144,7 +145,9 @@ export async function pushNotification(params: {
     // バッジ件数キャッシュを無効化する。従来は既読化側でしか
     // 無効化されず、新着が最大 30 秒バッジに反映されなかった。
     // 件数に影響しない平文・無音内部種別では捨てない。
-    if (!COUNT_NEUTRAL_TYPES.has(params.type)) {
+    // 2026-12-16 日次 #9: messageId 付き group_message はメンションの
+    // DB行を持つため、バッジ件数キャッシュも無効化する。
+    if (!COUNT_NEUTRAL_TYPES.has(params.type) || (params.type === "group_message" && params.messageId)) {
       invalidateNotificationCountCache(params.recipientId);
     }
     // 2026-12-12 日次 #1 (通知班): Web Push (タブを閉じていても届く)。
@@ -1053,11 +1056,20 @@ export function pushGroupMessage(conversationId: string, message: any, audienceU
       void (async () => {
         let blockedRecipients = new Set<string>();
         try {
+          // 2026-12-16 日次 #17: 引用ブロック判定は双方向 (履歴GETと揃える)。
+          // 被ブロック者へも引用全文をライブ配信しない。
           const blocks = await prisma.block.findMany({
-            where: { blockerId: { in: audienceUserIds }, blockedId: replySenderId },
-            select: { blockerId: true },
+            where: {
+              OR: [
+                { blockerId: { in: audienceUserIds }, blockedId: replySenderId },
+                { blockerId: replySenderId, blockedId: { in: audienceUserIds } },
+              ],
+            },
+            select: { blockerId: true, blockedId: true },
           });
-          blockedRecipients = new Set(blocks.map((b) => b.blockerId));
+          blockedRecipients = new Set(
+            blocks.map((b) => (b.blockerId === replySenderId ? b.blockedId : b.blockerId))
+          );
         } catch (err) {
           console.error("[pushGroupMessage] reply block check failed", err);
           blockedRecipients = new Set(audienceUserIds);

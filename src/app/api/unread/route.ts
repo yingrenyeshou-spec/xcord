@@ -96,7 +96,8 @@ export async function GET() {
     const hiddenBefore = hiddenBeforeByPartner.get(c.fromId);
     if (hiddenBefore) {
       count -= await prisma.dMCallLog.count({
-        where: { fromId: c.fromId, toId: me, status: "missed", calleeSeenAt: null, endedAt: { not: null, lte: hiddenBefore } },
+        // 2026-12-16 日次 #19: DM一覧・通話ログと同じ startedAt 基準に揃える。
+        where: { fromId: c.fromId, toId: me, status: "missed", calleeSeenAt: null, startedAt: { lte: hiddenBefore } },
       });
     }
     if (count > 0) dmByUser[c.fromId] = (dmByUser[c.fromId] || 0) + count;

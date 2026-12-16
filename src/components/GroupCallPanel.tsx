@@ -70,7 +70,7 @@ function PeerTile({ peer, focused, onFocus }: { peer: VoicePeer; focused?: boole
       )}
       <div className="absolute bottom-2 right-2 flex items-center gap-1 bg-black/60 rounded px-1.5 py-1 opacity-100 lg:opacity-0 lg:group-hover:opacity-100 focus-within:opacity-100 transition-opacity" onClick={(e) => e.stopPropagation()}>
         <Volume2 size={12} className="text-white shrink-0" />
-        <input type="range" min={0} max={100} step={10} value={Math.round(volume * 100)} onChange={(e) => setVolume(Number(e.target.value) / 100)} className="w-20 accent-emerald-500" aria-label={`${peer.displayName || peer.name} の音量`} />
+        <input type="range" min={0} max={200} step={10} value={Math.round(volume * 100)} onChange={(e) => setVolume(Number(e.target.value) / 100)} className="w-20 accent-emerald-500" aria-label={`${peer.displayName || peer.name} の音量`} />
       </div>
     </div>
   );

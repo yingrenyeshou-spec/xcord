@@ -163,6 +163,12 @@ export default function GroupSettingsModal({
               <Camera size={20} className="text-white" />
             </span>
           </button>
+          {/* 2026-12-16 日次 追加所見: アイコンを削除して既定に戻せる。 */}
+          {canEditProfile && iconUrl && (
+            <button type="button" onClick={() => setIconUrl("")} disabled={uploading} className="text-xs text-red-400 hover:text-red-300 disabled:opacity-50">
+              アイコンを削除
+            </button>
+          )}
           <div className="text-xs text-muted flex items-center gap-1">
             <Users size={12} /> {memberCount}人のメンバー
           </div>

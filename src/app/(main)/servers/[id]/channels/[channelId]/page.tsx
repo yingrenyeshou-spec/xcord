@@ -4395,7 +4395,7 @@ function VoiceChannelPanel({
               </div>
             )}
             {isThisChannel && peers.map((p) => (
-              <PeerTile key={p.socketId} peer={p} deafened={deafened} />
+              <PeerTile key={p.socketId} peer={p} deafened={deafened} canModerate={canKick} serverId={serverId} channelId={channelId} />
             ))}
             {/* 2026-11-24 日次 #20: 未参加時も voice:state の参加者を
                 ピアタイルと同じ見た目（アバター＋名前）で出す。
@@ -5863,7 +5863,21 @@ function VoiceChatSidebar({
   );
 }
 
-function PeerTile({ peer, deafened }: { peer: any; deafened?: boolean }) {
+function PeerTile({ peer, deafened, canModerate, serverId, channelId }: { peer: any; deafened?: boolean; canModerate?: boolean; serverId?: string; channelId?: string }) {
+  // 2026-12-16 日次 #21: モデレーターのサーバーミュート・切断。
+  const moderateVoice = async (action: "mute" | "disconnect") => {
+    if (!serverId || !channelId) return;
+    if (action === "disconnect" && !window.confirm(`${peer.displayName || peer.name} をボイスチャンネルから切断しますか？`)) return;
+    const res = await fetch(`/api/servers/${serverId}/channels/${channelId}/voice-moderation`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ userId: peer.userId, action }),
+    }).catch(() => null);
+    if (!res?.ok) {
+      const data = await res?.json().catch(() => null);
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: data?.error || "操作に失敗しました", kind: "discord" } }));
+    }
+  };
   const videoRef = useRef<HTMLVideoElement>(null);
   const [volume, setVolume] = usePeerVolume(peer.userId);
   // B-38 修正: これまで videoRef にストリームが一度も繋がれておらず、
@@ -5872,7 +5886,7 @@ function PeerTile({ peer, deafened }: { peer: any; deafened?: boolean }) {
     if (videoRef.current) videoRef.current.srcObject = peer.stream || null;
   }, [peer.stream]);
   useEffect(() => {
-    if (videoRef.current) videoRef.current.volume = volume;
+    if (videoRef.current) videoRef.current.volume = Math.min(1, volume);
   }, [volume, peer.stream]);
   const level = Math.min(1, Math.max(0, peer.speakingLevel || 0));
   // 画面共有中の相手の映像トラックは「共有画面」になっているため、
@@ -5930,7 +5944,13 @@ function PeerTile({ peer, deafened }: { peer: any; deafened?: boolean }) {
       )}
       <div className="absolute bottom-2 right-2 flex items-center gap-1 bg-black/60 rounded px-1.5 py-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity" onClick={(e) => e.stopPropagation()}>
         <Volume2 size={12} className="text-white shrink-0" />
-        <input type="range" min={0} max={100} step={10} value={Math.round(volume * 100)} onChange={(e) => setVolume(Number(e.target.value) / 100)} className="w-20 accent-emerald-500" aria-label={`${peer.displayName || peer.name} の音量`} />
+        <input type="range" min={0} max={200} step={10} value={Math.round(volume * 100)} onChange={(e) => setVolume(Number(e.target.value) / 100)} className="w-20 accent-emerald-500" aria-label={`${peer.displayName || peer.name} の音量`} />
+        {canModerate && (
+          <>
+            <button type="button" onClick={() => void moderateVoice("mute")} className="text-white hover:text-red-300 shrink-0" title="サーバーミュート" aria-label={`${peer.displayName || peer.name} をサーバーミュート`}><MicOff size={13} /></button>
+            <button type="button" onClick={() => void moderateVoice("disconnect")} className="text-white hover:text-red-300 shrink-0" title="切断" aria-label={`${peer.displayName || peer.name} を切断`}><PhoneOff size={13} /></button>
+          </>
+        )}
       </div>
     </div>
   );

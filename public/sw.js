@@ -20,15 +20,39 @@ self.addEventListener("push", (event) => {
   // 会話) の2通目以降も音・振動で知らせる。従来は無音で上書きされ
   // 気づけなかった。renotify は tag がある場合のみ有効だが、ここは
   // 常に tag を付けるため問題ない。
-  const promise = self.registration.showNotification(data.title || "xcord", {
-    body: data.body || "",
-    icon: "/icon-192.png",
-    badge: "/icon-192.png",
-    tag: data.tag || "xcord",
-    renotify: true,
-    data: { url: data.url || "/notifications" },
-  });
+  const promise = Promise.all([
+    // 2026-12-14 連続スイープ 2341 #15: ローテーション再登録の
+    // 再送印が残っていたら、Push 受信のついでに再送を試みる
+    // (未ログインで失敗した分がログイン後の最初の Push で直る)。
+    retryPendingPushRotation().catch(() => {}),
+    self.registration.showNotification(data.title || "xcord", {
+      body: data.body || "",
+      icon: "/icon-192.png",
+      badge: "/icon-192.png",
+      tag: data.tag || "xcord",
+      renotify: true,
+      data: { url: data.url || "/notifications" },
+    }),
+  ]);
   event.waitUntil(promise);
+});
+
+// 2026-12-16 日次 #14: ページ側 (GlobalCallManager) からの依頼で
+// 同 tag の通知を閉じる (着信に応答/拒否/キャンセルした後など)。
+self.addEventListener("message", (event) => {
+  const data = event.data || {};
+  if (data.type !== "close-notifications" || !Array.isArray(data.tags)) return;
+  const tags = data.tags.filter((t) => typeof t === "string" && t);
+  if (tags.length === 0) return;
+  event.waitUntil(
+    Promise.all(
+      tags.map((tag) =>
+        self.registration.getNotifications({ tag }).then((list) => {
+          list.forEach((n) => n.close());
+        }).catch(() => {})
+      )
+    )
+  );
 });
 
 self.addEventListener("notificationclick", (event) => {
@@ -77,12 +101,108 @@ self.addEventListener("notificationclick", (event) => {
   event.waitUntil(promise);
 });
 
+// 2026-12-14 連続スイープ 2341 #15: ローテーション再登録に失敗した
+// ときの再送印。Cache Storage に {endpoint, keys, oldEndpoint} を残し、
+// activate / 次の Push / クライアント側の再登録 (pushClient) で再送する。
+// 従来は失敗が握りつぶされ、未ログイン時のローテーションでは死に購読が
+// 上限枠を占有し続け、新 endpoint が永遠に登録されなかった。
+const PUSH_ROTATION_CACHE = "xcord-push-rotation";
+const PUSH_ROTATION_KEY = "/__push-rotation-pending";
+
+async function savePendingPushRotation(payload) {
+  try {
+    const cache = await caches.open(PUSH_ROTATION_CACHE);
+    await cache.put(
+      PUSH_ROTATION_KEY,
+      new Response(JSON.stringify(payload), { headers: { "Content-Type": "application/json" } })
+    );
+  } catch (_) {}
+}
+
+async function loadPendingPushRotation() {
+  try {
+    const cache = await caches.open(PUSH_ROTATION_CACHE);
+    const res = await cache.match(PUSH_ROTATION_KEY);
+    if (!res) return null;
+    const data = await res.json();
+    return data && typeof data === "object" ? data : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function clearPendingPushRotation() {
+  try {
+    const cache = await caches.open(PUSH_ROTATION_CACHE);
+    await cache.delete(PUSH_ROTATION_KEY);
+  } catch (_) {}
+}
+
+// 新 endpoint を登録し、成功したら旧 endpoint 行を DELETE して再送印を
+// 消す。失敗 (未ログイン 401・通信断等) したら再送印を残す。
+async function registerRotatedSubscription(payload) {
+  try {
+    const res = await fetch("/api/me/push-subscriptions", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw new Error("register failed: " + res.status);
+    if (payload.oldEndpoint && payload.oldEndpoint !== payload.endpoint) {
+      await fetch("/api/me/push-subscriptions", {
+        method: "DELETE",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ endpoint: payload.oldEndpoint }),
+      }).catch(() => {});
+    }
+    await clearPendingPushRotation();
+    return true;
+  } catch (_) {
+    await savePendingPushRotation(payload);
+    return false;
+  }
+}
+
+async function retryPendingPushRotation() {
+  const pending = await loadPendingPushRotation();
+  if (!pending) return;
+  // 現在のローカル購読と一致しない印は陳腐化している (ログアウトで
+  // 解除済み等)。死に endpoint を次のユーザーに登録しないよう消す。
+  let current = null;
+  try {
+    current = await self.registration.pushManager.getSubscription();
+  } catch (_) {}
+  if (!current || (pending.endpoint && current.endpoint !== pending.endpoint)) {
+    await clearPendingPushRotation();
+    return;
+  }
+  const json = current.toJSON();
+  await registerRotatedSubscription({
+    endpoint: current.endpoint,
+    keys: json.keys,
+    userAgent: self.navigator ? self.navigator.userAgent : null,
+    oldEndpoint: pending.oldEndpoint || null,
+  });
+}
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(retryPendingPushRotation().catch(() => {}));
+});
+
 // 2026-12-13 連続スイープ 0741 #19: ブラウザが購読をローテーション
 // したとき (pushsubscriptionchange) に再購読してサーバーへ登録し
 // 直す。ハンドラが無いと古い endpoint への送信が 410 で削除され、
 // Push が静かに止まっていた。
 self.addEventListener("pushsubscriptionchange", (event) => {
   const promise = (async () => {
+    // 2026-12-14 連続スイープ 2341 #15: 旧 endpoint を覚えておき、
+    // 再登録成功時にサーバー行を消す (従来は旧行が残り上限枠を占有)。
+    const oldEndpoint =
+      event.oldSubscription && event.oldSubscription.endpoint
+        ? event.oldSubscription.endpoint
+        : null;
     let sub = event.newSubscription || null;
     if (!sub) {
       let applicationServerKey =
@@ -106,18 +226,25 @@ self.addEventListener("pushsubscriptionchange", (event) => {
           }
         } catch (_) {}
       }
-      if (!applicationServerKey) return;
+      if (!applicationServerKey) {
+        // 鍵が取れず再購読できない場合も再送印を残す (クライアント側の
+        // 再登録で oldEndpoint 掃除まで引き継げるようにする)。
+        await savePendingPushRotation({ endpoint: null, oldEndpoint });
+        return;
+      }
       sub = await self.registration.pushManager.subscribe({
         userVisibleOnly: true,
         applicationServerKey,
       });
     }
     const json = sub.toJSON();
-    await fetch("/api/me/push-subscriptions", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ endpoint: sub.endpoint, keys: json.keys, userAgent: self.navigator ? self.navigator.userAgent : null }),
+    // 成功時は旧 endpoint DELETE まで、失敗時は再送印を残す
+    // (registerRotatedSubscription 内で処理)。
+    await registerRotatedSubscription({
+      endpoint: sub.endpoint,
+      keys: json.keys,
+      userAgent: self.navigator ? self.navigator.userAgent : null,
+      oldEndpoint,
     });
   })().catch(() => {});
   event.waitUntil(promise);

@@ -85,7 +85,7 @@ export interface VoiceCallEvent {
   at: number;
 }
 
-export function useVoiceChannel(options?: { deafened?: boolean }) {
+export function useVoiceChannel(options?: { deafened?: boolean; blockedUserIds?: Set<string> }) {
   // TURN 構成 (/api/ice-servers) を通話開始前に先読みしておく。
   useEffect(() => { void ensureIceServers(); }, []);
   // #13 (2026-11-21): サウンドボードは <video> 経由ではないため、デフン
@@ -93,6 +93,9 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
   // からデフン状態を受け取り、ref 経由で最新の値を読む（joinInner の
   // クロージャが古い値を掴まないように）。
   const deafenedRef = useRef(!!options?.deafened);
+  // 2026-12-16 日次 #13: ブロック相手のサウンドボードを鳴らさない。
+  const blockedUserIdsRef = useRef<Set<string>>(options?.blockedUserIds ?? new Set());
+  useEffect(() => { blockedUserIdsRef.current = options?.blockedUserIds ?? new Set(); }, [options?.blockedUserIds]);
   // 2026-12-14 連続スイープ 1341 #13: デフン解除の遷移検出用。
   const prevDeafenedRef = useRef(!!options?.deafened);
   // 2026-11-22 05:41 #13: デフン中は PTT (Vキー) でもマイクが開かないよう、
@@ -1405,6 +1408,8 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       // #13: デフン中はサウンドボードも聞こえない（Discord と同じ）。
       // <video> の muted では止まらないため、ここで再生自体をスキップする。
       if (deafenedRef.current) return;
+      // 2026-12-16 日次 #13: ブロック相手のサウンドボードは鳴らさない。
+      if (userId && blockedUserIdsRef.current.has(userId)) return;
       // 2026-12-13 1341 #16: 同時再生は1本まで。長尺音声を3秒ごとに
       // 重ねて鳴らせないよう、既存の再生（開始待ち含む）を止めてから鳴らす。
       stopSoundboardAudios();
@@ -1417,10 +1422,10 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
           try {
             const map = JSON.parse(localStorage.getItem("xcord.peerVolumes") || "{}");
             const v = map[userId];
-            if (typeof v === "number" && v >= 0 && v <= 1) peerVolume = v;
+            if (typeof v === "number" && v >= 0 && v <= 2) peerVolume = v;
           } catch {}
         }
-        audio.volume = 0.8 * peerVolume;
+        audio.volume = Math.min(1, 0.8 * peerVolume);
         soundboardAudiosRef.current.add(audio);
         const clearSoundboardTimer = () => {
           const t = soundboardTimersRef.current.get(audio);

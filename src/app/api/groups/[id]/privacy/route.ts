@@ -66,7 +66,12 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   }
   const data: { disappearSeconds?: number; screenshotProtection?: boolean } = {};
   if (body.disappearSeconds !== undefined) {
-    const seconds = Number(body.disappearSeconds);
+    // 2026-12-16 日次 次点: null/空文字/false が Number() で 0 (消えない) に
+    // 化けて通っていたため、数値型以外は 400 にする。
+    if (typeof body.disappearSeconds !== "number") {
+      return NextResponse.json({ error: "disappearSeconds は数値です" }, { status: 400 });
+    }
+    const seconds = body.disappearSeconds;
     if (!Number.isInteger(seconds) || !(DISAPPEAR_SECONDS_OPTIONS as readonly number[]).includes(seconds)) {
       return NextResponse.json(
         { error: "disappearSeconds は 0 / 10 / 60 / 3600 / 86400 / 604800 のいずれかです" },

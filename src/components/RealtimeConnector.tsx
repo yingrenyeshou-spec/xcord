@@ -570,7 +570,8 @@ function toastMeta(n: any): { avatarUrl?: string | null; href: string } {
             : "/home",
       };
     case "group_message":
-      return { avatarUrl: n.actor?.avatarUrl, href: n.entityId ? `/groups/${n.entityId}` : "/home" };
+      // 2026-12-16 日次 #9: メンションは該当メッセージへ直行する。
+      return { avatarUrl: n.actor?.avatarUrl, href: n.entityId ? (n.messageId ? `/groups/${n.entityId}?message=${n.messageId}` : `/groups/${n.entityId}`) : "/home" };
     // 2026-11-22 2341 #11: グループ招待・管理人任命／解任の行き先はグループ画面。
     // 2026-12-13 日次 低優先a: 下の group_call_ended と束ねられ
     // 通知一覧へ飛んでいた (一覧 linkFor・Web Push はグループ画面で

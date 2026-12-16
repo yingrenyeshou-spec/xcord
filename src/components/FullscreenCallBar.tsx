@@ -63,7 +63,7 @@ export default function FullscreenCallBar() {
   const showDm = dmCall.active;
 
   return (
-    <div ref={hostRef} className="contents">
+    <div ref={hostRef} className="contents" data-fullscreen-call-host="">
       {shouldRender && (showVoice || showDm) && (
         <div
           className="fixed bottom-3 right-3 z-[310] flex flex-col items-end gap-2 pointer-events-auto"

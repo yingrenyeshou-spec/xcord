@@ -714,7 +714,8 @@ function linkFor(n: any): string | null {
     // 2026-11-22 0741 #24: group_message の DB行は現在作られないが、
     // 将来永続化された場合に備えて行き先を用意する（hardening）。
     case "group_message":
-      return n.entityId ? `/groups/${n.entityId}` : "/home";
+      // 2026-12-16 日次 #9: メンション行は該当メッセージへ直行する。
+      return n.entityId ? (n.messageId ? `/groups/${n.entityId}?message=${n.messageId}` : `/groups/${n.entityId}`) : "/home";
     // 2026-11-28 日次 #4: 通報解決の通知に行き先ページは無い（ユーザー向け
     // 通報詳細ページは未実装）。null を返して行をリンクにせず、プレビュー
     // 文面だけで完結させる。詳細ページの新設は申し送り。

@@ -54,7 +54,11 @@ export type ThemeId = (typeof THEME_IDS)[number];
 export const isValidThemeId = (v: unknown): v is ThemeId =>
   typeof v === "string" && (THEME_IDS as readonly string[]).includes(v);
 export const bioSchema = z.string().trim().max(160).regex(forbiddenControlChars).optional().nullable();
-export const groupNameSchema = safeText(50);
+// 2026-12-16 日次 次点: ゼロ幅文字だけ/改行入りの名前は無名表示になるため弾く。
+export const groupNameSchema = safeText(50).refine(
+  (v) => !/[\u200B-\u200D\uFEFF\r\n]/.test(v) && v.replace(/[\u200B-\u200D\uFEFF\s]/g, "").length > 0,
+  "グループ名に使用できない文字が含まれています"
+);
 export const channelNameSchema = safeText(40);
 export const titleSchema = safeText(120);
 export const contentSchema = safeText(500);
@@ -100,6 +104,28 @@ export const dmImageUrlSchema = z
     "ImageKit または Giphy の画像 URL を指定してください"
   );
 export const dmImageUrlsSchema = z.array(dmImageUrlSchema).max(4).default([]);
+// 2026-12-16 日次 #8: dm/ フォルダの添付はアップロードした本人だけが
+// 投稿できる。アップロード時のファイル名は `<userId>-<時刻>.<ext>`
+// (/api/upload) のため、dm/ 直下のファイル名で所有者を判定できる。
+// 他人の消えるメッセージの添付 URL をコピーして期限なしで再投稿する
+// 恒久化を塞ぐ。公開フォルダ/Giphy は従来通り通す。
+export function dmAttachmentsOwnedBy(urls: (string | null | undefined)[], userId: string): boolean {
+  return urls.every((url) => {
+    if (!url) return true;
+    let segments: string[];
+    try {
+      segments = new URL(url).pathname.split("/").filter(Boolean);
+    } catch {
+      return false;
+    }
+    const dmIndex = segments.findIndex((seg) => seg.toLowerCase() === "dm");
+    if (dmIndex === -1) return true;
+    const fileName = segments[dmIndex + 1] || "";
+    let decoded = fileName;
+    try { decoded = decodeURIComponent(fileName); } catch {}
+    return decoded.startsWith(`${userId}-`);
+  });
+}
 // 2026-12-16 連続スイープ 0941 #7: 今ログ/BeReal は画像か動画だけ。
 // .pdf/.zip/.txt 等をメディアとして保存できないよう拡張子も見る
 // (画像/動画の振り分け自体は各ルートで mediaType と照合する)。

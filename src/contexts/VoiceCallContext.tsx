@@ -20,6 +20,8 @@ interface VoiceCallContextValue {
   /** 自分の画面共有トラックだけを入れたストリーム（共有中でなければ null）。 */
   localScreenStream: MediaStream | null;
   peers: VoicePeer[];
+  /** 2026-12-16 日次 #13: ブロック関係のある相手 (双方向)。常駐音声層が自動ミュートする。 */
+  blockedPeerIds: Set<string>;
   videoEnabled: boolean;
   audioEnabled: boolean;
   screenSharing: boolean;
@@ -71,9 +73,34 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
   // #13 (2026-11-21): デフン状態は useVoiceChannel より先に作り、フックへ渡す
   // （サウンドボードの再生可否の判定に使う）。
   const [deafened, setDeafened] = useState(false);
-  const voice = useVoiceChannel({ deafened });
+  // 2026-12-16 日次 #13: サーバーボイスでもブロック相手の声・
+  // サウンドボード・発言リングを届かせない (ローカル自動ミュート)。
+  const [blockedPeerIds, setBlockedPeerIds] = useState<Set<string>>(new Set());
+  const voice = useVoiceChannel({ deafened, blockedUserIds: blockedPeerIds });
   const { data: session } = useSession();
   const meId = (session?.user as any)?.id as string | undefined;
+  useEffect(() => {
+    if (!meId || !voice.joined) return;
+    let cancelled = false;
+    const load = async () => {
+      try {
+        const res = await fetch("/api/me/blocks");
+        if (!res.ok) return;
+        const data = await res.json().catch(() => null);
+        if (cancelled || !data) return;
+        const ids = new Set<string>([
+          ...(Array.isArray(data.blockedIds) ? data.blockedIds : []),
+          ...(Array.isArray(data.blockedByIds) ? data.blockedByIds : []),
+        ]);
+        setBlockedPeerIds((prev) =>
+          prev.size === ids.size && [...ids].every((id) => prev.has(id)) ? prev : ids
+        );
+      } catch {}
+    };
+    void load();
+    const timer = window.setInterval(() => void load(), 60_000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [meId, voice.joined]);
   const [target, setTarget] = useState<VoiceCallTarget | null>(null);
   const targetRef = useRef<VoiceCallTarget | null>(null);
   // 2026-12-10 連続スイープ 1341 通話 #12: 参加処理中の参加先。
@@ -513,6 +540,27 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
     };
   }, [leave]);
 
+  // 2026-12-16 日次 #21: モデレーターのボイス切断・サーバーミュート。
+  // API (voice-moderation) が権限確認後に本人へ送る。参加中チャンネルが
+  // 一致するときだけ効かせる。
+  useEffect(() => {
+    const s = getSocket();
+    const onModeration = (payload: any) => {
+      if (!payload?.channelId || targetRef.current?.channelId !== payload.channelId) return;
+      if (payload.action === "disconnect") {
+        leave();
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "モデレーターによりボイスチャンネルから切断されました", kind: "discord" } }));
+      } else if (payload.action === "mute") {
+        voiceRef.current.forceMuteAudio();
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "モデレーターによりミュートされました", kind: "discord" } }));
+      }
+    };
+    s.on("voice:moderation", onModeration);
+    return () => {
+      s.off("voice:moderation", onModeration);
+    };
+  }, [leave]);
+
   // 2026-12-08 日次 #2: 参加中のボイス／ステージチャンネルが削除されたら抜ける。
   // チャンネル DELETE は server:channel-update (action=deleted) を送る。
   // サーバー側の voice:join-denied (channel-deleted) でも抜けるが、常駐の通話
@@ -575,7 +623,11 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
         joining: voice.joining,
         localStream: voice.localStream,
         localScreenStream: voice.localScreenStream,
-        peers: voice.peers,
+        // 2026-12-16 日次 #13: ブロック相手の発言リングを出さない。
+        peers: blockedPeerIds.size === 0
+          ? voice.peers
+          : voice.peers.map((p) => (blockedPeerIds.has(p.userId) ? { ...p, speakingLevel: 0 } : p)),
+        blockedPeerIds,
         videoEnabled: voice.videoEnabled,
         audioEnabled: voice.audioEnabled,
         screenSharing: voice.screenSharing,

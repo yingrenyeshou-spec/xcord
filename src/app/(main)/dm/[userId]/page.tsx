@@ -4,7 +4,7 @@ import { useParams } from "next/navigation";
 import dynamic from "next/dynamic";
 import { useSession } from "next-auth/react";
 import useSWR from "swr";
-import { Send, Phone, Video, Pencil, Trash2, Check, CheckCheck, X, CornerUpLeft, PhoneMissed, PhoneOff, PhoneCall, PhoneIncoming, Bell, BellOff, Shield, ShieldCheck, Timer, ChevronDown, Search, Forward } from "lucide-react";
+import { Send, Phone, Video, Pencil, Trash2, Check, CheckCheck, X, CornerUpLeft, PhoneMissed, PhoneOff, PhoneCall, PhoneIncoming, Bell, BellOff, Shield, ShieldCheck, Timer, ChevronDown, Search, Forward, Ban } from "lucide-react";
 import { getSocket } from "@/lib/socket";
 import { formatClockTime } from "@/lib/utils";
 import Link from "next/link";
@@ -24,6 +24,7 @@ import { runChatCommand } from "@/lib/chatCommands";
 import { getAttachmentKind } from "@/lib/attachments";
 import { playUiSound } from "@/lib/uiSounds";
 import { usePresenceStatus } from "@/hooks/usePresenceStatus";
+import { uploadPastedFiles } from "@/lib/pasteFiles";
 
 const fetcher = async (url: string) => {
   const r = await fetch(url);
@@ -262,7 +263,13 @@ export default function DMChatPage() {
   // cancelled / declined でも警告バナーを出す。
   const isOutgoingCancelled = dmRequest?.status === "cancelled" && dmRequest?.direction === "outgoing";
   const isOutgoingDeclined = dmRequest?.status === "declined" && dmRequest?.direction === "outgoing";
+  // 2026-12-16 日次 次点: 承認→削除連打ガード (一覧側と同型)。
+  const respondingRequestRef = useRef(false);
+  const [respondingRequest, setRespondingRequest] = useState(false);
   const respondRequest = async (action: "accept" | "decline") => {
+    if (respondingRequestRef.current) return;
+    respondingRequestRef.current = true;
+    setRespondingRequest(true);
     // 2026-11-17 13:41 #3: 失敗時に無言にしない (一覧側と同じ)。
     const notifyFailed = () => {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "申請の処理に失敗しました", kind: "discord" } }));
@@ -283,6 +290,27 @@ export default function DMChatPage() {
       } else notifyFailed();
     } catch {
       notifyFailed();
+    } finally {
+      respondingRequestRef.current = false;
+      setRespondingRequest(false);
+    }
+  };
+  // 2026-12-16 日次 #12: 申請バナーから直接ブロックできるようにする。
+  const blockPartner = async () => {
+    const username = partnerUser?.username;
+    if (!username) return;
+    if (!window.confirm(`${partnerUser?.displayName || username}をブロックしますか?`)) return;
+    try {
+      const res = await fetch(`/api/users/${encodeURIComponent(username)}/block`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "block" }),
+      });
+      if (!res.ok) throw new Error("block failed");
+      mutate(); mutateDmRequest();
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "ブロックしました", kind: "discord" } }));
+    } catch {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "ブロックに失敗しました", kind: "discord" } }));
     }
   };
   // 2026-12-10 連続スイープ 1341 #4: 自分が送った pending 申請を取り消す。
@@ -537,6 +565,21 @@ export default function DMChatPage() {
     if (currentOtherIdRef.current !== otherId) return;
     if (typeof updater === "function") setImages(updater);
     else setImages(updater);
+  };
+  // 2026-12-16 日次 #11: ペースト/ドロップ添付。完了時の追加は
+  // guardedSetImages で開始した会話にだけ反映する。
+  const pasteUploadingRef = useRef(false);
+  const handlePasteFiles = async (files: File[]) => {
+    if (pasteUploadingRef.current) return;
+    pasteUploadingRef.current = true;
+    handleUploadingChange(true);
+    try {
+      const urls = await uploadPastedFiles(files, "dm", 4 - images.length);
+      if (urls.length > 0) guardedSetImages((prev) => [...prev, ...urls].slice(0, 4));
+    } finally {
+      pasteUploadingRef.current = false;
+      handleUploadingChange(false);
+    }
   };
   const handleUploadingChange = (uploading: boolean) => {
     if (currentOtherIdRef.current !== otherId) return;
@@ -2166,12 +2209,20 @@ export default function DMChatPage() {
           <span aria-hidden>←</span>
           <span className="hidden text-sm font-semibold sm:inline">戻る</span>
         </Link>
-        <div className="relative shrink-0">
-          <Avatar src={partnerUser?.avatarUrl} name={partnerUser?.displayName} size={40} />
-          <span className={`presence-dot ${otherState?.online ? otherState.status || "online" : ""}`} />
-        </div>
+        {/* 2026-12-16 日次 #12: 相手名・アバターからプロフィールへ行けるようにする。 */}
+        {partnerUser?.username ? (
+          <Link href={`/profile/${partnerUser.username}`} className="relative shrink-0" title="プロフィールを見る">
+            <Avatar src={partnerUser?.avatarUrl} name={partnerUser?.displayName} size={40} />
+            <span className={`presence-dot ${otherState?.online ? otherState.status || "online" : ""}`} />
+          </Link>
+        ) : (
+          <div className="relative shrink-0">
+            <Avatar src={partnerUser?.avatarUrl} name={partnerUser?.displayName} size={40} />
+            <span className={`presence-dot ${otherState?.online ? otherState.status || "online" : ""}`} />
+          </div>
+        )}
         <div className="flex-1 min-w-0">
-          <div className="discord-chat-title">{userNotFound ? "ユーザーが見つかりません" : (partnerUser?.displayName || "会話")}</div>
+          <div className="discord-chat-title">{userNotFound ? "ユーザーが見つかりません" : partnerUser?.username ? <Link href={`/profile/${partnerUser.username}`} className="hover:underline">{partnerUser?.displayName || "会話"}</Link> : (partnerUser?.displayName || "会話")}</div>
           <div className="discord-chat-subtitle">
             {typing ? (
               <span className="inline-flex items-center gap-1.5 accent font-medium">
@@ -2352,8 +2403,9 @@ export default function DMChatPage() {
           <div className="flex-1 min-w-0 text-sm">
             <span className="font-bold">{partnerUser?.displayName || "このユーザー"}</span> からのメッセージ申請です。承認すると返信できます。
           </div>
-          <button className="btn text-sm" onClick={() => respondRequest("accept")}>承認する</button>
-          <button className="btn-ghost border border-app text-sm text-red-400" onClick={() => respondRequest("decline")}>削除する</button>
+          <button className="btn text-sm disabled:opacity-40" disabled={respondingRequest} onClick={() => respondRequest("accept")}>承認する</button>
+          <button className="btn-ghost border border-app text-sm text-red-400 disabled:opacity-40" disabled={respondingRequest} onClick={() => respondRequest("decline")}>削除する</button>
+          <button className="btn-ghost border border-app text-sm text-red-400 inline-flex items-center gap-1" onClick={() => void blockPartner()}><Ban size={14} /> ブロック</button>
         </div>
       )}
       {isOutgoingPending && (
@@ -2672,6 +2724,7 @@ export default function DMChatPage() {
             multiline
             submitOnEnter
             maxLength={2000}
+            onFiles={(files) => void handlePasteFiles(files)}
             onArrowUp={editLastOwnMessage}
           />
           <button onClick={() => setShowGif((v) => !v)} className="chat-composer-icon-btn" title="GIF" aria-label="GIF">

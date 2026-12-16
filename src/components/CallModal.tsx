@@ -10,6 +10,7 @@ import { callMediaErrorMessage } from "@/lib/callMediaError";
 import { setDmCallAudioState, setDmCallDeafenedState } from "@/components/GlobalCallManager";
 import CallDeviceSettings from "@/components/CallDeviceSettings";
 import { applyCallSpeaker, CALL_DEVICE_CHANGED_EVENT } from "@/lib/callDevices";
+import { applyPeerVolume } from "@/lib/peerVolumeAudio";
 import { formatCallDuration } from "@/lib/voiceFormat";
 
 interface CallModalProps {
@@ -72,7 +73,8 @@ function RemoteAudio({ stream, volume, deafened }: { stream: MediaStream | null;
     };
   }, [playBlocked, tryPlay]);
   useEffect(() => {
-    if (ref.current) ref.current.volume = volume;
+    // 2026-12-16 日次 #22: 200% まで (GainNode 経由)。
+    if (ref.current) applyPeerVolume(ref.current, volume);
   }, [volume]);
   useEffect(() => {
     if (ref.current) ref.current.muted = deafened;
@@ -187,7 +189,7 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
     if (!partnerUserId) return;
     const applyVolume = (v: unknown) => {
       if (typeof v !== "number" || !Number.isFinite(v)) return;
-      const clamped = Math.min(1, Math.max(0, v));
+      const clamped = Math.min(2, Math.max(0, v));
       if (Math.abs(clamped - partnerVolumeRef.current) < 0.001) return;
       partnerVolumeRef.current = clamped;
       setPartnerVolume(clamped);
@@ -882,7 +884,7 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
           {/* #11: 相手の音量（ボイスチャンネルと同じ usePeerVolume）。 */}
           <div className="flex items-center justify-center gap-1.5" title="相手の音量">
             <Volume2 size={14} className="text-muted shrink-0" />
-            <input type="range" min={0} max={100} step={5} value={Math.round(partnerVolume * 100)} onChange={(e) => setPartnerVolume(Number(e.target.value) / 100)} className="w-44 h-8 accent-emerald-500" aria-label="相手の音量" />
+            <input type="range" min={0} max={200} step={5} value={Math.round(partnerVolume * 100)} onChange={(e) => setPartnerVolume(Number(e.target.value) / 100)} className="w-44 h-8 accent-emerald-500" aria-label="相手の音量" />
           </div>
         </div>
       </FloatingCallWindow>
@@ -979,7 +981,7 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
           掴みにくかったため別行にして幅と高さを確保する。 */}
       <div className="flex items-center justify-center gap-2 mt-2 px-3 mb-auto shrink-0" title="相手の音量">
         <Volume2 size={18} className="text-white/70 shrink-0" />
-        <input type="range" min={0} max={100} step={5} value={Math.round(partnerVolume * 100)} onChange={(e) => setPartnerVolume(Number(e.target.value) / 100)} className="w-52 max-w-[70vw] h-8 accent-emerald-500" aria-label="相手の音量" />
+        <input type="range" min={0} max={200} step={5} value={Math.round(partnerVolume * 100)} onChange={(e) => setPartnerVolume(Number(e.target.value) / 100)} className="w-52 max-w-[70vw] h-8 accent-emerald-500" aria-label="相手の音量" />
         <span className="text-white/70 text-xs w-10">{Math.round(partnerVolume * 100)}%</span>
       </div>
       {ending && <div className="text-white/70 text-xs mt-1" role="status">終了しています…</div>}

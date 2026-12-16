@@ -10,7 +10,7 @@ import { pushDmMessageDeleted, pushDmMessageEdited } from "@/lib/realtimeNotify"
 import { deleteImageKitAttachments } from "@/lib/imagekit-server";
 import { isRateLimited } from "@/lib/rateLimit";
 import { hasActiveTimeout } from "@/lib/timeout";
-import { cancelledHiddenPartnerIds, declinedHiddenPartnerIds } from "@/lib/dmRequests";
+import { cancelledHiddenPartnerIds, declinedHiddenPartnerIds, dmInteractionAllowed } from "@/lib/dmRequests";
 
 // 2026-12-07 連続スイープ 0541 #3: 却下済み（declined-hidden）の会話では
 // 編集・削除できない。履歴 GET と同じく、自分が相手をフォロー中なら申請
@@ -74,6 +74,11 @@ export async function PATCH(req: Request, context: { params: Promise<{ msgId: st
   // 2026-12-07 連続スイープ 0541 #3: 却下済みの会話では編集できない。
   if (await assertNotDeclinedHidden(session.user.id, msg.receiverId)) {
     return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+  }
+  // 2026-12-16 日次 #7: フォロー解除後は旧メッセージの編集で新規本文を
+  // 読ませられない (ライブ配信ゲートと同条件で保存前に止める)。
+  if (!(await dmInteractionAllowed(session.user.id, msg.receiverId))) {
+    return NextResponse.json({ error: "メッセージ申請の承認が必要です" }, { status: 403 });
   }
 
   let raw;

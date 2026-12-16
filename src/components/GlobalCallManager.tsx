@@ -4,12 +4,18 @@ import { useSession } from "next-auth/react";
 import { usePathname } from "next/navigation";
 import { getSocket } from "@/lib/socket";
 import dynamic from "next/dynamic";
+import { createPortal } from "react-dom";
 
 // PERF-1207-A: CallModal (useWebRTCCall・通話画面全体) は通話が始まるまで
 // 読まない。従来は静的 import のため (main) レイアウトの共有チャンクに入り、
 // 通話を使わないページの初期 JS を押し上げていた。activeCall があるときだけ
 // 描画されるので、遅延読み込みで十分 (応答時のチャンク取得は通話確立より速い)。
 const CallModal = dynamic(() => import("./CallModal"), { ssr: false });
+// 2026-12-16 日次 #5: フルスクリーン内バナー/通話バー。専用ホストを
+// 持たないゲーム (Fortnite/リズム/マリオ等) でも着信に応答できるよう、
+// GlobalCallManager がフルスクリーン要素へポータルで差し込む。
+const TopBannerCenter = dynamic(() => import("./TopBannerCenter"), { ssr: false });
+const FullscreenCallBar = dynamic(() => import("./FullscreenCallBar"), { ssr: false });
 import {
   BANNER_EVENTS,
   clearIncomingCall,
@@ -114,6 +120,27 @@ export default function GlobalCallManager() {
   useEffect(() => {
     if (!activeCall) setDmMinimized(false);
   }, [activeCall]);
+  // 2026-12-16 日次 #5: 専用ホスト (Fighter/Clicker) が無い
+  // フルスクリーン要素を覚え、そこへバナー/通話バーをポータルする。
+  const [fullscreenHost, setFullscreenHost] = useState<Element | null>(null);
+  useEffect(() => {
+    const update = () => {
+      const el = document.fullscreenElement;
+      if (!el || el.querySelector("[data-fullscreen-call-host]")) {
+        setFullscreenHost(null);
+        return;
+      }
+      // video/canvas 単体が対象だと子要素を表示できないため対象外。
+      if (el.tagName === "VIDEO" || el.tagName === "CANVAS" || el.tagName === "IMG") {
+        setFullscreenHost(null);
+        return;
+      }
+      setFullscreenHost(el);
+    };
+    update();
+    document.addEventListener("fullscreenchange", update);
+    return () => document.removeEventListener("fullscreenchange", update);
+  }, []);
   // onIncoming は meId 依存の effect 内で登録されるため、state を直接見ると
   // マウント時の古い値を掴む。最新の通話状態は ref 経由で見る。
   const incomingRef = useRef(incoming);
@@ -184,6 +211,20 @@ export default function GlobalCallManager() {
     // 2026-11-24 calls-persist N-3: 着信バナーと一緒に OS ネイティブ通知も閉じる。
     if (current?.callId) closeOsNotification(`call-${current.callId}`);
     if (callId) closeOsNotification(`call-${callId}`);
+    // 2026-12-16 日次 #14: Web Push の着信通知 (tag=call-dm-<発信者>) も
+    // SW へ閉じさせる。応答/拒否/キャンセル後も「着信中」が残らないように。
+    try {
+      const tags = [
+        ...(current?.from ? [`call-dm-${current.from}`] : []),
+        ...(current?.callId ? [`call-${current.callId}`] : []),
+        ...(callId ? [`call-${callId}`] : []),
+      ];
+      if (tags.length > 0 && "serviceWorker" in navigator) {
+        void navigator.serviceWorker.getRegistration("/sw.js").then((reg) => {
+          reg?.active?.postMessage({ type: "close-notifications", tags });
+        }).catch(() => {});
+      }
+    } catch {}
     // 2026-12-12 連続スイープ 2141 通話 #4: ref も同期的に落とす。
     // state→ref の effect 同期だけだと、キャンセル直後に完了した
     // acceptCall の再確認が古い着信を見て通話を復活させてしまう。
@@ -760,6 +801,14 @@ export default function GlobalCallManager() {
 
   return (
     <>
+      {/* 2026-12-16 日次 #5: 専用ホストの無いフルスクリーン内へ着信バナーと通話バーを出す。 */}
+      {fullscreenHost && createPortal(
+        <>
+          <TopBannerCenter placement="fullscreen" />
+          <FullscreenCallBar />
+        </>,
+        fullscreenHost
+      )}
       {/* 2026-12-13 連続スイープ 0541 #30: 応答／拒否の処理中表示。
           バナー自体（TopBannerCenter）は所有外のため、ここで小さな
           ピルを重ねる。フルスクリーン中は要素外で見えない場合があるが、

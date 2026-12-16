@@ -4,7 +4,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
-import { dmPrivateCreateSchema } from "@/lib/validation";
+import { dmPrivateCreateSchema, dmAttachmentsOwnedBy } from "@/lib/validation";
 import { prismaErrorResponse } from "@/lib/apiErrors";
 import { pushDmMessage } from "@/lib/realtimeNotify";
 import { hasActiveTimeout } from "@/lib/timeout";
@@ -535,6 +535,10 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
   }
   const replyToId = body.replyToId || null;
   if (!content.trim() && images.length === 0 && !body.imageUrl) return NextResponse.json({ error: "内容が空です" }, { status: 400 });
+  // 2026-12-16 日次 #8: 他人の dm/ 添付 URL の再投稿を拒否する (グループと同型)。
+  if (!dmAttachmentsOwnedBy([...images, body.imageUrl], session.user.id)) {
+    return NextResponse.json({ error: "この添付ファイルは送信できません" }, { status: 403 });
+  }
 
   let safeReplyToId: string | null = null;
   if (replyToId) {

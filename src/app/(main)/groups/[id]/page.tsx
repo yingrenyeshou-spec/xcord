@@ -30,6 +30,7 @@ import { useVoiceCall } from "@/contexts/VoiceCallContext";
 import { runChatCommand } from "@/lib/chatCommands";
 import { getAttachmentKind } from "@/lib/attachments";
 import { playUiSound } from "@/lib/uiSounds";
+import { uploadPastedFiles } from "@/lib/pasteFiles";
 
 // 2026-11-23 1341 #11: DM 会話画面と同じく !r.ok 時に throw し、SWR の
 // error で失敗を表示する。従来は通信障害時に messages が undefined のまま
@@ -213,6 +214,20 @@ function GroupChatPageInner() {
   const addGif = (gif: { url: string; title: string }) => {
     setImages((prev) => (prev.length >= 4 ? prev : [...prev, gif.url]));
     setShowGif(false);
+  };
+  // 2026-12-16 日次 #11 (DMと同型): ペースト/ドロップ添付。
+  const pasteUploadingRef = useRef(false);
+  const handlePasteFiles = async (files: File[]) => {
+    if (pasteUploadingRef.current) return;
+    pasteUploadingRef.current = true;
+    setUploadingImages(true);
+    try {
+      const urls = await uploadPastedFiles(files, "dm", 4 - images.length);
+      if (urls.length > 0) setImages((prev) => [...prev, ...urls].slice(0, 4));
+    } finally {
+      pasteUploadingRef.current = false;
+      setUploadingImages(false);
+    }
   };
   const [showMembers, setShowMembers] = useState(false);
   // 2026-12-11 連続スイープ 1341 #11: メンバー一覧の絞り込み入力
@@ -1664,11 +1679,27 @@ function GroupChatPageInner() {
   // (Discord と同じ。自分入りだと誰とのグループか分かりにくい)。
   // 全員が自分だけの場合は "グループ" にフォールバックする。
   const groupName = group?.name || group?.members?.filter((m: any) => m.user.id !== meId).map((m: any) => m.user.displayName).join(", ") || "グループ";
+  // 2026-12-16 日次 #18: 別ボイス参加中のグループ通話開始は確認を挟む。
+  const inOtherVoice = voiceCall.joined && voiceCall.channelId !== `group:${groupId}`;
+  const startGroupCall = (video: boolean) => {
+    if (inOtherVoice && !window.confirm(`現在「${voiceCall.channelName || "別のボイスチャンネル"}」に参加中です。そちらの接続は切断されます。グループ通話を開始しますか?`)) return;
+    setCallVideo(video);
+  };
+  // 2026-12-16 日次 #9: 通知の ?message= から該当メッセージへジャンプする。
+  const jumpedMessageRef = useRef<string | null>(null);
+  useEffect(() => {
+    const messageId = new URLSearchParams(window.location.search).get("message");
+    if (!messageId || jumpedMessageRef.current === messageId || !Array.isArray(messages)) return;
+    jumpedMessageRef.current = messageId;
+    void jumpToReply(messageId);
+    // jumpToReply は毎描画で作り直されるため依存に入れない (一度だけ実行)。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [messages, groupId]);
 
   return (
     <div className="flex-1 flex overflow-hidden">
       <div className="flex-1 flex flex-col overflow-hidden relative">
-        <header className={`border-b border-app p-3 flex items-center gap-3 ${screenshotProtection && windowHidden ? "select-none" : ""}`} style={screenshotProtection && windowHidden ? { filter: "blur(10px)" } : undefined}>
+        <header className={`border-b border-app p-2 sm:p-3 flex flex-wrap sm:flex-nowrap items-center gap-1 sm:gap-3 ${screenshotProtection && windowHidden ? "select-none" : ""}`} style={screenshotProtection && windowHidden ? { filter: "blur(10px)" } : undefined}>
           <Link href="/dm" className="text-muted hover:text-primary">←</Link>
           {group?.iconUrl ? (
             <Avatar src={group.iconUrl} name={groupName} size={36} className="shrink-0" />
@@ -1677,7 +1708,7 @@ function GroupChatPageInner() {
               <Users size={16} />
             </div>
           )}
-          <div className="flex-1 min-w-0">
+          <div className="flex-1 min-w-[120px]">
             <div className="font-bold truncate">{groupName}</div>
             <div className="text-xs text-muted flex items-center gap-1">
               {group?.members?.length || 0}人のメンバー{onlineCount > 0 ? ` ・ ${onlineCount}人オンライン` : ""}
@@ -1698,15 +1729,16 @@ function GroupChatPageInner() {
               )}
             </div>
           )}
-          <button onClick={() => (showSearch ? closeSearch() : setShowSearch(true))} className="text-muted hover:text-primary p-2" title="メッセージを検索"><Search size={18} /></button>
-          <button onClick={() => setShowPinned((v) => !v)} className="text-muted hover:text-primary p-2" title="ピン留めされたメッセージ"><Pin size={18} /></button>
+          <button onClick={() => (showSearch ? closeSearch() : setShowSearch(true))} className="text-muted hover:text-primary p-2 shrink-0" title="メッセージを検索"><Search size={18} /></button>
+          <button onClick={() => setShowPinned((v) => !v)} className="text-muted hover:text-primary p-2 shrink-0" title="ピン留めされたメッセージ"><Pin size={18} /></button>
           {/* 2026-11-26 1341 #11: DM通話中はグループ通話に入れない (join() 側でも
               throw してパネルを閉じる)。ボタン側でも無効化し、押せないことを示す。 */}
-          <button onClick={() => setCallVideo(false)} disabled={voiceCall.dmCallActive} className="text-muted hover:text-primary p-2 disabled:opacity-40 disabled:cursor-not-allowed" title={voiceCall.dmCallActive ? "DM通話中です" : "音声通話を開始"}><Phone size={18} /></button>
-          <button onClick={() => setCallVideo(true)} disabled={voiceCall.dmCallActive} className="text-muted hover:text-primary p-2 disabled:opacity-40 disabled:cursor-not-allowed" title={voiceCall.dmCallActive ? "DM通話中です" : "ビデオ通話を開始"}><Video size={18} /></button>
-          <button onClick={() => setShowSettings(true)} className="text-muted hover:text-primary p-2" title="グループ設定"><Settings size={18} /></button>
+          {/* 2026-12-16 日次 #18: 別ボイス参加中は無言で抜けないよう確認する。 */}
+          <button onClick={() => startGroupCall(false)} disabled={voiceCall.dmCallActive} className="text-muted hover:text-primary p-2 shrink-0 disabled:opacity-40 disabled:cursor-not-allowed" title={voiceCall.dmCallActive ? "DM通話中です" : inOtherVoice ? "参加中のボイスから抜けて音声通話を開始" : "音声通話を開始"}><Phone size={18} /></button>
+          <button onClick={() => startGroupCall(true)} disabled={voiceCall.dmCallActive} className="text-muted hover:text-primary p-2 shrink-0 disabled:opacity-40 disabled:cursor-not-allowed" title={voiceCall.dmCallActive ? "DM通話中です" : inOtherVoice ? "参加中のボイスから抜けてビデオ通話を開始" : "ビデオ通話を開始"}><Video size={18} /></button>
+          <button onClick={() => setShowSettings(true)} className="text-muted hover:text-primary p-2 shrink-0" title="グループ設定"><Settings size={18} /></button>
           <div className="relative">
-            <button onClick={() => setShowPrivacyMenu((v) => !v)} className="text-muted hover:text-primary p-2" title="プライバシー設定"><Shield size={18} /></button>
+            <button onClick={() => setShowPrivacyMenu((v) => !v)} className="text-muted hover:text-primary p-2 shrink-0" title="プライバシー設定"><Shield size={18} /></button>
             {showPrivacyMenu && (
               <>
                 <div className="fixed inset-0 z-40" onClick={() => setShowPrivacyMenu(false)} />
@@ -1747,7 +1779,7 @@ function GroupChatPageInner() {
               </>
             )}
           </div>
-          <button onClick={() => setShowMembers(!showMembers)} className="text-muted hover:text-primary p-2" title="メンバー"><Users size={18} /></button>
+          <button onClick={() => setShowMembers(!showMembers)} className="text-muted hover:text-primary p-2 shrink-0" title="メンバー"><Users size={18} /></button>
           <div className="relative">
             <button onClick={() => setShowNotifMenu((v) => !v)} className={`header-icon-btn ${showNotifMenu ? "is-active" : ""}`} title="通知設定">
               {notifyLevel === "none" ? <BellOff size={18} /> : <Bell size={18} />}
@@ -2047,7 +2079,7 @@ function GroupChatPageInner() {
                 multiline だけだと Enter は改行になり送信できなくなるため、
                 チャンネル画面と同じく submitOnEnter も渡す)＋2000字上限。 */}
             {/* 2026-12-13 連続スイープ 0541 #29: メンション候補はグループメンバー内に限定する (serverMembers を渡さないと全ユーザー検索になる)。 */}
-            <MentionInput className="input flex-1" placeholder="メッセージを入力... (@でメンション)" value={text} onChange={handleGroupTextChange} onSubmit={send} multiline submitOnEnter mobileEnterCreatesNewLine maxLength={2000} serverMembers={group?.members || []} />
+            <MentionInput className="input flex-1" placeholder="メッセージを入力... (@でメンション)" value={text} onChange={handleGroupTextChange} onSubmit={send} multiline submitOnEnter mobileEnterCreatesNewLine maxLength={2000} serverMembers={group?.members || []} onFiles={(files) => void handlePasteFiles(files)} />
             <button type="button" onClick={() => setShowGif((v) => !v)} className="btn" title="GIF" aria-label="GIF">
               <span className="text-[11px] font-extrabold leading-none">GIF</span>
             </button>
@@ -2069,8 +2101,14 @@ function GroupChatPageInner() {
 
       {/* 0541 #10: メンバー欄も本体カラム外のため個別にぼかす。 */}
       {showMembers && (
-        <aside className={`w-64 bg-secondary border-l border-app p-3 overflow-y-auto ${screenshotProtection ? "select-none" : ""}`} style={screenshotProtection && windowHidden ? { filter: "blur(10px)" } : undefined} onContextMenu={screenshotProtection ? (e) => e.preventDefault() : undefined}>
-          <div className="text-xs text-muted uppercase mb-2">メンバー — {group?.members?.length || 0}</div>
+        <>
+        {/* 2026-12-16 日次 #3: モバイルではオーバーレイにしてチャットを圧殺しない。 */}
+        <div className="fixed inset-0 z-30 bg-black/50 md:hidden" onClick={() => setShowMembers(false)} aria-hidden />
+        <aside className={`fixed right-0 top-0 bottom-0 z-40 w-[88vw] max-w-[320px] md:static md:z-auto md:w-64 md:max-w-none shrink-0 bg-secondary border-l border-app p-3 overflow-y-auto ${screenshotProtection ? "select-none" : ""}`} style={screenshotProtection && windowHidden ? { filter: "blur(10px)" } : undefined} onContextMenu={screenshotProtection ? (e) => e.preventDefault() : undefined}>
+          <div className="flex items-center justify-between mb-2">
+            <div className="text-xs text-muted uppercase">メンバー — {group?.members?.length || 0}</div>
+            <button type="button" onClick={() => setShowMembers(false)} className="text-muted hover:text-primary inline-flex min-w-[36px] min-h-[36px] items-center justify-center md:hidden" aria-label="メンバー欄を閉じる"><X size={16} /></button>
+          </div>
           <div className="relative mb-2">
             <Search size={14} className="absolute left-2 top-1/2 -translate-y-1/2 text-muted pointer-events-none" />
             <input
@@ -2113,6 +2151,7 @@ function GroupChatPageInner() {
             <LogOut size={14} /> グループを退出
           </button>
         </aside>
+        </>
       )}
 
       {showSettings && group && (
@@ -2300,7 +2339,7 @@ function AddMemberBox({ groupId, memberIds, onAdded, canInvite }: { groupId: str
     const t = window.setTimeout(() => setDebouncedQ(q), 300);
     return () => window.clearTimeout(t);
   }, [q]);
-  const { data: users } = useSWR(debouncedQ ? `/api/users/search?q=${encodeURIComponent(debouncedQ)}` : null, fetcher);
+  const { data: users, error: searchError, isLoading: searchLoading } = useSWR(debouncedQ ? `/api/users/search?q=${encodeURIComponent(debouncedQ)}` : null, fetcher);
   // 2026-11-19 13:41 #14: 検索結果から現メンバーを除く。追加済みの人を
   // 招待しようとしても一覧に出ないため「成功」に見えない。
   const memberIdSet = useMemo(() => new Set(memberIds || []), [memberIds]);
@@ -2357,6 +2396,13 @@ function AddMemberBox({ groupId, memberIds, onAdded, canInvite }: { groupId: str
     <div className="mt-3 border-t border-app pt-3">
       <div className="text-xs text-muted uppercase mb-1.5 flex items-center gap-1"><UserPlus size={12} /> メンバーを追加</div>
       <input className="input text-sm" placeholder="ユーザーを検索" value={q} onChange={(e) => setQ(e.target.value)} />
+      {/* 2026-12-16 日次 追加所見: 検索の失敗・0件・全員既メンバーを表示する。 */}
+      {debouncedQ && searchError && (
+        <div className="mt-1.5 text-xs text-red-400">検索に失敗しました。少し待ってからもう一度試してください</div>
+      )}
+      {debouncedQ && !searchError && !searchLoading && Array.isArray(users) && visibleUsers.length === 0 && (
+        <div className="mt-1.5 text-xs text-muted">{users.length > 0 ? "全員すでにメンバーです" : "該当するユーザーがいません"}</div>
+      )}
       {debouncedQ && visibleUsers.length > 0 && (
         <div className="mt-1.5 space-y-1 max-h-32 overflow-y-auto">
           {visibleUsers.map((u: any) => (

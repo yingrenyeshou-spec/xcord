@@ -11,6 +11,7 @@ import UserBadge from "@/components/UserBadge";
 import MutedWordsManager from "@/components/MutedWordsManager";
 import NotificationPermissionSettings from "@/components/NotificationPermissionSettings";
 import PostTrashTab from "@/components/PostTrashTab";
+import CallDeviceSettings from "@/components/CallDeviceSettings";
 import SupportForm from "@/components/SupportForm";
 import VerificationRequestCard from "@/components/VerificationRequestCard";
 import ProfileBadgeShelf from "@/components/ProfileBadgeShelf";
@@ -64,7 +65,7 @@ const UI_MODES = [
 // 既に /settings にいると再マウントされずタブが変わらなかった。）
 // 2026-12-08 連続スイープ 0741 #14: 全タブを受け付ける。未知値は既定の
 // profile のままにする。
-const SETTINGS_TABS = ["profile", "appearance", "uimode", "password", "privacy", "notifications", "devices", "accounts", "ai", "support", "trash"] as const;
+const SETTINGS_TABS = ["profile", "appearance", "uimode", "password", "privacy", "notifications", "voice", "devices", "accounts", "ai", "support", "trash"] as const;
 type SettingsTabId = (typeof SETTINGS_TABS)[number];
 
 function SettingsTabSync({ onTab }: { onTab: (t: SettingsTabId) => void }) {
@@ -1421,9 +1422,10 @@ export default function SettingsPage() {
           <TabBtn hidden={!tabHit("trash")} active={tab === "trash"} onClick={() => goTab("trash")}>ゴミ箱</TabBtn>
         </div>
         <div className="settings-page-sidebar-group">
-          {["notifications", "privacy", "devices", "accounts", "ai", "support"].some(tabHit) && <div className="settings-page-sidebar-label">アプリ設定</div>}
+          {["notifications", "privacy", "voice", "devices", "accounts", "ai", "support"].some(tabHit) && <div className="settings-page-sidebar-label">アプリ設定</div>}
           <TabBtn hidden={!tabHit("notifications")} active={tab === "notifications"} onClick={() => goTab("notifications")}>通知</TabBtn>
           <TabBtn hidden={!tabHit("privacy")} active={tab === "privacy"} onClick={() => goTab("privacy")}>プライバシー</TabBtn>
+          <TabBtn hidden={!tabHit("voice")} active={tab === "voice"} onClick={() => goTab("voice")}>音声・ビデオ</TabBtn>
           <TabBtn hidden={!tabHit("devices")} active={tab === "devices"} onClick={() => goTab("devices")}>端末</TabBtn>
           <TabBtn hidden={!tabHit("accounts")} active={tab === "accounts"} onClick={() => goTab("accounts")}>アカウント管理</TabBtn>
           <TabBtn hidden={!tabHit("ai")} active={tab === "ai"} onClick={() => goTab("ai")}>AIデータ</TabBtn>
@@ -1457,6 +1459,7 @@ export default function SettingsPage() {
             <TabBtn hidden={!tabHit("trash")} active={tab === "trash"} onClick={() => goTab("trash")}>ゴミ箱</TabBtn>
             <TabBtn hidden={!tabHit("notifications")} active={tab === "notifications"} onClick={() => goTab("notifications")}>通知</TabBtn>
             <TabBtn hidden={!tabHit("privacy")} active={tab === "privacy"} onClick={() => goTab("privacy")}>プライバシー</TabBtn>
+            <TabBtn hidden={!tabHit("voice")} active={tab === "voice"} onClick={() => goTab("voice")}>音声・ビデオ</TabBtn>
             <TabBtn hidden={!tabHit("devices")} active={tab === "devices"} onClick={() => goTab("devices")}>端末</TabBtn>
             <TabBtn hidden={!tabHit("accounts")} active={tab === "accounts"} onClick={() => goTab("accounts")}>アカウント管理</TabBtn>
             <TabBtn hidden={!tabHit("ai")} active={tab === "ai"} onClick={() => goTab("ai")}>AIデータ</TabBtn>
@@ -1899,6 +1902,15 @@ export default function SettingsPage() {
         </div>
       )}
 
+      {/* 2026-12-16 日次 #23: 通話前にマイク・スピーカー・カメラを
+          確認・変更できる場所。選択は保存され次回通話から有効。 */}
+      {tab === "voice" && (
+        <div className="card space-y-4">
+          <h2 className="font-bold">音声・ビデオ</h2>
+          <CallDeviceSettings micTest placement="bottom" />
+        </div>
+      )}
+
       {tab === "devices" && <DevicesTab />}
 
       {tab === "trash" && <PostTrashTab />}
@@ -2062,6 +2074,7 @@ const TAB_KEYWORDS: Record<string, string> = {
   trash: "ゴミ箱 削除 復元",
   notifications: "通知 プッシュ 音",
   privacy: "プライバシー ブロック ミュート 非公開 鍵 親しい友達",
+  voice: "音声 ビデオ マイク スピーカー カメラ 通話 デバイス テスト",
   devices: "端末 デバイス ログイン中 セッション ログアウト",
   accounts: "アカウント管理 切り替え ログアウト",
   ai: "aiデータ 学習",

@@ -110,7 +110,8 @@ export async function GET(req: Request) {
           ...(r.hiddenBeforeAt ? { createdAt: { gt: r.hiddenBeforeAt } } : {}),
           AND: [notExpiredWhere()],
         },
-        orderBy: { createdAt: "asc" },
+        // 2026-12-16 日次 #20: フォロー中時代の旧メッセージではなく最新1通を出す。
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         select: { content: true, createdAt: true, expiresAt: true },
       })
     )

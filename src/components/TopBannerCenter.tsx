@@ -177,7 +177,7 @@ export default function TopBannerCenter({ placement }: { placement: "app" | "ful
   };
 
   return (
-    <div ref={hostRef} className="contents">
+    <div ref={hostRef} className="contents" data-fullscreen-call-host={placement === "fullscreen" ? "" : undefined}>
       {shouldRender && (call || items.length > 0) && (
         <div
           className="fixed top-0 inset-x-0 z-[300] flex flex-col items-center gap-2 pt-[max(0.75rem,env(safe-area-inset-top))] pointer-events-none"
