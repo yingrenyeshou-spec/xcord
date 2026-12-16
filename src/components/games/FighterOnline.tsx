@@ -2289,7 +2289,11 @@ function drawStage(ctx: CanvasRenderingContext2D, stageId: string, t: number, pl
     ctx.lineTo(p.x, p.y + r);
     ctx.quadraticCurveTo(p.x, p.y, p.x + r, p.y);
     ctx.closePath();
-    const ps = plat(p.oneWay);
+    // S-2911-NEW298: PS2地面形態の土の山 (主足場より小さい固体) は
+    // コンクリートでなく土色で描く (背景の山と色を合わせる)。
+    const ps = stageId === "stadium" && form === "ground" && !p.oneWay && p.w < 1008
+      ? { fill: "rgba(122,84,48,0.97)", stroke: "rgba(90,60,40,0.9)", lw: 4 }
+      : plat(p.oneWay);
     ctx.fillStyle = ps.fill;
     ctx.fill();
     ctx.strokeStyle = ps.stroke;

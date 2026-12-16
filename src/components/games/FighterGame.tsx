@@ -49,9 +49,25 @@ import { Dices, Keyboard, Maximize, Minimize, X } from "lucide-react";
 import { applyCStickInput, loadCtlSettings, saveCtlSettings, loadCustomBalance, saveCustomBalance, ControlSettingsSection, type CtlSettings, type CustomBalanceMap } from "./FighterControlSettings";
 import { steveHudData, wingHudData, robHudData, macHudData, jokerHudData, SteveHudRow, WingHudRow, RobHudRow, MacHudRow, JokerHudRow } from "./FighterHudRows";
 import { TrainingSettingsSection } from "./FighterTrainingSettings";
+import {
+  BigModePanel, TourneyBracket, advanceClassic, advanceMorph, advanceSquad, bigModeStatusText,
+  defaultTeam, fpCpuLevel, gainFpExp, loadFp, loadMobBest, mobLevel, morphDue, newClassic,
+  newSquad, newTourney, nextCharId, nextTourneyMatch, recordTourneyWinner, saveFp, saveMobBest,
+  simTourneyWinner, CLASSIC_LEVELS,
+  type BigMode, type ClassicState, type FpProfile, type MobState, type MorphState,
+  type SquadState, type TourneyState,
+} from "./FighterModes";
 
 type Mode = "cpu" | "two" | "ffa" | "training";
 type Phase = "select" | "versus" | "fight" | "result" | "replay";
+// 大型モード (FighterModes.tsx) の試合差し替え。startBigMatch が reset() の
+// 直前にセットし、reset/readInputs が読む。通常試合では null。
+type MatchOverride = {
+  p1Char?: CharacterId; p2Char?: CharacterId; p1Name?: string; p2Name?: string;
+  stocks?: number; stageId?: string; handicaps?: number[];
+  players?: { name: string; charId: CharacterId; isCpu: boolean; team: number }[];
+  teamMode?: boolean; cpuLevels?: (number | null)[];
+};
 // VS画面 (Team A 2026-11-27): ステージ確定後 → VS画面 → カウントダウン → 試合開始。
 type VersusPlayer = { charId: CharacterId; name: string; nameEn: string; tag: string; label: string; isCpu: boolean; filter: string; color: string };
 type VersusInfo = { players: VersusPlayer[]; stageName: string; seq: number };
@@ -4683,6 +4699,12 @@ type FighterReplay = {
   p1Char: CharacterId; p2Char: CharacterId; p1Name: string; p2Name: string;
   stocks: number; timeLimit: number; timeBattle?: boolean; staminaHp?: number; v1Mult: boolean; cpuLevel?: number;
   tapJump?: boolean; stickSensitivity?: number;
+  /** S-2911-NEW288: 主要ルール一式 (旧リプレイは未定義 = 既定値)。
+      本家リプレイは入力+乱数シード+ルールで試合を再生成する (R-NEW1448)
+      ため、fsMeterOn/launchRate/handicaps 等も保存しないと別試合になる。 */
+  fsMeterOn?: boolean; launchRate?: number; handicaps?: number[];
+  underdogBoost?: boolean; hazardsOn?: boolean; abSmash?: boolean;
+  itemsOn?: boolean; matchSeed?: number; p1Cpu?: boolean; p2Cpu?: boolean;
   /** S-2911-NEW212: いろいろ乱闘の設定 (旧リプレイは未定義 = 全 off)。 */
   customSmash?: CustomSmashOptions;
   /** S-2911-NEW211: カスタムバランス (旧リプレイは未定義 = off)。 */
@@ -6543,7 +6565,11 @@ function drawStage(ctx: CanvasRenderingContext2D, stageId: string, t: number, pl
     ctx.lineTo(p.x, p.y + r);
     ctx.quadraticCurveTo(p.x, p.y, p.x + r, p.y);
     ctx.closePath();
-    const ps = plat(p.oneWay);
+    // S-2911-NEW298: PS2地面形態の土の山 (主足場より小さい固体) は
+    // コンクリートでなく土色で描く (背景の山と色を合わせる)。
+    const ps = stageId === "stadium" && form === "ground" && !p.oneWay && p.w < 1008
+      ? { fill: "rgba(122,84,48,0.97)", stroke: "rgba(90,60,40,0.9)", lw: 4 }
+      : plat(p.oneWay);
     ctx.fillStyle = ps.fill;
     ctx.fill();
     ctx.strokeStyle = ps.stroke;
@@ -12822,6 +12848,8 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
   // サウンド用の前フレームの状態 (ジャンプ・着地・回避・つかみ等のエッジ検出)。
   const sfxPrevRef = useRef<SfxPrev>(freshSfxPrev(matchRef.current));
   const koBurstRef = useRef<{ loser: number; by: number | null; seq: number; at: number } | null>(null);
+  // S-2911-NEW297: シェアストック A+B 同時押しのエッジ検出 (スロット別)。
+  const shareStockPrevRef = useRef<boolean[]>([false, false, false, false]);
   // サドンデス再開時のバナー + GO! (V-2911-NEW213: エンジンが countdown を
   // リセットしないため、サドンデス開始の立ち上がりでバナー 1.6 秒を出し、
   // その後に GO! フォールバック 0.8 秒を出す)。
@@ -13090,6 +13118,8 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
     smashdownRef.current = true;
     setFirstTo(0);
     setSuperSudden(false);
+    // S-2911-NEW295: いろいろ乱闘とは併用不可 (スペシャル乱闘の別モード)。
+    setCustomSmash(normalizeCustomSmash());
     setTeamMode(false);
     resetSmashdownSeries();
     setSmashdownMaxMatches((prev) => Math.max(1, Math.min(prev, smashdownCap)));
@@ -13106,6 +13136,8 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
       setUnderdogBoost(false);
       setHandicaps([0, 0, 0, 0]);
       setStageForm("normal");
+      // S-2911-NEW295: いろいろ乱闘とは併用不可 (スペシャル乱闘の別モード)。
+      setCustomSmash(normalizeCustomSmash());
       if (smashdown) {
         setSmashdown(false);
         smashdownRef.current = false;
@@ -13113,6 +13145,63 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
       }
     }
     setSuperSudden(!superSudden);
+  };
+  // 大型モード (S-2911-NEW289/299/300/293/292)。Mode は増やさず直交フラグに
+  // する (スマッシュダウンと同じ方式)。進行状態は ref+state の二重持ちで、
+  // 試合終了処理 (描画ループ) は ref、表示は state を読む。
+  const [bigMode, setBigMode] = useState<BigMode>("off");
+  const bigModeRef = useRef<BigMode>("off");
+  const [squadSize, setSquadSize] = useState(3);
+  const [squadA, setSquadA] = useState<CharacterId[]>(() => defaultTeam("mario", 5));
+  const [squadB, setSquadB] = useState<CharacterId[]>(() => defaultTeam("link", 5, ["mario"]));
+  const [tourneySize, setTourneySize] = useState(4);
+  const [fpProfile, setFpProfile] = useState<FpProfile>(() => loadFp());
+  const fpRef = useRef<FpProfile>(fpProfile);
+  const [fpRole, setFpRole] = useState<"opponent" | "ally">("opponent");
+  const fpRoleRef = useRef<"opponent" | "ally">("opponent");
+  const [squadState, setSquadState] = useState<SquadState | null>(null);
+  const squadRef = useRef<SquadState | null>(null);
+  const [tourneyState, setTourneyState] = useState<TourneyState | null>(null);
+  const tourneyRef = useRef<TourneyState | null>(null);
+  const [classicState, setClassicState] = useState<ClassicState | null>(null);
+  const classicRef = useRef<ClassicState | null>(null);
+  const [mobState, setMobState] = useState<MobState | null>(null);
+  const mobRef = useRef<MobState | null>(null);
+  const [mobBest, setMobBest] = useState(() => loadMobBest());
+  const overrideRef = useRef<MatchOverride | null>(null);
+  // S-2911-NEW289: Stage Morph (2ステージ変形)。stageId が1つ目、
+  // morphStageId が2つ目。試合中は morphRef が現在地と次回時刻を持つ。
+  const [morphOn, setMorphOn] = useState(false);
+  const [morphStageId, setMorphStageId] = useState(STAGES[1].id);
+  const [morphInterval, setMorphInterval] = useState(30);
+  const [morphPick, setMorphPick] = useState<"a" | "b">("a");
+  const morphRef = useRef<MorphState | null>(null);
+  const clearBigSeries = () => {
+    squadRef.current = null; setSquadState(null);
+    tourneyRef.current = null; setTourneyState(null);
+    classicRef.current = null; setClassicState(null);
+    mobRef.current = null; setMobState(null);
+  };
+  const selectBigMode = (m: BigMode) => {
+    setBigMode(m);
+    bigModeRef.current = m;
+    clearBigSeries();
+    overrideRef.current = null;
+    if (m !== "off") {
+      // 連戦系ルールとは排他 (スマッシュダウン/スーパーサドンデス/先に○勝)。
+      if (smashdown) { setSmashdown(false); smashdownRef.current = false; resetSmashdownSeries(); }
+      setSuperSudden(false);
+      setFirstTo(0);
+      setTimeBattle(false);
+      setStaminaHp(0);
+      setMode(m === "fp" && fpRoleRef.current === "ally" ? "ffa" : "cpu");
+      modeRef.current = m === "fp" && fpRoleRef.current === "ally" ? "ffa" : "cpu";
+      // 団体戦の1人目はキャラ選択の選択に合わせる。
+      if (m === "squad") {
+        setSquadA((prev) => [selP1, ...prev.slice(1)]);
+        setSquadB((prev) => [selP2, ...prev.slice(1)]);
+      }
+    }
   };
   const [colP1, setColP1] = useState(0);
   const [colP2, setColP2] = useState(0);
@@ -13386,8 +13475,15 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
   };
 
   const reset = useCallback(() => {
+    // 大型モードの差し替え (通常試合は null で従来通り)。
+    const ov = overrideRef.current;
     const nextStage = resolveNextStage();
-    const effStageId = nextStage.stageId;
+    const effStageId = ov?.stageId ?? nextStage.stageId;
+    const sP1 = ov?.p1Char ?? selP1;
+    const sP2 = ov?.p2Char ?? selP2;
+    const effStocks = ov?.stocks ?? stocks;
+    const effHandicaps = ov?.handicaps ?? handicaps;
+    const effTeamMode = ov?.teamMode ?? teamMode;
     // S-2911-NEW216: スーパーサドンデスはステージ変化併用不可 (通常フォーム固定。
     // ランダム系 stageMode の連戦継続でもフォームを変えない)。
     const effStageForm = superSudden ? "normal" : nextStage.form;
@@ -13398,21 +13494,21 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
     nextMatchRef.current = false;
     loserPickArmedRef.current = false; // S-2911-NEW284
     setLoserPickSlot(null);
-    const p1 = getCharacter(selP1);
-    const p2 = getCharacter(selP2);
+    const p1 = getCharacter(sP1);
+    const p2 = getCharacter(sP2);
     const mode = modeRef.current;
     // S-NEW24/25: 3〜4人乱闘は players 指定、練習モードは training 指定で作る。
     // 練習モードは時間無制限・ダミー CPU・無限ストック (エンジン側で 99 にする)。
     const m = mode === "ffa"
       ? createMatch({
           stageId: effStageId,
-          players: [
-            { name: tagP1.trim() || p1.name, charId: selP1, isCpu: demoRef.current, team: teamMode ? (teamOf[0] ?? -1) : -1 },
-            { name: tagP2.trim() || p2.name, charId: selP2, isCpu: demoRef.current, team: teamMode ? (teamOf[1] ?? -1) : -1 },
-            ...(playerCount >= 3 ? [{ name: tagP3.trim() || getCharacter(selP3).name, charId: selP3, isCpu: true, team: teamMode ? (teamOf[2] ?? -1) : -1 }] : []),
-            ...(playerCount >= 4 ? [{ name: tagP4.trim() || getCharacter(selP4).name, charId: selP4, isCpu: true, team: teamMode ? (teamOf[3] ?? -1) : -1 }] : []),
+          players: ov?.players ?? [
+            { name: ov?.p1Name ?? (tagP1.trim() || p1.name), charId: sP1, isCpu: demoRef.current, team: effTeamMode ? (teamOf[0] ?? -1) : -1 },
+            { name: ov?.p2Name ?? (tagP2.trim() || p2.name), charId: sP2, isCpu: demoRef.current, team: effTeamMode ? (teamOf[1] ?? -1) : -1 },
+            ...(playerCount >= 3 ? [{ name: tagP3.trim() || getCharacter(selP3).name, charId: selP3, isCpu: true, team: effTeamMode ? (teamOf[2] ?? -1) : -1 }] : []),
+            ...(playerCount >= 4 ? [{ name: tagP4.trim() || getCharacter(selP4).name, charId: selP4, isCpu: true, team: effTeamMode ? (teamOf[3] ?? -1) : -1 }] : []),
           ],
-          stocks,
+          stocks: effStocks,
           timeLimit,
           timeBattle,
           ...(staminaHp > 0 ? { staminaHp } : {}),
@@ -13424,9 +13520,9 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
           launchRate,
           hazardsOn,
           // S-2511-NEW3 (1106): ローカルのチーム戦設定をエンジンへ渡す。
-          teamMode,
-          teamAttack: teamMode && teamAttack,
-          handicaps,
+          teamMode: effTeamMode,
+          teamAttack: effTeamMode && teamAttack,
+          handicaps: effHandicaps,
           underdogBoost,
           superSudden,
           superSuddenShrink,
@@ -13438,11 +13534,11 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
       : mode === "training"
       ? createMatch({
           stageId: effStageId,
-          p1Name: tagP1.trim() || p1.name,
+          p1Name: ov?.p1Name ?? (tagP1.trim() || p1.name),
           p2Name: "ダミー",
-          stocks,
-          p1Char: selP1,
-          p2Char: selP2,
+          stocks: effStocks,
+          p1Char: sP1,
+          p2Char: sP2,
           timeLimit: 0,
           ...(staminaHp > 0 ? { staminaHp } : {}),
           tapJump: ctlSettings.tapJump,
@@ -13458,19 +13554,20 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
           itemsOn,
           launchRate,
           hazardsOn,
-          handicaps,
+          handicaps: effHandicaps,
           underdogBoost,
-          customSmash,
+          // S-2911-NEW295: トレーニングではいろいろ乱闘を使わない
+          // (エンジン側でも training 時は全 off に丸める)。
           customBalanceOn,
           customBalance,
         })
       : createMatch({
           stageId: effStageId,
-          p1Name: tagP1.trim() || p1.name,
-          p2Name: tagP2.trim() || (mode === "cpu" ? `CPU・${p2.name}` : p2.name),
-          stocks,
-          p1Char: selP1,
-          p2Char: selP2,
+          p1Name: ov?.p1Name ?? (tagP1.trim() || p1.name),
+          p2Name: ov?.p2Name ?? (tagP2.trim() || (mode === "cpu" ? `CPU・${p2.name}` : p2.name)),
+          stocks: effStocks,
+          p1Char: sP1,
+          p2Char: sP2,
           p1Cpu: demoRef.current,
           p2Cpu: demoRef.current || mode === "cpu",
           timeLimit,
@@ -13485,7 +13582,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
           itemsOn,
           launchRate,
           hazardsOn,
-          handicaps,
+          handicaps: effHandicaps,
           underdogBoost,
           superSudden,
           superSuddenShrink,
@@ -13496,6 +13593,23 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
         });
     // ステージフォーム (P2-11): Ω化／戦場化は足場だけ差し替える (ブラスト・背景は元のステージのまま)。
     applyStageForm(m, effStageForm);
+    // S-2911-NEW289: Stage Morph を仕掛ける (練習・デモでは無効)。
+    // 2つ目が1つ目と同じなら一覧の次を相手にする。
+    morphRef.current = morphOn && mode !== "training" && !demoRef.current
+      ? {
+          a: effStageId,
+          b: morphStageId !== effStageId ? morphStageId : STAGES[(STAGES.findIndex((st) => st.id === effStageId) + 1) % STAGES.length].id,
+          interval: morphInterval,
+          nextAt: morphInterval,
+          current: effStageId,
+        }
+      : null;
+    // S-2911-NEW287: ローカル対戦のリプレイ記録を有効化する (旧は
+    // オンラインの server.js だけが recording=true にしており、ローカル
+    // では保存ボタンが一生出なかった)。記録形式は2人専用のため
+    // cpu/two のみ。デモ・スーパーサドンデス・スマッシュダウンは
+    // 本家でリプレイ保存不可のため記録しない。
+    m.recording = (mode === "cpu" || mode === "two") && !demoRef.current && !superSudden && !smashdown && !ov && !morphOn;
     matchRef.current = m;
     sfxPrevRef.current = freshSfxPrev(m);
     reportedRef.current = false;
@@ -13551,7 +13665,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
     phaseRef.current = "versus";
     // V-0906-NEW7: ステージ曲を試合開始時に反映する (選んだ曲があれば流す)。
     applyStageMusic(effStageId);
-  }, [selP1, selP2, selP3, selP4, stageId, stocks, timeLimit, timeBattle, stageForm, tagP1, tagP2, tagP3, tagP4, colP1, colP2, staminaHp, playerCount, trainingBehavior, trainingDamage, trainingP1Damage, trainingFixed, fsMeterOn, itemsOn, teamMode, teamAttack, teamOf, launchRate, hazardsOn, ctlSettings, handicaps, underdogBoost, stageMode, stageTurn, superSudden, superSuddenShrink, superSuddenBobombs, customSmash, customBalanceOn, customBalance, randomStagePool]);
+  }, [selP1, selP2, selP3, selP4, stageId, stocks, timeLimit, timeBattle, stageForm, tagP1, tagP2, tagP3, tagP4, colP1, colP2, staminaHp, playerCount, trainingBehavior, trainingDamage, trainingP1Damage, trainingFixed, fsMeterOn, itemsOn, teamMode, teamAttack, teamOf, launchRate, hazardsOn, ctlSettings, handicaps, underdogBoost, stageMode, stageTurn, superSudden, superSuddenShrink, superSuddenBobombs, customSmash, customBalanceOn, customBalance, randomStagePool, morphOn, morphStageId, morphInterval, smashdown]);
 
   useEffect(() => {
     modeRef.current = mode;
@@ -13864,6 +13978,11 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
         cpuInputByLevel(m, m.fighters[0], cpuLevelRef.current, tRef.current),
         cpuInputByLevel(m, m.fighters[1], cpuLevelRef.current, tRef.current),
       ];
+    }
+    // 大型モード: スロットごとのCPUレベル差し替え (FP味方・勝ち上がり等)。
+    const ovCpu = overrideRef.current?.cpuLevels;
+    if (ovCpu) {
+      return ovCpu.map((lv, i) => (lv == null ? p1 : cpuInputByLevel(m, m.fighters[i], lv, tRef.current)));
     }
     const out: FighterInput[] = [p1];
     if (mode === "training" && trainingBehaviorRef.current === "human") {
@@ -14926,7 +15045,55 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
       if (padPause && !padPausePrevRef.current && phaseRef.current === "fight") toggleLocalPause(); // V-2911-NEW204: 開始は総攻撃/スーパーノヴァ発動中のみ不可 (toggleLocalPause 内で判定)。
       padPausePrevRef.current = padPause;
       if (phaseRef.current === "fight" && !m.over && !pausedRef.current) {
+        // S-2911-NEW289: Stage Morph。時刻が来たらステージを入れ替える。
+        // エンジンは毎ティック stageId から地形・ブラストを読むため、
+        // stageId と足場・変形状態の差し替えだけで試合は続く。
+        const morph = morphRef.current;
+        if (morph && m.countdown <= 0 && morphDue(morph, m.fightTime)) {
+          const next = advanceMorph(morph, m.fightTime);
+          morphRef.current = next;
+          const st = getStageCached(next.current);
+          m.stageId = next.current;
+          const plats = stageFormRef.current === "normal"
+            ? st.platforms.map((pl) => ({ ...pl }))
+            : stageFormPlatforms(st, stageFormRef.current).map((pl) => ({ ...pl }));
+          m.platforms = plats;
+          m.basePlatforms = plats.map((pl) => ({ ...pl }));
+          m.transformForm = null;
+          m.transformInitDone = false;
+          m.transformDisabled = stageFormRef.current !== "normal";
+          m.stageFrictionMult = 1;
+          m.windDir = 0;
+          m.balloons = [];
+          m.acidPhase = "idle";
+          m.acidY = 668;
+          m.acidNextRise = m.fightTime + 25;
+          for (const f of m.fighters) {
+            if (f.grounded) { f.grounded = false; f.groundPlatform = -1; }
+          }
+          flashRef.current = Math.max(flashRef.current, 0.5);
+          popRef.current.push({ x: STAGE_W / 2, y: 220, text: st.name, life: 110, big: true });
+          applyStageMusic(next.current);
+          playSfx("confirm");
+        }
         const inputs = readInputs();
+        // S-2911-NEW297: シェアストックは本家通り脱落した本人が攻撃+必殺
+        // (A+B) 同時押しで発動する (SmashWiki「Share stock」: Brawl 以降)。
+        // 人間スロットは P1 (cpu/two/ffa) と P2 (two/ffa)。CPU スロットは
+        // 本家通り自動では使わず、ポーズメニューのボタンで手動発動できる。
+        // 押しっぱなしのまま脱落した場合は発動しない (エッジ検出)。
+        if (m.teamMode && !m.over) {
+          const humanSlots = modeRef.current === "two" || modeRef.current === "ffa" ? [0, 1] : [0];
+          for (const i of humanSlots) {
+            const inp = inputs[i];
+            const f = m.fighters[i];
+            const ab = !!inp && !!inp.attack && !!inp.special;
+            if (ab && !shareStockPrevRef.current[i] && f && f.stocks === 0 && f.eliminated && !demoRef.current) {
+              shareStock(m, f.id);
+            }
+            shareStockPrevRef.current[i] = ab;
+          }
+        }
         stepMatch(m, dt, inputs);
         const ev = drainEvents(m);
         // サウンド配線: ヒット・KO・シールドブレイク・受け身・状態変化の音。
@@ -15016,6 +15183,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
           }
           // S-2911-NEW215: スマッシュダウンの使用済み/勝ち星を記録する。
           recordSmashdownMatch(m);
+          recordBigMatch(m);
           setPhase("result");
           phaseRef.current = "result";
           setHud(snapshot(m));
@@ -15039,7 +15207,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
           });
           // S-2911-NEW216/NEW215: スーパーサドンデス/スマッシュダウンは本家で
           // 戦績カウントなし。KO スター記録・戦績報告をスキップする。
-          const noRecordMode = (superSuddenRef.current || smashdownRef.current) && modeRef.current !== "training";
+          const noRecordMode = (superSuddenRef.current || smashdownRef.current || bigModeRef.current !== "off") && modeRef.current !== "training";
           if (!noRecordMode) {
             // V-T1c: 前試合の KO 数を記録 (1試合1回。reportedRef でガード済み。S-NEW24: 全員分。本家の
             // KO スターはその試合で取ったストック数の tally のため、通算ではなく上書きする)。
@@ -15165,14 +15333,183 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
   const reportCpuLossOnLeave = () => {
     if (modeRef.current !== "cpu") return;
     // S-2911-NEW216/NEW215: 戦績カウントなしモードでは離脱敗北も報告しない。
-    if (superSuddenRef.current || smashdownRef.current) return;
+    if (superSuddenRef.current || smashdownRef.current || bigModeRef.current !== "off") return;
     const m = matchRef.current;
     if (!m || m.over || reportedRef.current) return;
     reportedRef.current = true;
     reportGameResult("fighter", "lose");
   };
 
+
+  // 大型モードの試合開始・結果記録 (S-2911-NEW299/300/293/292)。
+  // 次の試合の顔ぶれを overrideRef に入れて通常の reset() を呼ぶだけ。
+  const tourneyMatchRef = useRef<{ matchIdx: number; playerEntrant: number; oppEntrant: number } | null>(null);
+  const autoSimTourney = (t: TourneyState): TourneyState => {
+    let cur = t;
+    for (;;) {
+      const idx = nextTourneyMatch(cur);
+      if (idx == null) return cur;
+      const m = cur.matches[idx];
+      const ea = cur.entrants[m.a as number];
+      const eb = cur.entrants[m.b as number];
+      if (ea.isPlayer || eb.isPlayer) return cur;
+      const w = simTourneyWinner(ea, eb, Math.random()) === 0 ? (m.a as number) : (m.b as number);
+      cur = recordTourneyWinner(cur, idx, w);
+    }
+  };
+  const launchBigMatch = (ov: MatchOverride, mode: Mode) => {
+    overrideRef.current = ov;
+    setMode(mode);
+    modeRef.current = mode;
+    nextMatchRef.current = false;
+    reset();
+    setPaused(false);
+  };
+  const startBig = () => {
+    const bm = bigModeRef.current;
+    if (bm === "squad") {
+      if (!squadRef.current || squadRef.current.done) {
+        const a = squadA.slice(0, squadSize); a[0] = selP1;
+        const b = squadB.slice(0, squadSize); b[0] = selP2;
+        squadRef.current = newSquad(a, b);
+        setSquadState(squadRef.current);
+      }
+      const sq = squadRef.current;
+      launchBigMatch({
+        p1Char: sq.a[sq.ai], p2Char: sq.b[sq.bi], stocks: 1,
+        handicaps: [sq.aDmg, sq.bDmg, 0, 0], cpuLevels: [null, cpuLevelNum],
+      }, "cpu");
+      return;
+    }
+    if (bm === "tourney") {
+      if (!tourneyRef.current || tourneyRef.current.champion != null) {
+        const used = new Set<CharacterId>([selP1]);
+        const entrants = [{ charId: selP1, name: tagP1.trim() || "あなた", isPlayer: true, level: cpuLevelNum }];
+        for (let i = 1; i < tourneySize; i++) {
+          const c = randomCharId(undefined, used);
+          used.add(c);
+          entrants.push({ charId: c, name: `CPU${i}`, isPlayer: false, level: 3 + (i % 4) });
+        }
+        tourneyRef.current = newTourney(entrants);
+      }
+      tourneyRef.current = autoSimTourney(tourneyRef.current);
+      setTourneyState(tourneyRef.current);
+      const t = tourneyRef.current;
+      const idx = nextTourneyMatch(t);
+      if (idx == null) return; // 優勝決定済み (表示のみ)
+      const m = t.matches[idx];
+      const ea = t.entrants[m.a as number];
+      const eb = t.entrants[m.b as number];
+      const playerEntrant = ea.isPlayer ? (m.a as number) : (m.b as number);
+      const oppEntrant = ea.isPlayer ? (m.b as number) : (m.a as number);
+      tourneyMatchRef.current = { matchIdx: idx, playerEntrant, oppEntrant };
+      launchBigMatch({
+        p1Char: t.entrants[playerEntrant].charId, p2Char: t.entrants[oppEntrant].charId,
+        p1Name: t.entrants[playerEntrant].name, p2Name: t.entrants[oppEntrant].name,
+        stocks: 2, cpuLevels: [null, t.entrants[oppEntrant].level],
+      }, "cpu");
+      return;
+    }
+    if (bm === "classic") {
+      if (!classicRef.current || classicRef.current.cleared) {
+        const used = new Set<CharacterId>([selP1]);
+        const stageOff = Math.floor(Math.random() * STAGE_SELECT_ORDER.length);
+        const route = CLASSIC_LEVELS.map((level, i) => {
+          const c = randomCharId(undefined, used);
+          used.add(c);
+          return { charId: c, level, stageId: STAGE_SELECT_ORDER[(stageOff + i) % STAGE_SELECT_ORDER.length] };
+        });
+        classicRef.current = newClassic(route);
+      }
+      if (classicRef.current.failed) {
+        classicRef.current = { ...classicRef.current, failed: false };
+      }
+      setClassicState(classicRef.current);
+      const r = classicRef.current.route[classicRef.current.idx];
+      launchBigMatch({
+        p2Char: r.charId, stageId: r.stageId, stocks: 2, cpuLevels: [null, r.level],
+      }, "cpu");
+      return;
+    }
+    if (bm === "mob") {
+      if (!mobRef.current || mobRef.current.done) {
+        mobRef.current = { kos: 0, dmg: 0, done: false, best: loadMobBest() };
+        setMobState(mobRef.current);
+      }
+      const mob = mobRef.current;
+      launchBigMatch({
+        p2Char: randomCharId(selP1), stocks: 1,
+        handicaps: [mob.dmg, 0, 0, 0], cpuLevels: [null, mobLevel(mob.kos)],
+      }, "cpu");
+      return;
+    }
+    if (bm === "fp") {
+      const fp = fpRef.current;
+      if (fpRoleRef.current === "ally") {
+        launchBigMatch({
+          stocks,
+          teamMode: true,
+          players: [
+            { name: tagP1.trim() || getCharacter(selP1).name, charId: selP1, isCpu: false, team: 0 },
+            { name: fp.name, charId: fp.charId, isCpu: true, team: 0 },
+            { name: `CPU・${getCharacter(selP2).name}`, charId: selP2, isCpu: true, team: 1 },
+            { name: "CPU", charId: randomCharId(selP1), isCpu: true, team: 1 },
+          ],
+          cpuLevels: [null, fpCpuLevel(fp.level), cpuLevelNum, cpuLevelNum],
+        }, "ffa");
+      } else {
+        launchBigMatch({
+          p2Char: fp.charId, p2Name: fp.name, cpuLevels: [null, fpCpuLevel(fp.level)],
+        }, "cpu");
+      }
+    }
+  };
+  const recordBigMatch = (m: MatchState) => {
+    const bm = bigModeRef.current;
+    if (bm === "off" || m.noContest || modeRef.current === "training") return;
+    if (bm === "squad" && squadRef.current && !squadRef.current.done) {
+      const winnerDmg = m.winner != null ? (m.fighters[m.winner - 1]?.damage ?? 0) : 0;
+      squadRef.current = advanceSquad(squadRef.current, m.winner === 1 ? 1 : m.winner === 2 ? 2 : null, winnerDmg);
+      setSquadState(squadRef.current);
+    } else if (bm === "tourney" && tourneyRef.current && tourneyMatchRef.current) {
+      const tm = tourneyMatchRef.current;
+      tourneyMatchRef.current = null;
+      const winnerEntrant = m.winner === 2 ? tm.oppEntrant : tm.playerEntrant;
+      tourneyRef.current = autoSimTourney(recordTourneyWinner(tourneyRef.current, tm.matchIdx, winnerEntrant));
+      setTourneyState(tourneyRef.current);
+    } else if (bm === "classic" && classicRef.current && !classicRef.current.cleared) {
+      classicRef.current = advanceClassic(classicRef.current, m.winner === 1);
+      setClassicState(classicRef.current);
+    } else if (bm === "mob" && mobRef.current && !mobRef.current.done) {
+      const mob = mobRef.current;
+      if (m.winner === 1) {
+        const kos = mob.kos + 1;
+        const best = Math.max(mob.best, kos);
+        if (best !== mob.best) { saveMobBest(best); setMobBest(best); }
+        mobRef.current = { kos, dmg: Math.max(0, Math.min(300, Math.round(m.fighters[0]?.damage ?? 0))), done: false, best };
+      } else {
+        mobRef.current = { ...mob, done: true };
+      }
+      setMobState(mobRef.current);
+    } else if (bm === "fp") {
+      const ally = fpRoleRef.current === "ally";
+      const fpWon = ally
+        ? m.winner != null && (m.fighters[m.winner - 1]?.team ?? -1) === 0
+        : m.winner === 2;
+      const gain = ally ? (fpWon ? 20 : 10) : fpWon ? 30 : 15;
+      fpRef.current = gainFpExp(fpRef.current, gain, fpWon);
+      saveFp(fpRef.current);
+      setFpProfile(fpRef.current);
+    }
+  };
+
   const start = () => {
+    // 大型モード中はシリーズの次の試合へ (結果画面のEnter/ボタンもここ)。
+    if (bigModeRef.current !== "off" && !demoRef.current) {
+      startBig();
+      return;
+    }
+    overrideRef.current = null;
     // S-2911-NEW215: スマッシュダウンの開始ガード。決着済みならシリーズを
     // リセットしてキャラ選択へ。選択が使用済み/重複なら自動割り当て直して
     // キャラ選択へ戻す (結果画面の「次の試合へ」/Enter もここを通る)。
@@ -15354,6 +15691,18 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
       ...(replay.customSmash ? { customSmash: replay.customSmash } : {}),
       // S-2911-NEW211: カスタムバランスを再現する。
       ...(replay.customBalanceOn ? { customBalanceOn: true, customBalance: replay.customBalance ?? {} } : {}),
+      // S-2911-NEW288: 主要ルール一式を再現する (旧リプレイは未定義 =
+      // エンジン既定値のまま)。
+      ...(replay.fsMeterOn !== undefined ? { fsMeterOn: replay.fsMeterOn } : {}),
+      ...(replay.launchRate !== undefined ? { launchRate: replay.launchRate } : {}),
+      ...(replay.handicaps !== undefined ? { handicaps: replay.handicaps } : {}),
+      ...(replay.underdogBoost !== undefined ? { underdogBoost: replay.underdogBoost } : {}),
+      ...(replay.hazardsOn !== undefined ? { hazardsOn: replay.hazardsOn } : {}),
+      ...(replay.abSmash !== undefined ? { abSmash: replay.abSmash } : {}),
+      ...(replay.itemsOn !== undefined ? { itemsOn: replay.itemsOn } : {}),
+      ...(replay.matchSeed !== undefined ? { matchSeed: replay.matchSeed } : {}),
+      ...(replay.p1Cpu !== undefined ? { p1Cpu: replay.p1Cpu } : {}),
+      ...(replay.p2Cpu !== undefined ? { p2Cpu: replay.p2Cpu } : {}),
     });
     applyStageForm(m, replay.stageForm ?? "normal");
     return m;
@@ -15418,14 +15767,27 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
       p2Char: f1.charId,
       p1Name: f0.name,
       p2Name: f1.name,
-      stocks,
-      timeLimit,
-      timeBattle: timeBattle ? true : undefined,
-      staminaHp: staminaHp > 0 ? staminaHp : undefined,
+      // S-2911-NEW288: ルールは UI 状態でなく試合状態 (m) から読む
+      // (結果画面で UI 状態が変わっていても試合条件と一致させる)。
+      stocks: m.startStocks,
+      timeLimit: m.timeLimit,
+      timeBattle: m.timeBattle ? true : undefined,
+      staminaHp: m.staminaHp > 0 ? m.staminaHp : undefined,
       v1Mult: m.v1Mult,
       // S-CTL1: 保存時のタップジャンプ・感度 (再生時に再現する)。
       tapJump: m.tapJump,
       stickSensitivity: m.stickSensitivity,
+      // S-2911-NEW288: 主要ルール一式+シード (本家: 入力+シード+ルール)。
+      fsMeterOn: m.fsMeterOn,
+      launchRate: m.launchRate,
+      handicaps: [...m.handicaps],
+      underdogBoost: m.underdogBoost,
+      hazardsOn: m.hazardsOn,
+      abSmash: m.abSmash,
+      itemsOn: m.itemsOn,
+      matchSeed: m.matchSeed,
+      p1Cpu: f0.isCpu ?? false,
+      p2Cpu: f1.isCpu ?? false,
       // S-2911-NEW212: いろいろ乱闘の設定を記録する。
       customSmash: m.customSmash,
       // S-2911-NEW211: カスタムバランスを記録する。
@@ -15443,7 +15805,21 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
         taken: [Math.round(f0.taken), Math.round(f1.taken)],
         fightTime: m.fightTime,
       },
-      frames: ex.replayFrames.map((fr) => ({ i1: packFighterInput(fr.a), i2: packFighterInput(fr.b), n: fr.n })),
+      // S-2911-NEW287: 同一入力の連続フレームをまとめて保存容量を抑える
+      // (記録は rAF ごとに append されるため無圧縮だと長試合で
+      // localStorage 枠を圧迫する)。再生側 stepReplayFrame は1エントリで
+      // 最大約192ティックまでしか進められないため n は120で区切る。
+      frames: (() => {
+        const out: FighterReplayFrame[] = [];
+        for (const fr of ex.replayFrames) {
+          const i1 = packFighterInput(fr.a);
+          const i2 = packFighterInput(fr.b);
+          const last = out[out.length - 1];
+          if (last && last.i1 === i1 && last.i2 === i2 && last.n + fr.n <= 120) last.n += fr.n;
+          else out.push({ i1, i2, n: fr.n });
+        }
+        return out;
+      })(),
     };
     setSavedReplays(saveReplay(replay));
     setReplaySaved(true);
@@ -15801,7 +16177,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                   <button
                     key={m}
                     type="button"
-                    disabled={smashdownSeriesActive}
+                    disabled={smashdownSeriesActive || bigMode !== "off"}
                     aria-pressed={mode === m} onClick={() => { setMode(m); if (smashdown) { const count = m === "ffa" ? playerCount : 2; setSmashdownMaxMatches((prev) => Math.max(1, Math.min(prev, smashdownMaxCap(count)))); applySmashdownAssign(smashdownUsedRef.current, count); } }}
                     className={`px-2.5 py-1 rounded-full font-bold disabled:opacity-40 ${mode === m ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white"}`}
                   >
@@ -16215,7 +16591,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                 <span className="text-sm font-bold text-white">スーパーサドンデス</span>
                 <button
                   type="button"
-                  aria-pressed={superSudden} onClick={toggleSuperSudden}
+                  disabled={bigMode !== "off"} aria-pressed={superSudden} onClick={toggleSuperSudden}
                   className={`rounded-full px-3 py-1.5 text-sm font-bold transition active:scale-95 ${superSudden ? "bg-amber-400 text-slate-900 ring-2 ring-white" : "bg-white/10 text-white hover:bg-white/20"}`}
                 >
                   {superSudden ? "スーパーサドンデス：オン" : "スーパーサドンデス：オフ"}
@@ -16240,7 +16616,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                 <span className="text-sm font-bold text-white">スマッシュダウン</span>
                 <button
                   type="button"
-                  aria-pressed={smashdown} onClick={toggleSmashdown}
+                  disabled={bigMode !== "off"} aria-pressed={smashdown} onClick={toggleSmashdown}
                   className={`rounded-full px-3 py-1.5 text-sm font-bold transition active:scale-95 ${smashdown ? "bg-amber-400 text-slate-900 ring-2 ring-white" : "bg-white/10 text-white hover:bg-white/20"}`}
                 >
                   {smashdown ? "スマッシュダウン：オン" : "スマッシュダウン：オフ"}
@@ -16258,8 +16634,44 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                 {smashdownMsg && <span className="text-sm font-bold text-amber-200">{smashdownMsg}</span>}
               </div>
               )}
+              {/* 大型モード (団体戦/トーナメント/勝ち上がり/組み手/FP)。 */}
+              {mode !== "training" && (
+                <BigModePanel
+                  bigMode={bigMode}
+                  onBigMode={selectBigMode}
+                  squadSize={squadSize}
+                  onSquadSize={setSquadSize}
+                  squadA={squadA}
+                  squadB={squadB}
+                  onSquadChar={(side, idx) => {
+                    const set = side === "a" ? setSquadA : setSquadB;
+                    set((prev) => prev.map((c, i) => (i === idx ? nextCharId(c) : c)));
+                  }}
+                  tourneySize={tourneySize}
+                  onTourneySize={setTourneySize}
+                  mobBest={mobBest}
+                  fp={fpProfile}
+                  fpRole={fpRole}
+                  onFpRole={(r) => {
+                    setFpRole(r);
+                    fpRoleRef.current = r;
+                    if (bigMode === "fp") { setMode(r === "ally" ? "ffa" : "cpu"); modeRef.current = r === "ally" ? "ffa" : "cpu"; }
+                  }}
+                  onFpChar={() => {
+                    const next = { ...fpRef.current, charId: nextCharId(fpRef.current.charId) };
+                    fpRef.current = next; saveFp(next); setFpProfile(next);
+                  }}
+                  onFpName={(name) => {
+                    const next = { ...fpRef.current, name };
+                    fpRef.current = next; saveFp(next); setFpProfile(next);
+                  }}
+                />
+              )}
               {/* S-2911-NEW212: いろいろ乱闘 (ローカル専用。実装済みカテゴリのみ。
-                  ラベルのみ・説明文なし)。 */}
+                  ラベルのみ・説明文なし)。
+                  S-2911-NEW295: トレーニングでは表示しない (スーパー
+                  サドンデス/スマッシュダウン中はボタン無効+トグル側で倒す)。 */}
+              {mode !== "training" && (
               <div className="space-y-2 rounded-2xl bg-white/5 p-3">
                 <div className="text-base font-black text-white">いろいろ乱闘</div>
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -16272,9 +16684,10 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                     <button
                       key={o.v}
                       type="button"
+                      disabled={smashdown || superSudden}
                       aria-pressed={customSmash.gravity === o.v}
                       onClick={() => updateCustomSmash({ gravity: o.v })}
-                      className={`px-2.5 py-1 rounded-full font-bold ${customSmash.gravity === o.v ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white"}`}
+                      className={`px-2.5 py-1 rounded-full font-bold disabled:opacity-40 ${customSmash.gravity === o.v ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white"}`}
                     >
                       {o.label}
                     </button>
@@ -16290,9 +16703,10 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                     <button
                       key={o.v}
                       type="button"
+                      disabled={smashdown || superSudden}
                       aria-pressed={customSmash.speed === o.v}
                       onClick={() => updateCustomSmash({ speed: o.v })}
-                      className={`px-2.5 py-1 rounded-full font-bold ${customSmash.speed === o.v ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white"}`}
+                      className={`px-2.5 py-1 rounded-full font-bold disabled:opacity-40 ${customSmash.speed === o.v ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white"}`}
                     >
                       {o.label}
                     </button>
@@ -16307,15 +16721,17 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                     <button
                       key={o.v}
                       type="button"
+                      disabled={smashdown || superSudden}
                       aria-pressed={customSmash.camera === o.v}
                       onClick={() => updateCustomSmash({ camera: o.v })}
-                      className={`px-2.5 py-1 rounded-full font-bold ${customSmash.camera === o.v ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white"}`}
+                      className={`px-2.5 py-1 rounded-full font-bold disabled:opacity-40 ${customSmash.camera === o.v ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white"}`}
                     >
                       {o.label}
                     </button>
                   ))}
                 </div>
               </div>
+              )}
               <div className="space-y-2 rounded-2xl bg-white/5 p-3">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="text-base font-black text-white">ルールセット</span>
@@ -16416,6 +16832,8 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                               setUnderdogBoost(false);
                               setHandicaps([0, 0, 0, 0]);
                               setStageForm("normal");
+                              // S-2911-NEW295: いろいろ乱闘も倒す。
+                              setCustomSmash(normalizeCustomSmash());
                             }
                             playSfx("confirm");
                           }}
@@ -16806,6 +17224,34 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                 ))}
                 <span className="text-xs text-white/75">Xキーでも切替</span>
               </div>
+              {/* S-2911-NEW289: Stage Morph (2ステージ変形)。 */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-sm font-bold text-white">ステージ変形</span>
+                <button
+                  type="button"
+                  aria-pressed={morphOn}
+                  onClick={() => setMorphOn((v) => !v)}
+                  className={`rounded-full px-3 py-1.5 text-sm font-bold transition active:scale-95 ${morphOn ? "bg-amber-400 text-slate-900 ring-2 ring-white" : "bg-white/10 text-white hover:bg-white/20"}`}
+                >
+                  {morphOn ? "オン" : "オフ"}
+                </button>
+                {morphOn && (
+                  <>
+                    <button type="button" aria-pressed={morphPick === "a"} onClick={() => setMorphPick("a")} className={`px-2.5 py-1 rounded-full font-bold ${morphPick === "a" ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white"}`}>
+                      1つ目：{getStageCached(stageId).name}
+                    </button>
+                    <span className="font-black text-white">⇄</span>
+                    <button type="button" aria-pressed={morphPick === "b"} onClick={() => setMorphPick("b")} className={`px-2.5 py-1 rounded-full font-bold ${morphPick === "b" ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white"}`}>
+                      2つ目：{getStageCached(morphStageId).name}
+                    </button>
+                    {[20, 30, 60].map((sec) => (
+                      <button key={sec} type="button" aria-pressed={morphInterval === sec} onClick={() => setMorphInterval(sec)} className={`px-2.5 py-1 rounded-full font-bold ${morphInterval === sec ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white"}`}>
+                        {sec}秒
+                      </button>
+                    ))}
+                  </>
+                )}
+              </div>
               {/* 選択中のステージの大きなプレビュー (P1-9)。 */}
               <div className="mx-auto max-w-[440px] overflow-hidden rounded-2xl ring-2 ring-white/20">
                 <StagePreview stageId={stageId} large form={stageForm} />
@@ -16835,7 +17281,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                   ))}
                 </select>
               </div>
-              <StageSelectGrid stageId={stageId} onSelect={(id) => { setStageId(id); if (stageMode === "take-turns") stagePickByPlayerRef.current[stageTurn] = id; playSfx("cursor"); }} form={stageForm} />
+              <StageSelectGrid stageId={morphOn && morphPick === "b" ? morphStageId : stageId} onSelect={(id) => { if (morphOn && morphPick === "b") setMorphStageId(id); else { setStageId(id); if (stageMode === "take-turns") stagePickByPlayerRef.current[stageTurn] = id; } playSfx("cursor"); }} form={stageForm} />
             </div>
           )}
 
@@ -16880,6 +17326,14 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
             )}
           </div>
 
+          {bigMode !== "off" && (
+            <div className="space-y-1.5 text-center">
+              <div className="text-sm font-black text-amber-300">
+                {bigModeStatusText({ bigMode, squad: squadState, tourney: tourneyState, classic: classicState, mob: mobState, fp: fpProfile })}
+              </div>
+              {bigMode === "tourney" && tourneyState && <TourneyBracket tourney={tourneyState} />}
+            </div>
+          )}
           {/* 開始バー: 選択内容と開始ボタン。sticky にしないこと (S-SELECT-0:
               sticky bottom-0 だとキャラグリッドの最終行・ランダムタイルに被さり
               クリックできなくなる。2026-11-22 の実測で 4 行目 5 キャラが選択不能だった)。 */}
@@ -17440,11 +17894,19 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                     })()}
                   </div>
                 )}
+                {bigMode !== "off" && (
+                  <div className="space-y-1.5 text-center">
+                    <div className="text-base font-black text-amber-300">
+                      {bigModeStatusText({ bigMode, squad: squadState, tourney: tourneyState, classic: classicState, mob: mobState, fp: fpProfile })}
+                    </div>
+                    {bigMode === "tourney" && tourneyState && <TourneyBracket tourney={tourneyState} />}
+                  </div>
+                )}
                 {/* D-02 (2026-11-26 UI監査): flex-wrap で狭幅ではボタン列を折り返す。 */}
                 <div className="flex flex-wrap justify-center gap-2">
                   <FullscreenButton isFullscreen={isFullscreen} onToggle={toggleFullscreen} className="game-btn-ghost px-5 py-2 rounded-xl font-bold text-sm inline-flex items-center gap-1" />
                   <button type="button" onClick={start} className="game-btn-primary px-5 py-2 rounded-xl font-bold text-sm">
-                    {smashdown && !smashdownDecided ? "次の試合へ" : firstTo > 0 && setWins.reduce((a, b) => a + b, 0) > 0 && !setDecided ? "次の試合へ" : "もう一度"}
+                    {bigMode !== "off" && !(squadState?.done || tourneyState?.champion != null || classicState?.cleared || mobState?.done) ? "次の試合へ" : smashdown && !smashdownDecided ? "次の試合へ" : firstTo > 0 && setWins.reduce((a, b) => a + b, 0) > 0 && !setDecided ? "次の試合へ" : "もう一度"}
                   </button>
                   <button
                     type="button"
@@ -17507,25 +17969,27 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
               <button type="button" onClick={() => setPaused(false)} className="game-btn-primary px-5 py-2.5 rounded-xl font-bold text-sm">
                 再開
               </button>
-              {/* S-2511-NEW3 (1106): シェアストック (チーム戦で、最終ストックを
-                  失った P1 がストック 2 以上の味方から 1 つ借りて復活する。
-                  エンジンの shareStock を呼ぶ。条件を満たすときだけ出る)。 */}
+              {/* S-2511-NEW3 (1106) / S-2911-NEW297: シェアストック。
+                  本家は脱落した本人の A+B 同時押し (試合中ループ側)。
+                  ポーズメニューでは全スロット分 (CPU 含む手動発動) を出す。
+                  旧は P1 分だけだった。 */}
               {(() => {
                 const m = matchRef.current;
                 if (!m.teamMode || m.over) return null;
-                const borrower = m.fighters[0];
-                if (!borrower || borrower.stocks !== 0 || !borrower.eliminated) return null;
-                const hasDonor = m.fighters.some((o) => o !== borrower && o.team === borrower.team && o.team >= 0 && o.stocks >= 2 && !o.eliminated);
-                if (!hasDonor) return null;
-                return (
+                const borrowers = m.fighters.filter((b) =>
+                  b.stocks === 0 && b.eliminated &&
+                  m.fighters.some((o) => o !== b && o.team === b.team && o.team >= 0 && o.stocks >= 2 && !o.eliminated));
+                if (borrowers.length === 0) return null;
+                return borrowers.map((borrower) => (
                   <button
+                    key={borrower.id}
                     type="button"
                     onClick={() => { if (shareStock(matchRef.current, borrower.id)) setHud(snapshot(matchRef.current)); }}
                     className="game-btn-primary px-5 py-2.5 rounded-xl font-bold text-sm"
                   >
                     ストックを分けてもらう ({borrower.name})
                   </button>
-                );
+                ));
               })()}
               <button type="button" onClick={() => { frameAdvanceRef.current = true; }} title="ポーズ中に 1 フレームだけ進める" className="game-btn-ghost px-5 py-2.5 rounded-xl font-bold text-sm">
                 1F進める
