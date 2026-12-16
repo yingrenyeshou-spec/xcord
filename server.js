@@ -1126,6 +1126,85 @@ app.prepare().then(() => {
     }
   }
 
+  // 2026-12-16 連続スイープ 2141 通話 #1: ボイスモデレーション
+  // (切断・サーバーミュート) のサーバー側状態。従来は API が本人へ
+  // voice:moderation を送る協調方式だけで、即時再参加・即時ミュート解除・
+  // 改変クライアントの無視が可能だった。切断は同一チャンネルへの
+  // 再参加を 60 秒止め、サーバーミュートは 10 分間 (解除操作が無いため
+  // 期限付き。unmute アクションでも消せる) join/toggle-audio/
+  // audio-level/signal(SDP音声方向)/サウンドボードで強制する。
+  // 状態はメモリのみ (再起動で消える。voiceRooms と同じ揮発性)。
+  const VOICE_MODERATION_DISCONNECT_COOLDOWN_MS = 60 * 1000;
+  const VOICE_SERVER_MUTE_MS = 10 * 60 * 1000;
+  const voiceModerationCooldowns = new Map(); // `${channelId}:${userId}` -> 期限ms
+  const voiceServerMutes = new Map(); // `${channelId}:${userId}` -> 期限ms
+  function voiceModerationUntil(map, channelId, userId) {
+    const key = `${channelId}:${userId}`;
+    const until = map.get(key) || 0;
+    if (until && until <= Date.now()) { map.delete(key); return 0; }
+    return until;
+  }
+  function voiceModerationCooldownUntil(channelId, userId) {
+    return voiceModerationUntil(voiceModerationCooldowns, channelId, userId);
+  }
+  function voiceServerMuteUntil(channelId, userId) {
+    return voiceModerationUntil(voiceServerMutes, channelId, userId);
+  }
+  function isVoiceServerMuted(channelId, userId) {
+    return voiceServerMuteUntil(channelId, userId) > Date.now();
+  }
+  // サウンドボード play ルートから確認できるよう公開する。
+  global._isVoiceServerMuted = isVoiceServerMuted;
+  // voice-moderation API ルートから呼ぶ。在室 (接続中ソケット) でなければ
+  // present:false を返し、ルート側がエラーにする (不在でも ok:true だった)。
+  // join 挿入と同じユーザー単位ロックで直列化し、競合しても後勝ちする。
+  async function applyVoiceModeration(userId, channelId, action) {
+    if (!userId || !channelId) return { present: false };
+    const release = await acquireVoiceUserLock(userId);
+    try {
+      const room = voiceRooms.get(channelId);
+      // 切断猶予中のゴーストも参加者一覧に見えているため対象にする
+      // (再接続で戻ってきてもクールダウン/ミュートが効く)。
+      const entries = room
+        ? Array.from(room.entries()).filter(([, participant]) => participant.userId === userId)
+        : [];
+      const present = entries.length > 0;
+      const key = `${channelId}:${userId}`;
+      if (action === "unmute") {
+        const cleared = voiceServerMutes.delete(key);
+        return { present, cleared };
+      }
+      if (!present) return { present: false };
+      if (action === "disconnect") {
+        const cooldownUntil = Date.now() + VOICE_MODERATION_DISCONNECT_COOLDOWN_MS;
+        voiceModerationCooldowns.set(key, cooldownUntil);
+        evictUserFromVoiceChannel(userId, channelId, { reason: "moderation" });
+        const timer = voicePeerLeftTimers.get(key);
+        if (timer) { clearTimeout(timer); voicePeerLeftTimers.delete(key); }
+        voiceRejoinGrace.delete(key);
+        voiceRejoinExemptionUsed.delete(key);
+        return { present: true, cooldownUntil };
+      }
+      if (action === "mute") {
+        const mutedUntil = Date.now() + VOICE_SERVER_MUTE_MS;
+        voiceServerMutes.set(key, mutedUntil);
+        for (const [sid, participant] of entries) {
+          participant.audio = false;
+          participant.speakingLevel = 0;
+          io.to(`voice:${channelId}`).emit("voice:audio-changed", { socketId: sid, userId, audio: false });
+          io.to(`voice:${channelId}`).emit("voice:audio-level", { socketId: sid, userId, level: 0 });
+          io.to(`voice-list:${channelId}`).emit("voice:audio-level", { socketId: sid, userId, level: 0 });
+        }
+        broadcastVoiceState(channelId);
+        return { present: true, mutedUntil };
+      }
+      return { present };
+    } finally {
+      release();
+    }
+  }
+  global._applyVoiceModeration = applyVoiceModeration;
+
   // 2026-11-24 0541 #14: 200msスロットルで弾かれた toggle の trailing 送信。
   // channelId ごとにタイマーを1つだけ持つ (連打しても trailing は1回)。
   // 即時ブロードキャストが走った時点で最新状態は送り済みのため、保留中の
@@ -3228,6 +3307,34 @@ app.prepare().then(() => {
       const direction = section.direction || sessionDirection || "sendrecv";
       return direction === "recvonly" || direction === "inactive";
     });
+  }
+  // 2026-12-16 連続スイープ 2141 通話 #1: サーバーミュート中は SDP の
+  // 音声 m-line が recvonly/inactive (または音声 m-line 無し) のときだけ
+  // 中継する。映像・画面共有の方向は問わない (ミュートは音声だけ)。
+  function sdpAudioReceiveOnly(signal) {
+    const sdp = typeof signal?.sdp === "string" ? signal.sdp : signal?.sdp?.sdp;
+    if (typeof sdp !== "string" || !sdp) return false;
+    let sessionDirection = null;
+    const sections = [];
+    let current = null;
+    for (const rawLine of sdp.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (line.startsWith("m=")) {
+        current = { media: line.slice(2).split(" ")[0], direction: null };
+        sections.push(current);
+      } else if (line === "a=sendrecv" || line === "a=sendonly" ||
+                 line === "a=recvonly" || line === "a=inactive") {
+        const direction = line.slice(2);
+        if (current) current.direction = direction;
+        else sessionDirection = direction;
+      }
+    }
+    return sections
+      .filter((section) => section.media === "audio")
+      .every((section) => {
+        const direction = section.direction || sessionDirection || "sendrecv";
+        return direction === "recvonly" || direction === "inactive";
+      });
   }
   // [2141-sdp-helper-end]
   // 2026-12-13 ソケット監査 #4: mario:snapshot の要素の深さ・キー数制限。
@@ -6918,6 +7025,7 @@ app.prepare().then(() => {
           grabbedBy: null,
           grabTimer: 0,
           grabElapsed: 0,
+          grabAirReleaseT: 0,
           grabbing: null,
           grabBufferedThrow: false,
           grabCooldown: 0,
@@ -11933,6 +12041,9 @@ app.prepare().then(() => {
   function fighterAddKoGauge(attacker, victim, dmg, isItem) {
       if (isItem)
           return;
+      // S-2911-NEW286: 自己ヒット (自爆等) では溜まらない (FSメーターと同型)。
+      if (attacker === victim)
+          return;
       if (attacker.charId === "littlemac" && attacker.koGauge < 100) {
           attacker.koGauge = Math.min(100, attacker.koGauge + dmg * 0.3);
           if (attacker.koGauge >= 100)
@@ -11954,6 +12065,10 @@ app.prepare().then(() => {
   // 本家未確認のため、KOゲージの挙動に合わせた。TODO: 本家確認)。
   function fighterAddRebelGauge(attacker, victim, dmg, isItem, playerCount, guard = false, realDamage = true) {
       if (isItem)
+          return;
+      // S-2911-NEW286: 自己ヒット (自爆等) では溜まらない (FSメーターと同型。
+      // 反逆の守り経路は attacker が相手のため影響なし)。
+      if (attacker === victim)
           return;
       if (victim.charId !== "joker")
           return;
@@ -12099,6 +12214,15 @@ app.prepare().then(() => {
       反動ダメージ (isItem) は呼び出し側で弾くこと。 */
   function fighterAddFsMeterGain(state, attacker, victim, dealtDmg) {
       if (!state.fsMeterOn || dealtDmg <= 0)
+          return;
+      // S-2911-NEW286: 自己ヒット (自爆等の反動ダメージ) では溜まらない
+      // (本家 R-NEW1326。攻撃側=被害側だと与・被の両方が 1 人に乗っていた)。
+      if (attacker === victim)
+          return;
+      // S-2911-NEW277: 誰かの切りふだが発動中は全員のメーターが無効化される
+      // (本家 SmashWiki「Final Smash Meter」: 発動中は他者のメーター停止。
+      // 切りふだ自身のヒットでも溜まらない)。
+      if (state.fighters.some((o) => o.fsActive != null || o.fsKind != null || (o.attack != null && o.attack.kind.startsWith("finalSmash"))))
           return;
       const fsRate = state.fighters.length <= 2 ? 1 : state.fighters.length === 3 ? 0.94 : state.fighters.length === 4 ? 0.9 : state.fighters.length === 5 ? 0.8 : state.fighters.length === 6 ? 0.74 : state.fighters.length === 7 ? 0.66 : 0.6;
       attacker.fsMeter = Math.min(100, (attacker.fsMeter ?? 0) + dealtDmg * 0.15 * fsRate);
@@ -12579,7 +12703,8 @@ app.prepare().then(() => {
   }
   /** Team B 5キャラ分の切りふだ開始 (共有ディスパッチャから委譲される本体)。 */
   function fighterFinalSmashStartTeamB(state, f) {
-      if (!f.fsStandby || (f.fsMeter ?? 0) < 100)
+      // S-2911-NEW275: 減衰中 (メーター<100) でも待機中なら発動できる。
+      if (!f.fsStandby)
           return false;
       const kind = f.charId === "kirby" ? "finalSmashKirby" :
           f.charId === "fox" ? "finalSmashFox" :
@@ -14470,6 +14595,17 @@ app.prepare().then(() => {
                   const relDmg = 4 * fighterV1DamageMult(state) * fighterCustomBalanceMult(state, attacker); // S-2911-NEW211
                   held.damage = Math.min(999, held.damage + relDmg);
                   held.taken += relDmg;
+                  // S-2911-NEW276: つかみ手被弾の解放にも通常のグラブリリースと同じ
+                  // 解放速度・60F つかみ無敵・29F 硬直を付ける (旧: その場に残るだけ)。
+                  // 種別はつかみ手の接地で決める (地上/空中。速度は既存の解放値)。
+                  if (held.grabbedBy === victim.id) {
+                      held.grabbedBy = null;
+                      held.vx = -victim.facing * 260;
+                      held.vy = victim.grounded ? 0 : -160;
+                      held.techLockT = Math.max(held.techLockT, 29 / 60);
+                      held.grabImmune = 1.0;
+                      held.grabAirReleaseT = 0;
+                  }
               }
               victim.grabbing = null;
               victim.cargo = false;
@@ -15193,11 +15329,13 @@ app.prepare().then(() => {
       if (owner && owner.charId === "krool")
           owner.crown = "away";
   }
-  /** 持っていた王冠を落とす (被弾・撃墜時)。少し弾き飛ばし、0.6 秒は拾えない。 */
-  function fighterDropHeldCrown(state, f) {
+  /** 持っていた王冠を落とす。被弾・撃墜時は少し弾き飛ばし 0.6 秒拾えない。
+      S-2911-NEW283: 自発ドロップ (Z ドロップ) はその場に落とすだけ
+      (初速ほぼ 0・armT 0 で即再キャッチ可。本家 R-NEW1395 後隙なし)。 */
+  function fighterDropHeldCrown(state, f, voluntary = false) {
       if (f.heldCrownOf == null)
           return;
-      fighterSpawnCrownItem(state, f.heldCrownOf, f.x + f.w / 2, f.y, f.facing * 200, -380, 0.6);
+      fighterSpawnCrownItem(state, f.heldCrownOf, f.x + f.w / 2, f.y, voluntary ? 0 : f.facing * 200, voluntary ? 0 : -380, voluntary ? 0 : 0.6);
       f.heldCrownOf = null;
   }
   /** 拾った王冠を投げる (本家: 投げアイテム。投げた王冠はブーメランとして
@@ -15652,11 +15790,12 @@ app.prepare().then(() => {
   function fighterSpawnGyroItem(state, ownerId, x, y, vx, vy, charge, armT = 0) {
       state.gyroItems.push({ x, y, vx, vy, ownerId, charge, life: 12, grounded: false, armT, hitAt: {} });
   }
-  /** 持っていたジャイロを落とす (被弾・撃墜時)。少し弾き飛ばし、0.6 秒は拾えない。 */
-  function fighterDropHeldGyro(state, f) {
+  /** 持っていたジャイロを落とす。被弾・撃墜時は少し弾き飛ばし 0.6 秒拾えない。
+      S-2911-NEW283: 自発ドロップ (Z ドロップ) は初速ほぼ 0・armT 0。 */
+  function fighterDropHeldGyro(state, f, voluntary = false) {
       if (f.heldGyroOf == null)
           return;
-      fighterSpawnGyroItem(state, f.heldGyroOf, f.x + f.w / 2, f.y, f.facing * 200, -380, f.heldGyroCharge, 0.6);
+      fighterSpawnGyroItem(state, f.heldGyroOf, f.x + f.w / 2, f.y, voluntary ? 0 : f.facing * 200, voluntary ? 0 : -380, f.heldGyroCharge, voluntary ? 0 : 0.6);
       f.heldGyroOf = null;
       f.heldGyroCharge = 0;
   }
@@ -15792,12 +15931,13 @@ app.prepare().then(() => {
   function fighterSpawnBombItem(state, ownerId, x, y, vx, vy, fuseT, armT = 0, hp = 50) {
       state.bombItems.push({ x, y, vx, vy, ownerId, fuseT, grounded: false, armT, hp });
   }
-  /** 持っていた爆弾を落とす (被弾・撃墜時)。少し弾き飛ばし、0.6 秒は拾えない。 */
-  function fighterDropHeldBomb(state, f) {
+  /** 持っていた爆弾を落とす。被弾・撃墜時は少し弾き飛ばし 0.6 秒拾えない。
+      S-2911-NEW283: 自発ドロップ (Z ドロップ) は初速ほぼ 0・armT 0。 */
+  function fighterDropHeldBomb(state, f, voluntary = false) {
       if (f.heldBombOf == null)
           return;
       const fuseT = f.heldBombFuseT;
-      fighterSpawnBombItem(state, f.heldBombOf, f.x + f.w / 2, f.y, f.facing * 200, -380, fuseT, 0.6, f.heldBombHp);
+      fighterSpawnBombItem(state, f.heldBombOf, f.x + f.w / 2, f.y, voluntary ? 0 : f.facing * 200, voluntary ? 0 : -380, fuseT, voluntary ? 0 : 0.6, f.heldBombHp);
       f.heldBombOf = null;
       f.heldBombFuseT = 0;
       f.heldBombHp = 50;
@@ -15924,12 +16064,13 @@ app.prepare().then(() => {
       const a = typeof angle === "number" ? angle : (vx !== 0 || vy !== 0) ? Math.atan2(vy, vx) : 0;
       (state.arrowItems ?? (state.arrowItems = [])).push({ x, y, vx, vy, ownerId, life: 12, grounded: false, armT, angle: a });
   }
-  /** 持っていた矢を落とす (被弾・撃墜・Z ドロップ時)。少し弾き飛ばし、
-      0.6 秒は拾えない (王冠・ジャイロ・爆弾と同型)。 */
-  function fighterDropHeldArrow(state, f) {
+  /** 持っていた矢を落とす。被弾・撃墜時は少し弾き飛ばし 0.6 秒拾えない
+      (王冠・ジャイロ・爆弾と同型)。S-2911-NEW283: 自発ドロップ
+      (Z ドロップ) は初速ほぼ 0・armT 0。 */
+  function fighterDropHeldArrow(state, f, voluntary = false) {
       if (f.heldArrowOf == null)
           return;
-      fighterSpawnArrowItem(state, f.heldArrowOf, f.x + f.w / 2, f.y, f.facing * 200, -380, 0.6);
+      fighterSpawnArrowItem(state, f.heldArrowOf, f.x + f.w / 2, f.y, voluntary ? 0 : f.facing * 200, voluntary ? 0 : -380, voluntary ? 0 : 0.6);
       f.heldArrowOf = null;
   }
   /** 拾った矢を投げる (C-2906-NEW424)。投げた矢のダメージ・KB の本家値は
@@ -18643,6 +18784,12 @@ app.prepare().then(() => {
       victim.tumble = false;
   }
   function fighterFinalSmashStart(state, f) {
+      // S-2911-NEW277: 切りふだは同時に 1 人だけ (本家 SmashWiki「Final Smash
+      // Meter」)。他者が発動中は false を返し、呼び出し側で通常の必殺に通す
+      // (本家でも発動中は待機を一時的に離れて通常の必殺が出る)。全キャラ経路
+      // (Team A/B/C/D) がこのディスパッチャを通るため中央で塞ぐ。
+      if (state.fighters.some((o) => o.id !== f.id && (o.fsActive != null || o.fsKind != null || (o.attack != null && o.attack.kind.startsWith("finalSmash")))))
+          return false;
       // 共有ディスパッチ (FS-CONTRACT §3.2)。メーター消費はここだけ。
       switch (f.charId) {
           // FS-TEAM-D: キングクルール / セフィロス / ジョーカー / スティーブ / カズヤ
@@ -19276,7 +19423,8 @@ app.prepare().then(() => {
   function fighterFinalSmashStartTeamC(state, f) {
       if (state.over || f.eliminated || f.stocks <= 0 || f.respawn > 0 || f.attack)
           return false;
-      if ((f.fsMeter ?? 0) < 100 || !f.fsStandby)
+      // S-2911-NEW275: 減衰中 (メーター<100) でも待機中なら発動できる。
+      if (!f.fsStandby)
           return false;
       // 総時間 (秒) = 導入 + 本体 + 後隙の概算。途中ヒット時は fighterUpdateFinalSmashTeamC が
       // totalOverride を短縮する (マルス・クロム・リトルマック)。
@@ -19876,38 +20024,49 @@ app.prepare().then(() => {
       if (state.goTimer > 0)
           state.goTimer = Math.max(0, state.goTimer - FIGHTER_STEP);
       state.fightTime += FIGHTER_STEP;
+      // S-2911-NEW277: 誰かの切りふだが発動中は全員のメーターが無効化される
+      // (自然蓄積・与被ダメ蓄積・減衰タイマーとも停止。本家 SmashWiki
+      // 「Final Smash Meter」)。
+      const fsActiveNow = state.fsMeterOn && state.fighters.some((o) => o.fsActive != null || o.fsKind != null || (o.attack != null && o.attack.kind.startsWith("finalSmash")));
       // N-QP-FSITEM: FSメーターの自然回復 (本家: 1pt/15F = 4pt/秒 = 0.2%/秒。
       // 試合開始 1 秒間は溜まらない。人数倍率は fighterApplyHit と同じ)。
-      if (state.fsMeterOn && state.fightTime > 1) {
+      // S-2911-NEW275: 待機中 (減衰中含む) は自然蓄積しない (減衰はタイマー式)。
+      if (state.fsMeterOn && state.fightTime > 1 && !fsActiveNow) {
           const fsRate = state.fighters.length <= 2 ? 1 : state.fighters.length === 3 ? 0.94 : state.fighters.length === 4 ? 0.9 : state.fighters.length === 5 ? 0.8 : state.fighters.length === 6 ? 0.74 : state.fighters.length === 7 ? 0.66 : 0.6;
           const fsGain = 0.2 * FIGHTER_STEP * fsRate;
           for (const f of state.fighters) {
-              if (!f.eliminated && (f.fsMeter ?? 0) < 100)
+              if (!f.eliminated && !f.fsStandby && (f.fsMeter ?? 0) < 100)
                   f.fsMeter = Math.min(100, (f.fsMeter ?? 0) + fsGain);
           }
       }
-      // N-FS-DRAIN / N-FS-TRIGGER: 満タン後の枯渇と待機管理 (本家 SmashWiki
-      // 「Final Smash Meter」: v4.0.0 以降、満タンになると 20 秒で完全に枯渇し、
-      // 切りふだ待機を失う)。満タンの間は fsFullT を進め、20 秒でメーターを 0 に
-      // 戻す。満タンでない間は待機を解く。スピリットバトル・スマッシュボール／
+      // N-FS-DRAIN / N-FS-TRIGGER / S-2911-NEW275: 満タン後の枯渇と待機管理
+      // (本家 SmashWiki「Final Smash Meter」: v4.0.0 以降、満タン後 10 秒から
+      // メーターが徐々に減り始め、約 20 秒で空になって待機を失う)。減衰中も
+      // 待機は維持され発動できる (空になった時点で待機解除)。減衰は
+      // fsFullT 基準の線形タイマー (10 秒で 100→0) で、減衰中の与被ダメ蓄積は
+      // この式に上書きされ延命しない。スピリットバトル・スマッシュボール／
       // ビクトリー由来の切りふだには本家は適用されないが、xcord にはその区別が
       // ないため全満タンに適用する。
       if (state.fsMeterOn) {
           for (const f of state.fighters) {
               if (f.eliminated)
                   continue;
-              if ((f.fsMeter ?? 0) >= 100) {
+              if ((f.fsMeter ?? 0) >= 100)
                   f.fsStandby = true;
-                  f.fsFullT = (f.fsFullT ?? 0) + FIGHTER_STEP;
-                  if (f.fsFullT >= 20) {
-                      f.fsMeter = 0;
-                      f.fsFullT = 0;
-                      f.fsStandby = false;
+              if (f.fsStandby) {
+                  if (!fsActiveNow) {
+                      f.fsFullT = (f.fsFullT ?? 0) + FIGHTER_STEP;
+                      if (f.fsFullT > 10) {
+                          f.fsMeter = Math.max(0, 100 - (f.fsFullT - 10) * 10);
+                          if (f.fsMeter <= 0) {
+                              f.fsFullT = 0;
+                              f.fsStandby = false;
+                          }
+                      }
                   }
               }
               else {
                   f.fsFullT = 0;
-                  f.fsStandby = false;
               }
           }
       }
@@ -20881,6 +21040,12 @@ app.prepare().then(() => {
                   // 投げモーション中はもがきで抜けられない (本家: 投げが始まったら確定。
                   // 担ぎ移行 (transition) は投げではないのでもがき可)。
                   const inThrow = !!grabber.throwAnim && !grabber.throwAnim.transition;
+                  // S-2911-NEW276: 解放直前のジャンプ/上入力を記録する (15F 窓)。
+                  // 解放時に窓が残っていれば空中解放を強制する (パンメル中は不可)。
+                  if (input.jump || input.up)
+                      f.grabAirReleaseT = 15 / 60;
+                  else
+                      f.grabAirReleaseT = Math.max(0, (f.grabAirReleaseT ?? 0) - FIGHTER_STEP);
                   if (!inThrow) {
                       f.grabTimer -= FIGHTER_STEP;
                       f.grabElapsed += FIGHTER_STEP;
@@ -21020,9 +21185,22 @@ app.prepare().then(() => {
                       }
                       // グラブリリース (本家「Grab release」: 地上・空中とも両者 29F の硬直。
                       // 旧: 被害者だけヒットストゥン 15F・掴み手は即行動可で、掴み手が有利すぎた)。
-                      // 地上リリースは後ろへ滑る (vy 0)、空中リリースは後ろへ弧を描く。
+                      // S-2911-NEW276: 解放は地上/空中/パンメルの 3 種。
+                      // - 空中解放: つかみ手が空中、ヨッシー (本家では Wii Fit Trainer /
+                      //   スネークも常時空中解放だが xcord のロスターにいない)、または
+                      //   解放直前の被害者ジャンプ/上入力 (パンメル中は強制不可)。
+                      // - パンメル解放: パンメル直後 (pummelCd 残存中) の解放。正確な
+                      //   初速の本家値は未確認のため地上解放の速度を流用し、推測の
+                      //   新数値は作らない (空中強制が効かない点が本家との一致点)。
+                      // - 地上解放: それ以外。後ろへ滑る (vy 0)。空中解放は後ろへ弧を
+                      //   描く (既存の空中時速度 vy -160。後退速度 260 は NEW263 未確認
+                      //   のため据え置き)。
+                      const pummelRelease = grabber.pummelCd > 0;
+                      const airRelease = !grabber.grounded || grabber.charId === "yoshi" ||
+                          (!pummelRelease && (f.grabAirReleaseT ?? 0) > 0);
+                      f.grabAirReleaseT = 0;
                       f.vx = -grabber.facing * 260;
-                      f.vy = grabber.grounded ? 0 : -160;
+                      f.vy = airRelease ? -160 : 0;
                       f.hitstun = 0;
                       f.techLockT = Math.max(f.techLockT, 29 / 60);
                       grabber.techLockT = Math.max(grabber.techLockT, 29 / 60);
@@ -23478,14 +23656,15 @@ app.prepare().then(() => {
               f.grabBuffer = 0;
               f.attackBuffer = 0;
               f.holdUsedGrab = true;
+              // S-2911-NEW283: 自発ドロップは voluntary (跳ね上げなし・armT 0)。
               if (f.heldCrownOf != null)
-                  fighterDropHeldCrown(state, f);
+                  fighterDropHeldCrown(state, f, true);
               else if (f.heldGyroOf != null)
-                  fighterDropHeldGyro(state, f);
+                  fighterDropHeldGyro(state, f, true);
               else if (f.heldArrowOf != null)
-                  fighterDropHeldArrow(state, f);
+                  fighterDropHeldArrow(state, f, true);
               else
-                  fighterDropHeldBomb(state, f);
+                  fighterDropHeldBomb(state, f, true);
           }
           // ---- つかみ開始 (つかみボタン or シールド中に攻撃) ----
           // シールドつかみは 10F (本家: シールド解除 4F + 発生 6F。C-M14)。10F 後に判定し、相手が離れていれば空振りになる。
@@ -29883,9 +30062,21 @@ app.prepare().then(() => {
               // 上ブラスト越えの種別を強制的に "screen" にする。本来は frame ハッシュで
               // star/screen がランダムに決まるが、画面KOは本家で確定の演出のため)。
               // フラグはここで消す (立てたティックの次の場外判定で必ず消費される)。
-              const koKind = crossedTop && !noStarScreen && !tooFast
-                  ? (f.fsScreenKo ? "screen" : TOP_KO_KINDS[((state.frame * 2654435761) >>> 0) % TOP_KO_KINDS.length])
+              // S-2911-NEW278: 抽選ハッシュにファイター id と KO 通し番号 (koCount は
+              // 上で加算済み) を混ぜ、同フレーム同時 KO が全員同種になる相関を解消
+              // する。確率は等分のまま (本家確率は R-NEW1393 で未確認)。id-2 /
+              // koCount-1 のオフセットは 2 人対戦の P2 初回 KO の抽選結果を従来
+              // ハッシュと一致させるため (fix-check §36 の期待値互換)。
+              // 画面 KO は同時最大 3 人 (本家 R-NEW1332)。画面 KO 中 (respawn 待ちで
+              // koKind === "screen") が 3 人いたら通常抽選の screen は他種へ振る。
+              const koHash = ((state.frame * 2654435761) ^ ((f.id - 2) * 40503) ^ ((f.koCount - 1) * 2246822519)) >>> 0;
+              let koKind = crossedTop && !noStarScreen && !tooFast
+                  ? (f.fsScreenKo ? "screen" : TOP_KO_KINDS[koHash % TOP_KO_KINDS.length])
                   : "blast";
+              if (koKind === "screen" && !f.fsScreenKo &&
+                  state.fighters.filter((o) => o.id !== f.id && o.koKind === "screen" && o.respawn > 0).length >= 3) {
+                  koKind = (koHash >> 2) % 2 === 0 ? "star" : "blast";
+              }
               f.koKind = koKind;
               f.fsScreenKo = false;
               f.koX = f.x + f.w / 2;
@@ -30498,6 +30689,39 @@ app.prepare().then(() => {
                       if (f.stocks > 0) {
                           f.damage = state.staminaHp > 0 ? state.staminaHp - 1 : 300;
                           f.stocks = 1;
+                      }
+                      else if (state.teamMode) {
+                          // S-2911-NEW280: チーム戦は同点チーム全員でサドンデスに入る
+                          // (本家 R-NEW1334「全員参加」)。脱落済み (stocks 0) のメンバーも
+                          // 1 ストック・300% で復帰させる (脱落解除・スポーンへ位置
+                          // リセット)。個人戦の脱落者は復帰させない (参加者自体が
+                          // 同点 1 位のみのため通常到達しないが、チーム戦限定で明示)。
+                          // 脱落メンバーの復帰明文は未確認 (確度中) のため字義に沿う修正。
+                          const sdStage = fighterGetStage(state.stageId);
+                          const sdSpawn = state.matchSpawns?.[f.id - 1] ?? sdStage.spawns[f.id - 1];
+                          f.eliminated = false;
+                          f.eliminatedFrame = -1;
+                          f.stocks = 1;
+                          f.damage = state.staminaHp > 0 ? state.staminaHp - 1 : 300;
+                          f.x = sdSpawn.x;
+                          f.y = sdSpawn.y - f.h;
+                          f.vx = 0;
+                          f.vy = 0;
+                          f.respawn = 0;
+                          f.hitstun = 0;
+                          f.tumble = false;
+                          f.attack = null;
+                          f.smashCharge = null;
+                          f.dodge = null;
+                          f.ledge = null;
+                          f.grounded = false;
+                          f.groundPlatform = -1;
+                          f.koKind = null;
+                          f.grabbedBy = null;
+                          f.grabbing = null;
+                          if (f.commandGrab)
+                              fighterReleaseCommandGrab(state, f);
+                          f.invuln = Math.max(f.invuln, FIGHTER_RESPAWN_INVULN);
                       }
                   }
                   else if (f.stocks > 0) {
@@ -39274,7 +39498,24 @@ setInterval(() => {
       // (room:denied を返すとクライアントが再参加リトライを始めるため)。
       if (socket.rooms.has(`group:${conversationId}`)) {
         if (!gameRateLimited(`join:group:resend:${socket.data.userId}`, 30, 60 * 1000)) {
-          await emitCurrentGroupCallState();
+          // 2026-12-16 連続スイープ 2141 グループ #10: 既参加の再送でも
+          // メンバーシップを再確認する。追い出し (部屋離脱) が失敗した
+          // 非メンバーが再送のたび ok を受けて部屋に残り続け、自己回復
+          // しなかった。非メンバーは部屋から外して denied を返す。
+          // 確認〜離脱は追い出しと同じユーザー単位ロックで直列化する。
+          const releaseResendLock = await acquireVoiceUserLock(socket.data.userId);
+          try {
+            const stillMember = await canJoinGroup(socket.data.userId, conversationId).catch(() => false);
+            if (!stillMember) {
+              socket.leave(`group:${conversationId}`);
+              socket.emit("room:denied", { type: "group", id: conversationId, reason: "denied" });
+              reply({ ok: false, error: "denied" });
+              return;
+            }
+            await emitCurrentGroupCallState();
+          } finally {
+            releaseResendLock();
+          }
         }
         reply({ ok: true });
         return;
@@ -42379,7 +42620,7 @@ setInterval(() => {
       recordInvalidAttempt(socket, "fighter:arena-voice");
       return reply({ ok: false, error: "not-found" });
     };
-    socket.on("fighter:arena-voice-join", (payload, acknowledge) => {
+    socket.on("fighter:arena-voice-join", async (payload, acknowledge) => {
       const reply = typeof acknowledge === "function" ? acknowledge : () => {};
       try {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
@@ -42392,8 +42633,51 @@ setInterval(() => {
         if (!match.arena) return reply({ ok: false, error: "not-arena" });
         if (!fighterArenaIsMember(match, socket)) return reply({ ok: false, error: "not-in-arena" });
         if (!match.voiceEnabled) return reply({ ok: false, error: "voice-disabled" });
+        // 2026-12-16 連続スイープ 2141 通話 #6: ブロック相手・他通話中・
+        // 同一ユーザー複数タブを確認する。従来はブロック相手と P2P が
+        // 張られ、サーバー/グループ/DM通話とマイクが二重に生き、再 join
+        // で muted:false に上書きされた。
+        const arenaVoiceUserId = socket.data.userId;
+        if (isUserInVoiceRoom(arenaVoiceUserId)) return reply({ ok: false, error: "in-other-call" });
+        for (const callRoom of callRooms.values()) {
+          for (const uid of callRoom.values()) {
+            if (uid === arenaVoiceUserId) return reply({ ok: false, error: "in-other-call" });
+          }
+        }
+        for (const [otherArenaId, otherRoom] of fighterArenaVoiceRooms.entries()) {
+          if (otherArenaId === match.id) continue;
+          for (const [otherSid, otherPeer] of otherRoom.entries()) {
+            if (otherPeer.userId === arenaVoiceUserId && io.sockets.sockets.get(otherSid)?.connected) {
+              return reply({ ok: false, error: "in-other-call" });
+            }
+          }
+        }
         const room = fighterArenaVoiceRoom(match.id);
-        room.set(socket.id, { socketId: socket.id, userId: socket.data.userId, name: socket.data.displayName || "参加者", muted: false });
+        {
+          const otherUserIds = [...new Set(
+            Array.from(room.values()).map((peer) => peer.userId).filter((uid) => uid && uid !== arenaVoiceUserId),
+          )];
+          if (otherUserIds.length > 0) {
+            const blockedIds = await blockedUserIdsFor(arenaVoiceUserId);
+            // DBエラー時 (null) は fail-closed。理由は汎用 denied にする。
+            if (!blockedIds || otherUserIds.some((uid) => blockedIds.has(uid))) {
+              return reply({ ok: false, error: "denied" });
+            }
+          }
+        }
+        // 同一ユーザーの旧タブは置き換え、muted は引き継ぐ (再 join でも)。
+        let inheritedMuted = false;
+        for (const [sid, peer] of Array.from(room.entries())) {
+          if (peer.userId !== arenaVoiceUserId) continue;
+          if (peer.muted) inheritedMuted = true;
+          if (sid !== socket.id) {
+            if (peer._arenaVoiceStateTimer) { clearTimeout(peer._arenaVoiceStateTimer); peer._arenaVoiceStateTimer = null; }
+            room.delete(sid);
+            const oldSocket = io.sockets.sockets.get(sid);
+            if (oldSocket) { try { oldSocket.leave("fighter-voice:" + match.id); } catch { /* noop */ } }
+          }
+        }
+        room.set(socket.id, { socketId: socket.id, userId: arenaVoiceUserId, name: socket.data.displayName || "参加者", muted: inheritedMuted });
         try { socket.join("fighter-voice:" + match.id); } catch { /* noop */ }
         fighterEmitArenaVoicePeers(match);
         return reply({ ok: true, arenaId: match.id, peers: fighterArenaVoicePeersList(match.id) });
@@ -42421,7 +42705,7 @@ setInterval(() => {
     // N-0706-NEW7: 音声シグナリングの中継。送信者・宛先とも同じアリーナの
     // 通話ルームにいること。シグナルの形状・サイズ・レートは既存の
     // voice:signal と同じ検査 (isSignalRelayAllowed)。
-    socket.on("fighter:arena-voice-signal", (payload, acknowledge) => {
+    socket.on("fighter:arena-voice-signal", async (payload, acknowledge) => {
       const reply = typeof acknowledge === "function" ? acknowledge : () => {};
       try {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
@@ -42433,6 +42717,26 @@ setInterval(() => {
         if (!room || !room.has(socket.id) || !to || !room.has(to)) return reply({ ok: false, error: "not-in-voice" });
         if (!payload || !payload.data) return reply({ ok: false, error: "failed" });
         if (!isSignalRelayAllowed(payload.data, "voice", socket.id, to)) return reply({ ok: false, error: "invalid-signal" });
+        // 2141 通話 #6: 参加後にブロックされた場合も中継を止める
+        // (宛先ごとに5秒キャッシュ。voice:signal と同型)。
+        {
+          const senderPeer = room.get(socket.id);
+          const targetPeer = room.get(to);
+          if (senderPeer && targetPeer && senderPeer.userId !== targetPeer.userId) {
+            const now = Date.now();
+            let cache = socket.data._fighterVoiceBlockCache?.get(to);
+            if (!cache || cache.targetUserId !== targetPeer.userId || now - cache.at > 5000) {
+              const blocked = await isBlockedPair(senderPeer.userId, targetPeer.userId);
+              cache = { targetUserId: targetPeer.userId, blocked, at: now };
+              if (!socket.data._fighterVoiceBlockCache) socket.data._fighterVoiceBlockCache = new Map();
+              if (socket.data._fighterVoiceBlockCache.size > 64) socket.data._fighterVoiceBlockCache.clear();
+              socket.data._fighterVoiceBlockCache.set(to, cache);
+              const roomNow = fighterArenaVoiceRooms.get(match.id);
+              if (!roomNow?.has(socket.id) || !roomNow.has(to)) return reply({ ok: false, error: "not-in-voice" });
+            }
+            if (cache.blocked) return reply({ ok: false, error: "denied" });
+          }
+        }
         io.to(to).emit("fighter:arena-voice-signal", { arenaId: match.id, from: socket.id, fromUserId: socket.data.userId, data: payload.data });
         return reply({ ok: true });
       } catch { return reply({ ok: false, error: "failed" }); }
@@ -44652,6 +44956,15 @@ setInterval(() => {
       // 従来は truthy チェックだけで、非文字列の channelId が下の
       // startsWith("group:") で throw した (再接続免除の Map キーにもなる前)。
       if (typeof channelId !== "string" || channelId.length > 128) return;
+      // 2026-12-16 連続スイープ 2141 通話 #1: モデレーター切断の
+      // クールダウン中は即時再参加できない (挿入直前にも再確認する)。
+      {
+        const cooldownUntil = voiceModerationCooldownUntil(channelId, socket.data.userId);
+        if (cooldownUntil > Date.now()) {
+          socket.emit("voice:join-denied", { channelId, reason: "moderation-cooldown", cooldownUntil: new Date(cooldownUntil).toISOString() });
+          return;
+        }
+      }
       // 2026-12-13 連続スイープ 0541 #16: join 処理中に届く toggle 系を
       // 保留できるよう進行中として記録する。finally で必ず外し、参加
       // できなかった場合は保留分も捨てる。
@@ -44791,6 +45104,15 @@ setInterval(() => {
           socket.emit("voice:join-denied", { channelId, reason: "denied" });
           return;
         }
+        // 2141 通話 #1: ロック待ち・DB待ちの間に切断モデレーションが
+        // 入っていたら挿入しない (早期チェックだけでは競合で抜ける)。
+        {
+          const cooldownUntil = voiceModerationCooldownUntil(channelId, userId);
+          if (cooldownUntil > Date.now()) {
+            socket.emit("voice:join-denied", { channelId, reason: "moderation-cooldown", cooldownUntil: new Date(cooldownUntil).toISOString() });
+            return;
+          }
+        }
         // 2026-12-14 連続スイープ 2141 #1: グループ通話はブロック関係
         // (双方向) の参加者が既にいたら参加させない。理由は汎用の
         // denied にし、誰とブロック関係かは明かさない。DBエラー時
@@ -44844,6 +45166,16 @@ setInterval(() => {
           if (pendingInvite.from === userId || pendingInvite.to === userId) {
             socket.emit("voice:join-denied", { channelId, reason: "dm-call-active" });
             return;
+          }
+        }
+        // 2141 通話 #6: Fighterアリーナ通話中もマイク二重を防ぐ
+        // (fighter 側 join の他通話チェックと対)。
+        for (const arenaRoom of fighterArenaVoiceRooms.values()) {
+          for (const [arenaSid, arenaPeer] of arenaRoom.entries()) {
+            if (arenaPeer.userId === userId && io.sockets.sockets.get(arenaSid)?.connected) {
+              socket.emit("voice:join-denied", { channelId, reason: "in-other-call" });
+              return;
+            }
           }
         }
       }
@@ -44905,7 +45237,8 @@ setInterval(() => {
         }
       }
       socket.data.voiceCanSpeak = canSpeak;
-      const joinedAudio = audio !== false && canSpeak;
+      // 2141 通話 #1: サーバーミュート中は再参加しても音声 OFF で入る。
+      const joinedAudio = audio !== false && canSpeak && !isVoiceServerMuted(channelId, userId);
       // 2026-11-21-2141-server #3: 同じユーザーの2重参加を防ぐ。
       // 置き換え方式: 旧ソケットを部屋から外し、新ソケットを入れる。
       // 拒否方式だと正規の再接続 (旧ソケットの切断検知より先に新ソケットの
@@ -45029,7 +45362,7 @@ setInterval(() => {
         socket.data._pendingVoiceState.delete(channelId);
         if (pendingVoiceState.video !== undefined) joinedParticipant.video = !!pendingVoiceState.video && canSpeak;
         if (pendingVoiceState.screenSharing !== undefined) joinedParticipant.screenSharing = !!pendingVoiceState.screenSharing && canSpeak;
-        if (pendingVoiceState.audio !== undefined) joinedParticipant.audio = !!pendingVoiceState.audio && canSpeak;
+        if (pendingVoiceState.audio !== undefined) joinedParticipant.audio = !!pendingVoiceState.audio && canSpeak && !isVoiceServerMuted(channelId, userId);
         if (pendingVoiceState.deafened !== undefined) joinedParticipant.deafened = !!pendingVoiceState.deafened;
         if (!joinedParticipant.audio) joinedParticipant.speakingLevel = 0;
       }
@@ -45047,6 +45380,14 @@ setInterval(() => {
       });
       broadcastVoiceState(channelId);
       broadcastGroupCallState(channelId);
+      // 2141 通話 #1: サーバーミュート中に再参加した本人へ状態を知らせる
+      // (クライアントがマイクを閉じ音声トランシーバーを recvonly にする)。
+      {
+        const mutedUntil = voiceServerMuteUntil(channelId, userId);
+        if (mutedUntil > Date.now()) {
+          socket.emit("voice:moderation", { channelId, action: "mute", mutedUntil: new Date(mutedUntil).toISOString() });
+        }
+      }
       // 2141 #1: 同時 join の競合でブロック相手と同席してしまった場合は
       // 後から入った側を分離する (挿入前の確認だけでは両者が空部屋を
       // 見て同時に入るケースを塞げない。メディアは voice:signal 側の
@@ -45099,18 +45440,21 @@ setInterval(() => {
       // (a) グループ通話では送信者と宛先のブロック関係 (双方向) を、
       // (b) 非スピーカー (ステージ聴衆・タイムアウト中) では SDP の
       // direction が recvonly/inactive のみであることを確認する。
-      // candidate はメディア方向を持たないため対象外 (受信接続の
-      // 確立に必要)。ブロック判定は宛先ごとに5秒キャッシュする
-      // (再ネゴ連打で DB を叩かない。通話中ブロックは分離処理が主)。
-      if (signal.type === "offer" || signal.type === "answer") {
-        const sender = room.get(socket.id);
-        const target = room.get(targetSocketId);
-        if (channelId.startsWith("group:") && sender && target && sender.userId !== target.userId) {
+      // 2026-12-16 連続スイープ 2141 通話 #2: ブロック確認はサーバー
+      // ボイスにも広げ、candidate も含める (従来はサーバーボイスで
+      // ブロック相手と P2P が張られ映像・画面共有・IP候補が渡った)。
+      // ブロック判定は宛先ごとに5秒キャッシュする
+      // (候補連打で DB を叩かない。通話中ブロックはクライアント側の
+      // PC 破棄とこの中継停止で止まる)。
+      {
+        const sender0 = room.get(socket.id);
+        const target0 = room.get(targetSocketId);
+        if (sender0 && target0 && sender0.userId !== target0.userId) {
           const now = Date.now();
           let cache = socket.data._groupSignalBlockCache?.get(targetSocketId);
-          if (!cache || cache.targetUserId !== target.userId || now - cache.at > 5000) {
-            const blocked = await isBlockedPair(sender.userId, target.userId);
-            cache = { targetUserId: target.userId, blocked, at: now };
+          if (!cache || cache.targetUserId !== target0.userId || now - cache.at > 5000) {
+            const blocked = await isBlockedPair(sender0.userId, target0.userId);
+            cache = { targetUserId: target0.userId, blocked, at: now };
             if (!socket.data._groupSignalBlockCache) socket.data._groupSignalBlockCache = new Map();
             if (socket.data._groupSignalBlockCache.size > 64) socket.data._groupSignalBlockCache.clear();
             socket.data._groupSignalBlockCache.set(targetSocketId, cache);
@@ -45119,10 +45463,16 @@ setInterval(() => {
           }
           if (cache.blocked) return;
         }
+      }
+      if (signal.type === "offer" || signal.type === "answer") {
+        const sender = room.get(socket.id);
         const canSpeak = typeof socket.data.voiceCanSpeak === "boolean"
           ? socket.data.voiceCanSpeak
           : sender?.canSpeak;
         if (canSpeak === false && !sdpDirectionsAllowReceiveOnly(signal)) return;
+        // 2141 通話 #1: サーバーミュート中は音声送信方向の SDP を中継
+        // しない (改変クライアントがマイクを開いても届かない)。
+        if (isVoiceServerMuted(channelId, socket.data.userId) && !sdpAudioReceiveOnly(signal)) return;
         // #9: offer/answer でも参加資格を再確認し、剥奪済みなら追い出す。
         if (sender && !(await voiceAccessStillAllowed(sender, socket.data.userId, channelId))) {
           evictUserFromVoiceChannel(socket.data.userId, channelId, { reason: "removed" });
@@ -45260,7 +45610,8 @@ setInterval(() => {
         participant.canSpeak = canSpeak;
         participant._canSpeakCacheValue = canSpeak;
         participant._canSpeakCacheAt = Date.now();
-        const nextAudio = !!audio && canSpeak;
+        // 2141 通話 #1: サーバーミュート中は自己解除できない。
+        const nextAudio = !!audio && canSpeak && !isVoiceServerMuted(channelId, socket.data.userId);
         participant.audio = nextAudio;
         if (!nextAudio) {
           // 2026-11-23 2141 #3: ミュートした人の speakingLevel が room に
@@ -45309,6 +45660,8 @@ setInterval(() => {
       if (!room?.has(socket.id)) return;
       const participant = room.get(socket.id);
       if (participant.audio === false) return; // ミュート中は喋っていても反映しない
+      // 2141 通話 #1: サーバーミュート中はレベルも流さない。
+      if (isVoiceServerMuted(channelId, socket.data.userId)) return;
       // 日次 2026-11-18 #1: ステージの聴衆のレベルは送らない。join 時に記録した
       // 発言可否を見る (DB 問い合わせなし。昇格・降格時は次の toggle-audio で更新)。
       if (socket.data.voiceCanSpeak === false) return;
