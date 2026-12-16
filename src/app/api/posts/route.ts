@@ -318,6 +318,12 @@ export async function GET(req: Request) {
   if ((scope === "following" || scope === "close") && !meId) {
     return NextResponse.json({ error: "未認証" }, { status: 401 });
   }
+  // 2026-12-16 連続スイープ 0341 #6: scope=user で userId 未指定だと
+  // 汎用テールに落ちて全投稿フィードが返っていた。replies/media/likes
+  // と同じく空を返す。
+  if (scope === "user" && !userId) {
+    return NextResponse.json([]);
+  }
   // 2026-11-20 11:41 #11: フィード GET にも search と同じ
   // isRateLimited を適用する (30回/分・ユーザー単位。キー名前空間は
   // フィード専用にして検索と予算を共有しない)。タブ切替・スクロールでの

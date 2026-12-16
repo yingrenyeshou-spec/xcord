@@ -46,7 +46,10 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
     throw e;
   }
-  const emoji = String(body.emoji || "").trim().slice(0, 16);
+  // 2026-12-16 連続スイープ 0341 #3: 16文字で切り捨てない
+  // (名前15〜20文字のカスタム絵文字・長いZWJ絵文字が閉じコロンごと
+  // 切れて400になっていた)。上限は isValidReactionEmoji の64文字に任せる。
+  const emoji = String(body.emoji || "").trim();
   if (!emoji) return NextResponse.json({ error: "emoji必須" }, { status: 400 });
   // 17:41 11-15 #3: 任意の16文字テキストはリアクションにできない。絵文字1文字か :name: 形式だけ。
   if (!isValidReactionEmoji(emoji)) return NextResponse.json({ error: "絵文字が不正です" }, { status: 400 });

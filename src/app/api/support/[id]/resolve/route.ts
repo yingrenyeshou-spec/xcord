@@ -4,7 +4,6 @@ import { prisma } from "@/lib/prisma";
 import { requireAdminSession } from "@/lib/requireAdmin";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { pushNotification } from "@/lib/realtimeNotify";
-import { shouldNotify, getNotifyExcludedRecipientIds } from "@/lib/notifyPrefs";
 import { logAudit } from "@/lib/auditLog";
 import { isRateLimited } from "@/lib/rateLimit";
 import { isSameOriginRequest } from "@/lib/sameOrigin";
@@ -87,8 +86,9 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   // リセット自体は成功しているため握りつぶして 500 にしない)。
   try {
     const preview = "管理者によりパスワードがリセットされました。一時パスワードはサポートの連絡先へお伝えします。";
-    const excluded = await getNotifyExcludedRecipientIds(session.user.id, [user.id]);
-    if (!excluded.has(user.id) && (await shouldNotify(user.id, "password_reset"))) {
+    // 2026-12-16 連続スイープ 0741 #8: セキュリティ通知のため
+    // 管理者ミュート/ブロック・全体通知トグルで消さない (常時通知)。
+    {
       await prisma.notification.create({
         data: {
           type: "password_reset",

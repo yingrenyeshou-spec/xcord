@@ -75,6 +75,18 @@ export function bestPeekLabel(gameId: string, records: Record<string, number>): 
       const s = v("game2048:score");
       return s !== undefined ? `ベスト ${s}` : null;
     }
+    case "breakout": {
+      const s = v("breakout:score");
+      return s !== undefined ? `ベスト ${s}` : null;
+    }
+    case "sudoku": {
+      // 難易度ごとにベストが別なので、いちばん難しい難易度のベストを見せる。
+      for (const d of ["hard", "normal", "easy"] as const) {
+        const s = v(`sudoku:${d}:time`);
+        if (s !== undefined) return `${({ easy: "かんたん", normal: "ふつう", hard: "むずかしい" })[d]} ${fmtBestTime(s)}`;
+      }
+      return null;
+    }
     case "snake": {
       const s = v("snake:score");
       return s !== undefined ? `ベスト ${s}` : null;

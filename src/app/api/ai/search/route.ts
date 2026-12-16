@@ -24,7 +24,9 @@ const CANDIDATE_BATCH_SIZE = 60;
 // 可視投稿があっても 0 件になった)。feedHide は DB 条件へ移したため
 // JS 後段で弾かれるのは主にミュートワード分だけ。暴走防止の上限は
 // 十分大きく取る (60×100=6000 件)。
-const CANDIDATE_MAX_BATCHES = 100;
+// 2026-12-16 連続スイープ 0741 #15: 100バッチ (6000件) 走査は重すぎる
+// ため 20バッチ (1200件) に下げる (未ログインでも実行可能なため)。
+const CANDIDATE_MAX_BATCHES = 20;
 
 function extractKeywords(query: string): string[] {
   return Array.from(
@@ -113,7 +115,7 @@ export async function POST(req: Request) {
   if (keywords.length > 10) {
     return NextResponse.json({ error: `検索キーワードは10語までです（現在${keywords.length}語）。条件を減らしてください` }, { status: 400 });
   }
-  const searchTerms = keywords.length > 0 ? keywords : [query];
+  const searchTerms = (keywords.length > 0 ? keywords : [query]).slice(0, 10);
 
   // 2026-11-21 B2: ブロック/ミュートした相手の投稿は候補から除外する
   // (通常検索と同じ getExcludedAuthorIds。DB 条件に入れる)。
@@ -246,7 +248,7 @@ export async function POST(req: Request) {
             ? [
                 {
                   NOT: mutedWords
-                    .slice(0, 100)
+                    .slice(0, 30)
                     .map((w) => ({ content: { contains: escapeLikePattern(w), mode: "insensitive" as const } })),
                 },
               ]

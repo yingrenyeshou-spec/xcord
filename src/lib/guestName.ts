@@ -47,7 +47,36 @@ export function normalizeGuestNameKey(name: string): string {
 
 export type GuestNameCheck =
   | { ok: true; name: string }
-  | { ok: false; name: string; reason: "empty" | "reserved" | "taken-user" | "taken-guest" };
+  | { ok: false; name: string; reason: "empty" | "reserved" | "taken-user" | "taken-guest" | "too-long" };
+
+const USER_NAME_KEYS_CACHE_MS = 60_000;
+let userNameKeysCache: { at: number; keys: Set<string> } | null = null;
+let userNameKeysInflight: Promise<Set<string>> | null = null;
+
+async function cachedUserNameKeys(): Promise<Set<string>> {
+  const now = Date.now();
+  if (userNameKeysCache && now - userNameKeysCache.at < USER_NAME_KEYS_CACHE_MS) {
+    return userNameKeysCache.keys;
+  }
+  if (!userNameKeysInflight) {
+    userNameKeysInflight = (async () => {
+      const users = await prisma.user.findMany({
+        select: { username: true, displayName: true },
+        take: 10000,
+      });
+      const keys = new Set<string>();
+      for (const u of users) {
+        keys.add(normalizeGuestNameKey(u.username));
+        if (u.displayName) keys.add(normalizeGuestNameKey(u.displayName));
+      }
+      userNameKeysCache = { at: Date.now(), keys };
+      return keys;
+    })().finally(() => {
+      userNameKeysInflight = null;
+    });
+  }
+  return userNameKeysInflight;
+}
 
 type GuestNameRegistry = {
   isTakenByOther: (key: string, guestId: string) => boolean;
@@ -75,6 +104,11 @@ export async function checkGuestName(
   rawName: unknown,
   guestId: string,
 ): Promise<GuestNameCheck> {
+  // 2026-12-16 連続スイープ 0941 #9: 巨大文字列を全体正規化してから
+  // 12字に切る前に、64字超は即拒否する。
+  if (typeof rawName === "string" && rawName.length > 64) {
+    return { ok: false, name: "", reason: "too-long" };
+  }
   const name = sanitizeGuestName(rawName);
   if (!name) return { ok: false, name, reason: "empty" };
   const key = normalizeGuestNameKey(name);
@@ -102,18 +136,12 @@ export async function checkGuestName(
   }
 
   // 既存ユーザーの username / displayName との重複。NFKC 等の表記ゆれまで
-  // 見るため全件を正規化して比較する (ユーザー数は小規模。接続時の
-  // server.js 側は60秒キャッシュで同じ判定をする)。
-  const users = await prisma.user.findMany({
-    select: { username: true, displayName: true },
-  });
-  for (const u of users) {
-    if (
-      normalizeGuestNameKey(u.username) === key ||
-      normalizeGuestNameKey(u.displayName || "") === key
-    ) {
-      return { ok: false, name, reason: "taken-user" };
-    }
+  // 見るため全件を正規化して比較する。2026-12-16 連続スイープ 0941 #9:
+  // 未認証で叩けるため、正規化済み名前集合を 60 秒キャッシュする
+  // (server.js 側と同じ間隔。従来は毎回全ユーザー走査だった)。
+  const takenKeys = await cachedUserNameKeys();
+  if (takenKeys.has(key)) {
+    return { ok: false, name, reason: "taken-user" };
   }
   return { ok: true, name };
 }

@@ -37,7 +37,7 @@ export default function Avatar({
       {/* B1 (2026-11-21 01:41 #8): 書き込み時修正より前に保存された任意ホストの
           avatarUrl が今も描画されるため、描画時に allowlist で弾き、許可外は
           イニシャル表示にする (投稿画像の描画時フィルタと同じ)。 */}
-      {src && isAllowedPostImageUrl(src) ? (
+      {src && isAllowedPostImageUrl(src, { requireImageExtension: true }) ? (
         <img loading="lazy" src={optimizedAvatarUrl(src, size)} className="w-full h-full object-cover" alt="" />
       ) : (
         name?.[0]?.toUpperCase() || "?"

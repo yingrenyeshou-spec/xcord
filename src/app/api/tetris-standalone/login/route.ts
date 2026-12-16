@@ -61,6 +61,15 @@ export async function POST(req: Request) {
   if (checkRateLimited(ipKey, 30, 60_000) || checkRateLimited(ipUserKey, 5, 60_000)) {
     return respond({ error: "rate-limited" }, 429);
   }
+  // 2026-12-16 連続スイープ 0941 #4: 成功にも上限を付ける。従来は
+  // 失敗だけ数え成功でリセットしていたため、正しいパスワードの連打で
+  // bcrypt 照合 + LoginSession 行 + トークン発行を無制限に量産できた。
+  // 成功はユーザー 10回/分・IP 30回/分まで (通常の再ログインは十分収まる)。
+  const successUserKey = `login-success:user:${username}`;
+  const successIpKey = `login-success:ip:${ip}`;
+  if (checkRateLimited(successUserKey, 10, 60_000) || checkRateLimited(successIpKey, 30, 60_000)) {
+    return respond({ error: "rate-limited" }, 429);
+  }
   const recordLoginFailure = () => {
     recordRateLimitHit(ipKey);
     recordRateLimitHit(ipUserKey);
@@ -113,6 +122,8 @@ export async function POST(req: Request) {
 
   // 成功したらこの IP+ユーザーの失敗カウントを戻す (authorize と同じ)。
   resetRateLimit(ipUserKey);
+  recordRateLimitHit(successUserKey);
+  recordRateLimitHit(successIpKey);
 
   // トークン発行できない設定 (NEXTAUTH_SECRET 未設定) で LoginSession 行
   // だけ残さないよう、先に確認する。

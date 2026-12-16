@@ -58,18 +58,18 @@ export async function GET(_req: Request, { params }: { params: Promise<{ usernam
   // 除外集合 (ブロック＋ミュート) で絞った件数にする。所有者本人には全件数。
   const excludedIds = isMe ? null : await getExcludedAuthorIds(me);
   const memberCounts = new Map<string, number>();
-  await Promise.all(
-    lists.map(async (l) => {
-      if (isMe || !excludedIds || excludedIds.size === 0) {
-        memberCounts.set(l.id, l._count.members);
-        return;
-      }
-      const n = await prisma.userListMember.count({
-        where: { listId: l.id, userId: { notIn: [...excludedIds] } },
-      });
-      memberCounts.set(l.id, n);
-    })
-  );
+  // 2026-12-16 連続スイープ 0741 #18: メンバー数は groupBy で一括取得。
+  if (isMe || !excludedIds || excludedIds.size === 0) {
+    for (const l of lists) memberCounts.set(l.id, l._count.members);
+  } else if (lists.length > 0) {
+    const grouped = await prisma.userListMember.groupBy({
+      by: ["listId"],
+      where: { listId: { in: lists.map((l) => l.id) }, userId: { notIn: [...excludedIds] } },
+      _count: { _all: true },
+    });
+    for (const g of grouped) memberCounts.set(g.listId, g._count._all);
+    for (const l of lists) if (!memberCounts.has(l.id)) memberCounts.set(l.id, 0);
+  }
   // 2026-12-12 連続スイープ 2341 #38: 生の _count.members との差分で
   // 除外相手のメンバー有無が分かるため、_count も memberCount と
   // 同値にする (所有者本人はもともと同値)。

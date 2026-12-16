@@ -3,7 +3,7 @@
 // localStorage が使えない環境 (プライベートモード等) でもゲーム自体は遊べるよう、
 // すべての読み書きを try/catch で包み、失敗時はメモリ上の値で動く。
 
-export type GameKey = "tictactoe" | "connectfour" | "reversi" | "game2048" | "minesweeper" | "memory" | "fighter" | "clicker" | "solitaire" | "snake" | "mario" | "mario3" | "rhythm" | "rhythm-versus" | "fortnite" | "tabletennis" | "tetris";
+export type GameKey = "tictactoe" | "connectfour" | "reversi" | "game2048" | "minesweeper" | "memory" | "fighter" | "clicker" | "solitaire" | "snake" | "mario" | "mario3" | "rhythm" | "rhythm-versus" | "fortnite" | "tabletennis" | "tetris" | "gomoku" | "sudoku" | "breakout";
 export type GameResult = "win" | "lose" | "draw";
 
 /** マインスイーパー画面からランキング画面へ「今の難易度タブで開く」ための
@@ -81,7 +81,11 @@ export type GameStats = {
   daily: { date: string; done: boolean; streak: number; lastDoneDate: string | null };
 };
 
-export const GAME_KEYS: GameKey[] = ["tictactoe", "connectfour", "reversi", "game2048", "minesweeper", "memory", "fighter", "clicker", "solitaire", "snake", "mario", "mario3", "rhythm", "rhythm-versus", "fortnite", "tabletennis", "tetris"];
+export const GAME_KEYS: GameKey[] = ["tictactoe", "connectfour", "reversi", "game2048", "minesweeper", "memory", "fighter", "clicker", "solitaire", "snake", "mario", "mario3", "rhythm", "rhythm-versus", "fortnite", "tabletennis", "tetris", "gomoku", "sudoku", "breakout"];
+
+/** 端末内の戦績・XP・実績だけに記録し、全体ランキング (サーバー) には載せないゲーム。
+ * ランキングのゲーム選択からは外す。サーバー集計に対応したら、この一覧から外す。 */
+export const LOCAL_ONLY_GAMES: GameKey[] = ["gomoku", "sudoku", "breakout"];
 
 export const GAME_LABELS: Record<GameKey, string> = {
   tictactoe: "三目並べ",
@@ -101,6 +105,9 @@ export const GAME_LABELS: Record<GameKey, string> = {
   fortnite: "フォートナイト",
   tabletennis: "卓球",
   tetris: "テトリス",
+  gomoku: "五目並べ",
+  sudoku: "数独",
+  breakout: "ブロック崩し",
 };
 
 const STORAGE_KEY = "xcord.gamestats.v1";
@@ -761,6 +768,20 @@ function syncResultToServer(game: GameKey, result: ServerResult, options: Record
 export function reportGameResult(game: GameKey, result: GameResult, options: RecordOptions = {}): RecordOutcome {
   const outcome = recordGameResult(game, result, options);
   syncResultToServer(game, result, options);
+  if (typeof window !== "undefined") {
+    try {
+      window.dispatchEvent(new CustomEvent<RecordOutcome & { game: GameKey; result: GameResult }>(RESULT_EVENT, { detail: { ...outcome, game, result } }));
+    } catch {
+      /* noop */
+    }
+  }
+  return outcome;
+}
+
+/** reportGameResult の「サーバーへ送らない版」。端末内の戦績・XP・実績だけを更新し、
+ * ハブの結果トースト用イベントも送る。全体ランキングに載せないゲーム (LOCAL_ONLY_GAMES) 用。 */
+export function reportLocalGameResult(game: GameKey, result: GameResult, options: RecordOptions = {}): RecordOutcome {
+  const outcome = recordGameResult(game, result, options);
   if (typeof window !== "undefined") {
     try {
       window.dispatchEvent(new CustomEvent<RecordOutcome & { game: GameKey; result: GameResult }>(RESULT_EVENT, { detail: { ...outcome, game, result } }));

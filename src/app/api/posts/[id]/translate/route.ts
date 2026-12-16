@@ -38,6 +38,12 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   const params = await context.params;
   const session = await getServerSession(authOptions);
   const meId = session?.user?.id;
+  // 2026-12-16 連続スイープ 0341 #4: GET にもレート制限 (30回/分)。
+  // 従来は無制限で、未ログインでも投稿取得＋可視判定＋キャッシュ照会を
+  // 連打できた (POST は 20回/分)。
+  if (isRateLimited(`ai-translate-get:${meId || `ip:${getClientIp(req.headers)}`}`, 30, 60_000)) {
+    return NextResponse.json({ error: "リクエストが多すぎます。しばらくしてからお試しください" }, { status: 429 });
+  }
   // 2026-12-12 連続スイープ 1941 #4: JWT の isAdmin クレームは降格後も
   // 最大 30 日残るため、true のときだけ DB で再確認する (他ルートと同じ定型)。
   const isAdmin = session?.user?.isAdmin ? !!(await requireAdminSession()) : false;

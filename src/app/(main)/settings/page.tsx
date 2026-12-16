@@ -2590,6 +2590,16 @@ function DevicesTab() {
     }
   };
 
+  // 2026-12-16 連続スイープ 0741 #3: アカウント切替時に追加ページ等の
+  // ローカル state が旧アカウントのまま残らないよう破棄する。
+  useEffect(() => {
+    loadGenRef.current++;
+    setExtraSessions([]);
+    nextCursorRef.current = null;
+    setExtraHasMore(null);
+    setLoadingMore(false);
+    setMoreError("");
+  }, [viewerId]);
   const [loggingOutId, setLoggingOutId] = useState<string | null>(null);
   // 2026-12-10 日次 #16: 他のすべての端末をログアウトする一括操作。
   const [loggingOutAll, setLoggingOutAll] = useState(false);

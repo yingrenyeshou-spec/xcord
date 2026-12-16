@@ -197,7 +197,12 @@ export async function PATCH(req: Request) {
     // 2026-11-29 連続スイープ 1541 #26: new URL() + http(s) チェックで不正な URL は 400 にする。
     // スキーム無しは従来どおり https:// を付けて検証する。
     if (w) {
-      const candidate = w.startsWith("http://") || w.startsWith("https://") ? w : `https://${w}`;
+      // 2026-12-16 連続スイープ 0741 #4: 大文字スキーム
+      // (HTTP://example.com) を https://HTTP://... にしない。
+      const schemeMatch = w.match(/^https?:\/\//i);
+      const candidate = schemeMatch
+        ? schemeMatch[0].toLowerCase() + w.slice(schemeMatch[0].length)
+        : `https://${w}`;
       let parsedUrl: URL | null = null;
       try { parsedUrl = new URL(candidate); } catch { parsedUrl = null; }
       if (!parsedUrl || (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") || !parsedUrl.hostname || parsedUrl.username || parsedUrl.password) {
@@ -226,10 +231,17 @@ export async function PATCH(req: Request) {
         return NextResponse.json({ error: "誕生日が正しくありません" }, { status: 400 });
       }
       const d = check;
-      if (d.getTime() > Date.now()) return NextResponse.json({ error: "誕生日に未来の日付は指定できません" }, { status: 400 });
-      const today = new Date();
-      let age = today.getUTCFullYear() - year;
-      if (today.getUTCMonth() + 1 < month || (today.getUTCMonth() + 1 === month && today.getUTCDate() < date)) age -= 1;
+      // 2026-12-16 連続スイープ 0741 #5: 年齢判定は Asia/Tokyo の
+      // 日付で行う (UTC 基準だと JST 誕生日当日の朝まで判定がずれた)。
+      const jstParts = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Tokyo", year: "numeric", month: "2-digit", day: "2-digit",
+      }).formatToParts(new Date());
+      const jst = Object.fromEntries(jstParts.map((part) => [part.type, Number(part.value)]));
+      if (year > jst.year || (year === jst.year && (month > jst.month || (month === jst.month && date > jst.day)))) {
+        return NextResponse.json({ error: "誕生日に未来の日付は指定できません" }, { status: 400 });
+      }
+      let age = jst.year - year;
+      if (jst.month < month || (jst.month === month && jst.day < date)) age -= 1;
       if (age < 13 || age > 120) return NextResponse.json({ error: "誕生日が正しくありません" }, { status: 400 });
       data.birthday = d;
     }
@@ -630,9 +642,15 @@ export async function PATCH(req: Request) {
     } catch {
       // 同期はログイン時・フォロー成立時にも行われるため握りつぶす。
     }
-    // 鍵解除の一括承認で成立したフォローも、配信中なら知らせる
-    // （同じフォロワーの連打は notifyLiveFollow 側で60秒間引く）。
-    await notifyLiveFollow({ followerId: requesterId, followingId: session.user.id });
+  }
+  // 鍵解除の一括承認で成立したフォローも、配信中なら知らせる。
+  // 2026-12-16 連続スイープ 0741 #9: 件数分の連続発火を避け1回に集約する。
+  if (approvedRequesterIds.length > 0) {
+    await notifyLiveFollow({
+      followerId: approvedRequesterIds[0],
+      followingId: session.user.id,
+      bulkCount: approvedRequesterIds.length,
+    });
   }
   // 2026-12-11 連続スイープ 0741 #4: hideActivity を ON にしたら、開いて
   // いる他人の画面に残っているアクティビティを消す合図を送る。
@@ -1224,6 +1242,11 @@ export async function DELETE(req: Request) {
         // FK が無く (userId 文字列のみ) カスケードしないため明示削除する。
         await tx.fighterReplay.deleteMany({ where: { userId: myId } });
         await tx.fighterRating.deleteMany({ where: { userId: myId } });
+        // 2026-12-16 連続スイープ 0741 #2: TetrisRating /
+        // FighterReplayYeah も User への FK が無く残っていた
+        // (ランキング母集団への残留・復旧時の旧レーティング復活)。
+        await tx.tetrisRating.deleteMany({ where: { userId: myId } });
+        await tx.fighterReplayYeah.deleteMany({ where: { userId: myId } });
         await tx.stageSpeaker.deleteMany({ where: { userId: myId } });
         await tx.postMention.deleteMany({ where: { userId: myId } });
         // #28: ServerSound は FK が無く行が孤児化するため明示削除する。

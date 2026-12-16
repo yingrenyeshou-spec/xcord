@@ -242,7 +242,18 @@ async function guardTimelinePost(post: any, opts?: { allowPrivateAuthor?: boolea
   // 2026-12-09 連続スイープ 1941 #2: 引用先の投票の myVotes も空にする。
   // トップだけ空にしても、引用枠の PollDisplay (readOnly) が引用者の票に
   // ✓ を付けて他人の画面に漏れる (REST は閲覧者別に整形するためリロードで直る)。
+  // 2026-12-16 連続スイープ 0341 #5: 冪等キー (clientRequestId) は
+  // 配信ペイロードに含めない (作成・詳細・編集の除去方針と統一。
+  // 復元・リポスト・削除時の親配信は投稿行をそのまま spread していた)。
+  // 引用先の行にも同じキーが付いているため両方落とす。
   let next = safePost;
+  if (next.clientRequestId !== undefined || next.quotePost?.clientRequestId !== undefined) {
+    next = {
+      ...next,
+      clientRequestId: undefined,
+      ...(next.quotePost ? { quotePost: { ...next.quotePost, clientRequestId: undefined } } : {}),
+    };
+  }
   if (next.poll && Array.isArray(next.poll.myVotes) && next.poll.myVotes.length > 0) {
     next = { ...next, poll: { ...next.poll, myVotes: [] } };
   }

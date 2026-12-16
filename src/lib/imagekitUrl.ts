@@ -94,7 +94,24 @@ const PRIVATE_IMAGE_FOLDERS = ["dm", "logs"] as const;
 
 export type AllowedPostImageUrlOptions = {
   allowPrivateFolders?: readonly string[];
+  // 2026-12-16 連続スイープ 0941 #7: 画像として保存・描画する面
+  // (アバター・サムネイル・Wiki 画像・BeReal 等) では画像拡張子を必須に
+  // する。従来はホスト/変換のみで、自 ImageKit 上の .mp4/.pdf/.zip/.txt
+  // (最大 40MB) を画像として仕込めた。投稿/DM 添付は動画・ファイルも
+  // 正規のため既定では付けない。
+  requireImageExtension?: boolean;
 };
+
+const IMAGE_EXTENSION_RE = /\.(?:jpe?g|png|gif|webp|avif|heic|heif|bmp)$/i;
+
+export function hasImageExtension(url: string): boolean {
+  try {
+    const segments = new URL(url).pathname.split("/").filter(Boolean);
+    return IMAGE_EXTENSION_RE.test(segments[segments.length - 1] || "");
+  } catch {
+    return false;
+  }
+}
 
 function hasDisallowedPrivateFolder(pathname: string, options?: AllowedPostImageUrlOptions): boolean {
   const allowed = new Set((options?.allowPrivateFolders ?? []).map((f) => f.toLowerCase()));
@@ -143,9 +160,15 @@ export function isAllowedPostImageUrl(url: string, options?: AllowedPostImageUrl
     for (const tr of u.searchParams.getAll("tr")) {
       if (!isSafeTransformValue(tr)) return false;
     }
-    if (isOwnImageKitUrl(u)) return !hasDisallowedPrivateFolder(u.pathname, options);
+    if (isOwnImageKitUrl(u)) {
+      if (hasDisallowedPrivateFolder(u.pathname, options)) return false;
+      return !options?.requireImageExtension || hasImageExtension(url);
+    }
     // #9: Giphy は縮小レンディションのみ (ポート 443 限定含む)。
-    if (isAllowedGiphyMediaUrl(u)) return true;
+    // 画像必須の面では Giphy の .mp4 レンディションも弾く (#7)。
+    if (isAllowedGiphyMediaUrl(u)) {
+      return !options?.requireImageExtension || hasImageExtension(url);
+    }
     return false;
   } catch {
     return false;

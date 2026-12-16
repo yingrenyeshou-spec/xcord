@@ -755,13 +755,13 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   // 編集経路で親より広げられる迂回を塞ぐ。指定が無く作成時の値が
   // 既に親より広い (クランプ導入前の投稿) 場合もここで狭める。
   if (post.parentId) {
-    // Post の findUnique は soft-delete 拡張によりゴミ箱入りの行を null にする。
-    // 返信の公開範囲を決めるときは親が削除済みでも visibility を読む必要があるため、
-    // この一点だけは deletedAt 条件を付けない SQL で親の保存値を確認する。
-    const parentRows = await prisma.$queryRaw<{ visibility: string }[]>`
-      SELECT "visibility" FROM "Post" WHERE "id" = ${post.parentId} LIMIT 1
-    `;
-    const parent = parentRows[0] ?? null;
+    // 2026-12-16 連続スイープ 0341 #2: 親がゴミ箱入りでもクランプする。
+    // findUnique は Prisma 拡張がゴミ箱入りを null にするため、deletedAt を
+    // 明示した findFirst (OR で両方) でゴミ箱入りの親も読む (me ルートと同じ抜け道)。
+    const parent = await prisma.post.findFirst({
+      where: { id: post.parentId, OR: [{ deletedAt: null }, { deletedAt: { not: null } }] },
+      select: { visibility: true },
+    });
     if (parent) {
       const parentVisibility = normalizeVisibility(parent.visibility);
       const parentIdx = POST_VISIBILITIES.indexOf(parentVisibility);

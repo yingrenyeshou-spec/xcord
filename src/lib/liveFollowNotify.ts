@@ -1,4 +1,5 @@
 import { prisma } from "./prisma";
+import { shouldNotify, getNotifyExcludedRecipientIds } from "./notifyPrefs";
 
 // 2026-12-15 ユーザー要望「配信中にふぉろーされたらわかるようにして」。
 // フォローが新しく成立した瞬間に、フォローされた側がLIVE中なら
@@ -24,8 +25,10 @@ export function shouldSendLiveFollowNotice(
 export async function notifyLiveFollow(params: {
   followerId: string;
   followingId: string;
+  // 鍵解除の一括承認など、複数フォローを1回に集約するときの件数。
+  bulkCount?: number;
 }): Promise<boolean> {
-  const { followerId, followingId } = params;
+  const { followerId, followingId, bulkCount } = params;
   if (!followerId || !followingId || followerId === followingId) return false;
   try {
     const stream = await prisma.liveStream.findFirst({
@@ -49,7 +52,7 @@ export async function notifyLiveFollow(params: {
     const [follower, followerCount] = await Promise.all([
       prisma.user.findUnique({
         where: { id: followerId },
-        select: { id: true, username: true, displayName: true, avatarUrl: true, isVerified: true },
+        select: { id: true, username: true, displayName: true, avatarUrl: true, isVerified: true, isPrivate: true },
       }),
       prisma.follow.count({ where: { followingId } }),
     ]);
@@ -57,16 +60,34 @@ export async function notifyLiveFollow(params: {
 
     const io = (global as any)._io;
     if (!io) return false;
-    const payload = {
+    // 2026-12-16 連続スイープ 0741 #9: 配信者宛てはフォロー通知設定と
+    // ミュート/ブロック除外を尊重する。視聴者向けは鍵アカウントの
+    // 身元 (表示名・username・アバター) を放送せず匿名化する。
+    const [hostWantsNotify, excluded] = await Promise.all([
+      shouldNotify(followingId, "follow"),
+      getNotifyExcludedRecipientIds(followerId, [followingId]),
+    ]);
+    const base = {
       id: `${stream.id}:${followerId}:${now}`,
       streamId: stream.id,
       hostId: followingId,
-      follower,
       followerCount,
+      bulkCount: bulkCount && bulkCount > 1 ? bulkCount : undefined,
       createdAt: new Date(now).toISOString(),
     };
-    // io.to(配列) は複数部屋に入っている同じソケットへ1回だけ届く。
-    io.to([`user:${followingId}`, `live:${stream.id}`]).emit("live:follow", payload);
+    const { isPrivate, ...publicFollower } = follower;
+    if (hostWantsNotify && !excluded.has(followingId)) {
+      io.to(`user:${followingId}`).emit("live:follow", { ...base, follower: publicFollower });
+    }
+    const viewerFollower = isPrivate
+      ? { id: "private", username: "", displayName: "非公開ユーザー", avatarUrl: null, isVerified: false }
+      : publicFollower;
+    // 配信者本人は user: 部屋で受け取るため視聴者向けからは除く
+    // (鍵アカ匿名版と実名版の二重表示を防ぐ)。
+    io.to(`live:${stream.id}`).except(`user:${followingId}`).emit("live:follow", {
+      ...base,
+      follower: viewerFollower,
+    });
     return true;
   } catch (err) {
     // 通知の失敗でフォロー自体を失敗させない。

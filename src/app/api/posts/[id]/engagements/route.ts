@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { Prisma } from "@prisma/client";
 import { canInteractWithPost, getExcludedAuthorIds } from "@/lib/postAccess";
 import { getCloseFriendOwnerIds, getFollowingIds } from "@/lib/visibility";
 import { requireAdminSession } from "@/lib/requireAdmin";
@@ -102,7 +103,32 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
           },
         ],
       };
-  const [likes, reposts, quoteGroups, quoteGroupCount, likesCount, repostsCount] = await Promise.all([
+  // 2026-12-16 連続スイープ 0341 #8: 引用人数は COUNT(DISTINCT) で数える。
+  // 従来は人数のためだけに groupBy の全行 (引用者数千人なら数千行) を
+  // 毎リクエスト取得していた。可視条件は quoteWhere と同じものを SQL に
+  // 落とす (ゴミ箱入りは groupBy の Prisma 拡張と同じく除外)。
+  const excludedIds = [...excludedAuthorIds].filter((id) => id !== session.user.id);
+  const followingList = [...followingIds];
+  const closeOwnerList = [...closeFriendOwnerIds];
+  const quoteCountSql = isAdmin
+    ? Prisma.sql`SELECT COUNT(DISTINCT p."authorId")::int AS count FROM "Post" p WHERE p."quotePostId" = ${params.id} AND p."deletedAt" IS NULL`
+    : Prisma.sql`
+        SELECT COUNT(DISTINCT p."authorId")::int AS count
+        FROM "Post" p JOIN "User" u ON u.id = p."authorId"
+        WHERE p."quotePostId" = ${params.id} AND p."deletedAt" IS NULL
+          ${excludedIds.length > 0 ? Prisma.sql`AND p."authorId" NOT IN (${Prisma.join(excludedIds)})` : Prisma.empty}
+          AND (
+            p."authorId" = ${session.user.id}
+            OR (
+              (u."isPrivate" = false ${followingList.length > 0 ? Prisma.sql`OR p."authorId" IN (${Prisma.join(followingList)})` : Prisma.empty})
+              AND (
+                p.visibility NOT IN ('followers', 'close', 'self')
+                ${followingList.length > 0 ? Prisma.sql`OR (p.visibility = 'followers' AND p."authorId" IN (${Prisma.join(followingList)}))` : Prisma.empty}
+                ${closeOwnerList.length > 0 ? Prisma.sql`OR (p.visibility = 'close' AND p."authorId" IN (${Prisma.join(closeOwnerList)}))` : Prisma.empty}
+              )
+            )
+          )`;
+  const [likes, reposts, quoteGroups, quoteCountRows, likesCount, repostsCount] = await Promise.all([
     prisma.postReaction.findMany({ where: { postId: params.id, emoji: "❤️", ...visibleUserWhere }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], skip: offset, take: 100, include: { user: { select: userSelect } } }),
     prisma.repost.findMany({ where: { postId: params.id, ...visibleUserWhere }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], skip: offset, take: 100, include: { user: { select: userSelect } } }),
     // 同一ユーザーの複数引用は最新1件に集約し、新しい順＋ページング
@@ -115,12 +141,11 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
       skip: offset,
       take: 100,
     }),
-    // 件数は集約後の人数 (authorId だけの groupBy。引用行全件は取らない)。
-    prisma.post.groupBy({ by: ["authorId"], where: quoteWhere }),
+    prisma.$queryRaw<{ count: number }[]>(quoteCountSql),
     prisma.postReaction.count({ where: { postId: params.id, emoji: "❤️", ...visibleUserWhere } }),
     prisma.repost.count({ where: { postId: params.id, ...visibleUserWhere } }),
   ]);
-  const quotesCount = quoteGroupCount.length;
+  const quotesCount = quoteCountRows[0]?.count ?? 0;
   const quoteAuthors = quoteGroups.length
     ? await prisma.user.findMany({
         where: { id: { in: quoteGroups.map((g) => g.authorId) } },

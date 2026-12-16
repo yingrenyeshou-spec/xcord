@@ -1,19 +1,18 @@
 "use client";
-import { swrRequestUrl } from "@/lib/swrUrl";
 // 親しい友達 (Close Friends) 管理ページ
 // - 現在指定中の相手を一覧・解除
 // - ユーザー名で検索して追加 (相手には通知されない)
 import useSWR from "swr";
 import Link from "next/link";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Star, X, Search, ArrowLeft } from "lucide-react";
 import Avatar from "@/components/Avatar";
 import { useSession } from "next-auth/react";
 
 // 2026-11-22 1541 #12: 失敗時に throw する。従来は {error} が [] 扱いになり、
   // 一覧取得失敗時に「まだ誰も追加されていません」と誤表示された。
-const fetcher = async (key: string | readonly unknown[]) => {
-  const r = await fetch(swrRequestUrl(key));
+const fetcher = async (url: string) => {
+  const r = await fetch(url);
   if (!r.ok) throw new Error(`読み込みに失敗しました (${r.status})`);
   return r.json();
 };
@@ -51,6 +50,20 @@ export default function CloseFriendsSettingsPage() {
   // 2026-11-29 連続スイープ 1541 #30: 検索の連番。遅れて届いた先行クエリの
   // 応答は現在のクエリと一致しないため破棄する。
   const searchSeq = useRef(0);
+  // 2026-12-16 連続スイープ 0741 #3: アカウント切替時に検索結果等の
+  // ローカル state が旧アカウントのまま残らないよう破棄する。
+  useEffect(() => {
+    ++searchSeq.current;
+    if (searchTimer.current) clearTimeout(searchTimer.current);
+    setQ("");
+    setResults([]);
+    setSearching(false);
+    setSearchError("");
+    setAdding(new Set());
+    setAddError("");
+    setRemoveError("");
+    setRemoving(new Set());
+  }, [viewerId]);
 
   // 2026-11-30 連続スイープ 2341 #28: user が null の行を落とす。従来は
   // c.user.id を無条件に参照し、削除済みユーザー等の不整合行が1つあると

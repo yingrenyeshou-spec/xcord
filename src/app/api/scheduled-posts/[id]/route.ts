@@ -69,7 +69,12 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   if (body.content !== undefined) {
     // 2026-11-20 19:41 #13: 500 字超は無言で切り詰めず 400 にする
     // (通常投稿と同じ。作成時も同様に 400 を返す)。
-    const rawContent = typeof body.content === "string" ? body.content.trim() : "";
+    // 2026-12-16 連続スイープ 0341 #7: 非文字列 content を "" に丸めると
+    // 画像付き予約の本文が無言で消えた。文字列以外は 400 にする。
+    if (typeof body.content !== "string") {
+      return NextResponse.json({ error: "本文が不正です" }, { status: 400 });
+    }
+    const rawContent = body.content.trim();
     // 2026-11-23 0341 #18: 編集経路でもチャットコマンドを展開する
     // (作成経路では展開されるのに編集では生テキストのままだった)。
     // 展開後の 500 字チェックも作成時と同じく行う。
@@ -135,6 +140,13 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     // 権限チェックが必要になるため、解除 (null) だけ受け付ける。
     if (body.quotePostId !== null) {
       return NextResponse.json({ error: "引用先の変更はできません。引用を外す場合は null を指定してください" }, { status: 400 });
+    }
+    // 2026-12-16 連続スイープ 0341 #7: 引用解除で空予約を作らない。
+    // content を同時に送る場合はその値、無ければ既存本文で判定する
+    // (引用のみ予約から引用を外すとワーカーが永久に公開をスキップした)。
+    const effectiveContent = typeof data.content === "string" ? data.content : existing.content;
+    if (!effectiveContent?.trim() && existing.images.length === 0) {
+      return NextResponse.json({ error: "投稿内容を入力してください" }, { status: 400 });
     }
     data.quotePostId = null;
     data.quoteMode = "normal";

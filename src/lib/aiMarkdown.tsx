@@ -375,7 +375,7 @@ function parseInline(text: string): InlineNode[] {
           const alt = text.slice(i + 2, closeBracket);
           if (isSafeLink(src)) {
             flush();
-            if (isAllowedPostImageUrl(src) && articleImageCount < MAX_IMAGES_PER_ARTICLE) {
+            if (isAllowedPostImageUrl(src, { requireImageExtension: true }) && articleImageCount < MAX_IMAGES_PER_ARTICLE) {
               articleImageCount++;
               nodes.push({ kind: "image", alt, src, placement });
             } else {
@@ -932,7 +932,7 @@ function parseWikiBlock(
       const sep = line.indexOf("|");
       const src = (sep === -1 ? line : line.slice(0, sep)).trim();
       const caption = sep === -1 ? "" : line.slice(sep + 1).trim();
-      if (isAllowedPostImageUrl(src) && articleImageCount < MAX_IMAGES_PER_ARTICLE) {
+      if (isAllowedPostImageUrl(src, { requireImageExtension: true }) && articleImageCount < MAX_IMAGES_PER_ARTICLE) {
         articleImageCount++;
         items.push({ src, caption });
       }
@@ -984,7 +984,7 @@ function parseWikiBlock(
     if (rows.length < 40) rows.push({ label, value });
   }
   const showImage =
-    image && isAllowedPostImageUrl(image) && articleImageCount < MAX_IMAGES_PER_ARTICLE;
+    image && isAllowedPostImageUrl(image, { requireImageExtension: true }) && articleImageCount < MAX_IMAGES_PER_ARTICLE;
   if (showImage) articleImageCount++;
   if (!title && !showImage && rows.length === 0) return { node: null, next };
   return {

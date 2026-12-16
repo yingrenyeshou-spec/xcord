@@ -512,10 +512,13 @@ export async function POST(req: Request) {
             // 予約投稿は常にトップレベルなので parentId の判定は不要。
             // 購読者への投稿通知は通常投稿同様 public のみが対象のため、
             // ここでは送らない。
-            // 通常投稿・編集・復元・件数配信と同じ audience resolver を使う。
-            // 鍵アカの場合は close friends とフォロワーの積集合になり、
-            // 配信経路ごとに別の公開範囲判定を持つことで起きる漏えいを防ぐ。
-            const targets = await postAudienceUserIds(sp.authorId, sp.visibility);
+            // 2026-12-16 連続スイープ 0341 #1: 通常投稿と同じく
+            // postAudienceUserIds で絞る (鍵アカ作者のときは
+            // 「親しい友達∩フォロワー」だけ。closeFriend 全員へ送ると
+            // REST では見られない非フォロワーのソケットに本文が届いた)。
+            // 作者本人は postAudienceUserIds が常に含める (予約公開時は
+            // onPosted が無いため作者にも届ける必要がある)。
+            const targets = await postAudienceUserIds(sp.authorId, "close").catch(() => [sp.authorId]);
             await pushPostToUsers(
               { ...result, poll: null, reactions: [], liked: false, reposted: false, bookmarked: false },
               targets,

@@ -67,7 +67,7 @@ export async function PATCH(req: Request, context: Ctx) {
   if (
     input.value.imageUrl &&
     input.value.imageUrl !== candidate.imageUrl &&
-    (input.value.imageUrl.length > 2048 || !isAllowedPostImageUrl(input.value.imageUrl))
+    (input.value.imageUrl.length > 2048 || !isAllowedPostImageUrl(input.value.imageUrl, { requireImageExtension: true }))
   ) {
     return NextResponse.json({ error: "画像のURLが正しくありません" }, { status: 400 });
   }

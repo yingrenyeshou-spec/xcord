@@ -104,7 +104,9 @@ export default function HomePage() {
   // (2026-11-27 AI-UI第2波 2-5: Xは2タブで、リストがタブとして
   // 増え続けるのをやめる。scope は list:<id> のまま)。
   const [scope, setScope] = useState<string>("recommended");
-  const { data: pinnedListsData, mutate: mutatePinnedLists } = useSWR<any[]>("/api/me/lists/pinned", fetcher);
+  // 2026-12-16 連続スイープ 0341 #20: 厳密fetcherでエラー再試行に乗せる
+  // (従来は非OKでundefinedを返しSWR成功扱いで「読み込み中…」のまま固まった)。
+  const { data: pinnedListsData, error: pinnedListsError, mutate: mutatePinnedLists } = useSWR<any[]>("/api/me/lists/pinned", fetcherStrict, auxSWRConfig);
   // 2026-11-23 日次 #6: ピン留めリストの取得失敗時 (401/通信失敗) に
   // メニューの一覧が無言で消えないよう、前回取得できた値を残す.
   const [pinnedListsKept, setPinnedListsKept] = useState<any[] | undefined>(undefined);
@@ -116,17 +118,49 @@ export default function HomePage() {
   // 2026-11-28 日次 #18: ピン留めリストメニューから固定解除できるようにする。
   // 従来はメニューに「開く」しか無く、解除はリスト詳細ページのピン釦だけだった。
   const unpinList = useCallback(async (listId: string) => {
-    const res = await fetch(`/api/lists/${listId}/pin`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ pinned: false }),
-    });
-    if (res.ok) {
-      await mutatePinnedLists();
-      if (scope === `list:${listId}`) setScope("recommended");
+    // 0341 #20: 解除失敗を無言にしない (通信例外の未処理rejectも防ぐ)。
+    try {
+      const res = await fetch(`/api/lists/${listId}/pin`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pinned: false }),
+      });
+      if (res.ok) {
+        await mutatePinnedLists();
+        if (scope === `list:${listId}`) setScope("recommended");
+      } else {
+        const data = await res.json().catch(() => ({}));
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: data?.error || "固定を外せませんでした", kind: "discord" } }));
+      }
+    } catch {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "固定を外せませんでした。通信状態を確認してください", kind: "discord" } }));
     }
   }, [mutatePinnedLists, scope]);
   const [listsMenuOpen, setListsMenuOpen] = useState(false);
+  // 2026-12-16 連続スイープ 0341 #18: 「…」メニューは document の
+  // 外側クリック＋Escで閉じる。従来の fixed inset-0 オーバーレイは
+  // header の backdrop-blur が包含ブロックになり、タイムライン側の
+  // クリックを受け取れなかった。
+  const listsMenuRef = useRef<HTMLDivElement>(null);
+  const listsMenuButtonRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!listsMenuOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (listsMenuRef.current?.contains(target)) return;
+      if (listsMenuButtonRef.current?.contains(target)) return;
+      setListsMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setListsMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onMouseDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [listsMenuOpen]);
   const [posts, setPosts] = useState<any[] | null>(null);
   const [feedError, setFeedError] = useState(false);
   // ミュートワード：含む投稿をタイムラインから隠す（引用元も対象）。
@@ -446,6 +480,10 @@ export default function HomePage() {
       const existingKeys = new Set(prev.map(keyOf));
       const fresh = mine.filter((p: any) => !existingKeys.has(keyOf(p)));
       if (fresh.length === 0) return prev;
+      // 0341 #17: 保留していた自分の投稿が先頭に入るので先頭へ合わせる
+      // (読込完了時のスクロール復元で深い位置に着地しない)。
+      scrollRef.current?.scrollTo({ top: 0 });
+      setTimelineScrollTop(0);
       return dedupeFeedRows([...fresh, ...prev]);
     });
   }, [posts, scope]);
@@ -1098,6 +1136,16 @@ export default function HomePage() {
   }, [loadFirstPage]);
 
   
+  // 2026-12-16 連続スイープ 0341 #17: リスト／親しい友達タブから投稿して
+  // おすすめへ切り替えるときは、保存スクロール位置を捨てて先頭へ着地する
+  // (従来は深い保存位置が復元され、投稿直後の投稿もバッジも見えなかった)。
+  const switchToRecommendedTop = useCallback(() => {
+    try { sessionStorage.removeItem("scrollpos:home:recommended"); } catch { /* 無視 */ }
+    scrollRef.current?.scrollTo({ top: 0 });
+    setTimelineScrollTop(0);
+    setScope("recommended");
+  }, []);
+
   const prependPost = useCallback((post: any) => {
     if (!post?.id) return;
     // 2026-12-15: このタブで投稿した自分の素の投稿。スクロール中・
@@ -1122,7 +1170,7 @@ export default function HomePage() {
             ...pendingPrependRef.current.filter((e) => e.post.id !== post.id),
             { scope: "recommended", post },
           ];
-          setScope("recommended");
+          switchToRecommendedTop();
           return;
         }
         return;
@@ -1142,7 +1190,7 @@ export default function HomePage() {
           ...pendingPrependRef.current.filter((e) => e.post.id !== post.id),
           { scope: "recommended", post },
         ];
-        setScope("recommended");
+        switchToRecommendedTop();
         return;
       }
       return;
@@ -1244,18 +1292,27 @@ export default function HomePage() {
       }
       return [incoming, ...withoutDuplicate];
     });
-  }, [session?.user?.id, scope, countNewPost]);
+  }, [session?.user?.id, scope, countNewPost, switchToRecommendedTop]);
   // P2-1: 「興味なし」を送り、表示からも即座に外す (解除は /api/feed/hide の
   // DELETE 経由で後から可能だが、ホーム画面に解除 UI は置かない)。
   const handleNotInterested = useCallback(async (kind: "post" | "author", post: any) => {
+    // 2026-12-16 連続スイープ 0341 #19: HTTPエラー (429/500) を成功扱いに
+    // しない。失敗時は行も楽観更新も触らずトーストを出す
+    // (従来は消えたのに再読込で復活し、失敗通知も無かった)。
     try {
-      await fetch("/api/feed/hide", {
+      const res = await fetch("/api/feed/hide", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(kind === "post" ? { postId: post.id } : { authorId: post.author?.id }),
       });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: data?.error || "「興味なし」を保存できませんでした", kind: "discord" } }));
+        return;
+      }
     } catch {
-      // 送信に失敗しても表示からは外す (次回読み込みで復活する可能性あり)。
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "「興味なし」を保存できませんでした。通信状態を確認してください", kind: "discord" } }));
+      return;
     }
     // 2026-11-23 日次 #4: SWR の /api/feed/hide を即座に更新し、
     // 新着判定用の ref にも作者・投稿を追加する。従来は一覧から外すだけで、
@@ -2485,7 +2542,7 @@ export default function HomePage() {
                 タブはリンクにする。既存タブの scope 切替は変えない。 */}
             <Link
               href="/videos"
-              className="flex min-w-[96px] flex-1 shrink-0 items-center justify-center py-4 text-[15px] font-medium text-muted transition-colors hover:bg-secondary/50 focus-visible:outline-none"
+              className="flex min-w-0 flex-1 items-center justify-center py-4 text-[15px] font-medium text-muted transition-colors hover:bg-secondary/50 focus-visible:outline-none"
             >
               <span className="inline-flex items-center gap-1"><Clapperboard size={14} className="opacity-70" />動画</span>
             </Link>
@@ -2494,6 +2551,7 @@ export default function HomePage() {
                 おすすめ／フォロー中の2つに。2026-11-24 19:41 #1 の
                 close 入口はこのメニュー項目が引き継ぐ)。 */}
             <button
+              ref={listsMenuButtonRef}
               type="button"
               onClick={() => setListsMenuOpen((v) => !v)}
               aria-label="その他"
@@ -2513,6 +2571,9 @@ export default function HomePage() {
             >
               <RefreshCw size={18} className={refreshing ? "animate-spin" : ""} />
             </button>
+            {/* 0341 #15: Studioは通常フロー内 (旧absolute重なりは解消済み)。
+                タブ側を min-w-0 にしてモバイル幅でも「…」・更新・Studioが
+                横スクロールなしで収まるようにする。 */}
             <Link
               href="/studio"
               className="md:hidden shrink-0 min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-muted hover:text-[var(--accent)] transition-colors press-scale"
@@ -2522,15 +2583,25 @@ export default function HomePage() {
               <Sparkles size={22} />
             </Link>
           </div>
+          {(scope === "close" || scope.startsWith("list:")) && (
+            <div className="flex items-center gap-2 border-t border-app px-4 py-2 text-sm">
+              {scope === "close" ? <Users size={14} className="shrink-0 text-[var(--accent)]" /> : <Pin size={14} className="shrink-0 text-[var(--accent)]" />}
+              <span className="min-w-0 truncate font-bold text-primary">
+                {scope === "close" ? "親しい友達" : activeList ? activeList.name : "リスト"}
+              </span>
+              <button
+                type="button"
+                onClick={() => handleScopeTab("recommended")}
+                className="ml-auto inline-flex min-h-[32px] shrink-0 items-center gap-1 rounded-full px-2 text-xs text-muted hover:text-primary"
+                aria-label="おすすめに戻る"
+              >
+                <X size={14} /> おすすめに戻る
+              </button>
+            </div>
+          )}
           {listsMenuOpen && (
             <>
-              <button
-                aria-hidden
-                tabIndex={-1}
-                className="fixed inset-0 z-20 cursor-default"
-                onClick={() => setListsMenuOpen(false)}
-              />
-              <div className="absolute right-2 top-full z-30 mt-1 w-64 overflow-hidden rounded-xl border border-app bg-primary shadow-xl">
+              <div ref={listsMenuRef} className="absolute right-2 top-full z-30 mt-1 w-64 overflow-hidden rounded-xl border border-app bg-primary shadow-xl">
                 <button
                   type="button"
                   aria-current={scope === "close" ? true : undefined}
@@ -2563,8 +2634,14 @@ export default function HomePage() {
                     </button>
                   </div>
                 ))}
-                {!Array.isArray(pinnedLists) && (
+                {!Array.isArray(pinnedLists) && !pinnedListsError && (
                   <div className="px-3 py-2 text-sm text-muted">読み込み中…</div>
+                )}
+                {!Array.isArray(pinnedLists) && !!pinnedListsError && (
+                  <div className="px-3 py-2 text-sm text-muted">
+                    リストを読み込めませんでした
+                    <button type="button" onClick={() => void mutatePinnedLists()} className="ml-2 font-medium text-primary hover:underline">再試行</button>
+                  </div>
                 )}
                 {Array.isArray(pinnedLists) && pinnedLists.length === 0 && (
                   <div className="px-3 py-2 text-sm text-muted">ピン留めしたリストはありません</div>
@@ -2700,7 +2777,7 @@ function TabBtn({ active, children, onClick }: any) {
       type="button"
       aria-pressed={active}
       onClick={onClick}
-      className={`flex-1 min-w-[96px] shrink-0 py-4 text-[15px] font-medium hover:bg-secondary/50 transition-colors relative focus-visible:outline-none
+      className={`flex-1 min-w-0 py-4 text-[15px] font-medium hover:bg-secondary/50 transition-colors relative focus-visible:outline-none
         ${active ? "text-primary font-bold" : "text-muted"}`}
     >
       {children}
@@ -2720,7 +2797,9 @@ const RightSidebar = memo(function RightSidebar() {
     const t = window.setTimeout(() => setDebouncedQ(q), 300);
     return () => window.clearTimeout(t);
   }, [q]);
-  const { data } = useSWR(debouncedQ.length > 0 ? `/api/users/search?q=${encodeURIComponent(debouncedQ)}` : null, fetcher);
+  // 2026-12-16 連続スイープ 0341 #22: 厳密fetcherでエラーを拾う
+  // (従来は429・100字超400で無表示だった)。
+  const { data, error: searchError } = useSWR(debouncedQ.length > 0 ? `/api/users/search?q=${encodeURIComponent(debouncedQ)}` : null, fetcherStrict);
   // L-4/R-02 (2026-12-15): 右レールは lg (1024px) 以上で表示する (1024-1279 は
   // 細い 248px レール)。それ未満の幅では
   // 右レール用の取得を走らせない。幅の判定は MentionInput と同じ matchMedia の
@@ -2757,8 +2836,15 @@ const RightSidebar = memo(function RightSidebar() {
       <div className="card right-rail-card">
         {/* 2026-11-27 AI-UI第2波 2-5 (2-4): 見出しとサブ文を削り検索欄だけに
             (Xの右レールは検索欄だけ。placeholder と aria-label が役割を示す)。 */}
-        <input className="input" aria-label="ユーザーを検索" placeholder="ユーザーを検索…" value={q} onChange={(e) => setQ(e.target.value)} />
-        {data && data.length === 0 && q.trim() && (
+        <input className="input" aria-label="ユーザーを検索" placeholder="ユーザーを検索…" value={q} maxLength={100} onChange={(e) => setQ(e.target.value)} />
+        {/* 0341 #22: デバウンス中は前クエリの結果を出さない。 */}
+        {q.trim() && q !== debouncedQ && (
+          <div className="mt-3 px-1 text-sm text-muted">検索中…</div>
+        )}
+        {q.trim() && q === debouncedQ && !!searchError && (
+          <div className="mt-3 px-1 text-sm text-muted">検索できませんでした。少し待ってから再度お試しください</div>
+        )}
+        {q === debouncedQ && data && data.length === 0 && q.trim() && (
           <EmptyState
             size="sm"
             art="🔍"
@@ -2766,7 +2852,7 @@ const RightSidebar = memo(function RightSidebar() {
             sub="別の名前や @ユーザー名で試してみてください。"
           />
         )}
-        {data && data.length > 0 && (
+        {q === debouncedQ && data && data.length > 0 && (
           <div className="mt-3 space-y-1">
             {data.map((u: any, i: number) => (
               <Link

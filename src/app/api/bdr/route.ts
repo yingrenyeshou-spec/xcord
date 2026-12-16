@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { logImageUrlSchema } from "@/lib/validation";
+import { hasImageExtension } from "@/lib/imagekitUrl";
 import { pushNotification, notifyNotificationsRemoved } from "@/lib/realtimeNotify";
 import { filterNotifiable, getNotifyExcludedRecipientIds } from "@/lib/notifyPrefs";
 import {
@@ -123,7 +124,8 @@ export async function POST(req: Request) {
   }
   const front = logImageUrlSchema.safeParse(body?.frontUrl);
   const back = logImageUrlSchema.safeParse(body?.backUrl);
-  if (!front.success || !back.success) return NextResponse.json({ error: "写真を確認してください" }, { status: 400 });
+  // BeReal は写真のみ (動画拡張子を弾く。0941 #7)。
+  if (!front.success || !back.success || !hasImageExtension(front.data) || !hasImageExtension(back.data)) return NextResponse.json({ error: "写真を確認してください" }, { status: 400 });
   const now = new Date();
   const dayKey = jstDayKey(now);
   const promptAt = bdrPromptAt(dayKey);
@@ -179,13 +181,15 @@ export async function POST(req: Request) {
         targets = [];
       }
       if (targets.length) {
-        await prisma.notification.createMany({
+        // 2026-12-16 連続スイープ 0741 #11: 通知行の作成に成功した
+        // ときだけバナー/Push を送る (従来は行作成失敗でも Push だけ届いた)。
+        const created = await prisma.notification.createMany({
           data: targets.map((recipientId) => ({
             type: "bdr_post", recipientId, actorId: meId, entityId: post.id,
             preview: "今日のBeRealを投稿しました",
           })),
-        }).catch(() => {});
-        await Promise.all(targets.map((recipientId) =>
+        }).then(() => true).catch(() => false);
+        if (created) await Promise.all(targets.map((recipientId) =>
           pushNotification({
             recipientId, type: "bdr_post", actorId: meId, entityId: post.id,
             preview: "今日のBeRealを投稿しました",

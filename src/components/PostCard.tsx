@@ -147,6 +147,39 @@ function unsubscribePollUpdated(postId: string, fn: PollUpdatedHandler) {
   if (set.size === 0) pollUpdatedHandlers.delete(postId);
 }
 
+// 2026-12-16 連続スイープ 0341 #16: windowing で画面外に出たカードは
+// アンマウントされ、編集・引用の下書きとセンシティブ表示解除が消えていた。
+// カード内stateをモジュール側に退避し、再マウント時に復元する
+// (windowing範囲を広げる方式は描画枚数が増えて重くなるため採らない)。
+// 30分で失効させ、古い下書きが後日突然開かないようにする。
+type CardDraft = {
+  at: number;
+  editing: boolean;
+  editContent: string;
+  editImages: string[];
+  editMeta: AttachmentMeta[];
+  editVisibility: string;
+  editReplyPolicy: string;
+  editIsSensitive: boolean;
+  quoteOpen: boolean;
+  quoteText: string;
+  quoteVisibility: Visibility;
+  quoteImages: string[];
+  quoteMeta: AttachmentMeta[];
+  sensitiveRevealed: boolean;
+  quoteSensitiveRevealed: boolean;
+};
+const cardDrafts = new Map<string, CardDraft>();
+function readCardDraft(postId: string): CardDraft | null {
+  const d = cardDrafts.get(postId);
+  if (!d) return null;
+  if (Date.now() - d.at > 30 * 60_000) {
+    cardDrafts.delete(postId);
+    return null;
+  }
+  return d;
+}
+
 function PostCard({
   post,
   onDelete,
@@ -203,6 +236,9 @@ function PostCard({
 }) {
   const { data: session } = useSession();
   const router = useRouter();
+  // 0341 #16: 初回マウント時のみ退避下書きを読む (post.id 変化時は
+  // 下の effect がリセットする)。
+  const [initialCardDraft] = useState<CardDraft | null>(() => readCardDraft(post.id));
   const meId = session?.user?.id;
 
   const [reposted, setReposted] = useState<boolean>(!!post.reposted);
@@ -239,6 +275,15 @@ function PostCard({
   // ref ロックを付ける (従来は無く、往復時間内のダブルクリックでトグル
   // POST が 2 本飛び、ミュート→解除と反転して終わっていた)。
   const menuBusyRef = useRef(false);
+  // 2026-12-16 連続スイープ 0341 #14: menuBusy を state 化し、送信中は
+  // ミュート／ブロック両ボタンを無効化する (従来は確認ダイアログの後に
+  // 無言returnして何も起きなかった)。
+  const [menuBusy, setMenuBusy] = useState(false);
+  const setMenuBusyBoth = (v: boolean) => { menuBusyRef.current = v; setMenuBusy(v); };
+  // 2026-12-16 連続スイープ 0341 #12: 削除の再入ロック (二重削除で
+  // 404アラート・削除中の編集開始を防ぐ)。
+  const deleteBusyRef = useRef(false);
+  const [deleteBusy, setDeleteBusy] = useState(false);
   const [showRepostMenu, setShowRepostMenu] = useState(false);
   const [showShareMenu, setShowShareMenu] = useState(false);
   const [showSendModal, setShowSendModal] = useState(false);
@@ -254,8 +299,8 @@ function PostCard({
   const moreMenuRef = useRef<HTMLDivElement>(null);
   const repostMenuRef = useRef<HTMLDivElement>(null);
   const shareMenuRef = useRef<HTMLDivElement>(null);
-  const [quoteOpen, setQuoteOpen] = useState(false);
-  const [quoteText, setQuoteText] = useState("");
+  const [quoteOpen, setQuoteOpen] = useState(!!initialCardDraft?.quoteOpen);
+  const [quoteText, setQuoteText] = useState(initialCardDraft?.quoteText ?? "");
   // 2026-12-15 連続スイープ 0341 #16: 文字数判定をメインコンポーザーと
   // 同じ「展開後トリム長」に統一する (従来は引用・編集だけ生長さで、
   // 末尾改行が多いと理由なく無効／展開後500字超でも有効だった)。
@@ -271,19 +316,12 @@ function PostCard({
   const quoteRequestIdRef = useRef<ClientRequestIdSlot>(null);
   // 2026-11-17 11:41 #3: 引用の公開範囲。無指定だと全体公開になるため
   // モーダルで選べるようにする (ホームのコンポーザーと同じ)。
-  const [quoteVisibility, setQuoteVisibility] = useState<Visibility>("public");
+  const [quoteVisibility, setQuoteVisibility] = useState<Visibility>(initialCardDraft?.quoteVisibility ?? "public");
   // 2026-12-07 日次 #4: 引用にも画像を付けられるようにする (通常投稿と同じ
   // ImageUploadButton。4枚上限はボタンの既定 max=4。引用に投票は無いため
   // 投票との相互排他は該当なし)。
-  const [quoteImages, setQuoteImages] = useState<string[]>([]);
-  const [quoteMeta, setQuoteMeta] = useState<AttachmentMeta[]>([]);
-  // 引用画像も編集画像と同様に URL 一覧を唯一の正としてメタを同期する。
-  useEffect(() => {
-    setQuoteMeta((prev) => {
-      const next = prev.filter((item) => quoteImages.includes(item.url));
-      return next.length === prev.length ? prev : next;
-    });
-  }, [quoteImages]);
+  const [quoteImages, setQuoteImages] = useState<string[]>(initialCardDraft?.quoteImages ?? []);
+  const [quoteMeta, setQuoteMeta] = useState<AttachmentMeta[]>(initialCardDraft?.quoteMeta ?? []);
   // 2026-12-13 連続スイープ 0341 #3: 引用の画像アップロード進行中フラグ
   // (コンポーザーの uploadingCount と同じ流儀。state はボタン無効化用、
   // ref は Enter 送信など再描画前の経路のガード用)。
@@ -358,13 +396,13 @@ function PostCard({
   const sensitiveVisibility = ["show", "blur", "hide"].includes(meData?.sensitiveVisibility) ? meData.sensitiveVisibility : "blur";
   // 自分の投稿は常にそのまま表示する。
   const isSensitivePost = !!(post as any)?.isSensitive && !isMine;
-  const [sensitiveRevealed, setSensitiveRevealed] = useState(false);
+  const [sensitiveRevealed, setSensitiveRevealed] = useState(!!initialCardDraft?.sensitiveRevealed);
   const sensitiveBlurred = isSensitivePost && sensitiveVisibility === "blur" && !sensitiveRevealed;
   const hideSensitivePost = isSensitivePost && sensitiveVisibility === "hide";
   // 2026-11-19 03:41 連続スイープ D3: 引用先のセンシティブも主投稿と同じ扱いにする。
   // 引用元が自分の投稿の場合は常にそのまま表示する。
   const isQuoteSensitive = !!(post as any)?.quotePost?.isSensitive && post.quotePost.authorId !== meId;
-  const [quoteSensitiveRevealed, setQuoteSensitiveRevealed] = useState(false);
+  const [quoteSensitiveRevealed, setQuoteSensitiveRevealed] = useState(!!initialCardDraft?.quoteSensitiveRevealed);
   const quoteSensitiveBlurred = isQuoteSensitive && sensitiveVisibility === "blur" && !quoteSensitiveRevealed;
   const hideQuoteSensitive = isQuoteSensitive && sensitiveVisibility === "hide";
   // 返信制限：メンション限定で自分がメンションされていない場合は返信ボタンを出さない。
@@ -387,8 +425,13 @@ function PostCard({
   // 2026-11-23 0341 #1: post.id 変化時は編集 state も全て消す。従来は
   // editOverride 等だけを消し、editing/editContent/editImages 等が残ったまま
   // 別投稿へ遷移し、保存すると新投稿が旧内容で上書きされかねなかった。
+  const prevCardPostIdRef = useRef(post.id);
   useEffect(() => {
+    // 0341 #16: 初回マウントでは退避下書きの復元を消さない。
+    if (prevCardPostIdRef.current === post.id) return;
+    prevCardPostIdRef.current = post.id;
     setEditOverride(null); setMenuRelation(null); setMenuRelationLoading(false); menuRelationLoadingRef.current = false; setSensitiveRevealed(false); setQuoteSensitiveRevealed(false);
+    setMenuBusyBoth(false); deleteBusyRef.current = false; setDeleteBusy(false);
     setEditing(false); setEditContent(""); setEditImages([]); setEditMeta([]);
     setEditVisibility("public"); setEditReplyPolicy("everyone"); setEditIsSensitive(false); setEditError(null); setEditConflict(false);
     setQuoteOpen(false); setQuoteText(""); setQuoteVisibility("public"); setQuoteImages([]); setQuoteMeta([]);
@@ -424,27 +467,19 @@ function PostCard({
   const displayReplyPolicy = editOverride?.replyPolicy ?? post.replyPolicy;
   const displayIsSensitive = editOverride?.isSensitive !== undefined ? editOverride.isSensitive : (post as any)?.isSensitive;
   // P1-9: 編集モードの作業用 state
-  const [editing, setEditing] = useState(false);
-  const [editContent, setEditContent] = useState("");
+  const [editing, setEditing] = useState(!!initialCardDraft?.editing);
+  const [editContent, setEditContent] = useState(initialCardDraft?.editContent ?? "");
   // 2026-12-15 0341 #16: 編集も展開後トリム長で判定する
   // (サーバー PATCH も runChatCommand で展開してから保存する)。
   const expandedEditLength = useMemo(
     () => (runChatCommand(editContent) ?? editContent).trim().length,
     [editContent]
   );
-  const [editImages, setEditImages] = useState<string[]>([]);
-  const [editMeta, setEditMeta] = useState<AttachmentMeta[]>([]);
-  // 遅れて完了したアップロードが保持する古い添付配列で画像を復活させない。
-  // URL 一覧を正として、削除済み URL のメタデータも同時に落とす。
-  useEffect(() => {
-    setEditMeta((prev) => {
-      const next = prev.filter((item) => editImages.includes(item.url));
-      return next.length === prev.length ? prev : next;
-    });
-  }, [editImages]);
-  const [editVisibility, setEditVisibility] = useState("public");
-  const [editReplyPolicy, setEditReplyPolicy] = useState("everyone");
-  const [editIsSensitive, setEditIsSensitive] = useState(false);
+  const [editImages, setEditImages] = useState<string[]>(initialCardDraft?.editImages ?? []);
+  const [editMeta, setEditMeta] = useState<AttachmentMeta[]>(initialCardDraft?.editMeta ?? []);
+  const [editVisibility, setEditVisibility] = useState(initialCardDraft?.editVisibility ?? "public");
+  const [editReplyPolicy, setEditReplyPolicy] = useState(initialCardDraft?.editReplyPolicy ?? "everyone");
+  const [editIsSensitive, setEditIsSensitive] = useState(!!initialCardDraft?.editIsSensitive);
   const [editSaving, setEditSaving] = useState(false);
   // 2026-12-13 連続スイープ 0341 #3: 編集の画像アップロード進行中フラグ。
   const [editUploading, setEditUploading] = useState(false);
@@ -478,7 +513,28 @@ function PostCard({
     isSensitive: editIsSensitive,
   };
 
+  // 0341 #16: 編集・引用・表示解除の状態を退避する。全部閉じたら消す
+  // (保存・投稿・キャンセルで閉じた下書きが復活しない)。
+  useEffect(() => {
+    if (!editing && !quoteOpen && !sensitiveRevealed && !quoteSensitiveRevealed) {
+      cardDrafts.delete(post.id);
+      return;
+    }
+    cardDrafts.set(post.id, {
+      at: Date.now(),
+      editing, editContent, editImages, editMeta, editVisibility, editReplyPolicy, editIsSensitive,
+      quoteOpen, quoteText, quoteVisibility, quoteImages, quoteMeta,
+      sensitiveRevealed, quoteSensitiveRevealed,
+    });
+    if (cardDrafts.size > 50) {
+      const first = cardDrafts.keys().next().value;
+      if (first && first !== post.id) cardDrafts.delete(first);
+    }
+  }, [post.id, editing, editContent, editImages, editMeta, editVisibility, editReplyPolicy, editIsSensitive, quoteOpen, quoteText, quoteVisibility, quoteImages, quoteMeta, sensitiveRevealed, quoteSensitiveRevealed]);
+
   const startEdit = () => {
+    // 0341 #12: 削除中は編集を始めない (削除完了後の保存が404になる)。
+    if (deleteBusyRef.current) return;
     setEditContent(displayContent || "");
     setEditImages([...displayImages]);
     setEditMeta(Array.isArray(displayMeta) ? [...displayMeta] : []);
@@ -1120,7 +1176,8 @@ function PostCard({
       rel = await loadMenuRelation();
       if (!rel) { alert("ミュート状態の取得に失敗しました"); return; }
     }
-    menuBusyRef.current = true;
+    if (menuBusyRef.current) return;
+    setMenuBusyBoth(true);
     try {
       // 2026-12-13 連続スイープ 1941 #18: ブロック側と同じく desired-state
       // で送る (ラベル表示時点の意図を送るため、状態がずれていても
@@ -1141,7 +1198,7 @@ function PostCard({
     } catch {
       alert("ミュートの変更に失敗しました");
     } finally {
-      menuBusyRef.current = false;
+      setMenuBusyBoth(false);
     }
   };
 
@@ -1152,10 +1209,13 @@ function PostCard({
       rel = await loadMenuRelation();
       if (!rel) { alert("ブロック状態の取得に失敗しました"); return; }
     }
+    // 0341 #14: 確認ダイアログの前に busy を見る (確認後に無言で
+    // 何も起きないのを防ぐ)。ボタン無効化と二重の安全網。
+    if (menuBusyRef.current) return;
     // ブロックは誤タップの影響が大きいので、ブロックするときだけ確認する。
     if (!rel.isBlocked && !confirm(`@${post.author.username} をブロックしますか？`)) return;
     if (menuBusyRef.current) return;
-    menuBusyRef.current = true;
+    setMenuBusyBoth(true);
     try {
       // 2026-12-13 連続スイープ 0741 #3: desired-state で送る
       // (失敗後の再送が解除に反転しない)。
@@ -1174,13 +1234,18 @@ function PostCard({
     } catch {
       alert("ブロックの変更に失敗しました");
     } finally {
-      menuBusyRef.current = false;
+      setMenuBusyBoth(false);
     }
   };
 
   const del = async () => {
+    // 0341 #12: 再入ロック。いいね等の送信待ち・DELETE往復中に再度
+    // 削除を選ぶと2回目が404で「削除に失敗」アラートになっていた。
+    if (deleteBusyRef.current) return;
     // 2026-11-21: 削除はゴミ箱行き (30日以内なら設定の「ゴミ箱」から復元できる)。
     if (!confirm("この投稿をゴミ箱に移動しますか？30日以内なら復元できます。")) return;
+    deleteBusyRef.current = true;
+    setDeleteBusy(true);
     // 2026-11-29 連続スイープ 1941 #17: いいね／リポスト／ブックマークの
     // 送信中に削除すると、送信中の API が削除済みで 404 になり
     // 「投稿が見つかりません」のアラートが出る。送信が終わるまで削除を
@@ -1204,6 +1269,9 @@ function PostCard({
       }
     } catch {
       alert("投稿の削除に失敗しました");
+    } finally {
+      deleteBusyRef.current = false;
+      setDeleteBusy(false);
     }
   };
 
@@ -1406,7 +1474,7 @@ function PostCard({
                         </button>
                       )}
                       {/* P1-9: 投稿の編集 (本文・画像・公開範囲) */}
-                      <button onClick={(e) => { e.stopPropagation(); startEdit(); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
+                      <button onClick={(e) => { e.stopPropagation(); startEdit(); }} disabled={deleteBusy} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2 disabled:opacity-50">
                         <Pencil size={15} /> 編集
                       </button>
                       {/* B-47: 投稿の分析（投稿者だけ） */}
@@ -1415,7 +1483,7 @@ function PostCard({
                       </button>
                       {/* B-C05: 他人のメニューと同じく、削除の前に区切り線を入れる。幅も w-64 に統一。 */}
                       <div className="border-t border-app" />
-                      <button onClick={(e) => { e.stopPropagation(); setShowMoreMenu(false); del(); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2 text-red-400">
+                      <button onClick={(e) => { e.stopPropagation(); setShowMoreMenu(false); del(); }} disabled={deleteBusy} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2 text-red-400 disabled:opacity-50">
                         <Trash2 size={15} /> 削除
                       </button>
                     </div>
@@ -1454,10 +1522,10 @@ function PostCard({
                       <button onClick={(e) => { e.stopPropagation(); setShowMoreMenu(false); toggleSuperLike(); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
                         <Star size={15} className={isSuperLiked ? "text-amber-500" : ""} fill={isSuperLiked ? "currentColor" : "none"} /> {isSuperLiked ? "スーパーいいねを取り消す" : "スーパーいいね"}
                       </button>
-                      <button onClick={(e) => { e.stopPropagation(); toggleMuteAuthor(); }} disabled={menuRelationLoading} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2 disabled:opacity-50">
+                      <button onClick={(e) => { e.stopPropagation(); toggleMuteAuthor(); }} disabled={menuRelationLoading || menuBusy} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2 disabled:opacity-50">
                         <VolumeX size={15} /> {menuRelationLoading ? "読み込み中…" : menuRelation?.isMuted ? "ミュートを解除" : `@${post.author?.username} をミュート`}
                       </button>
-                      <button onClick={(e) => { e.stopPropagation(); toggleBlockAuthor(); }} disabled={menuRelationLoading} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2 text-red-400 disabled:opacity-50">
+                      <button onClick={(e) => { e.stopPropagation(); toggleBlockAuthor(); }} disabled={menuRelationLoading || menuBusy} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2 text-red-400 disabled:opacity-50">
                         <Ban size={15} /> {menuRelationLoading ? "読み込み中…" : menuRelation?.isBlocked ? "ブロックを解除" : `@${post.author?.username} をブロック`}
                       </button>
                       <button onClick={(e) => { e.stopPropagation(); setShowMoreMenu(false); setShowReport(true); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
@@ -1650,7 +1718,16 @@ function PostCard({
                   <div className="text-xs text-muted mb-1">画像 (最大4枚)</div>
                   <ImageUploadButton
                     images={editImages}
-                    setImages={setEditImages}
+                    setImages={(updater) => {
+                      // 2026-12-16 連続スイープ 0341 #10: 関数型更新は
+                      // レンダー時クロージャでなく最新の editStateRef に
+                      // 適用する (アップロード中に消した画像が完了時に
+                      // 復活していた)。
+                      const next = typeof updater === "function" ? (updater as (prev: string[]) => string[])(editStateRef.current.images) : updater;
+                      setEditImages(next);
+                      // 外した画像のメタデータも一緒に落とす
+                      setEditMeta((m) => m.filter((x) => next.includes(x.url)));
+                    }}
                     onMeta={(meta) => setEditMeta((prev) => [...prev, ...meta])}
                     onUploadingChange={handleEditUploadingChange}
                   />
@@ -1919,7 +1996,13 @@ function PostCard({
             <div className="mt-2">
               <ImageUploadButton
                 images={quoteImages}
-                setImages={setQuoteImages}
+                setImages={(updater) => {
+                  // 0341 #10: 編集側と同じく最新の引用画像に適用する。
+                  const next = typeof updater === "function" ? (updater as (prev: string[]) => string[])(quoteStateRef.current.images) : updater;
+                  setQuoteImages(next);
+                  // 外した画像のメタデータも一緒に落とす (編集モードと同じ流儀)。
+                  setQuoteMeta((m) => m.filter((x) => next.includes(x.url)));
+                }}
                 onMeta={(meta) => setQuoteMeta((prev) => [...prev, ...meta])}
                 disabled={quoteLoading}
                 onUploadingChange={handleQuoteUploadingChange}

@@ -19,9 +19,9 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   const { searchParams } = new URL(req.url);
   const emoji = String(searchParams.get("emoji") || "").trim();
   if (!emoji) return NextResponse.json({ error: "emoji必須" }, { status: 400 });
-  // 作成側 (reaction POST) と同じ検証。16文字で無言に切り捨てると
-  // 別絵文字の一覧が返りうるため、不正値は 400 にする。
-  if (emoji.length > 16 || !isValidReactionEmoji(emoji)) {
+  // 作成側 (reaction POST) と同じ検証 (上限64文字。0341 #3)。
+  // 無言に切り捨てると別絵文字の一覧が返りうるため、不正値は 400 にする。
+  if (emoji.length > 64 || !isValidReactionEmoji(emoji)) {
     return NextResponse.json({ error: "絵文字が不正です" }, { status: 400 });
   }
   const offsetParam = Number(searchParams.get("offset"));

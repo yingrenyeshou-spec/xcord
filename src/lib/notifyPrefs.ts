@@ -41,7 +41,9 @@ const PREF_FIELD: Record<string, "notifyLikes" | "notifyReposts" | "notifyReplie
   // 新カラムは作らない)。
   verification_reviewed: "notifyAnnouncement",
   report_removed: "notifyAnnouncement",
-  password_reset: "notifyAnnouncement",
+  // 2026-12-16 連続スイープ 0741 #8: password_reset はセッション
+  // 全失効を伴うセキュリティ通知のため PREF_FIELD に入れず常時通知する
+  // (全体通知 OFF で消えていた)。
   // 2026-12-14 連続スイープ 2341 #10: BeReal (bdr_post) 投稿通知も
   // 投稿通知 (notifyPosts) の括り。従来は項目が無く、投稿通知を OFF に
   // しても bdr_post だけ出続けた (新カラムは作らない)。

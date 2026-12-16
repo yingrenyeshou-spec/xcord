@@ -97,6 +97,11 @@ function sanitizeSession(raw: any) {
 export async function GET() {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-16 連続スイープ 0941 #10: GET は最大約 6MB 応答のため
+  // POST/DELETE と同じく RL を付ける (30回/分)。
+  if (isRateLimited(`ai-sessions:get:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
 
   const sessions = await prisma.aiStudioSession.findMany({
     where: { userId: session.user.id },

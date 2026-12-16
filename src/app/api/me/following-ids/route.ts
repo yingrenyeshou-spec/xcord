@@ -16,9 +16,11 @@ export async function GET() {
   if (isRateLimited(`me-following-ids:${session.user.id}`, 60, 60_000)) {
     return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
   }
+  // 2026-12-16 連続スイープ 0741 #6: 全件返却に上限を付ける。
   const rows = await prisma.follow.findMany({
     where: { followerId: session.user.id },
     select: { followingId: true },
+    take: 10000,
   });
   return NextResponse.json({ followingIds: rows.map((r) => r.followingId) });
 }

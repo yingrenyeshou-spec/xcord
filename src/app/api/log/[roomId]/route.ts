@@ -4,7 +4,8 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
-import { logImageUrlSchema } from "@/lib/validation";
+import { logImageUrlSchema, hasVideoExtension } from "@/lib/validation";
+import { hasImageExtension } from "@/lib/imagekitUrl";
 import { jstDayKey, jstDayStart, jstHourSlot, isValidDayKey, LOG_CLIP_MAX_CAPTION, logMemberSelect, LOG_ROOM_MAX_MEMBERS } from "@/lib/dayLog";
 
 async function requireMember(roomId: string, meId: string) {
@@ -77,6 +78,10 @@ export async function POST(req: Request, { params }: { params: Promise<{ roomId:
   const media = logImageUrlSchema.safeParse(body?.mediaUrl);
   if (!media.success) return NextResponse.json({ error: "メディアを確認してください" }, { status: 400 });
   const mediaType = body?.mediaType === "image" ? "image" : "video";
+  // 2026-12-16 連続スイープ 0941 #7: mediaType と拡張子を照合する。
+  if (mediaType === "image" ? !hasImageExtension(media.data) : !hasVideoExtension(media.data)) {
+    return NextResponse.json({ error: "メディアを確認してください" }, { status: 400 });
+  }
   const caption = typeof body?.caption === "string" ? body.caption.trim().slice(0, LOG_CLIP_MAX_CAPTION) || null : null;
   const slotAt = jstHourSlot(new Date());
   const clip = await prisma.logClip.upsert({

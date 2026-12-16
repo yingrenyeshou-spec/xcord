@@ -107,9 +107,12 @@ async function matchesMagicBytes(file: File | Blob, mimeType: string): Promise<b
       // ISOBMFF: ftyp の major brand で判定する。
       if (head.length < 12 || ascii(4, 4) !== "ftyp") return false;
       const brand = ascii(8, 4);
-      if (mimeType === "image/avif") return brand === "avif" || brand === "avis";
-      if (mimeType === "image/heic") return ["heic", "heix", "hevc", "heim", "heis"].includes(brand);
-      return ["mif1", "mif2", "msf1", "heic", "heix"].includes(brand);
+      // 2026-12-16 連続スイープ 0941 #14: アニメーション AVIF (avis) や
+      // HEIC シーケンス (heis/heim/msf1) はフレーム数を数えられず総
+      // ピクセル上限を迂回できるため拒否する (静止画のみ許可)。
+      if (mimeType === "image/avif") return brand === "avif";
+      if (mimeType === "image/heic") return ["heic", "heix", "hevc"].includes(brand);
+      return ["mif1", "mif2", "heic", "heix"].includes(brand);
     }
     case "video/mp4":
     case "video/3gpp":
@@ -724,7 +727,7 @@ async function sniffUploadMimeType(file: File | Blob, ext: string): Promise<stri
   if (img) return img;
   if (head.length >= 12 && ascii(4, 4) === "ftyp") {
     const brand = ascii(8, 4);
-    if (brand === "avif" || brand === "avis") return "image/avif";
+    if (brand === "avif") return "image/avif"; // avis (アニメーション) は #14 で拒否
     if (["heic", "heix", "hevc", "heim", "heis"].includes(brand)) return "image/heic";
     if (["mif1", "mif2", "msf1"].includes(brand)) return "image/heif";
     if (brand.startsWith("3gp")) return "video/3gpp";
@@ -763,8 +766,30 @@ export async function validateUploadFile(file: File | Blob, originalName: string
   // 保存拡張子を正しいものに直して通す。危険拡張子は上で弾いている。
   // 投稿とDMは動画・音声・PDF・ZIPなどの添付を許可する。
   // プロフィール画像/チャンネル画像/カスタム絵文字/サーバーアイコンだけ画像に限定する。
-  if (["avatars", "channels", "emojis", "servers"].includes(folder) && !mimeType.startsWith("image/")) {
+  // 2026-12-16 連続スイープ 0941 #8: フォルダ別種別制限に新規
+  // フォルダを登録する。wiki/live/games は画像のみ、logs/stories は
+  // 画像・動画のみ (従来は API 直叩きで ZIP/PDF/動画 40MB を保存できた)。
+  if (["avatars", "channels", "emojis", "servers", "wiki", "live", "games"].includes(folder) && !mimeType.startsWith("image/")) {
     return { ok: false as const, error: "この場所には画像のみアップロードできます" };
+  }
+  if (["logs", "stories"].includes(folder) && !mimeType.startsWith("image/") && !mimeType.startsWith("video/")) {
+    return { ok: false as const, error: "この場所には画像・動画のみアップロードできます" };
+  }
+  // 2026-12-16 連続スイープ 0941 #15: text/plain はマジック検査が
+  // 無いため、HTML らしい中身の .txt を弾く (ImageKit 側の
+  // Content-Type/nosniff が確認できず、スニッフィングで HTML として
+  // 開く可能性がある)。
+  if (mimeType === "text/plain") {
+    try {
+      const headText = new TextDecoder().decode(
+        new Uint8Array(await file.slice(0, 4096).arrayBuffer())
+      );
+      if (/^\s*(?:<!doctype\s+html|<html[\s>]|<head[\s>]|<body[\s>]|<script[\s>]|<svg[\s>]|<iframe[\s>])/i.test(headText)) {
+        return { ok: false as const, error: "HTML形式のテキストファイルはアップロードできません" };
+      }
+    } catch {
+      return { ok: false as const, error: "ファイルの中身を確認できませんでした" };
+    }
   }
   if (!(await matchesMagicBytes(file, mimeType))) {
     return { ok: false as const, error: `ファイルの中身と形式（${mimeType}）が一致しません。別のファイルで試してね` };

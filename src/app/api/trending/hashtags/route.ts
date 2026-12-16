@@ -216,8 +216,12 @@ function toPublicEntries(
       }
       authorCount += 1;
       for (let i = 0; i < BUCKETS.length; i++) {
-        rawScore += hourly[i] * BUCKETS[i].weight;
-        postCount += hourly[i];
+        // 2026-12-16 連続スイープ 0741 #13: 作者・時間帯ごとの寄与は
+        // 3件まで。従来は1人の連投100件でスコア約133まで盛れ、
+        // 引用連投も引用元作者名義で無制限に加算された。
+        const capped = Math.min(hourly[i], 3);
+        rawScore += capped * BUCKETS[i].weight;
+        postCount += capped;
       }
       if (!lastUsedAt || authorLastUsedAt > lastUsedAt) lastUsedAt = authorLastUsedAt;
     }

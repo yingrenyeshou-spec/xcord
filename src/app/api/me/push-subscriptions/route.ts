@@ -115,13 +115,63 @@ export async function POST(req: Request) {
   ) {
     return NextResponse.json({ error: "購読情報が不正です" }, { status: 400 });
   }
+  // 2026-12-14 連続スイープ 2341 #15: ローテーション時の旧 endpoint。
+  // 新購読の登録成功後に自分の旧行を消す (SW 側の DELETE と二重の手当て。
+  // 他ユーザーの行は userId 条件で触らない)。
+  const oldEndpoint = typeof body?.oldEndpoint === "string" ? body.oldEndpoint.trim() : "";
+  // 2026-12-16 連続スイープ 0741 #1: deviceId は現セッションの
+  // LoginSession.deviceId を正とし、クライアント申告 (ヘッダー/Cookie)
+  // は一致するときだけ採用する。従来は申告優先で、盗んだセッションで
+  // ランダム deviceId の購読を登録すると端末ログアウト後も DM 本文入り
+  // Push が届き続けた。セッションに deviceId が無い旧セッションでは
+  // null のまま登録する (null 行は端末ログアウト時に消える既存仕様)。
+  const claimedDeviceId = (() => {
+    const header = req.headers.get("x-xcord-device-id")?.trim().slice(0, 120);
+    if (header) return header;
+    const cookie = req.headers.get("cookie") || "";
+    const part = cookie.split(";").map((v) => v.trim()).find((v) => v.startsWith("xcord.device="));
+    if (part) {
+      try {
+        return decodeURIComponent(part.slice("xcord.device=".length)).trim().slice(0, 120) || null;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  })();
+  let sessionDeviceId: string | null = null;
+  const sid = (session.user as any).sid as string | undefined;
+  if (sid) {
+    const row = await prisma.loginSession
+      .findUnique({ where: { id: sid }, select: { deviceId: true } })
+      .catch(() => null);
+    sessionDeviceId = row?.deviceId ?? null;
+  }
+  const deviceId =
+    sessionDeviceId && (!claimedDeviceId || claimedDeviceId === sessionDeviceId)
+      ? sessionDeviceId
+      : null;
   const sub = await prisma.pushSubscription.upsert({
     where: { endpoint },
     // createdAt も更新し、付け替え/再登録した端末を「最新」として扱う
     // (上限超過時の最古削除で今登録した端末が消えないように)。
-    update: { userId: session.user.id, p256dh, auth, userAgent, createdAt: new Date() },
-    create: { userId: session.user.id, endpoint, p256dh, auth, userAgent },
+    // deviceId が取れたときだけ上書きし、取れない再登録で既存の
+    // 対応付けを null に戻さない。
+    update: {
+      userId: session.user.id,
+      p256dh,
+      auth,
+      userAgent,
+      createdAt: new Date(),
+      ...(deviceId ? { deviceId } : {}),
+    },
+    create: { userId: session.user.id, endpoint, p256dh, auth, userAgent, deviceId },
   });
+  if (oldEndpoint && oldEndpoint !== endpoint && oldEndpoint.length <= 2048) {
+    await prisma.pushSubscription
+      .deleteMany({ where: { userId: session.user.id, endpoint: oldEndpoint } })
+      .catch(() => {});
+  }
   // 2026-12-12 連続スイープ 1541 #2: ユーザーあたり上限を超えたら
   // 最古の購読から削除する (送信増幅の防止)。
   const excess = await prisma.pushSubscription.findMany({

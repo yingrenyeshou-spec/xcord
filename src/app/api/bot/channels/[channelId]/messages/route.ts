@@ -8,6 +8,7 @@ import { getChannelAudience } from "@/lib/channelAudience";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { dmCreateSchema } from "@/lib/validation";
 import { notifyChannelMentions, notifyPlainChannelMessage } from "@/lib/channelMentions";
+import { canUseSpecialMention } from "@/lib/channelAudience";
 
 // Bot 実行エンドポイント（B-53、公開）。
 // POST /api/bot/channels/:channelId/messages
@@ -35,7 +36,7 @@ export async function POST(req: Request, context: { params: Promise<{ channelId:
     where: { tokenHash },
     include: {
       botUser: { select: { id: true, displayName: true } },
-      server: { select: { id: true } },
+      server: { select: { id: true, ownerId: true } },
     },
   });
   if (!bot) return NextResponse.json({ error: "Bot が見つかりません" }, { status: 404 });
@@ -69,6 +70,20 @@ export async function POST(req: Request, context: { params: Promise<{ channelId:
   // 通さないと NUL 等を含む投稿ができ、\u0000 は Postgres の text 列が拒否して 500 になる。
   if (!dmCreateSchema.safeParse({ content, images: [] }).success) {
     return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
+  }
+  // 2026-12-16 連続スイープ 0741 #7: Bot 経由の @everyone/@here にも
+  // 通常送信と同じ全体メンション専用 RL (5回/10分、同じバケット)。
+  {
+    const lower = content.toLowerCase();
+    const usesSpecial =
+      /(^|[^a-z0-9_])@everyone(?![a-z0-9_])/.test(lower) || /(^|[^a-z0-9_])@here(?![a-z0-9_])/.test(lower);
+    if (
+      usesSpecial &&
+      (await canUseSpecialMention(channel.serverId, bot.botUserId, bot.server.ownerId)) &&
+      isRateLimited(`special-mention:${channel.serverId}:${bot.botUserId}`, 5, 10 * 60_000)
+    ) {
+      return NextResponse.json({ error: "全体メンションは10分に5回までです。少し待ってください" }, { status: 429 });
+    }
   }
   const msg = await prisma.channelMessage.create({
     data: {

@@ -175,7 +175,6 @@ export default function PostComposer({
   compact = false,
   autoFocus = false,
   registerFlushDraft,
-  onBusyChange,
 }: {
   // 2026-12-06 日次 #11: 第2引数でスレッド追加の部分失敗を伝える。
   // 失敗時はモーダル版コンポーザーが閉じずに残りを再試行できるようにする。
@@ -190,8 +189,6 @@ export default function PostComposer({
   // 2026-12-13 日次 #11: モーダルを閉じる前に自動下書きを即時保存する
   // ための関数を親へ登録する (true=保存済み/入力なし、false=保存不可)。
   registerFlushDraft?: (fn: (() => Promise<boolean>) | null) => void;
-  // 送信・アップロード中に親モーダルの終了操作を禁止する。
-  onBusyChange?: (busy: boolean) => void;
 }) {
   const { data: session } = useSession();
   const { data: me } = useSWR(session?.user ? "/api/me" : null, fetcher);
@@ -376,7 +373,33 @@ export default function PostComposer({
   const syncUserIdRef = useRef<string | null>(userId);
   syncUserIdRef.current = userId;
   const applyComposerSync = (sync: ComposerSyncState) => {
-    applyingSyncRef.current = true;
+    // 2026-12-16 連続スイープ 0341 #13: 適用結果が現在stateと同一だと
+    // 同期effectの依存が変わらず実行されず、applyingSyncRef が残って
+    // 直後の編集1回分が配信されなかった。同一スナップショットなら
+    // フラグを立てない (effect側の payload と同じキー順で比較する)。
+    const incomingSnapshot = JSON.stringify({
+      userId: sync.userId,
+      content: sync.content,
+      images: sync.images,
+      attachmentMeta: sync.attachmentMeta,
+      altByUrl: sync.altByUrl,
+      visibility: sync.visibility,
+      replyPolicy: sync.replyPolicy,
+      isSensitive: sync.isSensitive,
+      poll: sync.poll,
+      quoteDraft: sync.quoteDraft,
+      quoteMode: sync.quoteMode,
+      extras: sync.extras,
+      resumeThreadId: sync.resumeThreadId,
+      consumeDraftId: sync.consumeDraftId,
+      scheduleDate: sync.scheduleDate,
+      scheduleTime: sync.scheduleTime,
+      showSchedule: sync.showSchedule,
+      autoDraftId: sync.autoDraftId,
+      lastSaved: sync.lastSaved,
+      baseline: sync.baseline,
+    });
+    applyingSyncRef.current = incomingSnapshot !== prevSyncSnapshotRef.current;
     syncSeqRef.current = sync.seq;
     settingsTouchedRef.current = true;
     setContent(sync.content);
@@ -464,12 +487,12 @@ export default function PostComposer({
       baseline: draftBaselineRef.current,
     };
     const snapshot = JSON.stringify(payload);
-    if (prevSyncSnapshotRef.current === null) {
+    if (applyingSyncRef.current) {
+      applyingSyncRef.current = false;
       prevSyncSnapshotRef.current = snapshot;
       return;
     }
-    if (applyingSyncRef.current) {
-      applyingSyncRef.current = false;
+    if (prevSyncSnapshotRef.current === null) {
       prevSyncSnapshotRef.current = snapshot;
       return;
     }
@@ -500,7 +523,6 @@ export default function PostComposer({
     uploadingCountRef.current = Math.max(0, uploadingCountRef.current + delta);
     setUploadingCount((c) => Math.max(0, c + delta));
     if (isMain) setMainUploadingCount((c) => Math.max(0, c + delta));
-    onBusyChange?.(sendLockRef.current || uploadingCountRef.current > 0);
   };
   const handleMainUploadingChange = (uploading: boolean) => changeUploading(true, uploading ? 1 : -1);
   const handleExtraUploadingChange = (uploading: boolean) => changeUploading(false, uploading ? 1 : -1);
@@ -1243,6 +1265,21 @@ export default function PostComposer({
   // 返し、親が確認ダイアログを出す。
   const flushAutoDraftNow = async (opts?: { keepalive?: boolean }): Promise<boolean> => {
     if (parentId) return true;
+    // 2026-12-16 連続スイープ 0341 #9: 送信中にモーダルを閉じると、
+    // 投稿済み内容が自動下書きとして復活していた (flush が sendLock を
+    // 見ずに新規下書き行を作り、投稿POSTの consumeDraftId が null の
+    // ため消えなかった)。送信完了まで待ってから最新stateで判定し直す
+    // (成功時は入力が消えているので保存せず、失敗時は下書き保存して
+    // 閉じられる)。最大30秒で打ち切り、false で親の確認に委ねる。
+    // pagehide (keepalive) は待てないため従来どおり即時保存する。
+    if (sendLockRef.current && !opts?.keepalive) {
+      const deadline = Date.now() + 30_000;
+      while (sendLockRef.current && Date.now() < deadline) {
+        await new Promise((r) => window.setTimeout(r, 100));
+      }
+      if (sendLockRef.current) return false;
+      return flushAutoDraftRef.current(opts);
+    }
     const hasExtras = extras.some((ex) => ex.content.trim() || ex.images.length > 0);
     if (!content.trim() && images.length === 0 && !poll && !activeQuote && !hasExtras) return true;
     // pagehide 時 (keepalive) はアップロード中でも既知の状態を保存する
@@ -1690,7 +1727,6 @@ export default function PostComposer({
     // 2026-12-13 連続スイープ 1941 #33: 予約と共通のロックで相互排他する。
     if (!canSubmit || sendLockRef.current || uploadingCountRef.current > 0) return;
     sendLockRef.current = true;
-    onBusyChange?.(true);
     setLoading(true);
     const snap = captureSubmitSnapshot();
     try {
@@ -1910,7 +1946,6 @@ export default function PostComposer({
     } finally {
       sendLockRef.current = false;
       setLoading(false);
-      onBusyChange?.(uploadingCountRef.current > 0);
     }
   };
 
@@ -1954,7 +1989,6 @@ export default function PostComposer({
       return;
     }
     sendLockRef.current = true;
-    onBusyChange?.(true);
     setLoading(true);
     // 2026-12-13 連続スイープ 1941 #4: 成功時はスナップショット一致分
     // だけクリアし、通信中の追記・添付・変更は残す。
@@ -2021,7 +2055,6 @@ export default function PostComposer({
     } finally {
       sendLockRef.current = false;
       setLoading(false);
-      onBusyChange?.(uploadingCountRef.current > 0);
     }
   };
 

@@ -6,8 +6,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import {
-  ArrowLeft, Blocks, Bomb, Brain, CalendarCheck, CircleDot, Crosshair, Crown, Flame, Flag, Gamepad2, Hash, LayoutGrid, Loader2, MousePointerClick,
-  ChevronDown, ChevronUp, Maximize, Minimize, Music, Newspaper, Play, RefreshCw, Spade, Star, Swords, Target, Trophy, User, Users, Wifi, Worm, type LucideIcon,
+  ArrowLeft, BrickWall, Blocks, Bomb, Brain, CalendarCheck, CircleDot, Crosshair, Crown, Flame, Flag, Gamepad2, Hash, LayoutGrid, Loader2, MousePointerClick,
+  Maximize, Minimize, Music, Newspaper, Play, RefreshCw, Spade, Swords, Grid3x3, Circle, Volume2, VolumeX, Target, Trophy, User, Users, Wifi, Worm, type LucideIcon,
 } from "lucide-react";
 import {
   ACHIEVEMENTS, GAME_KEYS, GAME_LABELS, dailyGame, levelFromXp, loadStats, rankTitle, resetServerResults, resetStats,
@@ -17,14 +17,15 @@ import { getMusicSong } from "@/lib/musicLibrary";
 import { setActivitySource } from "@/lib/activity";
 import { shouldHandleFighterFullscreenKey, useFullscreen } from "@/lib/useFullscreen";
 import FullscreenButton from "@/components/FullscreenButton";
-import { formatResumeAge, listResumes, RESUME_KEY_PREFIX, type ResumeSummary } from "@/lib/gameResume";
+import { listResumes, RESUME_KEY_PREFIX, type ResumeSummary } from "@/lib/gameResume";
 import { bestPeekLabel } from "@/lib/gameCraft";
 import {
-  loadFavoriteGames, moveFavoriteId, saveFavoriteGames, sortByFavorites, toggleFavoriteId,
+  loadFavoriteGames, saveFavoriteGames,
   type FavoriteSource,
 } from "@/lib/gameFavorites";
 // D-07 (2026-11-26 UI監査): スマッシュ対戦カードのキービジュアル (既存の公式レンダー3キャラを遅延読み込み)。
-import { FighterSmashEmblem } from "./FighterKeyVisual";
+import GameCatalog, { type CatalogCategory, type CatalogExtra, type CatalogGame } from "./GameCatalog";
+import { isGameSfxEnabled, playGameSfx, setGameSfxEnabled, subscribeGameSfx } from "@/lib/gameSfx";
 
 const GameLoading = () => (
   <div className="py-16 flex flex-col items-center gap-3 text-sm text-muted">
@@ -78,6 +79,10 @@ const TableTennis = dynamic(
 );
 // 新規: テトリス (エンジン班の TetrisEngine + UI・配線班の TetrisGame)。
 const TetrisGame = dynamic(() => import("./TetrisGame"), { ssr: false, loading: GameLoading });
+// 新規: 五目並べ / 数独 / ブロック崩し
+const Gomoku = dynamic(() => import("./Gomoku"), { ssr: false, loading: GameLoading });
+const Sudoku = dynamic(() => import("./Sudoku"), { ssr: false, loading: GameLoading });
+const Breakout = dynamic(() => import("./Breakout"), { ssr: false, loading: GameLoading });
 
 type GameInfo = { id: GameKey; title: string; desc: string; players: string; solo: boolean; icon: LucideIcon; light?: boolean; tile: string };
 
@@ -85,7 +90,7 @@ const GAMES: GameInfo[] = [
   { id: "tictactoe", title: "三目並べ", desc: "3×3のマスに ○× を並べる、定番の対戦ゲーム", players: "CPU対戦(3段階)・2人対戦", solo: false, icon: Hash, tile: "bg-violet-500/20 text-violet-400" },
   { id: "connectfour", title: "四目並べ", desc: "コマを落として4つ並べる、頭脳戦の対戦ゲーム", players: "CPU対戦(3段階)・2人対戦", solo: false, icon: CircleDot, tile: "bg-sky-500/20 text-sky-400" },
   { id: "reversi", title: "リバーシ", desc: "石をひっくり返して陣地を奪う、奥深い対戦ゲーム", players: "CPU対戦(3段階)・2人対戦", solo: false, icon: RefreshCw, tile: "bg-emerald-500/20 text-emerald-400" },
-  { id: "game2048", title: "2048", desc: "数字を合体させて2048を目指す、ひとり用パズル", players: "ひとり用", solo: true, icon: LayoutGrid, light: true, tile: "bg-amber-500/20 text-amber-400" },
+  { id: "game2048", title: "2048", desc: "数字を合体させて2048を目指す、ひとり用パズル", players: "ひとり用", solo: true, icon: LayoutGrid, tile: "bg-amber-500/20 text-amber-400" },
   { id: "minesweeper", title: "マインスイーパー", desc: "地雷を避けて全部のマスを開く、定番の推理パズル", players: "ひとり用・3難易度", solo: true, icon: Bomb, tile: "bg-rose-500/20 text-rose-400" },
   { id: "memory", title: "神経衰弱", desc: "同じ絵柄のペアを最短で見つける、記憶力ゲーム", players: "ひとり用・3難易度", solo: true, icon: Brain, tile: "bg-pink-500/20 text-pink-400" },
   { id: "fighter", title: "スマッシュ対戦", desc: "ダメージを蓄積させてふっとばせ。ストック制の対戦アクション", players: "CPU対戦(3段階)・2人対戦", solo: false, icon: Swords, tile: "bg-red-500/20 text-red-400" },
@@ -99,13 +104,41 @@ const GAMES: GameInfo[] = [
   { id: "fortnite", title: "フォートナイト", desc: "バスから降下して武器と建築で戦う、100人のバトルロイヤル。最後の1人を目指せ", players: "ひとり用・100人バトルロイヤル", solo: true, icon: Crosshair, tile: "bg-indigo-500/20 text-indigo-400" },
   { id: "tabletennis", title: "卓球", desc: "スピンをかけて打ち合う、11点先取の卓球。CPU戦とオンライン対戦あり", players: "CPU対戦・オンライン対戦", solo: false, icon: Target, tile: "bg-green-500/20 text-green-400" },
   { id: "tetris", title: "テトリス", desc: "ブロックをそろえて消す、定番の落ちものパズル", players: "ひとり用・オンライン対戦", solo: false, icon: Blocks, tile: "bg-cyan-500/20 text-cyan-400" },
+  { id: "gomoku", title: "五目並べ", desc: "縦・横・斜めに先に5つ並べたら勝ち。15×15の広い盤で、攻めと守りを読み合う", players: "CPU対戦(3段階)・2人対戦", solo: false, icon: Circle, tile: "bg-amber-500/20 text-amber-300" },
+  { id: "sudoku", title: "数独", desc: "1〜9を行・列・ブロックに1つずつ。メモとヒント付きで、解がひとつの問題だけ出題", players: "ひとり用・3難易度・途中保存", solo: true, icon: Grid3x3, tile: "bg-blue-500/20 text-blue-300" },
+  { id: "breakout", title: "ブロック崩し", desc: "パドルでボールを打ち返してブロックを全部壊す。アイテムとコンボで高得点を狙え", players: "ひとり用・全5ステージ", solo: true, icon: BrickWall, tile: "bg-pink-500/20 text-pink-300" },
 ];
+
+// カタログ (遊ぶタブ) 用の分類・色・旗艦カードの指定。
+const GAME_META: Record<GameKey, { cat: CatalogCategory; grad: [string, string]; flagship?: boolean; badge?: string }> = {
+  tictactoe: { cat: "versus", grad: ["#7c3aed", "#4c1d95"] },
+  connectfour: { cat: "versus", grad: ["#0ea5e9", "#1e3a8a"] },
+  reversi: { cat: "versus", grad: ["#10b981", "#065f46"] },
+  gomoku: { cat: "versus", grad: ["#d6a24a", "#6b3f12"], badge: "NEW" },
+  game2048: { cat: "puzzle", grad: ["#f59e0b", "#b45309"] },
+  minesweeper: { cat: "puzzle", grad: ["#f43f5e", "#881337"] },
+  memory: { cat: "puzzle", grad: ["#ec4899", "#701a75"] },
+  sudoku: { cat: "puzzle", grad: ["#3b82f6", "#1e293b"], badge: "NEW" },
+  tetris: { cat: "puzzle", grad: ["#06b6d4", "#1e3a8a"], flagship: true },
+  snake: { cat: "action", grad: ["#84cc16", "#365314"] },
+  breakout: { cat: "action", grad: ["#f472b6", "#4338ca"], badge: "NEW" },
+  mario: { cat: "action", grad: ["#fb923c", "#9a3412"] },
+  mario3: { cat: "action", grad: ["#f59e0b", "#be123c"], flagship: true },
+  fortnite: { cat: "action", grad: ["#6366f1", "#1e1b4b"], flagship: true },
+  fighter: { cat: "versus", grad: ["#ef4444", "#7c2d12"], flagship: true },
+  tabletennis: { cat: "versus", grad: ["#22c55e", "#14532d"] },
+  rhythm: { cat: "music", grad: ["#d946ef", "#4c1d95"], flagship: true },
+  "rhythm-versus": { cat: "music", grad: ["#c026d3", "#1e1b4b"] },
+  clicker: { cat: "casual", grad: ["#eab308", "#854d0e"] },
+  solitaire: { cat: "casual", grad: ["#14b8a6", "#134e4a"] },
+};
+const CATALOG_GAMES: CatalogGame[] = GAMES.map((g) => ({ id: g.id, title: g.title, desc: g.desc, players: g.players, solo: g.solo, icon: g.icon, ...GAME_META[g.id] }));
 
 type Tab = "play" | "ranking" | "leaderboard" | "matome";
 
 // 途中再開に対応しているゲーム (チケット cmwvfuu1e)。
 // 2048・マインスイーパー・神経衰弱・蛇ゲーム: 状態が JSON 化しやすいため。
-const RESUMABLE_GAME_IDS: GameKey[] = ["game2048", "minesweeper", "memory", "snake"];
+const RESUMABLE_GAME_IDS: GameKey[] = ["game2048", "minesweeper", "memory", "snake", "sudoku"];
 
 // ハブ側のフルスクリーンボタンを出すゲーム (B班 2026-11-26)。
 // フォートナイト・リズム (・対戦)・マリオ・スマブラ・クリッカーは自前ボタン
@@ -116,7 +149,12 @@ const HUB_FULLSCREEN_GAME_IDS: GameKey[] = [
   "memory", "solitaire", "snake", "mario3", "tetris",
   // 2026-12-15: 卓球・リズム対戦は自前ボタンが無く全画面にできなかった。
   "tabletennis", "rhythm-versus",
+  "gomoku", "sudoku", "breakout",
 ];
+
+// 効果音を持っていなかった小ゲーム。ハブ側でボタンのクリック音と勝敗音をまとめて鳴らす。
+// (新ゲームと、テトリス・卓球・リズム・マリオ・ファイターなどは自前の音があるので含めない)
+const SFX_TAP_GAME_IDS: GameKey[] = ["tictactoe", "connectfour", "reversi", "game2048", "minesweeper", "memory", "solitaire", "snake"];
 
 function parseHash(): { tab: Tab; game: GameKey | null; online: boolean; rhythmSongId: string | null; fighterTitle: boolean } {
   if (typeof window === "undefined") return { tab: "play", game: null, online: false, rhythmSongId: null, fighterTitle: false };
@@ -191,6 +229,11 @@ export default function GamesHub() {
   // ハッシュ (#rhythm/<曲ID>) から来たときに最初に選ぶリズムの曲。
   const [rhythmSongId, setRhythmSongId] = useState<string | null>(null);
   const [stats, setStats] = useState<GameStats | null>(null);
+  const [sfxOn, setSfxOn] = useState(true);
+  useEffect(() => {
+    setSfxOn(isGameSfxEnabled());
+    return subscribeGameSfx(setSfxOn);
+  }, []);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const toastId = useRef(0);
   const toastTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
@@ -396,6 +439,7 @@ export default function GamesHub() {
   useEffect(
     () =>
       subscribeGameResult((o) => {
+        if (SFX_TAP_GAME_IDS.includes(o.game)) playGameSfx(o.newRecord ? "record" : o.result === "win" ? "win" : o.result === "lose" ? "lose" : "draw");
         pushToast(`+${o.xpGained} XP`, "xp");
         if (o.newRecord) pushToast("🏅 自己ベスト更新！", "achievement");
         if (o.dailyCompleted) pushToast("📅 デイリーチャレンジ達成！ボーナス +50 XP", "daily");
@@ -648,6 +692,19 @@ export default function GamesHub() {
           )}
           {/* 小ゲーム共通フルスクリーン (B班 2026-11-26): 小ゲーム + mario3 のときだけ。
               フォートナイト・リズム・マリオ・スマブラは自前ボタンを持つため出さない。 */}
+          <button
+            type="button"
+            onClick={() => {
+              setGameSfxEnabled(!sfxOn);
+              if (!sfxOn) window.setTimeout(() => playGameSfx("pop"), 30);
+            }}
+            aria-label={sfxOn ? "効果音をオフにする" : "効果音をオンにする"}
+            aria-pressed={sfxOn}
+            title={sfxOn ? "効果音: オン" : "効果音: オフ"}
+            className="inline-flex shrink-0 items-center justify-center rounded-full border border-app bg-white/5 p-2 hover:border-accent hover:bg-accent/10 active:scale-95 transition-all"
+          >
+            {sfxOn ? <Volume2 size={16} /> : <VolumeX size={16} className="text-muted" />}
+          </button>
           {showHubFullscreen && (
             <FullscreenButton isFullscreen={hubFullscreen} isSupported={hubFullscreenSupported} onToggle={toggleHubFullscreen} />
           )}
@@ -668,7 +725,13 @@ export default function GamesHub() {
           )}
         </div>
         {/* 2048 は明るい配色、他のゲームは暗い配色で作られているため、背景を出し分ける */}
-        <div className={`${active.light ? "game-card p-4" : `game-shell rounded-3xl ${hubFullscreen ? "p-1.5 sm:p-2" : "p-3 sm:p-4"}`} game-pop`}>
+        <div
+          onPointerDownCapture={(e) => {
+            // 効果音が無かった小ゲーム共通: ボタンを押したときのやわらかいクリック音。
+            if (SFX_TAP_GAME_IDS.includes(active.id) && (e.target as HTMLElement).closest("button")) playGameSfx("tap");
+          }}
+          className={`game-shell rounded-3xl ${active.id === "game2048" ? "dark " : ""}${hubFullscreen ? "p-1.5 sm:p-2" : "p-3 sm:p-4 sm:min-h-[420px]"} game-pop`}
+        >
           {activeId === "tictactoe" && <TicTacToe />}
           {activeId === "connectfour" && <ConnectFour />}
           {activeId === "reversi" && <Reversi />}
@@ -690,6 +753,14 @@ export default function GamesHub() {
               resumeFromSave={resumeRequest?.id === "memory"}
             />
           )}
+          {activeId === "gomoku" && <Gomoku />}
+          {activeId === "sudoku" && (
+            <Sudoku
+              key={resumeRequest?.id === "sudoku" ? `resume-${resumeRequest.tick}` : "fresh"}
+              resumeFromSave={resumeRequest?.id === "sudoku"}
+            />
+          )}
+          {activeId === "breakout" && <Breakout />}
           {activeId === "fighter" &&
             (fighterDemo ? (
               // V-2706-NEW36: アトラクトモード (デモ対戦)。key を付けて作り直す。
@@ -766,172 +837,28 @@ export default function GamesHub() {
 
       {tab === "play" && (
         <div key="play" className="game-pop space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
-            {sortByFavorites(GAMES, favoriteIds).map((g, i) => {
-              const rec = stats?.games[g.id];
-              // ベスト記録のチラ見せ (B班)。無いカードでも h-4 の行を確保し、
-              // カードの高さが揃うようにする (Team F 【4】)。
-              const peek = stats ? bestPeekLabel(g.id, stats.records) : null;
-              // 途中保存があるゲームには「つづきから再開」を出す (チケット cmwvfuu1e)。
-              // 「遊ぶ」は最初から、「つづきから再開」は保存された盤面から始める。
-              const resume = RESUMABLE_GAME_IDS.includes(g.id) ? resumes.find((r) => r.gameId === g.id) : undefined;
-              // カードの下に付く追加ボタン (Team F 【4】: カードの外ではなく
-              // 中に収め、グリッドの行の高さが崩れないようにする)。
-              const extra =
-                resume !== undefined
-                  ? { label: `つづきから再開（${formatResumeAge(resume.savedAt)}）`, icon: Play, onClick: () => resumeGame(g.id) }
-                  : g.id === "fighter"
-                    ? { label: "オンライン対戦", icon: Wifi, onClick: () => openGame("fighter", true) }
-                    : g.id === "mario"
-                      ? {
-                          label: "マリオ協力",
-                          icon: Users,
-                          onClick: () => {
-                            openGame("mario");
-                            setMarioCoop(true);
-                          },
-                        }
-                      : null;
-              const ExtraIcon = extra?.icon;
-              return (
-                <div key={g.id} className="game-pop h-full" style={{ animationDelay: `${i * 45}ms` }}>
-                  <div className="card group relative h-full flex flex-col text-left transition-all duration-200 hover:-translate-y-1 hover:border-accent/70 hover:shadow-[0_20px_44px_rgba(124,92,255,0.28)]">
-                    {/* お気に入り☆ (2026-12-15): 押すと一覧の上に来る。
-                        お気に入り同士の並びは ↑↓ で変えられる。 */}
-                    <span className="absolute right-2 top-2 z-10 inline-flex items-center gap-0.5">
-                      {favoriteIds.includes(g.id) && (
-                        <>
-                          <button
-                            type="button"
-                            aria-label={`${g.title}を上へ`}
-                            title="上へ"
-                            disabled={favoriteIds.indexOf(g.id) === 0}
-                            onClick={() => applyFavorites(moveFavoriteId(favoriteIds, g.id, -1))}
-                            className="rounded-full p-1 text-muted hover:bg-white/10 hover:text-amber-400 disabled:opacity-30 disabled:hover:bg-transparent active:scale-90 transition-all"
-                          >
-                            <ChevronUp size={16} />
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={`${g.title}を下へ`}
-                            title="下へ"
-                            disabled={favoriteIds.indexOf(g.id) === favoriteIds.length - 1}
-                            onClick={() => applyFavorites(moveFavoriteId(favoriteIds, g.id, 1))}
-                            className="rounded-full p-1 text-muted hover:bg-white/10 hover:text-amber-400 disabled:opacity-30 disabled:hover:bg-transparent active:scale-90 transition-all"
-                          >
-                            <ChevronDown size={16} />
-                          </button>
-                        </>
-                      )}
-                      <button
-                        type="button"
-                        aria-label={favoriteIds.includes(g.id) ? `${g.title}のお気に入りを外す` : `${g.title}をお気に入りにする`}
-                        aria-pressed={favoriteIds.includes(g.id)}
-                        title={favoriteIds.includes(g.id) ? "お気に入りを外す" : "お気に入り"}
-                        onClick={() => applyFavorites(toggleFavoriteId(favoriteIds, g.id))}
-                        className={`rounded-full p-1.5 active:scale-90 transition-all ${
-                          favoriteIds.includes(g.id) ? "text-amber-400 hover:bg-amber-400/15" : "text-muted hover:bg-white/10 hover:text-amber-400"
-                        }`}
-                      >
-                        <Star size={18} fill={favoriteIds.includes(g.id) ? "currentColor" : "none"} />
-                      </button>
-                    </span>
-                    <button type="button" onClick={() => openGame(g.id)} className="flex-1 flex flex-col gap-3 text-left min-w-0">
-                      <span className="flex items-center gap-3">
-                        <span className={`craft-tile-icon w-12 h-12 rounded-2xl ${g.tile} flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-110 group-hover:-rotate-6`}>
-                          <g.icon size={26} />
-                        </span>
-                        <span className={`min-w-0 ${favoriteIds.includes(g.id) ? "pr-20" : "pr-8"}`}>
-                          <span className="block font-bold text-base">{g.title}</span>
-                          <span className="block text-xs text-muted inline-flex items-center gap-1">
-                            {g.solo ? <User size={12} /> : <Users size={12} />}
-                            {g.players}
-                          </span>
-                        </span>
-                      </span>
-                      <span className="block text-sm text-muted min-h-[2.5rem]">{g.desc}</span>
-                      {/* D-07 (2026-11-26 UI監査) + Team F 【5】: スマッシュ対戦だけ
-                          キービジュアルを大きく見やすく出す。V-2706-NEW40: キャラ絵3人
-                          (マリオ・ピカチュウ・リンク) は「なぜこの3人?」になるため廃止し、
-                          スマブラのエンブレム (○に十字) を出す。 */}
-                      {g.id === "fighter" && (
-                        <span className="block rounded-2xl bg-gradient-to-r from-red-500/15 via-violet-500/10 to-sky-500/10 px-2 pt-1.5 pb-0.5">
-                          <span className="flex items-center justify-center py-1" aria-hidden="true">
-                            <FighterSmashEmblem size={56} />
-                          </span>
-                        </span>
-                      )}
-                      {rec && rec.played > 0 ? (
-                        <span className="block h-4 text-xs text-muted tabular-nums">
-                          {rec.played}戦 {rec.wins}勝{rec.bestStreak >= 2 ? ` ・ 最高${rec.bestStreak}連勝` : ""}
-                        </span>
-                      ) : (
-                        <span className="block h-4" aria-hidden="true" />
-                      )}
-                      {peek ? (
-                        <span className="block h-4 text-xs font-bold text-amber-400/90 tabular-nums">🏆 {peek}</span>
-                      ) : (
-                        <span className="block h-4" aria-hidden="true" />
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => openGame(g.id)}
-                      className="game-btn-primary w-full mt-3 py-2.5 rounded-xl font-bold text-sm inline-flex items-center justify-center gap-1.5 group-hover:brightness-110"
-                    >
-                      <Play size={16} /> 遊ぶ
-                    </button>
-                    {extra && ExtraIcon && (
-                      <button
-                        type="button"
-                        onClick={extra.onClick}
-                        className="w-full mt-2 py-2.5 rounded-xl font-bold text-sm inline-flex items-center justify-center gap-1.5 border border-accent bg-accent/10 hover:bg-accent/20 active:scale-[0.98] transition-all"
-                      >
-                        <ExtraIcon size={16} /> {extra.label}
-                      </button>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-
-          {/* Team F 【1】: レベル/XPは1行の細いバーに圧縮 (タップで戦績・実績タブへ)。
-              ゲーム一覧を最優先にするため、グリッドの後ろに置く。 */}
-          {stats && lv && (
-            <button
-              type="button"
-              onClick={() => switchTab("ranking")}
-              className="w-full flex items-center gap-2 rounded-xl border border-app bg-white/5 px-3 py-1.5 hover:border-accent transition-colors"
-            >
-              <span className="text-xs font-black whitespace-nowrap">
-                Lv.{lv.level} <span className="font-medium text-muted">{rankTitle(lv.level)}</span>
-              </span>
-              <span className="h-1.5 flex-1 rounded-full bg-black/20 overflow-hidden" role="progressbar" aria-valuenow={Math.round(lv.progress * 100)} aria-valuemin={0} aria-valuemax={100}>
-                <span className="block h-full rounded-full game-btn-primary transition-[width] duration-700 ease-out" style={{ width: `${Math.round(lv.progress * 100)}%` }} />
-              </span>
-              <span className="text-[11px] text-muted tabular-nums whitespace-nowrap">
-                {lv.current} / {lv.next} XP
-              </span>
-            </button>
-          )}
-
-          {/* Team F 【1】: デイリーチャレンジも大きなカードではなく1行の細い行に。 */}
-          <button
-            type="button"
-            onClick={() => openGame(daily)}
-            className="w-full flex items-center gap-2 rounded-xl border border-app bg-white/5 px-3 py-1.5 text-left hover:border-accent transition-colors"
-          >
-            <CalendarCheck size={15} className={`text-emerald-400 shrink-0 ${stats?.daily.done ? "" : "game-wiggle"}`} />
-            <span className="min-w-0 flex-1 truncate text-xs font-bold">今日のお題: {GAME_LABELS[daily]}</span>
-            {stats && stats.daily.streak > 0 && (
-              <span className="inline-flex items-center gap-0.5 text-[11px] font-bold text-orange-400 shrink-0">
-                <Flame size={12} /> {stats.daily.streak}日連続
-              </span>
-            )}
-            <span className="text-[11px] font-bold text-emerald-400 shrink-0">{stats?.daily.done ? "達成済み" : "+50 XP"}</span>
-            <Play size={14} className="text-muted shrink-0" />
-          </button>
+          <GameCatalog
+            games={CATALOG_GAMES}
+            stats={stats}
+            level={lv ? { ...lv, title: rankTitle(lv.level) } : null}
+            dailyId={daily}
+            dailyTitle={GAME_LABELS[daily]}
+            favoriteIds={favoriteIds}
+            onFavorites={applyFavorites}
+            resumes={resumes}
+            resumableIds={RESUMABLE_GAME_IDS}
+            peek={(id) => (stats ? bestPeekLabel(id, stats.records) : null)}
+            extraFor={(id): CatalogExtra | null =>
+              id === "fighter"
+                ? { label: "オンライン対戦", icon: Wifi, onClick: () => openGame("fighter", true) }
+                : id === "mario"
+                  ? { label: "マリオ協力", icon: Users, onClick: () => { openGame("mario"); setMarioCoop(true); } }
+                  : null
+            }
+            onOpen={(id) => openGame(id as GameKey)}
+            onResume={(id) => resumeGame(id as GameKey)}
+            onOpenStats={() => switchTab("ranking")}
+          />
         </div>
       )}
 

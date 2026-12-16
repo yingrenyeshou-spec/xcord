@@ -9,7 +9,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
 import { Crown, Gem, Medal, Star, Trophy, Users } from "lucide-react";
-import { GAME_KEYS, GAME_LABELS, LEADERBOARD_JUMP_STORAGE_KEY, MINESWEEPER_DIFFICULTIES, MINESWEEPER_DIFFICULTY_LABELS, RESULT_SYNCED_EVENT, flushGameResultQueue, isMinesweeperDifficulty, loadStats, type GameKey, type MinesweeperDifficulty } from "@/lib/gameStats";
+import { GAME_KEYS, GAME_LABELS, LOCAL_ONLY_GAMES, LEADERBOARD_JUMP_STORAGE_KEY, MINESWEEPER_DIFFICULTIES, MINESWEEPER_DIFFICULTY_LABELS, RESULT_SYNCED_EVENT, flushGameResultQueue, isMinesweeperDifficulty, loadStats, type GameKey, type MinesweeperDifficulty } from "@/lib/gameStats";
 import { detectRankUp, loadPrevRanks, rankStorageKey, watchLeaderboardRank } from "@/lib/rankWatch";
 import { scoreGapText, tierForGame, tierScaleText, TIERS, TIER_ICONS, type TierInfo } from "@/lib/rankTiers";
 import {isAllowedPostImageUrl, optimizedAvatarUrl} from "@/lib/imagekitUrl";
@@ -265,7 +265,7 @@ export default function Leaderboard() {
     <div className="space-y-4">
       {/* ゲーム切り替え */}
       <div className="flex gap-2 overflow-x-auto overscroll-x-contain pb-1 -mx-1 px-1">
-        {GAME_KEYS.map((k) => (
+        {GAME_KEYS.filter((k) => !LOCAL_ONLY_GAMES.includes(k)).map((k) => (
           <button
             key={k}
             type="button"

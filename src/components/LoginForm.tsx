@@ -14,8 +14,18 @@ import { LogoMark } from "@/components/Logo";
 function getSafeCallbackUrl(): string {
   if (typeof window === "undefined") return "/home";
   const raw = new URLSearchParams(window.location.search).get("callbackUrl") || "";
+  // 2026-12-16 連続スイープ 0941 #2: "/\\evil.example" やタブ混入は
+  // URL 解釈で外部サイトになるため、バックスラッシュ・制御文字を弾き、
+  // 自オリジンへ解決されることまで確認する。
   if (!raw.startsWith("/") || raw.startsWith("//")) return "/home";
-  return raw;
+  if (/[\\\u0000-\u001f\u007f]/.test(raw)) return "/home";
+  try {
+    const resolved = new URL(raw, window.location.origin);
+    if (resolved.origin !== window.location.origin) return "/home";
+    return resolved.pathname + resolved.search + resolved.hash;
+  } catch {
+    return "/home";
+  }
 }
 
 export default function LoginForm({ isAddMode = false }: { isAddMode?: boolean }) {

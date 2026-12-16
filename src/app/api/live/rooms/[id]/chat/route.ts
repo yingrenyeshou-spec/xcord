@@ -55,11 +55,15 @@ export async function POST(req: Request, context: Ctx) {
 export async function DELETE(req: Request, context: Ctx) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-16 連続スイープ 0941 #5: コメント削除にも RL を付ける。
+  if (isRateLimited(`live-chat-delete:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "操作が速すぎます。少し待ってください" }, { status: 429 });
+  }
   const { id } = await context.params;
   const stream = await accessibleStream(id, session.user.id);
   if (!stream) return NextResponse.json({ error: "配信が見つかりません" }, { status: 404 });
   const messageId = new URL(req.url).searchParams.get("messageId");
-  if (!messageId) return NextResponse.json({ error: "コメントが指定されていません" }, { status: 400 });
+  if (!messageId || messageId.length > 128) return NextResponse.json({ error: "コメントが指定されていません" }, { status: 400 });
   const message = await prisma.liveStreamMessage.findUnique({ where: { id: messageId }, select: { id: true, streamId: true, userId: true } });
   if (!message || message.streamId !== id) return NextResponse.json({ error: "コメントが見つかりません" }, { status: 404 });
   if (message.userId !== session.user.id && stream.creatorId !== session.user.id) return NextResponse.json({ error: "削除する権限がありません" }, { status: 403 });

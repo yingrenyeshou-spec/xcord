@@ -60,9 +60,9 @@ export async function GET(req: Request) {
   const [blockRows, muteRows, allMuteIds, allBlockIds, allBlockedByIds] = await Promise.all([
     prisma.block.findMany({ where: { blockerId: session.user.id, ...cursorWhere }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: PAGE_SIZE + 1, include: { blocked: { select: { id: true, username: true, displayName: true, avatarUrl: true } } } }),
     prisma.mute.findMany({ where: { muterId: session.user.id, ...muteCursorWhere }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: PAGE_SIZE + 1, include: { muted: { select: { id: true, username: true, displayName: true, avatarUrl: true } } } }),
-    wantAllIds ? prisma.mute.findMany({ where: { muterId: session.user.id }, select: { mutedId: true } }) : Promise.resolve(null),
-    wantAllIds ? prisma.block.findMany({ where: { blockerId: session.user.id }, select: { blockedId: true } }) : Promise.resolve(null),
-    wantAllIds ? prisma.block.findMany({ where: { blockedId: session.user.id }, select: { blockerId: true } }) : Promise.resolve(null),
+    wantAllIds ? prisma.mute.findMany({ where: { muterId: session.user.id }, select: { mutedId: true }, take: 10000 }) : Promise.resolve(null),
+    wantAllIds ? prisma.block.findMany({ where: { blockerId: session.user.id }, select: { blockedId: true }, take: 10000 }) : Promise.resolve(null),
+    wantAllIds ? prisma.block.findMany({ where: { blockedId: session.user.id }, select: { blockerId: true }, take: 10000 }) : Promise.resolve(null),
   ]);
   const blocksHasMore = blockRows.length > PAGE_SIZE;
   const mutesHasMore = muteRows.length > PAGE_SIZE;

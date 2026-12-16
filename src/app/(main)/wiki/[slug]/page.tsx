@@ -21,6 +21,7 @@ import {
   Trophy,
 } from "lucide-react";
 import { extractMarkdownHeadings, renderAiMarkdown } from "@/lib/aiMarkdown";
+import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import { useMe } from "@/hooks/useSharedData";
 import {
   extractWikiCategories,
@@ -235,7 +236,7 @@ function WikiArticlePageInner() {
             {topEditors.map((e, i) => (
               <li key={e.user.id} className="flex items-center gap-2 px-1">
                 <span className="w-4 shrink-0 text-sm font-bold text-muted">{i + 1}</span>
-                {e.user.avatarUrl ? (
+                {e.user.avatarUrl && isAllowedPostImageUrl(e.user.avatarUrl, { requireImageExtension: true }) ? (
                   // eslint-disable-next-line @next/next/no-img-element
                   <img
                     src={e.user.avatarUrl}

@@ -4,6 +4,7 @@ import { secretsEqual } from "@/lib/internalAuth";
 import { isRateLimited } from "@/lib/rateLimit";
 import { jstDayKey, bdrPromptAt } from "@/lib/dayLog";
 import { isWebPushConfigured, sendWebPushToUser } from "@/lib/webPush";
+import { filterNotifiable } from "@/lib/notifyPrefs";
 
 // BeReal 合図通知: server.js が60秒ごとに叩く。今日の合図時刻を過ぎて
 // 30分以内なら、まだ今日投稿していない購読者へ1回だけ Web Push する。
@@ -69,7 +70,12 @@ export async function POST(req: Request) {
         })
       ).map((p) => p.authorId),
     );
-    const targets = pageUserIds.filter((userId) => !posted.has(userId));
+    // 2026-12-16 連続スイープ 0741 #12: 投稿通知 OFF の人へ合図
+    // Push を送らない (bdr_post は notifyPosts 束ね)。
+    const targets = await filterNotifiable(
+      pageUserIds.filter((userId) => !posted.has(userId)),
+      "bdr_post",
+    );
     for (let i = 0; i < targets.length; i += SEND_CHUNK_SIZE) {
       const chunk = targets.slice(i, i + SEND_CHUNK_SIZE);
       const results = await Promise.all(

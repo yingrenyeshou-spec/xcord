@@ -11,6 +11,7 @@ import { findBlockedWord } from "@/lib/serverSafety";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { notifyChannelMentions, notifyPlainChannelMessage } from "@/lib/channelMentions";
+import { canUseSpecialMention } from "@/lib/channelAudience";
 
 // Webhook 実行エンドポイント（B-12、公開）。
 // POST /api/webhooks/:id/:token  { content, username?, avatar_url? }
@@ -30,7 +31,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   }
   const webhook = await prisma.webhook.findUnique({
     where: { id: params.id },
-    include: { channel: { select: { id: true, serverId: true, name: true, type: true, server: { select: { blockedWords: true } } } } },
+    include: { channel: { select: { id: true, serverId: true, name: true, type: true, server: { select: { blockedWords: true, ownerId: true } } } } },
   });
   // セキュリティ: トークン比較は定数時間で行う (タイミング攻撃の手がかりを与えない)。
   // DB には SHA-256 ハッシュだけ保存しているため、提示された平文をハッシュ化してから比較する。
@@ -58,6 +59,23 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   // 入力バリデーションを通す (制御文字チェック + サーバーのブロックワード)。
   if (!dmCreateSchema.safeParse({ content, images: [] }).success) {
     return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
+  }
+  // 2026-12-16 連続スイープ 0741 #7: Webhook 経由の @everyone/@here
+  // にも通常送信と同じ全体メンション専用 RL (5回/10分、同じバケット)
+  // を適用する。従来は Webhook 単位 5回/10秒のみで毎分最大30回の
+  // 全体通知を撒けた。権限なしの @everyone は全体送信にならないため対象外。
+  {
+    const lower = content.toLowerCase();
+    const usesSpecial =
+      /(^|[^a-z0-9_])@everyone(?![a-z0-9_])/.test(lower) || /(^|[^a-z0-9_])@here(?![a-z0-9_])/.test(lower);
+    if (
+      usesSpecial &&
+      webhook.channel.server &&
+      (await canUseSpecialMention(webhook.channel.serverId, webhook.creatorId, webhook.channel.server.ownerId)) &&
+      isRateLimited(`special-mention:${webhook.channel.serverId}:${webhook.creatorId}`, 5, 10 * 60_000)
+    ) {
+      return NextResponse.json({ error: "全体メンションは10分に5回までです。少し待ってください" }, { status: 429 });
+    }
   }
   const blockedWord = findBlockedWord(content, webhook.channel.server?.blockedWords ?? []);
   if (blockedWord) {

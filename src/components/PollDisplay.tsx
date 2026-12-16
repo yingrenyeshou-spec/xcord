@@ -60,7 +60,9 @@ export default function PollDisplay({ poll: initial, readOnly = false, onVote }:
   // 2026-11-23 1141 #13: 引用枠の投票は結果表示のみ (投票できない)。
   // 2026-12-04 連続スイープ 1141 #3: 投票済みでも changingVote の間だけ
   // 投票フォームに戻す (サーバーは再投票対応済み)。
-  const showResults = (readOnly || closed || alreadyVoted || isGuest) && !changingVote;
+  // 2026-12-16 連続スイープ 0341 #11: 締切を跨いだら変更中でも結果表示へ
+  // 戻す (従来はフォームのまま確定もキャンセルもできず再読み込み必須だった)。
+  const showResults = (readOnly || closed || alreadyVoted || isGuest) && !(changingVote && !closed);
 
   const total = poll.totalVotes || 0;
   // 2026-11-28 0341 #19: 各選択肢を独立に丸めると合計が 99% / 101% になるため、
@@ -144,12 +146,12 @@ export default function PollDisplay({ poll: initial, readOnly = false, onVote }:
                   style={{ width: `${pct}%` }}
                 />
                 <div className="relative flex items-center gap-2 px-3 py-2 text-sm">
-                  <span className="text-[10px] font-bold text-muted w-5 text-center rounded-full border border-app px-1 py-0.5">
+                  <span className="text-xs font-bold text-muted w-6 text-center rounded-full border border-app px-1 py-0.5">
                     {String.fromCharCode(65 + o.position)}
                   </span>
                   <span className={`flex-1 min-w-0 truncate ${chosen ? "font-semibold" : ""}`}>{o.label}</span>
                   {chosen && <span className="text-[var(--accent)] text-xs">✓</span>}
-                  {isLeader && !chosen && <span className="text-[10px] text-muted">首位</span>}
+                  {isLeader && !chosen && <span className="text-xs text-muted">首位</span>}
                   <span className="text-xs tabular-nums text-muted">{pct}%</span>
                 </div>
               </div>
@@ -162,10 +164,10 @@ export default function PollDisplay({ poll: initial, readOnly = false, onVote }:
               type="button"
               onClick={() => toggleOption(o.id)}
               disabled={busy}
-              className={`w-full text-left rounded-xl border transition-all px-3 py-2 text-sm inline-flex items-center gap-2
+              className={`w-full min-h-[44px] text-left rounded-xl border transition-all px-3 py-2 text-sm inline-flex items-center gap-2
                 ${selected ? "border-[var(--accent)] bg-[var(--accent)]/10 text-primary" : "border-app hover:border-[var(--accent)] hover:bg-[var(--accent)]/5"}`}
             >
-              <span className="text-[10px] font-bold text-muted w-5 text-center rounded-full border border-app px-1 py-0.5">
+              <span className="text-xs font-bold text-muted w-6 text-center rounded-full border border-app px-1 py-0.5">
                 {String.fromCharCode(65 + o.position)}
               </span>
               <span className="flex-1 min-w-0 truncate">{o.label}</span>
@@ -174,18 +176,30 @@ export default function PollDisplay({ poll: initial, readOnly = false, onVote }:
           );
         })}
       </div>
-      <div className="mt-2 text-[11px] text-muted flex items-center gap-2 flex-wrap">
+      <div className="mt-2 text-xs text-muted flex items-center gap-2 flex-wrap">
         <Users size={12} />
         <span className="tabular-nums">{formatCount(total)}票</span>
         <span>·</span>
         <span>{closed ? "終了" : formatPollRemaining(poll.closesAt)}</span>
-        {poll.multiSelect && <span className="ml-1 px-1.5 py-0.5 rounded-full border border-app text-[10px]">複数選択可</span>}
+        {poll.multiSelect && <span className="ml-1 px-1.5 py-0.5 rounded-full border border-app text-xs">複数選択可</span>}
+        {/* 2026-12-16 0341 #11: 投票変更のキャンセル (結果表示へ戻る)。
+            複数選択で全選択を外しても確定ボタンと一緒に消えないよう独立に出す。 */}
+        {!showResults && changingVote && (
+          <button
+            type="button"
+            onClick={() => { setPending([]); setChangingVote(false); }}
+            disabled={busy}
+            className="btn-ghost ml-auto py-1 px-3 text-xs"
+          >
+            キャンセル
+          </button>
+        )}
         {!showResults && poll.multiSelect && pending.length > 0 && (
           <button
             type="button"
             onClick={() => submit(pending)}
             disabled={busy}
-            className="btn ml-auto py-1 px-3 text-xs"
+            className={changingVote ? "btn py-1 px-3 text-xs" : "btn ml-auto py-1 px-3 text-xs"}
           >
             投票を確定
           </button>

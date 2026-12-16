@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { isAllowedPostImageUrl, isAllowedGiphyMediaUrl } from "./imagekitUrl";
+import { isAllowedPostImageUrl, isAllowedGiphyMediaUrl, hasImageExtension } from "./imagekitUrl";
 import { SUPER_PREFIX } from "./superReaction";
 
 export const forbiddenControlChars = /^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u0080-\u009F\u202A-\u202E\u2066-\u2069]*$/u;
@@ -100,12 +100,26 @@ export const dmImageUrlSchema = z
     "ImageKit または Giphy の画像 URL を指定してください"
   );
 export const dmImageUrlsSchema = z.array(dmImageUrlSchema).max(4).default([]);
+// 2026-12-16 連続スイープ 0941 #7: 今ログ/BeReal は画像か動画だけ。
+// .pdf/.zip/.txt 等をメディアとして保存できないよう拡張子も見る
+// (画像/動画の振り分け自体は各ルートで mediaType と照合する)。
+const VIDEO_EXTENSION_RE = /\.(?:mp4|m4v|webm|mov|mkv|3gp|3gpp|avi)$/i;
+export function hasVideoExtension(url: string): boolean {
+  try {
+    const segments = new URL(url).pathname.split("/").filter(Boolean);
+    return VIDEO_EXTENSION_RE.test(segments[segments.length - 1] || "");
+  } catch {
+    return false;
+  }
+}
 export const logImageUrlSchema = z
   .string()
   .url()
   .max(2048)
   .refine(
-    (v) => isAllowedPostImageUrl(v, { allowPrivateFolders: ["logs"] }),
+    (v) =>
+      isAllowedPostImageUrl(v, { allowPrivateFolders: ["logs"] }) &&
+      (hasImageExtension(v) || hasVideoExtension(v)),
     "ImageKit または Giphy の画像 URL を指定してください"
   );
 
@@ -126,6 +140,16 @@ export const attachmentMetaSchema = z
       posterUrl: imageUrlSchema.optional().nullable(),
       alt: z.string().max(200).regex(forbiddenControlChars).optional().nullable(),
     })
+    // 2026-12-16 連続スイープ 0941 #7: kind と拡張子の食い違いを弾く
+    // (kind=image で .mp4/.pdf/.zip、kind=video で非動画、poster の
+    // 非画像)。kind=file は従来どおり添付として許可する。
+    .refine(
+      (m) =>
+        (m.kind !== "image" || hasImageExtension(m.url)) &&
+        (m.kind !== "video" || hasVideoExtension(m.url)) &&
+        (!m.posterUrl || hasImageExtension(m.posterUrl)),
+      "添付の種類とファイル形式が一致しません"
+    )
   )
   .max(4)
   .optional();

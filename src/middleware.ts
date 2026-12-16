@@ -15,7 +15,12 @@ const PUBLIC_PATHS = ["/login", "/register", "/support", "/recover"];
 // （URL トークン / Bearer トークンで各ルートが自前認証する。Discord の Webhook と
 // 同じ考え方で、GitHub Actions 等の外部サービスが任意のオリジンから叩く）。
 // ここに入れないと外部からの Webhook/Bot 呼び出しが 401 になる。
-const PUBLIC_API_PREFIXES = ["/api/auth", "/api/register", "/api/support", "/api/health", "/api/account-switch", "/api/account-recovery", "/api/internal", "/api/webhooks/", "/api/bot/"];
+// 2026-12-16 連続スイープ 0941 #1: LiveKit webhook (/api/live/webhook) は
+// Cookie を持たず署名検証をルート側で行うため公開扱いにする。従来は
+// /api/webhooks/ (複数形) しか無く常時 401 で到達不能だった。完全一致のみ
+// (配下の将来ルートまで公開しない)。ボディ上限・IP RL はルート側で
+// 署名検証前に行う。
+const PUBLIC_API_PREFIXES = ["/api/auth", "/api/register", "/api/support", "/api/health", "/api/account-switch", "/api/account-recovery", "/api/internal", "/api/webhooks/", "/api/bot/", "/api/live/webhook"];
 
 // 全 API のボディ上限 (2MB)。/api/upload と /api/ai/ (base64 画像添付) は
 // 個別の上限があるので対象外。Content-Length が無いチャンク転送はここでは
@@ -28,7 +33,7 @@ const BODY_LIMIT_EXEMPT_API_PREFIXES = ["/api/upload", "/api/ai/"];
 // リクエスト (curl・サーバー間呼び出し等) は通す。
 // トークン認証の公開エンドポイント (/api/webhooks/*・/api/bot/*) は Cookie を
 // 使わないため対象外 (PUBLIC_API_PREFIXES の素通りより後ろの判定でも二重に除外)。
-const CSRF_EXEMPT_API_PREFIXES = ["/api/webhooks/", "/api/bot/"];
+const CSRF_EXEMPT_API_PREFIXES = ["/api/webhooks/", "/api/bot/", "/api/live/webhook"];
 // テトリス独立サイト (別ドメイン) 向け API は Cookie 認証を使わない
 // (ログインは ID/パスワード検証、ゲスト名チェックは未認証、結果送信は
 // Bearer トークン) ため CSRF 対象外。Cookie で守る書き込みではないので
@@ -51,11 +56,22 @@ const TETRIS_CORS_PREFLIGHT_PATHS = [
 ];
 
 function isTetrisCorsPreflight(req: NextRequest): boolean {
-  return (
-    req.method === "OPTIONS" &&
-    TETRIS_CORS_PREFLIGHT_PATHS.includes(req.nextUrl.pathname) &&
-    req.headers.get("origin") === TETRIS_STANDALONE_ORIGIN
-  );
+  if (req.method !== "OPTIONS" || !TETRIS_CORS_PREFLIGHT_PATHS.includes(req.nextUrl.pathname)) {
+    return false;
+  }
+  const origin = req.headers.get("origin");
+  if (!origin) return false;
+  if (origin === TETRIS_STANDALONE_ORIGIN) return true;
+  // 2026-12-16 連続スイープ 0941 #12: API 側 (tetrisStandaloneAuth) が
+  // CORS_ALLOWED_ORIGINS で許可する Origin もプリフライトを通す。従来は
+  // 固定 Origin 完全一致のみで、環境変数で足した Origin が実際は使えなかった。
+  // 判定は API 側と同じ正規化 (末尾スラッシュ除去・"*" は許可しない)。
+  const normalized = origin.trim().replace(/\/+$/, "");
+  return (process.env.CORS_ALLOWED_ORIGINS || "")
+    .split(",")
+    .map((o) => o.trim().replace(/\/+$/, ""))
+    .filter((o) => o && o !== "*")
+    .includes(normalized);
 }
 
 // 2026-12-13 連続スイープ: プレフィックス判定はパス境界付きにする。

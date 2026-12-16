@@ -97,7 +97,7 @@ export async function POST(req: Request, context: Ctx) {
   // (自アカウント ImageKit + Giphy、dm//logs/ 除外) のみ。従来は
   // validateCandidateInput が任意 http(s)・相対パス・長さ無制限を許し、
   // ゲスト推薦でも外部 URL を保存・公開 GET・export できた。
-  if (input.value.imageUrl && (input.value.imageUrl.length > 2048 || !isAllowedPostImageUrl(input.value.imageUrl))) {
+  if (input.value.imageUrl && (input.value.imageUrl.length > 2048 || !isAllowedPostImageUrl(input.value.imageUrl, { requireImageExtension: true }))) {
     return NextResponse.json({ error: "画像のURLが正しくありません" }, { status: 400 });
   }
   // 同一人物の重複推薦を防ぐ: 正規化した name + className + grade が一致し

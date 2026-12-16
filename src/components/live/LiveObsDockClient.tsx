@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BadgeCheck, Eye, Heart, Radio, UserPlus, Users } from "lucide-react";
 import { formatLiveElapsed, liveNameColor } from "@/lib/liveSettings";
+import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 
 type UserLite = {
   id: string;
@@ -36,7 +37,7 @@ type DockStream = {
 const FONT_SIZES = [14, 16, 18] as const;
 
 function Avatar({ user, streamer = false, size = 28 }: { user: UserLite; streamer?: boolean; size?: number }) {
-  if (user.avatarUrl) {
+  if (user.avatarUrl && isAllowedPostImageUrl(user.avatarUrl, { requireImageExtension: true })) {
     return (
       // eslint-disable-next-line @next/next/no-img-element
       <img

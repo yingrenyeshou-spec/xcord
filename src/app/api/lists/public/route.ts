@@ -27,7 +27,12 @@ export async function GET(req: Request) {
   // follows/route.ts:36 と同じく trim＋50 字で切り詰める。検索時も
   // カーソルページングはそのまま動く (q 変更時はクライアントが
   // カーソルをリセットする)。
-  const q = (searchParams.get("q") || "").trim().slice(0, 50);
+  const rawQ = (searchParams.get("q") || "").trim();
+  // 2026-12-16 連続スイープ 0741 #18: 50字超は無言切り捨てせず 400。
+  if (rawQ.length > 50) {
+    return NextResponse.json({ error: "検索キーワードは50文字までです" }, { status: 400 });
+  }
+  const q = rawQ;
   const cursorDate = cursorParam && !Number.isNaN(Date.parse(cursorParam)) ? new Date(cursorParam) : null;
   // 2026-11-29 連続スイープ 2341 S6: cursor 付きで解析不能なら 400 を返す。
   // 従来は黙って 1 ページ目を hasMore: true 付きで返し直していた
@@ -109,21 +114,24 @@ export async function GET(req: Request) {
   // 所有者本人には従来通り全件数。hiddenOwnerIds は除外集合そのもの
   // （ブロック＋ミュート。me は除去済みのため自分のメンバー入りは数える）。
   const memberCounts = new Map<string, number>();
-  await Promise.all(
-    page.map(async (l) => {
-      if (l.ownerId === me) {
-        memberCounts.set(l.id, l._count.members);
-        return;
-      }
-      const n = await prisma.userListMember.count({
-        where: {
-          listId: l.id,
-          ...(hiddenOwnerIds.size ? { userId: { notIn: [...hiddenOwnerIds] } } : {}),
-        },
-      });
-      memberCounts.set(l.id, n);
-    })
-  );
+  // 2026-12-16 連続スイープ 0741 #18: メンバー数は groupBy で一括取得
+  // (従来はリストごとの個別 count = N+1)。
+  for (const l of page) {
+    if (l.ownerId === me) memberCounts.set(l.id, l._count.members);
+  }
+  const needCountIds = page.filter((l) => l.ownerId !== me).map((l) => l.id);
+  if (needCountIds.length > 0) {
+    const grouped = await prisma.userListMember.groupBy({
+      by: ["listId"],
+      where: {
+        listId: { in: needCountIds },
+        ...(hiddenOwnerIds.size ? { userId: { notIn: [...hiddenOwnerIds] } } : {}),
+      },
+      _count: { _all: true },
+    });
+    for (const g of grouped) memberCounts.set(g.listId, g._count._all);
+    for (const id of needCountIds) if (!memberCounts.has(id)) memberCounts.set(id, 0);
+  }
   // 2026-12-12 連続スイープ 2341 #38: 生の _count.members との差分で
   // 除外相手のメンバー有無が分かるため、_count も memberCount と
   // 同値にする (所有者はもともと同値)。
