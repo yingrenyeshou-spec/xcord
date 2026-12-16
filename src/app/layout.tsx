@@ -1,6 +1,7 @@
 import "./globals.css";
 import "./fonts.css";
 import "../styles/xcord-ultimate.css";
+import "../styles/premium-experience.css";
 import type { Metadata, Viewport } from "next";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";

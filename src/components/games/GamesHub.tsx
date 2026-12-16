@@ -817,7 +817,39 @@ export default function GamesHub() {
   ];
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 xcord-games-hub">
+      {tab === "play" && (
+        <section className="games-editorial-hero" aria-labelledby="games-editorial-title">
+          <div className="games-editorial-copy">
+            <p className="games-editorial-eyebrow"><span aria-hidden="true" /> XCORD / ARCADE</p>
+            <h2 id="games-editorial-title">遊びたい気分が、<br className="hidden sm:block" />ここにある。</h2>
+            <p className="games-editorial-description">
+              ひとりで熱中する時間も、友だちと本気で競う時間も。今日の気分に合う一作を見つけよう。
+            </p>
+            <div className="games-editorial-meta" aria-label={`ゲーム ${CATALOG_GAMES.length} タイトル`}>
+              <span><strong>{CATALOG_GAMES.length}</strong> TITLES</span>
+              <span>SOLO / VERSUS</span>
+              <span>PLAY · COMPETE · REPEAT</span>
+            </div>
+            <div className="games-editorial-actions">
+              <button type="button" className="games-editorial-primary" onClick={() => document.getElementById("games-catalog")?.scrollIntoView({ behavior: "smooth", block: "start" })}>
+                <Play size={16} fill="currentColor" /> ゲームを探す
+              </button>
+              <button type="button" className="games-editorial-secondary" onClick={() => switchTab("ranking")}>
+                <Trophy size={16} /> 記録を見る
+              </button>
+            </div>
+          </div>
+          <div className="games-editorial-stage" aria-hidden="true">
+            <div className="games-editorial-orbit" />
+            <div className="games-art-tile games-art-tile--main"><Gamepad2 size={66} strokeWidth={1.35} /></div>
+            <div className="games-art-tile games-art-tile--versus"><Swords size={29} strokeWidth={1.7} /></div>
+            <div className="games-art-tile games-art-tile--music"><Music size={25} strokeWidth={1.7} /></div>
+            <div className="games-art-tile games-art-tile--puzzle"><Brain size={24} strokeWidth={1.7} /></div>
+            <span className="games-editorial-stage-caption">YOUR NEXT FAVORITE GAME</span>
+          </div>
+        </section>
+      )}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2" role="tablist">
         {tabs.map((t) => (
           <button
@@ -836,7 +868,7 @@ export default function GamesHub() {
       </div>
 
       {tab === "play" && (
-        <div key="play" className="game-pop space-y-4">
+        <div id="games-catalog" key="play" className="game-pop space-y-4">
           <GameCatalog
             games={CATALOG_GAMES}
             stats={stats}
