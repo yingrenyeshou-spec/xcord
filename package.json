@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "node server.js",
-    "build": "prisma generate && NODE_OPTIONS=--max-old-space-size=2560 next build",
+    "build": "NODE_OPTIONS=--max-old-space-size=2560 next build",
     "start": "node scripts/migrateOnStart.js && node scripts/restoreFromB2.js && node scripts/gen-fighter-server.cjs && node server.js --prod",
     "postinstall": "prisma generate",
     "db:push": "prisma db push",

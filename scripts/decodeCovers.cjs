@@ -17,8 +17,15 @@ try {
       if (!name.endsWith(".jpg.b64")) continue;
       total++;
       try {
-        const b64 = fs.readFileSync(path.join(full, name), "utf8").replace(/\s+/g, "");
-        fs.writeFileSync(path.join(full, name.replace(/\.b64$/, "")), Buffer.from(b64, "base64"));
+        const srcPath = path.join(full, name);
+        const outPath = path.join(full, name.replace(/\.b64$/, ""));
+        // ビルド時間短縮: 復元済みで元より新しければ再変換しない。
+        try {
+          const outStat = fs.statSync(outPath);
+          if (outStat.size > 0 && outStat.mtimeMs >= fs.statSync(srcPath).mtimeMs) { ok++; continue; }
+        } catch {}
+        const b64 = fs.readFileSync(srcPath, "utf8").replace(/\s+/g, "");
+        fs.writeFileSync(outPath, Buffer.from(b64, "base64"));
         ok++;
       } catch (e) {
         console.warn(`[decodeCovers] ${dir}/${name}: ${e.message}`);
