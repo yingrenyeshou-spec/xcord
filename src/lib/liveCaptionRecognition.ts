@@ -7,7 +7,12 @@
 //
 // このコントローラの約束:
 // - 「再開中…」は実際に再開待ちの短い間だけ。エラー時は原因別の状態を出す。
-// - 連続失敗には上限があり、上限で止まって再開ボタン（手動）へ誘導する。
+// - 一時的なエラー（network / audio-capture / 固着等）では諦めない。
+//   2026-12-17 実機報告「字幕が安定しない」: 連続6回失敗で自動再開を
+//   止めていたため、回線の瞬断や無音終了の繰り返しで字幕が永久に
+//   消え、手動再開を押すまで戻らなかった。配信中は押せないので、
+//   バックオフ上限付きで無限に再試行し、回線が戻れば自動で復帰する。
+//   諦めるのはマイク許可なし・言語非対応など再試行で直らないものだけ。
 // - start() 後に onstart が来ない／マイク入力が始まらない固着は
 //   ウォッチドッグで検知し、インスタンスを作り直して再試行する。
 // - 実験的APIの phrases が原因で即死する環境では、phrases 無しで再試行する。
@@ -35,6 +40,8 @@ export interface CaptionRecognitionLike {
   abort?: () => void;
   onstart: (() => void) | null;
   onaudiostart: (() => void) | null;
+  onsoundstart?: (() => void) | null;
+  onspeechstart?: (() => void) | null;
   onresult: ((ev: unknown) => void) | null;
   onerror: ((ev: { error?: string }) => void) | null;
   onend: (() => void) | null;
@@ -47,6 +54,7 @@ export interface CaptionRecognitionControllerOptions {
   onStatus: (status: CaptionRecognitionStatus, errorCode: string) => void;
   // 上限まで失敗して自動再開を止めたとき（status は原因別）。
   onGiveUp: (status: CaptionRecognitionStatus, errorCode: string) => void;
+  // 互換のため残すが、一時的エラーでは上限で諦めない（無限再試行）。
   maxConsecutiveFailures?: number;
   watchdogMs?: number; // start() → onstart の上限
   audioWatchdogMs?: number; // onstart → onaudiostart/onresult の上限
@@ -82,6 +90,7 @@ export class CaptionRecognitionController {
   private watchdogTimer: number | null = null;
   private errorEndTimer: number | null = null;
   private failures = 0;
+  private quickEndStreak = 0;
   private lastError = "";
   private phrasesDisabled = false;
   private startedAt = 0;
@@ -92,7 +101,7 @@ export class CaptionRecognitionController {
     this.opts = {
       maxConsecutiveFailures: 6,
       watchdogMs: 5000,
-      audioWatchdogMs: 10000,
+      audioWatchdogMs: 15000,
       ...options,
     };
   }
@@ -110,6 +119,7 @@ export class CaptionRecognitionController {
     if (this.intent) return false;
     this.intent = true;
     this.failures = 0;
+    this.quickEndStreak = 0;
     this.lastError = "";
     this.phrasesDisabled = false;
     this.launch(false);
@@ -125,6 +135,8 @@ export class CaptionRecognitionController {
     if (rec) {
       rec.onstart = null;
       rec.onaudiostart = null;
+      rec.onsoundstart = null;
+      rec.onspeechstart = null;
       rec.onresult = null;
       rec.onerror = null;
       rec.onend = null;
@@ -135,6 +147,22 @@ export class CaptionRecognitionController {
       }
     }
     this.setStatus("off", "");
+  }
+
+  /**
+   * 外部イベント（タブが表に戻った・回線復帰・フォーカス）で即時再試行する。
+   * バックグラウンドタブではタイマーが強く間引かれるため、再開待ちのまま
+   * 字幕が止まって見えることがある。待ちがあれば前倒しし、認識が無ければ始める。
+   */
+  poke(): void {
+    if (!this.intent) return;
+    if (this.restartTimer !== null) {
+      this.clearTimer(this.restartTimer);
+      this.restartTimer = null;
+      this.launch(true);
+      return;
+    }
+    if (!this.rec) this.launch(true);
   }
 
   private now(): number {
@@ -179,10 +207,16 @@ export class CaptionRecognitionController {
     }
     this.rec = rec;
     // エラー後の再試行中も「再開中…」ではなく原因を表示し続ける。
-    this.setStatus(
-      isRestart && this.lastError ? captionStatusForError(this.lastError) : isRestart ? "restarting" : "starting",
-      this.lastError,
-    );
+    // 正常終了（無音等）からの短い再開では表示を変えない。Chrome は
+    // 連続認識でも定期的に切れるため、毎回「再開中…」に点滅すると
+    // 不安定に見える。再開が長引いたときだけ watchdog 側で表示する。
+    if (isRestart && this.lastError) {
+      this.setStatus(captionStatusForError(this.lastError), this.lastError);
+    } else if (!isRestart) {
+      this.setStatus("starting", "");
+    } else if (this.status !== "listening") {
+      this.setStatus("restarting", "");
+    }
 
     rec.onstart = () => {
       if (gen !== this.generation || !this.intent) return;
@@ -201,10 +235,19 @@ export class CaptionRecognitionController {
       this.watchdogTimer = null;
       this.setStatus("listening", "");
     };
+    // onaudiostart を出さない Chrome 系でも、音・発話の開始で固着判定を解く。
+    const onSound = () => {
+      if (gen !== this.generation || !this.intent) return;
+      this.clearTimer(this.watchdogTimer);
+      this.watchdogTimer = null;
+    };
+    rec.onsoundstart = onSound;
+    rec.onspeechstart = onSound;
     rec.onresult = (ev) => {
       if (gen !== this.generation || !this.intent) return;
       this.sawResult = true;
       this.failures = 0;
+      this.quickEndStreak = 0;
       this.lastError = "";
       this.clearTimer(this.watchdogTimer);
       this.watchdogTimer = null;
@@ -216,6 +259,10 @@ export class CaptionRecognitionController {
       const code = ev?.error || "unknown";
       if (code === "not-allowed" || code === "service-not-allowed") {
         this.giveUp("blocked", code, gen);
+        return;
+      }
+      if (code === "language-not-supported") {
+        this.giveUp("unsupported", code, gen);
         return;
       }
       this.lastError = code;
@@ -260,11 +307,23 @@ export class CaptionRecognitionController {
     const code = this.lastError;
     this.rec = null;
 
-    // 十分長く動いた後の終了（無音タイムアウト等）は正常。再開する。
-    if (this.sawResult || ranMs >= 8000 || (code === "no-speech" && ranMs >= 3000) || (!code && ranMs >= 3000)) {
-      this.failures = 0;
+    // 無音（no-speech）や中断（aborted）は Chrome の通常動作。失敗として
+    // 数えると、静かな配信では字幕が諦めて消えてしまう。短い間隔で再開する。
+    // 即死が続く場合だけ間隔を少しずつ空けて空回りを防ぐ（上限2秒）。
+    if (code === "no-speech" || code === "aborted") {
       this.lastError = "";
-      this.scheduleRestart(150, "restarting", "");
+      this.quickEndStreak = ranMs >= 3000 ? 0 : this.quickEndStreak + 1;
+      const delay = Math.min(2000, 300 * 2 ** Math.min(3, this.quickEndStreak));
+      this.scheduleRestart(delay, this.status === "listening" ? "listening" : "restarting", "");
+      return;
+    }
+    // 十分長く動いた後の終了（無音タイムアウト等）は正常。再開する。
+    // 直後の即時再開は Chrome が network/aborted を返しやすいので 300ms 空ける。
+    if (this.sawResult || ranMs >= 8000 || (!code && ranMs >= 3000)) {
+      this.failures = 0;
+      this.quickEndStreak = 0;
+      this.lastError = "";
+      this.scheduleRestart(300, this.status === "listening" ? "listening" : "restarting", "");
       return;
     }
     this.handleFailure(code || "ended-early", gen);
@@ -278,6 +337,8 @@ export class CaptionRecognitionController {
     if (rec) {
       rec.onstart = null;
       rec.onaudiostart = null;
+      rec.onsoundstart = null;
+      rec.onspeechstart = null;
       rec.onresult = null;
       rec.onerror = null;
       rec.onend = null;
@@ -293,11 +354,9 @@ export class CaptionRecognitionController {
       this.phrasesDisabled = true;
     }
     this.failures += 1;
-    if (this.failures >= this.opts.maxConsecutiveFailures) {
-      this.giveUp(captionStatusForError(code), code, gen);
-      return;
-    }
-    const delay = Math.min(8000, 400 * 2 ** (this.failures - 1));
+    // 一時的エラーでは諦めない。バックオフは上限10秒で、回線・マイクが
+    // 戻れば次の再試行で自動復帰する（手動再開を待たない）。
+    const delay = Math.min(10000, 400 * 2 ** Math.min(5, this.failures - 1));
     // 待っている間も「再開中…」ではなく原因を表示する。
     this.scheduleRestart(delay, captionStatusForError(code), code);
   }
@@ -322,6 +381,8 @@ export class CaptionRecognitionController {
     if (rec) {
       rec.onstart = null;
       rec.onaudiostart = null;
+      rec.onsoundstart = null;
+      rec.onspeechstart = null;
       rec.onresult = null;
       rec.onerror = null;
       rec.onend = null;

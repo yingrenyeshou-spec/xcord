@@ -187,6 +187,11 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   const speakerSessionRef = useRef(new Map<string, string>());
   const autoJoinAttemptedRef = useRef(false);
   const lastInterimSentRef = useRef(0);
+  const captionWorkerRef = useRef<Worker | null>(null);
+  const interimFlushTimerRef = useRef<number | null>(null);
+  const pendingInterimRef = useRef("");
+  const captionHeartbeatRef = useRef<number | null>(null);
+  const lastCaptionResultAtRef = useRef(0);
   const [quality, setQuality] = useState<LiveQualityId>("auto");
   const [qualityMenuOpen, setQualityMenuOpen] = useState(false);
   const [hasRemoteVideo, setHasRemoteVideo] = useState(false);
@@ -308,6 +313,20 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     captionAutoStartedRef.current = true;
     void toggleCaptionsRef.current();
   }, [connected, canBroadcast, captionsDefaultOn]);
+  // タブが表に戻った・回線が戻った瞬間に字幕認識を前倒し再試行する。
+  // バックグラウンドではタイマーが間引かれ、再開待ちのまま止まって見える。
+  useEffect(() => {
+    const poke = () => { if (captionIntentRef.current) captionControllerRef.current?.poke(); };
+    const onVisible = () => { if (document.visibilityState === "visible") poke(); };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", poke);
+    window.addEventListener("online", poke);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", poke);
+      window.removeEventListener("online", poke);
+    };
+  }, []);
   const speakerNames = useMemo(() => {
     const names: Record<string, string> = {};
     if (stream) {
@@ -374,6 +393,8 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     const mem = speakerTextRef.current.get(key) ?? { final: "", interim: "" };
     const dedupedFinal = finalText ? dedupeCaptionOverlap(mem.final, finalText) : "";
     if (dedupedFinal) mem.final = (mem.final + dedupedFinal).slice(-160);
+    // interim が空のパケットは「途中字幕は終わった」意味。直前の途中字幕を
+    // 残すと、確定字幕の下に古い途中字幕が張り付いて見える。
     const stableInterim = interimText ? stabilizeInterim(mem.interim, interimText) : "";
     mem.interim = stableInterim;
     speakerTextRef.current.set(key, mem);
@@ -701,7 +722,7 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
         }
       })();
     }, 30000);
-    return () => { alive = false; window.clearInterval(poll); clearCaptionSnapshot(); speakerTextRef.current.clear(); speakerSeqRef.current.clear(); captionControllerRef.current?.stop(); captionControllerRef.current = null; if (rejoinTimerRef.current) { window.clearTimeout(rejoinTimerRef.current); rejoinTimerRef.current = null; } closeRoom(intentionalRef.current, roomRef.current); roomRef.current = null; };
+    return () => { alive = false; window.clearInterval(poll); clearCaptionSnapshot(); speakerTextRef.current.clear(); speakerSeqRef.current.clear(); captionControllerRef.current?.stop(); captionControllerRef.current = null; captionWorkerRef.current?.terminate(); captionWorkerRef.current = null; if (captionHeartbeatRef.current) window.clearInterval(captionHeartbeatRef.current); if (interimFlushTimerRef.current) window.clearTimeout(interimFlushTimerRef.current); if (rejoinTimerRef.current) { window.clearTimeout(rejoinTimerRef.current); rejoinTimerRef.current = null; } closeRoom(intentionalRef.current, roomRef.current); roomRef.current = null; };
   }, [load, loadChat]);
 
   // ネットワークの出入り: オフラインを知らせ、戻ったら待たずに再接続する。
@@ -1142,6 +1163,11 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
     captionIntentRef.current = false;
     captionControllerRef.current?.stop();
     captionControllerRef.current = null;
+    captionWorkerRef.current?.terminate();
+    captionWorkerRef.current = null;
+    if (captionHeartbeatRef.current) { window.clearInterval(captionHeartbeatRef.current); captionHeartbeatRef.current = null; }
+    if (interimFlushTimerRef.current) { window.clearTimeout(interimFlushTimerRef.current); interimFlushTimerRef.current = null; }
+    pendingInterimRef.current = "";
     setCaptioning(false); setCaptionHintCount(0); setCaptionStatus("off"); lastCaptionInterimRef.current = "";
     clearCaptionInterim(captionSpeakerKey(roomRef.current?.localParticipant.identity ?? ""));
     // 視聴者側に残った途中字幕も消す。確定字幕は表示時間が終わるまで残す。
@@ -1188,7 +1214,26 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
       setCaptionHintCount(recognitionHints.length);
       const PhraseCtor = (window as any).SpeechRecognitionPhrase;
 
+      // 再開タイマーは Worker で回す。配信中はゲーム画面に切り替えて
+      // xcord のタブが裏に回ることが多く、メインスレッドのタイマーは
+      // 強く間引かれて再開が何十秒も遅れ、字幕が止まって見える。
+      let captionTimers: { setTimer: (fn: () => void, ms: number) => number; clearTimer: (id: number) => void } | undefined;
+      try {
+        const workerSrc = "const t=new Map();onmessage=(e)=>{const d=e.data;if(d.cancel){clearTimeout(t.get(d.cancel));t.delete(d.cancel);return;}t.set(d.id,setTimeout(()=>{t.delete(d.id);postMessage(d.id);},d.ms));};";
+        const worker = new Worker(URL.createObjectURL(new Blob([workerSrc], { type: "text/javascript" })));
+        captionWorkerRef.current = worker;
+        let timerSeq = 0;
+        const pending = new Map<number, () => void>();
+        worker.onmessage = (e) => { const fn = pending.get(e.data as number); pending.delete(e.data as number); fn?.(); };
+        captionTimers = {
+          setTimer: (fn, ms) => { const id = ++timerSeq; pending.set(id, fn); worker.postMessage({ id, ms }); return id; },
+          clearTimer: (id) => { pending.delete(id); worker.postMessage({ cancel: id }); },
+        };
+      } catch {
+        captionTimers = undefined; // Worker が使えなければ通常タイマー
+      }
       const controller = new CaptionRecognitionController({
+        ...(captionTimers ?? {}),
         createRecognition: (usePhrases) => {
           const rec = new Ctor();
           rec.lang = "ja-JP"; rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 2;
@@ -1203,21 +1248,24 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
         },
         onStatus: (status) => { setCaptionStatus(status); },
         onGiveUp: (status, code) => {
-          // 「再開中…」のまま止まらない。原因を出して、手動再開ボタンへ誘導する。
+          // ここに来るのはマイク許可なし・言語非対応など再試行で直らない
+          // ものだけ。一時的エラーはコントローラが自動で再試行し続ける。
           captionIntentRef.current = false;
+          captionWorkerRef.current?.terminate();
+          captionWorkerRef.current = null;
+          if (captionHeartbeatRef.current) { window.clearInterval(captionHeartbeatRef.current); captionHeartbeatRef.current = null; }
           setCaptioning(false);
           setCaptionStatus(status);
           setError(
             status === "blocked"
               ? "マイク許可がないため字幕を出せません。ブラウザのアドレスバーのマイク許可を確認して、「字幕を再開」を押してください。字幕はOSの既定マイクを使います。"
-              : status === "network"
-                ? "字幕の認識サーバーに接続できませんでした。回線を確認して「字幕を再開」を押してください。"
-                : status === "audio"
-                  ? "字幕用マイクが見つかりません。OSの既定マイクを確認して「字幕を再開」を押してください。"
-                  : `字幕の音声認識が止まりました（${code}）。「字幕を再開」を押してください。`,
+              : status === "unsupported"
+                ? "このブラウザ・言語では音声認識が使えません。Chromeで開いて「字幕を再開」を押してください。"
+                : `字幕の音声認識が止まりました（${code}）。「字幕を再開」を押してください。`,
           );
         },
         onResult: (ev: any) => {
+          lastCaptionResultAtRef.current = Date.now();
           let finalRaw = ""; let interimRaw = ""; let confidence: number | undefined;
           let finalCount = 0;
           for (let i = ev.resultIndex; i < ev.results.length; i++) {
@@ -1238,21 +1286,38 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
           // 複数の確定結果を結合した場合、最後の断片の信頼度を文全体に適用しない。
           const cleanedFinal = cleanCaptionText(finalRaw, { final: true, confidence: finalCount === 1 ? confidence : undefined });
           const finalText = cleanedFinal ? dedupeCaptionOverlap(lastCaptionFinalRef.current, cleanedFinal) : "";
-          const interimText = stabilizeInterim(
-            lastCaptionInterimRef.current,
-            cleanCaptionText(interimRaw, { final: false }),
-          );
+          // 確定が来て途中結果が無いときは途中字幕を消す（古い途中字幕を残さない）。
+          const cleanedInterim = cleanCaptionText(interimRaw, { final: false });
+          const interimText = cleanedInterim
+            ? stabilizeInterim(lastCaptionInterimRef.current, cleanedInterim)
+            : "";
           if (!finalText && !interimText) return;
           const interimChanged = interimText !== lastCaptionInterimRef.current;
           showCaption(selfId(), selfName(), finalText, interimText);
           if (finalText) {
+            if (interimFlushTimerRef.current) { window.clearTimeout(interimFlushTimerRef.current); interimFlushTimerRef.current = null; }
+            pendingInterimRef.current = "";
+            lastInterimSentRef.current = Date.now();
             publishCaption(finalText, interimText, true);
-          } else {
-            // 途中結果は送りすぎない（100ms間隔・変化したときだけ）
+          } else if (interimChanged) {
+            // 途中結果は100ms間隔に間引くが、最後の1件は必ず送る
+            // （間引きで落ちたまま次の結果が来ないと視聴側だけ古い字幕になる）。
             const now = Date.now();
-            if (interimChanged && now - lastInterimSentRef.current >= 100) {
+            const wait = 100 - (now - lastInterimSentRef.current);
+            if (wait <= 0) {
               lastInterimSentRef.current = now;
               publishCaption("", interimText, false);
+            } else {
+              pendingInterimRef.current = interimText;
+              if (!interimFlushTimerRef.current) {
+                interimFlushTimerRef.current = window.setTimeout(() => {
+                  interimFlushTimerRef.current = null;
+                  if (!captionIntentRef.current || !pendingInterimRef.current) return;
+                  lastInterimSentRef.current = Date.now();
+                  publishCaption("", pendingInterimRef.current, false);
+                  pendingInterimRef.current = "";
+                }, wait);
+              }
             }
           }
         },
@@ -1262,6 +1327,17 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
       setCaptioning(true);
       setError("");
       controller.start();
+      // 表示中の途中字幕を定期再送する。発話の切れ目や認識の再開中でも
+      // 視聴側で途中字幕が期限切れで消えたり点滅したりしないようにする。
+      if (captionHeartbeatRef.current) window.clearInterval(captionHeartbeatRef.current);
+      captionHeartbeatRef.current = window.setInterval(() => {
+        if (!captionIntentRef.current) return;
+        // 認識結果が6秒以上来ていなければ再送を止める（古い途中字幕を
+        // 永久に張り付けない。視聴側の期限で自然に消える）。
+        if (Date.now() - lastCaptionResultAtRef.current > 6000) return;
+        const interim = lastCaptionInterimRef.current;
+        if (interim) publishCaption("", interim, false);
+      }, 1500);
     } finally {
       captionStartingRef.current = false;
     }

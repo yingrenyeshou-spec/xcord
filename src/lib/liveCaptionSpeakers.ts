@@ -7,7 +7,10 @@
 // - OBS入力 (`${hostId}:obs`) は配信者本人として扱う。
 // - 色は [配信者, 共同配信者1, 2, ...] の順で固定。同じ人は常に同じ色。
 
-export const CAPTION_INTERIM_MS = 1800;
+// 途中字幕の保持時間。短すぎると発話の切れ目で字幕が消えては出る
+// 点滅になる。送信側は表示中 interim を定期再送するので、ここは
+// 再送が止まった（本当に終わった）ときの後始末までの猶予。
+export const CAPTION_INTERIM_MS = 3500;
 export const CAPTION_MAX_VISIBLE = 3;
 
 export type CaptionSpeakerColor = { id: string; text: string; chip: string; chipText: string };
@@ -73,6 +76,11 @@ export function applyCaptionPacket(
   const interimUntil = interim ? now + CAPTION_INTERIM_MS : 0;
   const name = packet.name || prev?.name || "";
   if (prev && prev.final === nextFinal && prev.interim === interim && prev.name === name && !packet.final) {
+    // 同じ途中字幕の定期再送（キープアライブ）は表示期限だけ延ばす。
+    // これが無いと、話し続けていても途中字幕が期限切れで消えてしまう。
+    if (interim && interimUntil > prev.interimUntil) {
+      return state.map((sp) => (sp.id === id ? { ...sp, interimUntil, updatedAt: now } : sp));
+    }
     return state;
   }
   if (!nextFinal && !interim && !prev) return state;

@@ -82,10 +82,10 @@ const CAPTION_STATUS_LABEL: Record<string, { text: string; cls: string }> = {
   listening: { text: "字幕: 聞き取り中", cls: "bg-emerald-500/20 text-emerald-500" },
   restarting: { text: "字幕: 再開中…", cls: "bg-amber-500/20 text-amber-500" },
   blocked: { text: "字幕: マイクを許可して", cls: "bg-rose-500/20 text-rose-500" },
-  network: { text: "字幕: 認識サーバーに接続できません", cls: "bg-rose-500/20 text-rose-500" },
-  audio: { text: "字幕: マイクが見つかりません", cls: "bg-rose-500/20 text-rose-500" },
+  network: { text: "字幕: 認識サーバー接続待ち（自動再試行中）", cls: "bg-amber-500/20 text-amber-500" },
+  audio: { text: "字幕: マイク待ち（自動再試行中）", cls: "bg-amber-500/20 text-amber-500" },
   unsupported: { text: "字幕: このブラウザは非対応（Chromeで開いて）", cls: "bg-rose-500/20 text-rose-500" },
-  error: { text: "字幕: 認識エラー", cls: "bg-rose-500/20 text-rose-500" },
+  error: { text: "字幕: 認識エラー（自動再試行中）", cls: "bg-amber-500/20 text-amber-500" },
   idle: { text: "字幕: 未開始", cls: "bg-amber-500/20 text-amber-500" },
 };
 export function CaptionStatusChip({ status }: { status: string }) {

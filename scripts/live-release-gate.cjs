@@ -473,7 +473,7 @@ section("字幕ロジック");
   ok("Web Speech context phrasesは対応ブラウザのみで利用",
     /SpeechRecognitionPhrase/.test(room) && /phrases/.test(room) && /非対応ブラウザ/.test(room));
   // 2026-12-17「字幕: 再開中…で一生出ない」対策: 認識ライフサイクルは
-  // CaptionRecognitionController に集約し、エラー原因表示・失敗上限・
+  // CaptionRecognitionController に集約し、エラー原因表示・無限再試行・
   // ウォッチドッグ・手動再開ボタンがあること。
   ok("字幕認識コントローラ＋手動再開ボタンあり",
     room.includes("CaptionRecognitionController") && room.includes("字幕を再開") &&
@@ -494,15 +494,28 @@ section("字幕ロジック");
       clearTimer: (id) => timers.delete(id),
     });
     ctl.start();
-    for (let i = 0; i < 10 && giveUps.length === 0; i++) {
-      const r = recs[recs.length - 1];
-      r.onerror({ error: "network" }); r.onend();
-      const target = now + Math.min(8000, 400 * 2 ** i) + 10;
+    // 一時的エラー（network）では諦めず、バックオフ上限付きで再試行し続ける。
+    // 2026-12-17「字幕が安定しない」: 6回で諦めると回線瞬断で字幕が永久に消えた。
+    const advance = (ms) => {
+      const target = now + ms;
       for (;;) { let best = null; for (const [id, t] of timers) if (t.at <= target && (!best || t.at < best.t.at)) best = { id, t }; if (!best) break; timers.delete(best.id); now = best.t.at; best.t.fn(); }
       now = target;
+    };
+    for (let i = 0; i < 12; i++) {
+      const r = recs[recs.length - 1];
+      r.onerror({ error: "network" }); r.onend();
+      advance(11000);
     }
-    ok("字幕network即死ループは上限で止まり原因表示",
-      giveUps[0] === "network" && recs.length === 6 && statuses[statuses.length - 1] === "network");
+    ok("字幕network即死でも諦めず自動再試行し原因表示",
+      giveUps.length === 0 && recs.length >= 12 && statuses[statuses.length - 1] === "network" && ctl.active);
+    // 無音終了（no-speech）は失敗として数えず短い間隔で再開する
+    const beforeNoSpeech = recs.length;
+    recs[recs.length - 1].onerror({ error: "no-speech" }); recs[recs.length - 1].onend();
+    advance(3000);
+    ok("字幕no-speechは失敗にせず再開", giveUps.length === 0 && recs.length > beforeNoSpeech && ctl.active);
+    // マイク許可なしだけは即座に諦めて手動再開へ誘導する
+    recs[recs.length - 1].onerror({ error: "not-allowed" });
+    ok("字幕マイク許可なしはblockedで停止", giveUps[0] === "blocked" && !ctl.active);
   } catch (e) { ok("liveCaptionRecognition ロジック実行", false, String(e && e.message || e)); }
 }
 
