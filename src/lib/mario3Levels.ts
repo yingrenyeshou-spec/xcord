@@ -1466,7 +1466,7 @@ MARIO3_LEVELS.push(
       { kind: "piranha", x: 150, y: 13 },
       { kind: "spiny", x: 155, y: 13 },
       { kind: "goomba", x: 160, y: 13 },
-      { kind: "turtle", x: 166, y: 13 },
+      { kind: "turtle", x: 168, y: 12 },
       { kind: "boo", x: 170, y: 13 },
       { kind: "paragoomba", x: 175, y: 13 },
       { kind: "turtle", x: 188, y: 13 },

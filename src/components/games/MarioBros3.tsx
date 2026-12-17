@@ -1,5 +1,6 @@
 "use client";
 
+import { stillHeld } from "@/lib/marioKeys";
 import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { reportGameResult, updateScoreRecord } from "@/lib/gameStats";
 import { useFullscreen } from "@/lib/useFullscreen";
@@ -7127,13 +7128,16 @@ export default function MarioBros3() {
       "KeyX",
       "KeyC", // アイテム庫の使用 (Cボタン。2026-11-24 システム班)
     ]);
+    const held = new Set<string>();
     const onKeyDown = (e: KeyboardEvent) => {
+      held.add(e.code);
       if (GAME_CODES.has(e.code)) e.preventDefault();
       if (e.code === "KeyP") {
-        togglePause();
+        if (!e.repeat) togglePause();
         return;
       }
       if (e.code === "Enter") {
+        if (e.repeat) return;
         if (phaseRef.current === "title") startGame(startStageRef.current);
         else if (phaseRef.current === "clear") nextStage();
         else if (phaseRef.current === "gameover") continueGame();
@@ -7182,6 +7186,8 @@ export default function MarioBros3() {
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
+      held.delete(e.code);
+      if (stillHeld(held, e.code)) return;
       const w = worldRef.current;
       if (!w) return;
       switch (e.code) {
@@ -7219,6 +7225,7 @@ export default function MarioBros3() {
     // フォーカスを失ったとき (Alt+Tab など) は keyup が届かないため、
     // 押しっぱなしのキーが残らないよう入力を全てクリアする
     const onBlur = () => {
+      held.clear();
       const w = worldRef.current;
       if (!w) return;
       w.input.left = false;
@@ -7235,6 +7242,7 @@ export default function MarioBros3() {
     // BGM の予約時刻を前に戻して溜まった音符の一気鳴りを防ぐ。196U。
     const onVisibilityChange = () => {
       if (document.hidden) {
+        held.clear();
         const w = worldRef.current;
         if (w) {
           w.input.left = false;
