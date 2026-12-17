@@ -18,6 +18,14 @@ export type InputReplayData = {
   players: { name: string; charId: CharacterId; team?: number; isCpu?: boolean; cpuLevel?: number; ctl?: { tapJump?: boolean; stickSensitivity?: number; abSmash?: boolean } }[];
   stocks: number;
   timeLimit: number;
+  /** O-NEW201: タイム戦 (無限ストック・ポイント制)。項目が無い旧
+   * リプレイはストック戦として再生する (後方互換)。 */
+  timeBattle?: boolean;
+  /** O-NEW201: スロット順の開始時ダメージ (0〜300%)。旧リプレイは
+   * 無し = 全員0%開始。 */
+  handicaps?: number[];
+  /** O-NEW201: アンダードッグブースト。旧リプレイは無し = オフ。 */
+  underdogBoost?: boolean;
   staminaHp: number;
   fsMeterOn: boolean;
   itemsOn: boolean;
@@ -72,14 +80,25 @@ export function normalizeInputReplayData(data: InputReplayData, meta?: { stageId
   const rawPlayers = data.players.length > 0 ? data.players : (meta?.chars ?? []).map((c) => ({ name: c.name, charId: c.charId }));
   // O-NEW109: プレイヤー別操作設定を許可値へ寄せる (不正値は落として
   // state 側フォールバックにする)。
+  // O-NEW201: isCpu / cpuLevel も許可値へ寄せて保持する (CPU代打の
+  // 表示・群衆除外が元試合と一致するように。旧リプレイは無し =
+  // 人間扱いのまま)。cpuLevel はエンジンが保持しないため JSON の
+  // 往復で消えないようここで残す。
   const players = rawPlayers.map((p) => {
-    const ctl = (p as { ctl?: { tapJump?: unknown; stickSensitivity?: unknown; abSmash?: unknown } }).ctl;
-    if (!ctl || typeof ctl !== "object") return p;
-    const clean: { tapJump?: boolean; stickSensitivity?: number; abSmash?: boolean } = {};
-    if (typeof ctl.tapJump === "boolean") clean.tapJump = ctl.tapJump;
-    if (ctl.stickSensitivity === 0.5 || ctl.stickSensitivity === 1 || ctl.stickSensitivity === 1.5) clean.stickSensitivity = ctl.stickSensitivity;
-    if (typeof ctl.abSmash === "boolean") clean.abSmash = ctl.abSmash;
-    return { ...p, ctl: clean };
+    const raw = p as { team?: unknown; isCpu?: unknown; cpuLevel?: unknown; ctl?: { tapJump?: unknown; stickSensitivity?: unknown; abSmash?: unknown } };
+    const out: InputReplayData["players"][number] = { name: p.name, charId: p.charId };
+    if (typeof raw.team === "number" && Number.isInteger(raw.team)) out.team = raw.team;
+    if (typeof raw.isCpu === "boolean") out.isCpu = raw.isCpu;
+    if (typeof raw.cpuLevel === "number" && Number.isInteger(raw.cpuLevel) && raw.cpuLevel >= 1 && raw.cpuLevel <= 9) out.cpuLevel = raw.cpuLevel;
+    const ctl = raw.ctl;
+    if (ctl && typeof ctl === "object") {
+      const clean: { tapJump?: boolean; stickSensitivity?: number; abSmash?: boolean } = {};
+      if (typeof ctl.tapJump === "boolean") clean.tapJump = ctl.tapJump;
+      if (ctl.stickSensitivity === 0.5 || ctl.stickSensitivity === 1 || ctl.stickSensitivity === 1.5) clean.stickSensitivity = ctl.stickSensitivity;
+      if (typeof ctl.abSmash === "boolean") clean.abSmash = ctl.abSmash;
+      out.ctl = clean;
+    }
+    return out;
   });
   return {
     version: data.version ?? "online-input-v1",
@@ -89,6 +108,16 @@ export function normalizeInputReplayData(data: InputReplayData, meta?: { stageId
     players,
     stocks: typeof data.stocks === "number" ? data.stocks : 3,
     timeLimit: typeof data.timeLimit === "number" ? data.timeLimit : 0,
+    // O-NEW201: タイム戦・ハンデ・アンダードッグを復元する。項目が
+    // 無い旧リプレイは従来通りストック戦・ハンデなし・ブーストなし。
+    // ハンデは人数分に揃えて 0〜300 の整数へ寄せる (エンジン側でも
+    // 丸めるが、JSON 往復で形が安定するようここでも揃える)。
+    timeBattle: data.timeBattle === true,
+    handicaps: players.map((_, i) => {
+      const h = Array.isArray(data.handicaps) ? data.handicaps[i] : undefined;
+      return typeof h === "number" && Number.isFinite(h) ? Math.max(0, Math.min(300, Math.floor(h))) : 0;
+    }),
+    underdogBoost: data.underdogBoost === true,
     staminaHp: typeof data.staminaHp === "number" ? data.staminaHp : 0,
     fsMeterOn: data.fsMeterOn === true,
     itemsOn: data.itemsOn === true,
@@ -167,6 +196,12 @@ export function buildInputReplayState(data: InputReplayData): MatchState {
     stageId: data.stageId,
     stocks: data.stocks,
     timeLimit: data.timeLimit,
+    // O-NEW201: タイム戦・ハンデ・アンダードッグを元試合通りに復元する
+    // (normalize 前の生データが直接渡されても壊れないよう、ここでも
+    // 真偽・配列を確かめる。旧リプレイは全て既定値になる)。
+    timeBattle: data.timeBattle === true,
+    handicaps: Array.isArray(data.handicaps) ? data.handicaps : undefined,
+    underdogBoost: data.underdogBoost === true,
     staminaHp: data.staminaHp,
     fsMeterOn: data.fsMeterOn,
     itemsOn: data.itemsOn,
@@ -196,6 +231,11 @@ export function buildInputReplayState(data: InputReplayData): MatchState {
       p2Char: p2?.charId ?? "link",
       p1Ctl: p1?.ctl,
       p2Ctl: p2?.ctl,
+      // O-NEW201: 2人経路でも CPU フラグを復元する (3人以上は
+      // players[].isCpu で渡し済み。cpuLevel はエンジンが保持しない
+      // ため、ここでは渡す先が無い)。
+      p1Cpu: p1?.isCpu === true,
+      p2Cpu: p2?.isCpu === true,
     });
   }
   applyReplayStageForm(state, data.stageId, data.stageForm);

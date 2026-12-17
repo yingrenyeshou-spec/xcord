@@ -13,7 +13,7 @@ import type { CustomSmashOptions, FighterInput, MatchState } from "@/lib/fighter
 import type { CharacterId } from "@/lib/fighterCharacters";
 import { restoreSparseState } from "@/lib/fighterSparse";
 // オンライン軽量化 (2026-12-15): 補間バッファ + 回線計測 (fighterPredict/fighterPerf)。
-import { SnapshotBuffer, type SnapshotSample } from "@/lib/fighterPredict";
+import { SnapshotBuffer, advanceOneWayCorrectionMs, estimateInputTick, oneWayCorrectionTargetMs, type SnapshotSample } from "@/lib/fighterPredict";
 import {
   getFighterPerf, perfRecordInputSend, perfRecordInputSkip, perfRecordNetStats,
   perfRecordSnapshot, perfRecordSnapshotDrop, resetFighterPerf,
@@ -1205,6 +1205,16 @@ let stateCb: ((snap: FighterSnapshot) => void) | null = null;
 // P0-D: 直近スナップショットのサーバーティック + 受信時刻 (estTick の基準)。
 let snapTick = -1;
 let snapAtLocal = 0;
+// O-NEW198: 入力刻みの片道遅延補正。target = 自分の測定済み RTT (netstats
+// の p90) から求めた片道推定、applied = 実際に刻みへ足している量。
+// applied は estimateTick のたびにスルーレート制限付きで target へ寄せる
+// (fighterPredict.ts)。未計測の間はどちらも 0 で従来動作になる。
+// 自分の RTT だけを使う (遅延均等はサーバーの D が担う。D は遅い方基準
+// なので、速い側が D から逆算すると刻みが未来へ行き過ぎる)。
+let oneWayTargetMs = 0;
+let oneWayAppliedMs = 0;
+let oneWaySampleAtMs = 0; // 最後に有効な自分の RTT を受けた時刻 (performance.now)
+let oneWayAdvancedAtMs = 0; // applied を最後に寄せた時刻
 // RT-P1-8: スナップショット途絶 (同期切れ) しているかどうか。
 // estimateTick が 60Hz の入力ループから呼ばれるたびに判定する
 // (専用タイマーは持たない。入力ループが止まれば判定も止まる)。
@@ -1434,6 +1444,11 @@ export type FighterReplayConfig = {
    * S-2911-NEW154: オンラインも fighter:create 経由で送れるようになった
    * (createMatch / createArena / updateArenaRules)。 */
   timeBattle?: boolean;
+  /** O-NEW201: スロット順の開始時ダメージ (0〜300%)。旧サーバーの
+   * config には無い (無し = ハンデなしで再生する後方互換)。 */
+  handicaps?: number[];
+  /** O-NEW201: アンダードッグブースト。旧サーバーでは無し = オフ。 */
+  underdogBoost?: boolean;
   staminaHp: number;
   fsMeterOn: boolean;
   itemsOn: boolean;
@@ -1806,7 +1821,13 @@ function setSyncStall(stalled: boolean, stallMs: number) {
 }
 
 /** P0-D: 直近スナップショットから現在のサーバーティックを推定する (§3.2.2)。
- * estTick = T0 + floor((now - w0) / 8.333)。単調増加を保証する。
+ * estTick = T0 + floor((now - w0 + 片道補正) / 8.333)。単調増加を保証する。
+ * O-NEW198: スナップショットは生成から片道遅延分だけ遅れて届くため、
+ * 受信後の経過時間だけでは刻みが送信時点で既に片道分古くなり、サーバー
+ * 側の遅延バッファ余裕 (D = 遅い方の片道 + 16ms の 16ms 分) が消えて
+ * 到着即適用になる。自分の測定済み RTT から求めた片道推定を足して
+ * 送信時点のサーバー現在 tick に合わせ、実効遅延を表示 D と一致させる。
+ * 補正量は上限100ms・スルーレート制限付き (fighterPredict.ts)。
  * スナップショットが1秒以上途絶えたら刻みを進めない (復帰時の暴走防止)。
  * スナップショット未受信の間は 0 を送る (サーバーは tick なし扱いと同等に
  * 最新入力として扱う前提。tick=0 は古すぎて捨てられるため実害はない)。 */
@@ -1820,14 +1841,25 @@ function estimateTick(): number {
     }
     return lastSentTick;
   }
-  const ageMs = performance.now() - snapAtLocal;
+  const nowMs = performance.now();
+  const ageMs = nowMs - snapAtLocal;
   if (ageMs > FIGHTER_SYNC_STALL_MS) {
     // RT-P1-8: スナップショットが1秒以上途絶えたら同期切れを通知する
     // (刻みを進めない従来の挙動はそのまま。復帰は次のスナップショット受信時)。
     setSyncStall(true, ageMs);
+    // O-NEW198: 途絶中は補正も進めない (復帰時に dt が跳ねないよう
+    // 基準時刻だけ更新する)。
+    oneWayAdvancedAtMs = nowMs;
     return lastSentTick;
   }
-  const est = snapTick + Math.floor(ageMs / 8.333);
+  // O-NEW198: 補正量を目標へ滑らかに寄せる。dt は 250ms で頭打ちにし、
+  // タブ停止・ポーズ明けに補正が一気に跳んで刻みが飛ぶのを防ぐ。
+  if (oneWayAdvancedAtMs > 0) {
+    const dtMs = Math.min(250, Math.max(0, nowMs - oneWayAdvancedAtMs));
+    oneWayAppliedMs = advanceOneWayCorrectionMs(oneWayAppliedMs, oneWayTargetMs, dtMs);
+  }
+  oneWayAdvancedAtMs = nowMs;
+  const est = estimateInputTick(snapTick, snapAtLocal, nowMs, oneWayAppliedMs);
   const tick = Math.max(lastSentTick, est);
   lastSentTick = tick;
   return tick;
@@ -1846,6 +1878,16 @@ function resetTickEstimate() {
   resetFighterPerf();
   snapTick = -1;
   snapAtLocal = 0;
+  // O-NEW198: 片道補正は直近10秒以内に自分の RTT を測れている場合だけ
+  // 引き継ぐ (ロビー待機中に測れた分・すぐのリマッチでは最初から補正が
+  // 効く)。古い計測は回線が変わっている可能性があるため捨てる
+  // (捨てても最初の netstats で測り直し、スルー制限で滑らかに入る)。
+  if (!(oneWaySampleAtMs > 0 && performance.now() - oneWaySampleAtMs <= 10000)) {
+    oneWayTargetMs = 0;
+    oneWayAppliedMs = 0;
+    oneWaySampleAtMs = 0;
+  }
+  oneWayAdvancedAtMs = 0;
   lastSentTick = 0;
   lastAckTick = -1;
   lastAckHash = 0;
@@ -1959,6 +2001,20 @@ function bindListeners() {
   // P0-B: サーバーから 2 秒ごとに送られる回線統計。
   socket.on("fighter:netstats", (stats: FighterNetStats) => {
     if (!stats || !Array.isArray(stats.rtt) || typeof stats.delayFrames !== "number") return;
+    // O-NEW198: 自分のスロットの RTT (p90) から入力刻みの片道補正目標を
+    // 更新する。相手の RTT は使わない (遅延均等はサーバーの D が担い、
+    // 刻みは各自の送信時点のサーバー現在 tick に合わせるのが正しい)。
+    // 目標は EMA (α=0.5、2秒周期) でならし、適用量のスルー制限と
+    // 合わせてジッタで刻みが跳ねないようにする。未計測 (null) の回は
+    // 直前の目標を保持する。観戦中 (mySlot なし) は入力を送らないため
+    // 更新しない。
+    if (mySlot != null) {
+      const target = oneWayCorrectionTargetMs(stats.rtt[mySlot - 1]);
+      if (target != null) {
+        oneWayTargetMs = oneWaySampleAtMs > 0 ? oneWayTargetMs + (target - oneWayTargetMs) * 0.5 : target;
+        oneWaySampleAtMs = performance.now();
+      }
+    }
     if (typeof stats.displayMs === "number") snapshotBuffer.setServerDisplayMs(stats.displayMs);
     perfRecordNetStats(mySlot != null ? stats.rtt[mySlot - 1] ?? -1 : -1, stats.delayFrames, stats.displayMs);
     safeCall(netStatsCb, stats);
@@ -2700,6 +2756,12 @@ export function sendInput(input: FighterInput) {
  * prev/curr 補間にフォールバックする。 */
 export function sampleOnlineDisplay(nowMs: number): SnapshotSample<MatchState> | null {
   return snapshotBuffer.sample(nowMs, displaySample) ? displaySample : null;
+}
+
+/** O-NEW198: 入力刻みに適用中の片道遅延補正量 (ms。デバッグ表示・
+ * プローブ用)。0 = 未計測で補正なし (従来動作)。 */
+export function getOneWayCorrectionMs(): number {
+  return oneWayAppliedMs;
 }
 
 /** オンライン回線の計測値 (送信回数・バイト数・ジッタ・RTT・D/K)。 */

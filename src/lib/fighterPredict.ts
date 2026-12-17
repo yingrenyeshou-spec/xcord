@@ -114,10 +114,67 @@ export function mergePredictedFighter(
   return { ...display, fighters };
 }
 
+/** O-NEW198: 片道遅延補正の上限 (ms)。サーバーの遅延 D の上限 12tick
+ * (100ms) と同じ値。これを超える RTT では D 自体が頭打ちになるため、
+ * 補正だけを際限なく大きくしてもバッファ余裕は増えず、RTT の単発
+ * スパイクで入力刻みが未来へ飛んで実効遅延が表示 D より大きくなる
+ * だけになる。予測ホライズン (estimatePredictTick) も同じ上限を使う。 */
+export const FIGHTER_ONE_WAY_CORRECTION_MAX_MS = 100;
+/** O-NEW198: 補正量を増やす速度 (ms/秒)。最初の RTT 計測は試合開始から
+ * 約4秒後 (netstats 2秒周期 + ping 往復) に届くため、補正を一気に
+ * 入れると入力刻みが片道分だけ跳んで、その1回だけタップ入力が
+ * 伸び縮みする。50ms/秒なら片道50msでも約1秒かけて滑らかに寄る
+ * (刻みの進みは実時間の最大1.05倍で、サーバーの入力キューに穴は
+ * ほぼ開かない)。 */
+export const FIGHTER_ONE_WAY_CORRECTION_RISE_MS_PER_SEC = 50;
+/** O-NEW198: 補正量を減らす速度 (ms/秒)。減らす側は「刻みが未来に
+ * いる = 実効遅延が表示 D より大きい」状態の解消なので増やす側より
+ * 速くするが、実時間より速くは戻さない (100ms/秒 = 刻みの進みは
+ * 実時間の最低0.9倍。単調増加と両立し、同じ刻みへの上書きが
+ * 続く状態にならない)。 */
+export const FIGHTER_ONE_WAY_CORRECTION_FALL_MS_PER_SEC = 100;
+
+/** O-NEW198: 測定済み RTT (サーバー計測の p90) から片道補正の目標値を
+ * 求める。未計測・不正値は null (呼び出し側は直前の目標を保持する。
+ * 0 に落とすと計測の欠け1回で補正が抜けて刻みが後戻り方向に動く)。
+ * 片道 = RTT/2 の仮定はサーバーの D 決定式・予測と同じ。 */
+export function oneWayCorrectionTargetMs(rttMs: number | null | undefined): number | null {
+  if (typeof rttMs !== "number" || !Number.isFinite(rttMs) || rttMs < 0) return null;
+  return Math.min(FIGHTER_ONE_WAY_CORRECTION_MAX_MS, rttMs / 2);
+}
+
+/** O-NEW198: 適用中の片道補正量を目標へ dtMs 分だけ寄せる (ジッタ対策の
+ * スルーレート制限)。netstats は2秒周期で p90 が跳ねることがあるため、
+ * 目標の跳ねをそのまま刻みに反映しない。dtMs は呼び出し側で上限を
+ * かけること (タブ停止明けに一気に寄せない)。 */
+export function advanceOneWayCorrectionMs(appliedMs: number, targetMs: number, dtMs: number): number {
+  const applied = Math.min(FIGHTER_ONE_WAY_CORRECTION_MAX_MS, Math.max(0, appliedMs || 0));
+  const target = Math.min(FIGHTER_ONE_WAY_CORRECTION_MAX_MS, Math.max(0, targetMs || 0));
+  const dt = Math.max(0, dtMs || 0);
+  if (target > applied) {
+    return Math.min(target, applied + (FIGHTER_ONE_WAY_CORRECTION_RISE_MS_PER_SEC * dt) / 1000);
+  }
+  return Math.max(target, applied - (FIGHTER_ONE_WAY_CORRECTION_FALL_MS_PER_SEC * dt) / 1000);
+}
+
+/** O-NEW198: 入力に付ける推定サーバーティック (整数)。
+ * スナップショットは生成から片道遅延分だけ遅れて届くため、受信後の
+ * 経過時間だけでなく片道補正量も足して「送信時点のサーバー現在
+ * tick」に合わせる。これが無いと刻みは送信時点で既に片道分古く、
+ * サーバーの遅延バッファ (D = 遅い方の片道 + 16ms) の余裕が消えて
+ * 到着即適用になり、表示遅延 D と実効遅延が約16msずれる。 */
+export function estimateInputTick(snapTick: number, snapAtMs: number, nowMs: number, oneWayMs: number): number {
+  const oneWay = Math.min(FIGHTER_ONE_WAY_CORRECTION_MAX_MS, Math.max(0, oneWayMs || 0));
+  return snapTick + Math.floor(Math.max(0, nowMs - snapAtMs + oneWay) / FIGHTER_PREDICT_TICK_MS);
+}
+
 /** 推定サーバーティック。currTick/currAt = 最新スナップショットの tick・到着時刻。
- * rttMs/2 は片道遅延の分（スナップショット生成時点まで遡る）。 */
+ * rttMs/2 は片道遅延の分（スナップショット生成時点まで遡る）。
+ * O-NEW198: 片道分は入力刻みと同じ上限で頭打ちにする (RTT スパイクで
+ * 予測ホライズンと記録刻みだけが未来へ飛ぶのを防ぐ)。 */
 export function estimatePredictTick(currTick: number, currAt: number, now: number, rttMs: number): number {
-  return currTick + Math.max(0, (now - currAt + Math.max(0, rttMs) / 2) / FIGHTER_PREDICT_TICK_MS);
+  const oneWay = oneWayCorrectionTargetMs(rttMs) ?? 0;
+  return currTick + Math.max(0, (now - currAt + oneWay) / FIGHTER_PREDICT_TICK_MS);
 }
 
 // ---------------------------------------------------------------------------
