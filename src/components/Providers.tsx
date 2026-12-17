@@ -3,6 +3,7 @@ import { SessionProvider, useSession } from "next-auth/react";
 import { SWRConfig } from "swr";
 import { useEffect, useRef } from "react";
 import { migrateLocalToServer } from "@/lib/accountSync";
+import SiteRedirectBanner from "@/components/SiteRedirectBanner";
 
 /** ログイン時に一度だけ、localStorage の進捗・下書きをサーバーへ取り込む。
  * セッションが authenticated になったタイミングで走る (初回ログイン・再読み込み時)。
@@ -30,6 +31,7 @@ export default function Providers({ children }: { children: React.ReactNode }) {
   return (
     <SessionProvider>
       <AccountSyncBootstrap />
+      <SiteRedirectBanner />
       {/* 全体の既定値: 5秒以内の重複取得を1回にまとめ、タブ復帰時の一斉再取得を止める。
           個別の useSWR で明示した設定（refreshInterval など）はそちらが優先される。 */}
       <SWRConfig value={{ dedupingInterval: 5000, revalidateOnFocus: false }}>

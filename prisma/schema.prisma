@@ -683,6 +683,18 @@ model AiSetting {
   updatedAt DateTime @updatedAt
 }
 
+// サイト移転案内(シングルトン。id は常に "global")。
+// mode: off / link / redirect。両サイトが同じDBを共有しても、
+// 移動先ホストと現在のホストが同じ場合は案内を出さない(往復ループ防止)。
+model SiteRedirectSetting {
+  id           String   @id @default("global")
+  mode         String   @default("off")
+  targetUrl    String   @default("")
+  message      String   @default("")
+  delaySeconds Int      @default(3)
+  updatedAt    DateTime @updatedAt
+}
+
 model Server {
   id               String   @id @default(cuid())
   name             String

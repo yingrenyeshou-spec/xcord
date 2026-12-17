@@ -20,7 +20,7 @@ export type AuditAction =
   | "admin.verification.approve" | "admin.verification.reject"
   | "admin.report.dismiss" | "admin.report.remove"
   | "admin.support.password_reset"
-  | "admin.broadcast"
+  | "admin.broadcast" | "admin.site_redirect"
   | "admin.update_notes.publish"
   | "admin.ai.settings" | "admin.ai.autopost"
   // 2026-12-11 Wiki 改善第1波: Wiki ページの論理削除。
@@ -65,6 +65,7 @@ export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = {
   "admin.report.remove": "通報対象を削除",
   "admin.support.password_reset": "パスワードをリセット",
   "admin.broadcast": "全体通知を送信",
+  "admin.site_redirect": "サイト移転案内を変更",
   "admin.update_notes.publish": "更新ノートのお知らせを公開",
   "admin.ai.settings": "AI設定を変更",
   "admin.ai.autopost": "AI自動投稿を今すぐ実行",
