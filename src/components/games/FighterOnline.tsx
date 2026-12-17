@@ -9899,6 +9899,79 @@ function drawProjectiles(ctx: Ctx, m: MatchState) {
       ctx.moveTo(p.x - hx * len / 2, p.y - hy * len / 2);
       ctx.lineTo(p.x + hx * len / 2, p.y + hy * len / 2);
       ctx.stroke();
+    } else if (p.kind === "bullet") {
+      // V-2911-NEW340: ジョーカーの銃弾。本家は弾丸の軌跡が見える (旧は不可視)。
+      const a = Math.atan2(p.vy, p.vx);
+      const hx = Math.cos(a), hy = Math.sin(a);
+      ctx.lineCap = "round";
+      ctx.strokeStyle = "rgba(255,214,10,0.45)";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(p.x - hx * 34, p.y - hy * 34);
+      ctx.lineTo(p.x, p.y);
+      ctx.stroke();
+      ctx.strokeStyle = "#fff3a3";
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(p.x - hx * 20, p.y - hy * 20);
+      ctx.lineTo(p.x + hx * 4, p.y + hy * 4);
+      ctx.stroke();
+      ctx.fillStyle = "#ffffff";
+      circle(ctx, p.x, p.y, 2.4);
+    } else if (p.kind === "eiha") {
+      // V-2911-NEW340: エイハ/エイガオンの紫の呪い弾 (旧は不可視)。
+      const r = Math.max(10, p.radius);
+      const pulse = 1 + 0.08 * Math.sin(m.time * 18 + p.x * 0.05);
+      const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r * 1.7);
+      g.addColorStop(0, "#f3e8ff");
+      g.addColorStop(0.35, "#c084fc");
+      g.addColorStop(0.7, "rgba(124,58,237,0.55)");
+      g.addColorStop(1, "rgba(124,58,237,0)");
+      ctx.fillStyle = g;
+      circle(ctx, p.x, p.y, r * 1.7 * pulse);
+      ctx.fillStyle = "#7c3aed";
+      circle(ctx, p.x, p.y, r * 0.62);
+      ctx.fillStyle = "rgba(233,213,255,0.9)";
+      circle(ctx, p.x - r * 0.18, p.y - r * 0.2, r * 0.28);
+    } else if (p.kind === "flare" || p.kind === "megaflare" || p.kind === "gigaflare") {
+      // V-2911-NEW341: セフィロスのフレア系の火の玉 (旧は不可視)。
+      const r = Math.max(12, p.radius);
+      const pulse = 1 + 0.06 * Math.sin(m.time * 22 + p.y * 0.05);
+      const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r * 1.8);
+      g.addColorStop(0, "#ffffff");
+      g.addColorStop(0.3, "#ffd60a");
+      g.addColorStop(0.65, "rgba(255,123,0,0.6)");
+      g.addColorStop(1, "rgba(255,59,48,0)");
+      ctx.fillStyle = g;
+      circle(ctx, p.x, p.y, r * 1.8 * pulse);
+      ctx.fillStyle = "#ff7b00";
+      circle(ctx, p.x, p.y, r * 0.72);
+      ctx.fillStyle = "#fff3a3";
+      circle(ctx, p.x - r * 0.15, p.y - r * 0.18, r * 0.34);
+    } else if (p.kind === "shadowFlare") {
+      // V-2911-NEW341: シャドウフレアの闇のサージ (旧は不可視。付着後の周回球とは別)。
+      const r = Math.max(12, p.radius);
+      const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r * 1.8);
+      g.addColorStop(0, "#e9d5ff");
+      g.addColorStop(0.35, "#7c3aed");
+      g.addColorStop(0.7, "rgba(49,10,101,0.65)");
+      g.addColorStop(1, "rgba(49,10,101,0)");
+      ctx.fillStyle = g;
+      circle(ctx, p.x, p.y, r * 1.8);
+      ctx.fillStyle = "#2e1065";
+      circle(ctx, p.x, p.y, r * 0.66);
+      ctx.strokeStyle = "rgba(192,132,252,0.9)";
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, r * 0.92, m.time * 6, m.time * 6 + Math.PI * 1.4);
+      ctx.stroke();
+    } else {
+      // V-2911-NEW340/341: 未知の飛び道具も不可視にしない汎用フォールバック。
+      const r = Math.max(8, p.radius);
+      ctx.fillStyle = "rgba(255,243,163,0.5)";
+      circle(ctx, p.x, p.y, r * 1.4);
+      ctx.fillStyle = "#ffffff";
+      circle(ctx, p.x, p.y, r * 0.6);
     }
 
     ctx.restore();
@@ -11292,8 +11365,22 @@ function drawFighter(
 
   // ため中のオーラ (本家式: ため中は体が白く点滅する。金色の輪や火花は本家にないので出さない)。
   // サムスのチャージショットもため対象 (V-C5): ため中は白く点滅し、アームキャノンが光る。
-  const charge = f.smashCharge ? Math.min(1, f.smashCharge.t) : f.punchCharging ? f.punchCharge : f.samusCharging ? f.samusCharge : 0;
-  const charging = !!f.smashCharge || f.punchCharging || f.samusCharging;
+  // V-2911-NEW342: 必殺ため (ポンプ/シールドブレイカー/弓/フレア等) も白点滅の対象にする。
+  const charge = f.smashCharge ? Math.min(1, f.smashCharge.t)
+    : f.punchCharging ? f.punchCharge
+    : f.samusCharging ? f.samusCharge
+    : f.shieldBreakerCharging ? f.shieldBreakerCharge
+    : f.hammerCharging ? f.hammerCharge
+    : f.fluddCharging ? f.fluddCharge
+    : f.linkBowCharging ? f.linkBowCharge
+    : f.skullCharging ? f.skullCharge
+    : f.flareCharging ? Math.min(1, f.flareChargeF / 103)
+    : f.shadowFlareCharging ? Math.min(1, f.shadowFlareChargeF / 60)
+    : f.gyroCharging ? Math.min(1, f.gyroChargeF / 92)
+    : f.chromFlareCharging ? Math.min(1, f.chromFlareChargeF / 240)
+    : f.macLungeCharging ? Math.min(1, f.macLungeChargeF / 119)
+    : 0;
+  const charging = !!f.smashCharge || f.punchCharging || f.samusCharging || f.shieldBreakerCharging || f.hammerCharging || f.fluddCharging || f.linkBowCharging || f.skullCharging || f.flareCharging || f.shadowFlareCharging || f.gyroCharging || f.chromFlareCharging || f.macLungeCharging;
   if (charging) {
     ctx.save();
     // V-2911-NEW326: 白い円の輪ではなく体そのものが白く点滅する (本家式)。
@@ -12268,14 +12355,7 @@ function formatTime(sec: number) {
 
 // ---- ステージ選択 (エンジンの STAGES をそのまま読む。増えたら自動で出る) ----
 
-/** 足場の構成から短い説明を作る (例: 広い足場・すり抜け足場3つ / 平ら)。 */
-function stageDesc(stage: StageDef, form: StageForm = "normal"): string {
-  const oneWay = stage.platforms.filter((p) => p.oneWay).length;
-  const main = stage.platforms.find((p) => !p.oneWay);
-  const widthLabel = !main ? "足場なし" : main.w >= 950 ? "広い足場" : main.w <= 600 ? "狭い足場" : "標準の足場";
-  const platLabel = form === "omega" ? "平ら（Ω化）" : form === "battlefield" ? "すり抜け足場3つ（戦場化）" : oneWay === 0 ? "平ら" : `すり抜け足場${oneWay}つ`;
-  return `${widthLabel}・${platLabel}`;
-}
+// V-2911-NEW345: ステージ説明文 (stageDesc) は本家にないため削除。
 
 /** ステージフォーム (P2-11): 通常 / Ω化 (終点化: 主足場のみ) / 戦場化 (戦場の3足場)。
     本家通り、ブラストゾーン・背景・主足場はステージのまま、足場だけ変わる。
@@ -12338,15 +12418,7 @@ function StagePreview({ stageId, large, form }: { stageId: string; large?: boole
     ctx.scale(s, s);
     drawStage(ctx, stageId, 0, stageFormPlatforms(stage, form ?? "normal"), undefined, undefined, undefined, undefined, { stageForm: form ?? "normal" });
     ctx.restore();
-    // スポーン点 (黄色い点) はワールド座標のまま描く。
-    const sx = W / STAGE_W;
-    const sy = H / STAGE_H;
-    ctx.fillStyle = "#ffd60a";
-    for (const sp of stage.spawns) {
-      ctx.beginPath();
-      ctx.arc(sp.x * sx, (sp.y + 24) * sy, large ? 6 : 4, 0, Math.PI * 2);
-      ctx.fill();
-    }
+    // V-2911-NEW345: スポーン点の黄色ドットは本家にないため描かない。
   }, [stageId, large, form]);
   return <canvas ref={ref} className="block w-full h-auto" style={{ aspectRatio: "220 / 124" }} />;
 }
@@ -12413,12 +12485,9 @@ function StageSelectGrid({ stageId, onSelect, form }: { stageId: string; onSelec
           }`}
         >
           <StagePreview stageId={s.id} form={form} />
-          {stageId === s.id && (
-            <span className="absolute right-2 top-2 rounded-full bg-yellow-300 px-2 py-0.5 text-xs font-black text-slate-900 shadow">選択中</span>
-          )}
+          {/* V-2911-NEW345: 「選択中」バッジは本家にないため出さない (枠の光で示す)。 */}
           <div className="bg-black/40 px-3 py-2">
             <div className="text-white font-black text-sm leading-tight">{s.name}</div>
-            <div className="text-sm text-white/85">{stageDesc(s)}</div>
           </div>
         </button>
       ))}
@@ -18649,7 +18718,6 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
               <StagePreview stageId={stageId} large />
               <div className="bg-black/40 px-3 py-2">
                 <div className="text-sm font-black text-white">{getStageCached(stageId).name}</div>
-                <div className="text-sm text-white/85">{stageDesc(getStageCached(stageId))}</div>
               </div>
             </div>
             {/* V-0906-NEW7: ステージ曲の選択 (本家: ステージ選択で曲を選べる)。
@@ -21848,7 +21916,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                           {/* V-2911-NEW186: 速度は本家の km/h。detailStats は m/s 保存のため表示で ×3.6。 */}
                           <div>ふっとばし距離 {p.maxLaunchDist.toFixed(1)}m ／ 最大ふっとび速度 {((detailStats?.maxLaunchSpeed[slot - 1] ?? 0) * 3.6).toFixed(1)}km/h</div>
                           <div>地上 {fmtStatTime(p.groundTime)} ／ 空中 {fmtStatTime(p.airTime)}</div>
-                          <div>泳いだ時間 {fmtStatTime(p.swimTime ?? 0)}</div>
+                          {(p.swimTime ?? 0) > 0 && <div>泳いだ時間 {fmtStatTime(p.swimTime ?? 0)}</div>}
                           <div>命中率 {p.attacksThrown > 0 ? `${Math.round((p.attacksHit / p.attacksThrown) * 100)}%` : "—"} ／ 最大ふっとばし速度 {((detailStats?.maxLauncherSpeed[slot - 1] ?? 0) * 3.6).toFixed(1)}km/h</div>
                           <div>地上攻撃 {detailStats?.groundAttacks[slot - 1] ?? 0} ／ 空中攻撃 {detailStats?.airAttacks[slot - 1] ?? 0} ／ スマッシュ攻撃 {detailStats?.smashAttacks[slot - 1] ?? 0}</div>
                           <div>つかみ {detailStats?.grabs[slot - 1] ?? 0} ／ 投げ {detailStats?.throws[slot - 1] ?? 0} ／ 崖つかみ {detailStats?.edgeGrabs[slot - 1] ?? 0} ／ 飛び道具 {detailStats?.projectiles[slot - 1] ?? 0}</div>
@@ -21856,7 +21924,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                           <div>切りふだ {p.fsUsed ?? 0}回</div>
                           {hud.teamMode && <div>チーム攻撃 {p.teamAttacks ?? 0}</div>}
                           <div>最長無攻撃 {fmtStatTime(Math.max(p.longestNoAttack, hud.fightTime - p.lastAttackAt))}</div>
-                          <div>変身時間 {fmtStatTime(p.transformTime ?? 0)}</div>
+                          {(p.transformTime ?? 0) > 0 && <div>変身時間 {fmtStatTime(p.transformTime ?? 0)}</div>}
                           {/* 戦闘力の増減 (+N/-N 大きく色付き)・ランクアップ・連勝・
                               ロースター戦闘力は ResultRatingDelta に集約。 */}
                           {d && <ResultRatingDelta d={d} />}
