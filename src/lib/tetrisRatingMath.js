@@ -2,8 +2,8 @@ const TETRIS_RATING_LOSS_CAP = 20;
 const TETRIS_PROVISIONAL_GAMES = 10;
 
 function tetrisRatingK(games, rating) {
-  if (games < TETRIS_PROVISIONAL_GAMES) return 28;
-  return rating >= 2100 ? 18 : 24;
+  if (games < TETRIS_PROVISIONAL_GAMES) return 24;
+  return rating >= 2100 ? 16 : 20;
 }
 
 function capTetrisLoss(loss) {
