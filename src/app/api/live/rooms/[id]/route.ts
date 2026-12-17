@@ -13,6 +13,17 @@ import { ensureLiveArchiveStarted, stopLiveArchiveForStream } from "@/lib/liveAr
 import { countLiveViewers, liveSharePath, shouldEndHostAbsentStream, shouldPromoteObsStream } from "@/lib/liveStreamState";
 
 type Ctx = { params: Promise<{ id: string }> };
+
+/** 予約日時の検証。作成時と同じ仕様（現在より後・30日以内）を変更時にも守る。 */
+function parseScheduledAt(value: unknown): { ok: true; date: Date } | { ok: false; error: string } {
+  if (typeof value !== "string" || !value) return { ok: false, error: "予約日時を指定してください" };
+  const date = new Date(value);
+  const ahead = date.getTime() - Date.now();
+  if (!(ahead > 0 && ahead <= 30 * 24 * 60 * 60_000)) {
+    return { ok: false, error: "予約日時は現在より後、30日以内で指定してください" };
+  }
+  return { ok: true, date };
+}
 const creatorSelect = { id: true, username: true, displayName: true, avatarUrl: true, isVerified: true, isPrivate: true } as const;
 
 export async function GET(_req: Request, context: Ctx) {
@@ -127,6 +138,28 @@ export async function PATCH(req: Request, context: Ctx) {
   }
   let body: any;
   try { body = await req.json(); } catch { return NextResponse.json({ error: "入力が不正です" }, { status: 400 }); }
+  // 予約のキャンセル（予約中のものだけを原子的に終了へ。開始済みを誤って終わらせない）
+  if (body?.cancelScheduled === true) {
+    if (stream.status !== "scheduled") return NextResponse.json({ error: "予約中の配信ではありません" }, { status: 409 });
+    const moved = await prisma.liveStream.updateMany({
+      where: { id, status: "scheduled" }, data: { status: "ended", endedAt: new Date() },
+    });
+    if (moved.count === 0) return NextResponse.json({ error: "予約中の配信ではありません" }, { status: 409 });
+    return NextResponse.json({ id, status: "ended", cancelled: true }, { headers: { "Cache-Control": "no-store" } });
+  }
+  // 予約日時の変更だけ（設定フォーム全体を送らずに日時だけ変える経路）
+  if (body?.scheduledAt !== undefined && body?.settings === undefined) {
+    if (stream.status !== "scheduled") return NextResponse.json({ error: "予約中の配信のみ日時を変更できます" }, { status: 409 });
+    const parsedAt = parseScheduledAt(body.scheduledAt);
+    if (parsedAt.ok === false) return NextResponse.json({ error: parsedAt.error }, { status: 400 });
+    const moved = await prisma.liveStream.updateMany({
+      where: { id, status: "scheduled" }, data: { scheduledAt: parsedAt.date },
+    });
+    if (moved.count === 0) return NextResponse.json({ error: "予約中の配信のみ日時を変更できます" }, { status: 409 });
+    void broadcastLiveEvent(stream.roomName, { type: "settings", settings: { scheduledAt: parsedAt.date.toISOString() } })
+      .catch((err) => console.error("[live.schedule.broadcast] failed", err));
+    return NextResponse.json({ id, status: "scheduled", scheduledAt: parsedAt.date }, { headers: { "Cache-Control": "no-store" } });
+  }
   // 共同配信者の更新（配信者のみ・終了後は不可）。設定フォームとは別経路にして
   // 既存の設定保存を壊さない。
   if (body?.coHostIds !== undefined) {
@@ -173,9 +206,18 @@ export async function PATCH(req: Request, context: Ctx) {
     if (settings.thumbnailUrl && !isAllowedPostImageUrl(settings.thumbnailUrl, { requireImageExtension: true })) {
       return NextResponse.json({ error: "サムネイルはアップロードした画像だけ使えます" }, { status: 400 });
     }
+    // 設定と一緒に予約日時も変えられる（予約中のみ・作成時と同じ30日以内の検証）
+    let scheduledAt: Date | undefined;
+    if (body.scheduledAt !== undefined) {
+      if (stream.status !== "scheduled") return NextResponse.json({ error: "予約中の配信のみ日時を変更できます" }, { status: 409 });
+      const parsedAt = parseScheduledAt(body.scheduledAt);
+      if (parsedAt.ok === false) return NextResponse.json({ error: parsedAt.error }, { status: 400 });
+      scheduledAt = parsedAt.date;
+    }
     const updated = await prisma.liveStream.update({
       where: { id },
       data: {
+        ...(scheduledAt ? { scheduledAt } : {}),
         title: settings.title, description: settings.description || null,
         visibility: settings.visibility, category: settings.category,
         thumbnailUrl: settings.thumbnailUrl, tags: settings.tags,
@@ -191,7 +233,7 @@ export async function PATCH(req: Request, context: Ctx) {
       select: {
         id: true, title: true, description: true, visibility: true, category: true,
         thumbnailUrl: true, tags: true, chatEnabled: true, captionsDefault: true,
-        archiveEnabled: true, archiveStatus: true,
+        archiveEnabled: true, archiveStatus: true, status: true, scheduledAt: true,
       },
     });
     // 視聴中の画面にも即反映する

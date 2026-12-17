@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { canViewLiveStream } from "@/lib/liveStreamAccess";
 import { broadcastLiveEvent } from "@/lib/liveKitServer";
+import { emitLiveDockLike } from "@/lib/liveDockRealtime";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -48,5 +49,6 @@ export async function POST(_req: Request, context: Ctx) {
   });
   void broadcastLiveEvent(stream.roomName, { type: "like", likeCount: result.likeCount })
     .catch((err) => console.error("[live.like.broadcast] failed", err));
+  emitLiveDockLike(id, result.likeCount);
   return NextResponse.json(result, { headers: { "Cache-Control": "no-store" } });
 }

@@ -272,7 +272,7 @@ function hmacSha256(key: Buffer | string, value: string): Buffer {
   return createHmac("sha256", key).update(value).digest();
 }
 
-export function createLiveArchiveDownloadUrl(objectKey: string, expiresInSeconds = 300): string {
+export function createLiveArchiveDownloadUrl(objectKey: string, expiresInSeconds = 300, method: "GET" | "HEAD" | "DELETE" = "GET"): string {
   const storage = getLiveArchiveStorageConfig();
   if (!storage) throw new Error("アーカイブ保存先が未設定です");
   const endpoint = new URL(storage.endpoint);
@@ -293,7 +293,7 @@ export function createLiveArchiveDownloadUrl(objectKey: string, expiresInSeconds
   ].sort(([a], [b]) => a.localeCompare(b));
   const canonicalQuery = query.map(([key, value]) => `${awsEncode(key)}=${awsEncode(value)}`).join("&");
   const canonicalRequest = [
-    "GET", canonicalUri, canonicalQuery, `host:${endpoint.host}\n`, "host", "UNSIGNED-PAYLOAD",
+    method, canonicalUri, canonicalQuery, `host:${endpoint.host}\n`, "host", "UNSIGNED-PAYLOAD",
   ].join("\n");
   const stringToSign = [
     "AWS4-HMAC-SHA256", amzDate, scope, createHash("sha256").update(canonicalRequest).digest("hex"),
@@ -306,3 +306,32 @@ export function createLiveArchiveDownloadUrl(objectKey: string, expiresInSeconds
   return `${endpoint.origin}${canonicalUri}?${canonicalQuery}&X-Amz-Signature=${signature}`;
 }
 
+
+export type LiveArchiveObjectHead = { exists: boolean; sizeBytes: bigint | null };
+
+/** HEAD the archive object. Returns null when storage is not configured. */
+export async function headLiveArchiveObject(objectKey: string): Promise<LiveArchiveObjectHead | null> {
+  if (!liveArchiveStorageReady()) return null;
+  const url = createLiveArchiveDownloadUrl(objectKey, 120, "HEAD");
+  const res = await fetch(url, { method: "HEAD", cache: "no-store", redirect: "error" });
+  if (res.status === 404) return { exists: false, sizeBytes: null };
+  if (!res.ok) throw new Error(`アーカイブ保存先の確認に失敗しました (${res.status})`);
+  const len = res.headers.get("content-length");
+  let sizeBytes: bigint | null = null;
+  if (len && /^\d+$/.test(len)) { try { sizeBytes = BigInt(len); } catch { sizeBytes = null; } }
+  return { exists: true, sizeBytes };
+}
+
+/**
+ * Delete the archive object from S3-compatible storage.
+ * Returns "skipped" when storage is not configured (caller decides whether
+ * the DB row may be cleared anyway), "deleted" on success/already-gone.
+ */
+export async function deleteLiveArchiveObject(objectKey: string): Promise<"deleted" | "skipped"> {
+  if (!liveArchiveStorageReady()) return "skipped";
+  const url = createLiveArchiveDownloadUrl(objectKey, 120, "DELETE");
+  const res = await fetch(url, { method: "DELETE", cache: "no-store", redirect: "error" });
+  // S3 DELETE is idempotent: 204/200 success, 404 means already gone.
+  if (res.ok || res.status === 404) return "deleted";
+  throw new Error(`アーカイブ動画の削除に失敗しました (${res.status})`);
+}

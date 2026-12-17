@@ -90,7 +90,8 @@ export async function GET() {
     return {
       id: s.id, title: s.title, description: s.description, visibility: s.visibility, status,
       category: s.category, thumbnailUrl: s.thumbnailUrl, tags: s.tags,
-      chatEnabled: s.chatEnabled, likeCount: s.likeCount,
+      chatEnabled: s.chatEnabled, captionsDefault: s.captionsDefault, archiveEnabled: s.archiveEnabled,
+      isMine: s.creatorId === viewerId, likeCount: s.likeCount,
       startedAt, scheduledAt: s.scheduledAt,
       creator: { id: s.creator.id, username: s.creator.username, displayName: s.creator.displayName, avatarUrl: s.creator.avatarUrl, isVerified: s.creator.isVerified },
       viewerCount, messageCount: s._count.messages,

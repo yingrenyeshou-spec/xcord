@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
+import { getLiveArchiveUsage } from "@/lib/liveArchive";
 
 export async function GET() {
   const session = await getServerSession(authOptions);
@@ -25,7 +26,9 @@ export async function GET() {
       archiveFileSizeBytes: true,
     },
   });
+  const usage = await getLiveArchiveUsage(session.user.id);
   return NextResponse.json({
+    usage,
     archives: rows.map((row) => ({
       ...row,
       archiveFileSizeBytes: row.archiveFileSizeBytes?.toString() ?? null,

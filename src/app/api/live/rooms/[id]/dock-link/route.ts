@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { createLiveDockToken } from "@/lib/liveDockToken";
+import { disconnectStaleLiveDockSockets } from "@/lib/liveDockRealtime";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -41,6 +42,9 @@ export async function POST(req: Request, context: Ctx) {
       })).dockTokenVersion
     : stream.dockTokenVersion;
 
+  // 再発行で旧世代の接続済みドックソケットもその場で切る
+  // (REST の 401 だけでは受信が止まらないため)。
+  if (regenerate) void disconnectStaleLiveDockSockets(id, version);
   const issued = createLiveDockToken({ streamId: id, creatorId: stream.creatorId, version });
   if (!issued) {
     return NextResponse.json({ error: "ドックURLを発行できませんでした" }, { status: 500 });

@@ -1,6 +1,8 @@
 import { prisma } from "@/lib/prisma";
 import { logger } from "@/lib/logger";
 import {
+  deleteLiveArchiveObject,
+  headLiveArchiveObject,
   liveArchiveStorageReady,
   startLiveArchiveEgress,
   stopLiveArchiveEgress,
@@ -193,4 +195,122 @@ export async function finalizeLiveArchiveEgress(egressInfo: any): Promise<void> 
       },
     });
   }
+}
+
+export class LiveArchiveActionError extends Error {
+  status: number;
+  constructor(message: string, status = 400) { super(message); this.status = status; }
+}
+
+/** Free-tier archive storage quota shown in the UI (10 GB). */
+export const LIVE_ARCHIVE_QUOTA_BYTES = BigInt(10) * BigInt(1024) ** BigInt(3);
+
+export async function getLiveArchiveUsage(creatorId: string) {
+  const [own, total] = await Promise.all([
+    prisma.liveStream.aggregate({
+      where: { creatorId, archiveStatus: "ready" },
+      _sum: { archiveFileSizeBytes: true }, _count: { _all: true },
+    }),
+    prisma.liveStream.aggregate({
+      where: { archiveStatus: "ready" },
+      _sum: { archiveFileSizeBytes: true }, _count: { _all: true },
+    }),
+  ]);
+  return {
+    ownBytes: (own._sum.archiveFileSizeBytes ?? BigInt(0)).toString(),
+    ownCount: own._count._all,
+    totalBytes: (total._sum.archiveFileSizeBytes ?? BigInt(0)).toString(),
+    totalCount: total._count._all,
+    quotaBytes: LIVE_ARCHIVE_QUOTA_BYTES.toString(),
+    storageConfigured: liveArchiveStorageReady(),
+  };
+}
+
+/**
+ * Owner-only archive deletion: remove the S3 object first, then clear the DB
+ * archive fields (archiveStatus="deleted" hides it from the archive list).
+ * If an object exists but storage keys are unset, refuse (503) instead of
+ * orphaning the object; archives with no object can always be cleared.
+ */
+export async function deleteLiveArchive(streamId: string, creatorId: string): Promise<void> {
+  const stream = await prisma.liveStream.findUnique({
+    where: { id: streamId },
+    select: { creatorId: true, status: true, archiveStatus: true, archiveObjectKey: true },
+  });
+  if (!stream || stream.creatorId !== creatorId) throw new LiveArchiveActionError("アーカイブが見つかりません", 404);
+  if (stream.archiveStatus === "deleted") return;
+  if (stream.status === "live" || ["starting", "recording", "processing"].includes(stream.archiveStatus)) {
+    throw new LiveArchiveActionError("録画・処理中のアーカイブは削除できません。配信終了後に削除してください", 409);
+  }
+  if (stream.archiveObjectKey) {
+    let result: "deleted" | "skipped";
+    try {
+      result = await deleteLiveArchiveObject(stream.archiveObjectKey);
+    } catch (error) {
+      logger.error("Live archive object delete failed", { streamId, message: archiveErrorMessage(error) });
+      throw new LiveArchiveActionError("保存先の動画を削除できませんでした。時間をおいて再試行してください", 502);
+    }
+    if (result === "skipped") {
+      throw new LiveArchiveActionError("アーカイブ保存先が未設定のため動画を削除できません。管理者が保存先を設定した後に再試行してください", 503);
+    }
+  }
+  await prisma.liveStream.updateMany({
+    where: { id: streamId, creatorId },
+    data: {
+      archiveEnabled: false, archiveStatus: "deleted", archiveEgressId: null,
+      archiveObjectKey: null, archiveFileSizeBytes: null, archiveDurationSec: null,
+      archiveReadyAt: null, archiveError: null,
+    },
+  });
+}
+
+/**
+ * Retry from the archive list. While live this restarts Egress recording.
+ * After the stream ended the recording cannot be redone, so retry re-checks
+ * the storage object: a file that actually landed (e.g. the completion
+ * webhook was lost) is promoted back to "ready".
+ */
+export async function retryLiveArchiveFromList(streamId: string, creatorId: string): Promise<{ archiveStatus: string }> {
+  const stream = await prisma.liveStream.findUnique({
+    where: { id: streamId },
+    select: { creatorId: true, status: true, archiveStatus: true, archiveObjectKey: true },
+  });
+  if (!stream || stream.creatorId !== creatorId) throw new LiveArchiveActionError("アーカイブが見つかりません", 404);
+  if (stream.status === "live") {
+    await retryLiveArchive(streamId, creatorId);
+    const after = await prisma.liveStream.findUnique({ where: { id: streamId }, select: { archiveStatus: true } });
+    return { archiveStatus: after?.archiveStatus ?? stream.archiveStatus };
+  }
+  if (stream.archiveStatus === "ready") throw new LiveArchiveActionError("このアーカイブはすでに再生できます", 409);
+  if (!["failed", "unavailable", "processing", "waiting"].includes(stream.archiveStatus)) {
+    throw new LiveArchiveActionError("このアーカイブは再試行できません", 409);
+  }
+  if (!stream.archiveObjectKey) {
+    throw new LiveArchiveActionError("録画ファイルが作成されていないため復旧できません。次回の配信から録画されます", 409);
+  }
+  if (!liveArchiveStorageReady()) {
+    throw new LiveArchiveActionError("アーカイブ保存先が未設定です。管理者が保存先を設定した後に再試行してください", 503);
+  }
+  let head;
+  try {
+    head = await headLiveArchiveObject(stream.archiveObjectKey);
+  } catch (error) {
+    logger.error("Live archive retry head failed", { streamId, message: archiveErrorMessage(error) });
+    throw new LiveArchiveActionError("保存先を確認できませんでした。時間をおいて再試行してください", 502);
+  }
+  if (!head?.exists) {
+    await prisma.liveStream.updateMany({
+      where: { id: streamId, creatorId },
+      data: { archiveStatus: "failed", archiveError: "保存先に録画ファイルが見つかりませんでした" },
+    });
+    throw new LiveArchiveActionError("保存先に録画ファイルが見つかりませんでした", 409);
+  }
+  await prisma.liveStream.updateMany({
+    where: { id: streamId, creatorId },
+    data: {
+      archiveStatus: "ready", archiveReadyAt: new Date(), archiveError: null,
+      ...(head.sizeBytes !== null ? { archiveFileSizeBytes: head.sizeBytes } : {}),
+    },
+  });
+  return { archiveStatus: "ready" };
 }

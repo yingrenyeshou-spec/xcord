@@ -6,7 +6,7 @@
 // そのため色は CSS 変数と明示色で指定し、背景と同化しないようにする。
 
 import { FormEvent, useRef, useState } from "react";
-import { Captions, Film, Globe, ImagePlus, Loader2, Lock, MessageSquare, X } from "lucide-react";
+import { CalendarClock, Captions, Film, Globe, ImagePlus, Loader2, Lock, MessageSquare, X } from "lucide-react";
 import { LIVE_CATEGORIES, normalizeLiveTags, type LiveSettingsInput } from "@/lib/liveSettings";
 
 export type LiveSettingsValues = LiveSettingsInput;
@@ -50,12 +50,22 @@ function Toggle({
 
 export default function LiveSettingsForm({
   initial, submitLabel, busy, onSubmit, archiveEditable = true,
+  scheduledAt, onScheduledAtChange, scheduledRequired = false,
+  onCancelScheduled, cancelScheduledBusy = false,
 }: {
   initial: LiveSettingsValues;
   submitLabel: string;
   busy: boolean;
   onSubmit: (values: LiveSettingsValues) => void;
   archiveEditable?: boolean;
+  /** datetime-local の値。undefined のとき予約日時欄を出さない（配信中の設定編集など）。
+   *  空文字は「予約なし（すぐ配信）」。予約の編集では scheduledRequired で空欄を禁止する。 */
+  scheduledAt?: string;
+  onScheduledAtChange?: (value: string) => void;
+  scheduledRequired?: boolean;
+  /** 渡すと「予約を取り消す」ボタンを出す（予約の編集時のみ想定）。 */
+  onCancelScheduled?: () => void;
+  cancelScheduledBusy?: boolean;
 }) {
   const [title, setTitle] = useState(initial.title);
   const [description, setDescription] = useState(initial.description);
@@ -85,6 +95,20 @@ export default function LiveSettingsForm({
     } finally { setUploading(false); }
   }
 
+  // 予約日時の検証はサーバー（現在より後・30日以内）と同じ条件を先に見る。
+  const scheduledError = (() => {
+    if (scheduledAt === undefined) return "";
+    if (!scheduledAt) return scheduledRequired ? "予約日時を指定してください" : "";
+    const ahead = new Date(scheduledAt).getTime() - Date.now();
+    if (!(ahead > 0)) return "予約日時は現在より後を指定してください";
+    if (ahead > 30 * 24 * 60 * 60_000) return "予約日時は30日以内で指定してください";
+    return "";
+  })();
+  const toLocalInput = (d: Date) => {
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     onSubmit({
@@ -101,6 +125,20 @@ export default function LiveSettingsForm({
         <input required maxLength={100} value={title} onChange={(e) => setTitle(e.target.value)}
           className={inputClass} placeholder="例: テトリス対戦！格上挑戦" />
       </label>
+
+      {scheduledAt !== undefined && (
+        <label className={labelClass}>
+          <span className="inline-flex items-center gap-1.5"><CalendarClock size={16} className="text-rose-500" />配信予約日時
+            {!scheduledRequired && <span className="font-medium text-[color-mix(in_srgb,var(--text-primary)_55%,transparent)]">（空欄ならすぐに配信ルームを作ります・30日以内）</span>}
+            {scheduledRequired && <span className="font-medium text-[color-mix(in_srgb,var(--text-primary)_55%,transparent)]">（30日以内）</span>}
+          </span>
+          <input type="datetime-local" value={scheduledAt} required={scheduledRequired}
+            min={toLocalInput(new Date())} max={toLocalInput(new Date(Date.now() + 30 * 24 * 60 * 60_000))}
+            onChange={(e) => onScheduledAtChange?.(e.target.value)}
+            className={inputClass} aria-invalid={!!scheduledError} />
+          {scheduledError && <span role="alert" className="mt-1 block text-sm font-bold text-rose-500">{scheduledError}</span>}
+        </label>
+      )}
 
       <div>
         <span className={labelClass}>カテゴリ</span>
@@ -193,10 +231,16 @@ export default function LiveSettingsForm({
           sub={!archiveEditable ? "配信開始後は変更できません" : archiveEnabled ? "配信の映像と音声を録画し、終了後に自分だけ再生できます" : "この配信は録画・保存しません"} />
       </div>
 
-      <button disabled={busy || uploading || !title.trim()}
+      <button disabled={busy || uploading || !title.trim() || !!scheduledError}
         className="rounded-xl bg-rose-600 px-6 py-3 text-[15px] font-extrabold text-white shadow-lg shadow-rose-600/30 transition hover:bg-rose-500 disabled:opacity-50">
         {busy ? "保存中…" : submitLabel}
       </button>
+      {onCancelScheduled && (
+        <button type="button" disabled={busy || cancelScheduledBusy} onClick={onCancelScheduled}
+          className="rounded-xl border-2 border-rose-500/60 px-6 py-2.5 text-sm font-extrabold text-rose-500 transition hover:bg-rose-500/10 disabled:opacity-50">
+          {cancelScheduledBusy ? "取り消し中…" : "この予約を取り消す"}
+        </button>
+      )}
     </form>
   );
 }

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { io, type Socket } from "socket.io-client";
 import { BadgeCheck, Eye, Heart, Radio, UserPlus, Users } from "lucide-react";
 import { formatLiveElapsed, liveNameColor } from "@/lib/liveSettings";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
@@ -35,22 +36,6 @@ type DockStream = {
 };
 
 const FONT_SIZES = [14, 16, 18] as const;
-
-// ドック全体を毎秒再描画しないよう、経過時間表示だけを分離する。
-function DockElapsed({ startedAt }: { startedAt: string }) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const tick = () => setNow(Date.now());
-    const timer = window.setInterval(tick, 10_000);
-    const onVisibility = () => { if (!document.hidden) tick(); };
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
-  }, []);
-  return <span className="tabular-nums">{formatLiveElapsed(startedAt, now)}</span>;
-}
 
 function Avatar({ user, streamer = false, size = 28 }: { user: UserLite; streamer?: boolean; size?: number }) {
   if (user.avatarUrl && isAllowedPostImageUrl(user.avatarUrl, { requireImageExtension: true })) {
@@ -87,6 +72,8 @@ export default function LiveObsDockClient({ streamId }: { streamId: string }) {
   const [loading, setLoading] = useState(true);
   const [fontSize, setFontSize] = useState<number>(16);
   const [newCount, setNewCount] = useState(0);
+  const [now, setNow] = useState(() => Date.now());
+  const [connected, setConnected] = useState(false);
 
   const tokenRef = useRef<string | null>(null);
   const lastMessageAtRef = useRef<string | null>(null);
@@ -96,11 +83,14 @@ export default function LiveObsDockClient({ streamId }: { streamId: string }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const pinnedRef = useRef(true);
   const pollCountRef = useRef(0);
-  const pollInFlightRef = useRef(false);
+  const socketRef = useRef<Socket | null>(null);
+  const connectedRef = useRef(false);
 
   useEffect(() => {
     const saved = Number(window.localStorage.getItem("xcord-live-dock-font-size"));
     if ((FONT_SIZES as readonly number[]).includes(saved)) setFontSize(saved);
+    const tick = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(tick);
   }, []);
 
   const scrollToBottom = useCallback(() => {
@@ -144,7 +134,16 @@ export default function LiveObsDockClient({ streamId }: { streamId: string }) {
       const el = scrollRef.current;
       const beforeHeight = el?.scrollHeight ?? 0;
       const beforeTop = el?.scrollTop ?? 0;
-      setMessages(incomingMessages.slice(-120));
+      setMessages((prev) => {
+        // 取得中にソケットで届いた分 (取得結果より新しいもの) は残す。
+        // 削除反映は incoming 側が正で、次回再同期でも揃う。
+        const incomingIds = new Set(incomingMessages.map((m) => m.id));
+        const latestIncomingAt = incomingMessages[incomingMessages.length - 1]?.createdAt ?? "";
+        const arrivedDuringFetch = prev.filter(
+          (m) => !incomingIds.has(m.id) && m.createdAt > latestIncomingAt
+        );
+        return [...incomingMessages, ...arrivedDuringFetch].slice(-120);
+      });
       if (el && !pinnedRef.current) {
         requestAnimationFrame(() => {
           el.scrollTop = beforeTop + (el.scrollHeight - beforeHeight);
@@ -164,7 +163,14 @@ export default function LiveObsDockClient({ streamId }: { streamId: string }) {
 
     const freshFollows = incomingFollows.filter((event) => !seenFollowIdsRef.current.has(event.id));
     incomingFollows.forEach((event) => seenFollowIdsRef.current.add(event.id));
-    setFollows(incomingFollows.slice(-10));
+    setFollows((prev) => {
+      const incomingIds = new Set(incomingFollows.map((event) => event.id));
+      const latestIncomingAt = incomingFollows[incomingFollows.length - 1]?.createdAt ?? "";
+      const arrivedDuringFetch = prev.filter(
+        (event) => !incomingIds.has(event.id) && event.createdAt > latestIncomingAt
+      );
+      return [...incomingFollows, ...arrivedDuringFetch].slice(-10);
+    });
     if (initialLoadedRef.current && freshFollows.length > 0) {
       setAlertQueue((prev) => [...prev, ...freshFollows].slice(-10));
       if (!pinnedRef.current) setNewCount((count) => count + freshFollows.length);
@@ -175,38 +181,143 @@ export default function LiveObsDockClient({ streamId }: { streamId: string }) {
     if (data.stream?.status === "ended") stoppedRef.current = true;
   }, [streamId]);
 
+  // リアルタイム受信 (2026-12-17): ドックトークンで Socket.IO に繋ぎ、
+  // チャット／削除／フォロー／いいねを即時受信する。接続中は2秒
+  // ポーリングを止め、視聴者数・配信状態・取りこぼしの補正
+  // だけ30秒ごとの再同期で行う。切断中のみ従来の2秒ポーリングに
+  // フォールバックし、再接続時に全体を合わせ直す。
   useEffect(() => {
     let alive = true;
-    const run = async () => {
-      // 非表示中・前回取得中はAPIアクセスを増やさない。
-      if (document.hidden || pollInFlightRef.current) return;
-      pollInFlightRef.current = true;
+    let fallbackTimer: number | null = null;
+    let resyncTimer: number | null = null;
+    let socket: Socket | null = null;
+
+    const runLoad = async (fullSync: boolean) => {
       try {
-        pollCountRef.current += 1;
-        // 削除されたコメントも反映できるよう、約30秒ごとに全体を合わせ直す。
-        const fullSync = pollCountRef.current === 1 || pollCountRef.current % 15 === 0;
-        try {
-          await load(fullSync);
-        } catch (e) {
-          if (alive) {
-            setLoading(false);
-            setError(e instanceof Error ? e.message : "チャットを取得できませんでした");
-          }
+        await load(fullSync);
+      } catch (e) {
+        if (alive) {
+          setLoading(false);
+          setError(e instanceof Error ? e.message : "チャットを取得できませんでした");
         }
-      } finally {
-        pollInFlightRef.current = false;
+      }
+      // 終了・トークン無効で停止したらソケットも止める
+      // (無効トークンで再接続を繰り返さない)。
+      if (stoppedRef.current) {
+        stopFallback();
+        if (resyncTimer !== null) window.clearInterval(resyncTimer);
+        resyncTimer = null;
+        socket?.disconnect();
       }
     };
-    void run();
-    const onVisibility = () => { if (!document.hidden) void run(); };
-    document.addEventListener("visibilitychange", onVisibility);
-    const timer = window.setInterval(() => void run(), 2000);
+    const startFallback = () => {
+      if (fallbackTimer !== null || stoppedRef.current) return;
+      pollCountRef.current = 0;
+      fallbackTimer = window.setInterval(() => {
+        pollCountRef.current += 1;
+        // 削除されたコメントも反映できるよう、約30秒ごとに全体を合わせ直す。
+        void runLoad(pollCountRef.current % 15 === 0);
+      }, 2000);
+    };
+    const stopFallback = () => {
+      if (fallbackTimer !== null) window.clearInterval(fallbackTimer);
+      fallbackTimer = null;
+    };
+
+    void runLoad(true);
+
+    const token = new URLSearchParams(window.location.search).get("token");
+    if (token) tokenRef.current = token;
+    if (!token) {
+      return () => {
+        alive = false;
+      };
+    }
+
+    // 共有ソケット (getSocket) は使わない: ドックはセッションではなく
+    // ドックトークンで認証する専用接続にする。
+    socket = io(process.env.NEXT_PUBLIC_SOCKET_URL || undefined, {
+      auth: { dockToken: token },
+      transports: ["websocket", "polling"],
+      tryAllTransports: true,
+      reconnection: true,
+      reconnectionAttempts: Infinity,
+      reconnectionDelay: 500,
+      reconnectionDelayMax: 5000,
+      timeout: 10000,
+    });
+    socketRef.current = socket;
+
+    socket.on("connect", () => {
+      connectedRef.current = true;
+      if (alive) setConnected(true);
+      stopFallback();
+      // 切断中に取りこぼした分 (削除含む) を合わせ直す。
+      if (initialLoadedRef.current) void runLoad(true);
+    });
+    const onDisconnected = () => {
+      connectedRef.current = false;
+      if (alive) setConnected(false);
+      startFallback();
+    };
+    socket.on("disconnect", onDisconnected);
+    socket.on("connect_error", onDisconnected);
+    // 再発行で旧URLが失効した／期限切れ: REST で正式なエラー表示に寄せる。
+    socket.on("live:dock-revoked", () => void runLoad(true));
+    socket.on("auth:expired", () => void runLoad(true));
+
+    socket.on("live:message", (payload: { streamId?: string; message?: Message }) => {
+      const message = payload?.message;
+      if (!message?.id || !message.user?.id || typeof message.content !== "string") return;
+      if (payload.streamId && payload.streamId !== streamId) return;
+      if (!lastMessageAtRef.current || message.createdAt > lastMessageAtRef.current) {
+        lastMessageAtRef.current = message.createdAt;
+      }
+      setMessages((prev) => {
+        if (prev.some((m) => m.id === message.id)) return prev;
+        if (!pinnedRef.current) setNewCount((count) => count + 1);
+        return [...prev, message].slice(-160);
+      });
+    });
+    socket.on("live:message-deleted", (payload: { streamId?: string; messageId?: string }) => {
+      if (!payload?.messageId) return;
+      if (payload.streamId && payload.streamId !== streamId) return;
+      setMessages((prev) => prev.filter((m) => m.id !== payload.messageId));
+    });
+    socket.on("live:follow", (event: FollowEvent) => {
+      if (!event?.id || event.streamId !== streamId || !event.follower?.id) return;
+      if (seenFollowIdsRef.current.has(event.id)) return;
+      seenFollowIdsRef.current.add(event.id);
+      setFollows((prev) => [...prev, event].slice(-10));
+      if (typeof event.followerCount === "number") {
+        setStream((prev) => (prev ? { ...prev, followerCount: event.followerCount as number } : prev));
+      }
+      if (initialLoadedRef.current) {
+        setAlertQueue((prev) => [...prev, event].slice(-10));
+        if (!pinnedRef.current) setNewCount((count) => count + 1);
+      }
+    });
+    socket.on("live:like", (payload: { streamId?: string; likeCount?: number }) => {
+      if (typeof payload?.likeCount !== "number") return;
+      if (payload.streamId && payload.streamId !== streamId) return;
+      setStream((prev) => (prev ? { ...prev, likeCount: payload.likeCount as number } : prev));
+    });
+
+    // 接続できるまでは従来通り2秒ポーリングで表示を止めない。
+    startFallback();
+    resyncTimer = window.setInterval(() => {
+      if (connectedRef.current && !stoppedRef.current) void runLoad(true);
+    }, 30_000);
+
     return () => {
       alive = false;
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
+      stopFallback();
+      if (resyncTimer !== null) window.clearInterval(resyncTimer);
+      socket?.disconnect();
+      if (socketRef.current === socket) socketRef.current = null;
+      connectedRef.current = false;
     };
-  }, [load]);
+  }, [load, streamId]);
 
   useEffect(() => {
     if (pinnedRef.current) {
@@ -283,11 +394,17 @@ export default function LiveObsDockClient({ streamId }: { streamId: string }) {
           <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-extrabold text-white/70">
             <span className="inline-flex items-center gap-1"><Eye size={12} className="text-rose-400" />{stream.viewerCount}人</span>
             {stream.startedAt && stream.status !== "ended" && (
-              <span className="tabular-nums"><DockElapsed startedAt={stream.startedAt} /></span>
+              <span className="tabular-nums">{formatLiveElapsed(stream.startedAt, now)}</span>
             )}
             <span className="inline-flex items-center gap-1"><Heart size={12} className="text-rose-400" />{stream.likeCount}</span>
             <span className="inline-flex items-center gap-1"><Users size={12} className="text-rose-400" />フォロワー{stream.followerCount}人</span>
             {!stream.chatEnabled && <span className="rounded-full bg-white/15 px-2 py-px text-white/85">コメントOFF</span>}
+            {!connected && stream.status !== "ended" && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/25 px-2 py-px text-amber-200">
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-300" />
+                再接続中
+              </span>
+            )}
           </div>
         )}
       </header>
@@ -327,7 +444,7 @@ export default function LiveObsDockClient({ streamId }: { streamId: string }) {
                   <span className="ml-1 font-bold text-white/50">@{event.follower.username}</span>
                 </span>
                 {event.follower.isVerified && <BadgeCheck size={12} className="shrink-0 text-sky-400" />}
-                <span className="shrink-0 text-[11px] font-semibold text-white/45">
+                <span className="shrink-0 text-[10px] font-semibold text-white/45">
                   {new Date(event.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
                 </span>
               </li>
@@ -376,7 +493,7 @@ export default function LiveObsDockClient({ streamId }: { streamId: string }) {
                 <p className="min-w-0 flex-1 leading-relaxed">
                   <span className="mr-1.5 inline-flex items-center gap-1 align-middle">
                     {isStreamer && (
-                      <span className="rounded bg-rose-600 px-1.5 py-px text-[11px] font-black tracking-wide">配信者</span>
+                      <span className="rounded bg-rose-600 px-1.5 py-px text-[10px] font-black tracking-wide">配信者</span>
                     )}
                     <strong
                       className="font-extrabold"

@@ -6,6 +6,7 @@ import { isRateLimited } from "@/lib/rateLimit";
 import { canViewLiveStream } from "@/lib/liveStreamAccess";
 import { broadcastLiveChat, broadcastLiveEvent } from "@/lib/liveKitServer";
 import { isDuplicateChat, slowModeWaitSeconds } from "@/lib/liveChatRules";
+import { emitLiveDockMessage, emitLiveDockMessageDeleted } from "@/lib/liveDockRealtime";
 
 type Ctx = { params: Promise<{ id: string }> };
 const authorSelect = { id: true, username: true, displayName: true, avatarUrl: true, isVerified: true } as const;
@@ -74,6 +75,8 @@ export async function POST(req: Request, context: Ctx) {
   const message = await prisma.liveStreamMessage.create({ data: { streamId: id, userId: session.user.id, content }, include: { user: { select: authorSelect } } });
   const shaped = { id: message.id, content: message.content, createdAt: message.createdAt, user: message.user };
   void broadcastLiveChat(stream.roomName, shaped).catch((err) => console.error("[live.chat.broadcast] failed", err));
+  // OBSドックへもリアルタイムで届ける (視聴者は LiveKit、ドックは Socket.IO)。
+  emitLiveDockMessage(id, shaped);
   return NextResponse.json({ message: shaped }, { status: 201 });
 }
 
@@ -98,5 +101,6 @@ export async function DELETE(req: Request, context: Ctx) {
     void broadcastLiveEvent(stream.roomName, { type: "pin", message: null }).catch(() => undefined);
   }
   void broadcastLiveChat(stream.roomName, { id: messageId, deleted: true }).catch((err) => console.error("[live.chat.delete.broadcast] failed", err));
+  emitLiveDockMessageDeleted(id, messageId);
   return NextResponse.json({ ok: true });
 }

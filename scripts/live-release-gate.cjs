@@ -289,7 +289,7 @@ section("$queryRaw void関数チェック");
 section("画質プリセット (OBS高画質入力を落とさない)");
 {
   const server = read("src/lib/liveKitServer.ts");
-  const room = read("src/components/live/LiveRoomClient.tsx");
+  const room = read("src/components/live/LiveRoomClient.tsx") + "\n" + read("src/components/live/LiveCaptionOverlay.tsx");
   const layers = [...server.matchAll(/quality:\s*(\d),\s*width:\s*(\d+),\s*height:\s*(\d+),\s*bitrate:\s*([\d_]+)/g)]
     .map((m) => ({ q: +m[1], w: +m[2], h: +m[3], br: +m[4].replace(/_/g, "") }));
   const top = layers.find((l) => l.q === 2);
@@ -446,7 +446,7 @@ section("字幕ロジック");
     ];
     for (const [name, v] of cases) ok(name, v);
   } catch (e) { ok("liveCaptions ロジック実行", false, String(e && e.message || e)); }
-  const room = read("src/components/live/LiveRoomClient.tsx");
+  const room = read("src/components/live/LiveRoomClient.tsx") + "\n" + read("src/components/live/LiveCaptionOverlay.tsx");
   ok("字幕候補2件・候補選択あり", /maxAlternatives = 2/.test(room) && /chooseBestCaptionAlternative/.test(room));
   ok("字幕表示は外部ストアで再描画を閉じる", /useSyncExternalStore/.test(room) && /CaptionOverlay/.test(room));
   // 2026-12-16 字幕は話者ごとの純粋ロジック (liveCaptionSpeakers) へ移行。

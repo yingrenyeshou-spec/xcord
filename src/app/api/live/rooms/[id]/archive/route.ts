@@ -4,6 +4,8 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { canViewLiveArchive } from "@/lib/liveStreamAccess";
 import { createLiveArchiveDownloadUrl } from "@/lib/liveKitServer";
+import { deleteLiveArchive, LiveArchiveActionError, retryLiveArchiveFromList } from "@/lib/liveArchive";
+import { isRateLimited } from "@/lib/rateLimit";
 
 export const runtime = "nodejs";
 type Ctx = { params: Promise<{ id: string }> };
@@ -54,5 +56,47 @@ export async function GET(req: Request, context: Ctx) {
   } catch (error) {
     console.error("[live.archive.playback] failed", error instanceof Error ? error.message : error);
     return NextResponse.json({ error: "アーカイブを再生できませんでした。保存先の設定を確認してください" }, { status: 502 });
+  }
+}
+
+function actionErrorResponse(error: unknown, fallback: string) {
+  if (error instanceof LiveArchiveActionError) {
+    return NextResponse.json({ error: error.message }, { status: error.status });
+  }
+  console.error("[live.archive.action] failed", error instanceof Error ? error.message : error);
+  return NextResponse.json({ error: error instanceof Error ? error.message : fallback }, { status: 400 });
+}
+
+// Owner-only: delete the stored archive video (S3 object + DB fields).
+export async function DELETE(_req: Request, context: Ctx) {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  if (isRateLimited(`live-archive-delete:${session.user.id}`, 20, 60_000)) {
+    return NextResponse.json({ error: "操作回数が多すぎます" }, { status: 429 });
+  }
+  const { id } = await context.params;
+  try {
+    await deleteLiveArchive(id, session.user.id);
+    return NextResponse.json({ ok: true, archiveStatus: "deleted" });
+  } catch (error) {
+    return actionErrorResponse(error, "アーカイブを削除できませんでした");
+  }
+}
+
+// Owner-only retry: POST { action: "retry" }.
+export async function POST(req: Request, context: Ctx) {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  if (isRateLimited(`live-archive-retry:${session.user.id}`, 20, 60_000)) {
+    return NextResponse.json({ error: "操作回数が多すぎます" }, { status: 429 });
+  }
+  const body = await req.json().catch(() => ({}));
+  if (body?.action !== "retry") return NextResponse.json({ error: "不明な操作です" }, { status: 400 });
+  const { id } = await context.params;
+  try {
+    const result = await retryLiveArchiveFromList(id, session.user.id);
+    return NextResponse.json({ ok: true, archiveStatus: result.archiveStatus });
+  } catch (error) {
+    return actionErrorResponse(error, "アーカイブを再試行できませんでした");
   }
 }

@@ -1,5 +1,6 @@
 import { prisma } from "./prisma";
 import { shouldNotify, getNotifyExcludedRecipientIds } from "./notifyPrefs";
+import { emitLiveDockFollow } from "./liveDockRealtime";
 
 // 2026-12-15 ユーザー要望「配信中にふぉろーされたらわかるようにして」。
 // フォローが新しく成立した瞬間に、フォローされた側がLIVE中なら
@@ -87,6 +88,19 @@ export async function notifyLiveFollow(params: {
     io.to(`live:${stream.id}`).except(`user:${followingId}`).emit("live:follow", {
       ...base,
       follower: viewerFollower,
+    });
+    // OBSドックは配信者本人の画面なので実名で出す。ID/時刻はドックREST
+    // (follow:<行ID>) と揃え、再同期時の二重表示を防ぐ。
+    const followRow = await prisma.follow.findUnique({
+      where: { followerId_followingId: { followerId, followingId } },
+      select: { id: true, createdAt: true },
+    }).catch(() => null);
+    emitLiveDockFollow(stream.id, {
+      ...base,
+      ...(followRow
+        ? { id: `follow:${followRow.id}`, createdAt: followRow.createdAt.toISOString() }
+        : {}),
+      follower: publicFollower,
     });
     return true;
   } catch (err) {

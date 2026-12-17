@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
-import { ArrowLeft, Film, RefreshCw, Radio } from "lucide-react";
+import { ArrowLeft, Film, RefreshCw, Radio, RotateCcw, Trash2, HardDrive } from "lucide-react";
 
 type Archive = {
   id: string;
@@ -20,8 +20,13 @@ type Archive = {
   archiveFileSizeBytes: string | null;
 };
 
+type Usage = {
+  ownBytes: string; ownCount: number; totalBytes: string; totalCount: number;
+  quotaBytes: string; storageConfigured: boolean;
+};
+
 function formatBytes(value: string | null): string {
-  if (!value) return "";
+  if (!value) return "0 B";
   const bytes = Number(value);
   if (!Number.isFinite(bytes) || bytes <= 0) return "";
   const units = ["B", "KB", "MB", "GB", "TB"];
@@ -42,6 +47,10 @@ function formatDate(value: string | null): string {
 
 export default function LiveArchives() {
   const [archives, setArchives] = useState<Archive[]>([]);
+  const [usage, setUsage] = useState<Usage | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
@@ -53,6 +62,7 @@ export default function LiveArchives() {
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error || "アーカイブを取得できませんでした");
       setArchives(Array.isArray(data.archives) ? data.archives : []);
+      setUsage(data.usage ?? null);
       setError("");
     } catch (e) {
       setError(e instanceof Error ? e.message : "通信に失敗しました");
@@ -68,6 +78,29 @@ export default function LiveArchives() {
     const timer = window.setInterval(() => void load(), 10_000);
     return () => window.clearInterval(timer);
   }, [archives, load]);
+
+  const runAction = useCallback(async (archive: Archive, kind: "delete" | "retry") => {
+    setBusyId(archive.id);
+    setNotice("");
+    try {
+      const response = await fetch(`/api/live/rooms/${encodeURIComponent(archive.id)}/archive`, kind === "delete"
+        ? { method: "DELETE" }
+        : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "retry" }) });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || "操作に失敗しました");
+      setConfirmDeleteId(null);
+      setNotice(kind === "delete" ? "アーカイブを削除しました" : "アーカイブを復旧しました");
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "通信に失敗しました");
+    } finally {
+      setBusyId(null);
+    }
+  }, [load]);
+
+  const quota = usage ? Number(usage.quotaBytes) : 0;
+  const totalUsed = usage ? Number(usage.totalBytes) : 0;
+  const usedPct = quota > 0 ? Math.min(100, (totalUsed / quota) * 100) : 0;
 
   return (
     <main className="mx-auto w-full max-w-5xl px-4 py-6 sm:py-8">
@@ -89,6 +122,23 @@ export default function LiveArchives() {
       </header>
 
       {error && <p role="alert" className="mb-5 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-sm font-bold text-rose-500">{error}</p>}
+      {notice && <p role="status" className="mb-5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3 text-sm font-bold text-emerald-600">{notice}</p>}
+
+      {usage && (
+        <section aria-label="アーカイブ使用容量" className="mb-5 rounded-2xl border border-app bg-secondary p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+            <span className="inline-flex items-center gap-2 font-extrabold text-primary"><HardDrive size={16} className="text-rose-500" />保存容量</span>
+            <span className="font-bold text-primary">{formatBytes(usage.totalBytes)} / 無料枠 {formatBytes(usage.quotaBytes)}（{usedPct.toFixed(1)}%）</span>
+          </div>
+          <div className="mt-2 h-2.5 overflow-hidden rounded-full bg-primary" role="progressbar" aria-valuenow={Math.round(usedPct)} aria-valuemin={0} aria-valuemax={100}>
+            <div className={`h-full rounded-full ${usedPct >= 90 ? "bg-rose-600" : usedPct >= 70 ? "bg-amber-500" : "bg-emerald-500"}`} style={{ width: `${usedPct}%` }} />
+          </div>
+          <p className="mt-2 text-xs text-muted">
+            全体 {usage.totalCount} 件・あなたの分 {formatBytes(usage.ownBytes)}（{usage.ownCount} 件）。不要なアーカイブを削除すると容量が空きます。
+            {!usage.storageConfigured && " 保存先ストレージは現在未設定です（録画・削除・復旧は設定後に使えます）。"}
+          </p>
+        </section>
+      )}
 
       {loading ? (
         <div className="rounded-2xl border border-app bg-secondary p-10 text-center text-sm font-bold text-muted">アーカイブを読み込み中…</div>
@@ -137,7 +187,32 @@ export default function LiveArchives() {
                 <p className="text-xs text-muted">配信終了：{formatDate(archive.endedAt)}</p>
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-app pt-2 text-xs text-muted">
                   <span>{archive.archiveReadyAt ? `保存完了：${formatDate(archive.archiveReadyAt)}` : archive.archiveStatus === "processing" || archive.archiveStatus === "starting" || archive.archiveStatus === "waiting" ? "自動更新中・処理完了を待っています" : "保存状態を確認してください"}</span>
-                  {formatBytes(archive.archiveFileSizeBytes) && <span>{formatBytes(archive.archiveFileSizeBytes)}</span>}
+                  {archive.archiveFileSizeBytes && <span>{formatBytes(archive.archiveFileSizeBytes)}</span>}
+                </div>
+                <div className="flex flex-wrap items-center gap-2 border-t border-app pt-3">
+                  {(archive.archiveStatus === "failed" || archive.archiveStatus === "unavailable") && (
+                    <button type="button" disabled={busyId === archive.id} onClick={() => void runAction(archive, "retry")}
+                      className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-app bg-primary px-3 py-2 text-sm font-bold text-primary disabled:opacity-50">
+                      <RotateCcw size={15} className={busyId === archive.id ? "animate-spin" : ""} />再試行
+                    </button>
+                  )}
+                  {confirmDeleteId === archive.id ? (
+                    <>
+                      <span className="text-sm font-bold text-rose-500">動画を完全に削除しますか？</span>
+                      <button type="button" disabled={busyId === archive.id} onClick={() => void runAction(archive, "delete")}
+                        className="inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-rose-600 px-3 py-2 text-sm font-extrabold text-white disabled:opacity-50">
+                        <Trash2 size={15} />削除する
+                      </button>
+                      <button type="button" disabled={busyId === archive.id} onClick={() => setConfirmDeleteId(null)}
+                        className="inline-flex min-h-11 items-center rounded-xl border border-app bg-primary px-3 py-2 text-sm font-bold text-primary disabled:opacity-50">キャンセル</button>
+                    </>
+                  ) : (
+                    <button type="button" disabled={busyId === archive.id || ["starting", "recording", "processing"].includes(archive.archiveStatus)}
+                      onClick={() => setConfirmDeleteId(archive.id)}
+                      className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-rose-500/40 px-3 py-2 text-sm font-bold text-rose-500 disabled:opacity-50">
+                      <Trash2 size={15} />削除
+                    </button>
+                  )}
                 </div>
               </div>
             </article>
