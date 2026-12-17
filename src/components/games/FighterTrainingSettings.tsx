@@ -67,6 +67,11 @@ export function TrainingSettingsSection(props: {
   fixed: boolean; onFixed: (v: boolean) => void;
   speed: number; onSpeed: (v: number) => void;
   showGrid: boolean; onShowGrid: (v: boolean) => void;
+  // S-2911-NEW310/311/312: CPUシャッフル・陳腐化・怒り・判定表示。
+  shuffle: "none" | "some" | "lots"; onShuffle: (v: "none" | "some" | "lots") => void;
+  staleOn: boolean; onStaleOn: (v: boolean) => void;
+  rageOn: boolean; onRageOn: (v: boolean) => void;
+  showHitbox: boolean; onShowHitbox: (v: boolean) => void;
 }) {
   return (
     <div className="space-y-2">
@@ -101,6 +106,17 @@ export function TrainingSettingsSection(props: {
           <button key={v} type="button" aria-pressed={props.speed === v} onClick={() => props.onSpeed(v)} className={`px-2.5 py-1 rounded-full font-bold ${props.speed === v ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white"}`}>{v === 2 / 3 ? "2/3倍" : `${v}倍`}</button>
         ))}
         <button type="button" aria-pressed={props.showGrid} onClick={() => props.onShowGrid(!props.showGrid)} className={`px-2.5 py-1 rounded-full font-bold ${props.showGrid ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white"}`}>グリッド {props.showGrid ? "ON" : "OFF"}</button>
+        <button type="button" aria-pressed={props.showHitbox} onClick={() => props.onShowHitbox(!props.showHitbox)} className={`px-2.5 py-1 rounded-full font-bold ${props.showHitbox ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white"}`}>判定表示 {props.showHitbox ? "ON" : "OFF"}</button>
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="text-sm font-bold text-white">CPUシャッフル</span>
+        {([["none", "なし"], ["some", "少し"], ["lots", "たくさん"]] as const).map(([v, label]) => (
+          <button key={v} type="button" aria-pressed={props.shuffle === v} onClick={() => props.onShuffle(v)} className={`px-2.5 py-1 rounded-full font-bold ${props.shuffle === v ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white"}`}>{label}</button>
+        ))}
+        <span className="text-sm font-bold text-white">陳腐化</span>
+        <button type="button" aria-pressed={props.staleOn} onClick={() => props.onStaleOn(!props.staleOn)} className={`px-2.5 py-1 rounded-full font-bold ${props.staleOn ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white"}`}>{props.staleOn ? "ON" : "OFF"}</button>
+        <span className="text-sm font-bold text-white">怒り</span>
+        <button type="button" aria-pressed={props.rageOn} onClick={() => props.onRageOn(!props.rageOn)} className={`px-2.5 py-1 rounded-full font-bold ${props.rageOn ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white"}`}>{props.rageOn ? "ON" : "OFF"}</button>
       </div>
     </div>
   );

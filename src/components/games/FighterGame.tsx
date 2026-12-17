@@ -10,12 +10,12 @@
 //   stepMatch(state, dt, [p1, p2]) の形に固定してある。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  EMPTY_INPUT, STAGES, attackDefOf, cpuInputByLevel, createFighter, createMatch, customSpeedMult, damageColor, drainEvents,
-  getMoveDef, getStage, normalizeCustomSmash, resignMatch, shareStock, stepMatch, trainingCpuInput,
-  type AttackKind, type CrowdEvent, type CustomSmashOptions, type FighterInput, type HitEvent, type KoEvent, type MatchState,
+  EMPTY_INPUT, STAGES, applyTrainingSnapshot, attackDefOf, cpuInputByLevel, createFighter, createMatch, createTrainingSnapshot, customSpeedMult, damageColor, drainEvents,
+  getActiveHitboxes, getMoveDef, getStage, normalizeCustomSmash, resignMatch, shareStock, stepMatch, trainingCpuInput,
+  type AttackKind, type CrowdEvent, type CustomSmashOptions, type FighterInput, type HitEvent, type KoEvent, type MatchState, type TrainingSnapshot,
   type ShieldBreakEvent, type StageBalloon, type StageDef, type StagePlatform, type TechEvent, type TrainingCpuBehavior,
 } from "@/lib/fighterEngine";
-import { loadFighterKeyConfig, saveFighterKeyConfig, allFighterKeyCodes, keyCodeLabel, FIGHTER_ACTIONS, CSTICK_MODES, DEFAULT_KEY_CONFIG, type FighterKeyConfig } from "@/lib/fighterKeyConfig";
+import { loadFighterKeyConfig, normalizeFighterKeyConfig, saveFighterKeyConfig, allFighterKeyCodes, keyCodeLabel, FIGHTER_ACTIONS, CSTICK_MODES, DEFAULT_KEY_CONFIG, type FighterKeyConfig } from "@/lib/fighterKeyConfig";
 import { applyCStickDir, clonePadMapping, DEFAULT_PAD_MAPPING, firstPad, firstPressedPadButton, loadPadMapping, readPadInput, rumbleGamepad, savePadMapping, type CStickState, type PadAction, type PadMapping, type PadRead } from "@/lib/gamepad";
 import {
   CHARACTER_LIST, CHAR_SERIES, cpuNumberLabel, getCharacter, type CharacterId, type CharPalette, type HitEffect,
@@ -4115,7 +4115,7 @@ const SeriesBadge = ({ series, size = 26 }: { series: string; size?: number }) =
     {SERIES_MARK[series] ?? "?"}
   </span>
 );
-function VersusPortrait({ charId, filter, flip, done }: { charId: CharacterId; filter: string; flip?: boolean; done: boolean }) {
+function VersusPortrait({ charId, filter, flip, done, small }: { charId: CharacterId; filter: string; flip?: boolean; done: boolean; small?: boolean }) {
   // DRAWP-T1-9item1: 公式レンダー (選択画面で読込済み) を使う。待機フレームの
   // 小さい絵を 150ms ごとにポーリングする旧方式はやめる (絵が出るのが遅く、
   // VS 画面にふさわしい大きさ・画質でもない)。読めていない間はスピナー、
@@ -4134,7 +4134,7 @@ function VersusPortrait({ charId, filter, flip, done }: { charId: CharacterId; f
     };
   }, [charId]);
   return (
-    <div className="flex h-56 items-end justify-center overflow-hidden md:h-72">
+    <div className={`flex items-end justify-center overflow-hidden ${small ? "h-32 md:h-40" : "h-56 md:h-72"}`}>
       {src ? (
         // eslint-disable-next-line @next/next/no-img-element
         <img src={src} alt="" draggable={false} className="h-full object-contain drop-shadow-[0_10px_18px_rgba(0,0,0,0.65)]" style={{ filter: filter || undefined, transform: flip ? "scaleX(-1)" : undefined }} />
@@ -4199,13 +4199,13 @@ function VersusScreen({ versus, done, onSkip }: { versus: VersusInfo; loaded: nu
         <div key={p.label} className="absolute inset-y-0 w-1/2 opacity-25 blur-3xl" style={{ left: i % 2 === 0 ? "-10%" : "60%", background: p.isCpu ? CPU_GRAY : p.color }} />
       ))}
       <div className="relative px-4 pb-10 pt-6 md:px-8">
-        <div className={multi ? "relative grid grid-cols-2 gap-x-4 gap-y-2" : "relative flex items-end justify-center gap-2 md:gap-6"}>
+        <div className={players.length >= 5 ? "relative grid grid-cols-4 gap-x-2 gap-y-1" : multi ? "relative grid grid-cols-2 gap-x-4 gap-y-2" : "relative flex items-end justify-center gap-2 md:gap-6"}>
           {players.map((p, i) => {
             const flip = !multi && i === 1;
             return (
               <div key={p.label} className={multi ? "flex flex-col items-center" : "flex w-1/3 flex-col items-center"}>
                 <div className="fg-font text-[11px] font-black tracking-widest text-white/60">{p.isCpu ? "CPU" : p.label}</div>
-                <VersusPortrait charId={p.charId} filter={p.filter} flip={flip} done={done} />
+                <VersusPortrait charId={p.charId} filter={p.filter} flip={flip} done={done} small={players.length >= 5} />
                 {/* シリーズシンボル (NEW29。本家は名前の上にシリーズシンボル)。 */}
                 <div className="mt-1 flex justify-center"><SeriesBadge series={CHAR_SERIES[p.charId]} size={24} /></div>
                 {/* V-2911-NEW318: キャラ名は1表記 (日本語名)。タグがあれば下に小さく。 */}
@@ -12633,7 +12633,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
   const sfxPrevRef = useRef<SfxPrev>(freshSfxPrev(matchRef.current));
   const koBurstRef = useRef<{ loser: number; by: number | null; seq: number; at: number } | null>(null);
   // S-2911-NEW297: シェアストック A+B 同時押しのエッジ検出 (スロット別)。
-  const shareStockPrevRef = useRef<boolean[]>([false, false, false, false]);
+  const shareStockPrevRef = useRef<boolean[]>([false, false, false, false, false, false, false, false]);
   // サドンデス再開時のバナー + GO! (V-2911-NEW213: エンジンが countdown を
   // リセットしないため、サドンデス開始の立ち上がりでバナー 1.6 秒を出し、
   // その後に GO! フォールバック 0.8 秒を出す)。
@@ -12660,7 +12660,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
   // (1906 NEW10 と共通: 赤・青・緑・黄)。既定は P1 赤・P2 青・P3 赤・P4 青。
   const [teamMode, setTeamMode] = useState(false);
   const [teamAttack, setTeamAttack] = useState(false);
-  const [teamOf, setTeamOf] = useState<number[]>([0, 1, 0, 1]);
+  const [teamOf, setTeamOf] = useState<number[]>([0, 1, 0, 1, 0, 1, 0, 1]);
   // S-2511-NEW10 (1906): 味方の半透明切替 (本家 Ultimate: ローカル無線・
   // オンラインで味方を半透明にするか切り替えられる。既定オン)。
   const [teammateTranslucent, setTeammateTranslucent] = useState(true);
@@ -12674,6 +12674,9 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
   const [selP4, setSelP4] = useState<CharacterId>(() => randomCharId("fox"));
   const [tagP3, setTagP3] = useState("");
   const [tagP4, setTagP4] = useState("");
+  // S-2911-NEW308: P5〜P8 (CPU スロット) のキャラ・タグ。
+  const [selExtra, setSelExtra] = useState<CharacterId[]>(() => [randomCharId(), randomCharId(), randomCharId(), randomCharId()]);
+  const [tagExtra, setTagExtra] = useState<string[]>(["", "", "", ""]);
   // S-NEW25: 練習モードの設定 (ダミーの行動・ダメージ・固定・速度・グリッド)。
   const [trainingBehavior, setTrainingBehavior] = useState<TrainingCpuBehavior>("stand");
   // C-CPU-NEW3: 練習モードの「こうげき」CPU のレベル (1〜9。既定 5)。
@@ -12683,6 +12686,14 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
   // 開始時と復活時にこの値へ戻る。0 = 未設定扱いでハンデ値を残す)。
   const [trainingP1Damage, setTrainingP1Damage] = useState(0);
   const [trainingFixed, setTrainingFixed] = useState(true);
+  // S-2911-NEW310/311/312: CPUシャッフル・陳腐化・怒り・判定表示。
+  const [trainingShuffle, setTrainingShuffle] = useState<"none" | "some" | "lots">("none");
+  const [trainingStaleOn, setTrainingStaleOn] = useState(true);
+  const [trainingRageOn, setTrainingRageOn] = useState(true);
+  const [trainingShowHitbox, setTrainingShowHitbox] = useState(false);
+  // S-2911-NEW312: セーブステート (試合中のみ保持)。
+  const trainingSnapRef = useRef<TrainingSnapshot | null>(null);
+  const [hasTrainingSnap, setHasTrainingSnap] = useState(false);
   const [trainingSpeed, setTrainingSpeed] = useState(1);
   const [showGrid, setShowGrid] = useState(false);
   // S-NEW26: キーコンフィグ・Cスティック設定 (localStorage に保存)。
@@ -12743,8 +12754,8 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
   const [cpuLevelNum, setCpuLevelNum] = useState(3); // V-0106-NEW12: 本家の既定は Lv3。
   const [cpuLevelMenuOpen, setCpuLevelMenuOpen] = useState(false);
   // S-2911-NEW281: スロット別 CPU レベル (null = 共通 cpuLevelNum を使う)。
-  const [cpuLevelBySlot, setCpuLevelBySlot] = useState<(number | null)[]>([null, null, null, null]);
-  const cpuLevelBySlotRef = useRef<(number | null)[]>([null, null, null, null]);
+  const [cpuLevelBySlot, setCpuLevelBySlot] = useState<(number | null)[]>([null, null, null, null, null, null, null, null]);
+  const cpuLevelBySlotRef = useRef<(number | null)[]>([null, null, null, null, null, null, null, null]);
   useEffect(() => { cpuLevelBySlotRef.current = cpuLevelBySlot; }, [cpuLevelBySlot]);
   // S-2911-NEW282: 詳細ルール (既定は全てオン = 現行挙動。ローカルのみ)。
   const [pauseEnabled, setPauseEnabled] = useState(true);
@@ -12775,7 +12786,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
   const [staminaHp, setStaminaHp] = useState(0);
   // R-1906-NEW3/NEW4/NEW6/NEW7/NEW11: ダメージハンデ (スロット順)・
   // アンダードッグブースト・先に○勝 (0 = なし)・ステージ選択方式・スーパーサドンデス。
-  const [handicaps, setHandicaps] = useState<number[]>([0, 0, 0, 0]);
+  const [handicaps, setHandicaps] = useState<number[]>([0, 0, 0, 0, 0, 0, 0, 0]);
   const [underdogBoost, setUnderdogBoost] = useState(false);
   const [firstTo, setFirstTo] = useState(0);
   const [stageMode, setStageMode] = useState<FighterStageMode>("choice");
@@ -12817,7 +12828,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
   // R-1906-NEW7: 試合終了時のセット勝利数カウント (結果画面への遷移時に 1 回だけ呼ぶ)。
   const recordSetWin = (winnerSlot: number) => {
     if (firstToRef.current <= 0 || winnerSlot <= 0) return;
-    const base = setWinsRef.current.length > 0 ? setWinsRef.current : [0, 0, 0, 0];
+    const base = setWinsRef.current.length > 0 ? setWinsRef.current : [0, 0, 0, 0, 0, 0, 0, 0];
     const next = [...base];
     next[winnerSlot - 1] = (next[winnerSlot - 1] ?? 0) + 1;
     setWinsRef.current = next;
@@ -12831,12 +12842,12 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
   const [smashdownMaxMatches, setSmashdownMaxMatches] = useState(5);
   const [smashdownMercy, setSmashdownMercy] = useState(true);
   const [smashdownUsed, setSmashdownUsed] = useState<CharacterId[]>([]);
-  const [smashdownWins, setSmashdownWins] = useState<number[]>([0, 0, 0, 0]);
+  const [smashdownWins, setSmashdownWins] = useState<number[]>([0, 0, 0, 0, 0, 0, 0, 0]);
   const [smashdownPlayed, setSmashdownPlayed] = useState(0);
   const [smashdownMsg, setSmashdownMsg] = useState<string | null>(null);
   const smashdownRef = useRef(false);
   const smashdownUsedRef = useRef<CharacterId[]>([]);
-  const smashdownWinsRef = useRef<number[]>([0, 0, 0, 0]);
+  const smashdownWinsRef = useRef<number[]>([0, 0, 0, 0, 0, 0, 0, 0]);
   const smashdownPlayedRef = useRef(0);
   const smashdownMaxRef = useRef(5);
   const smashdownMercyRef = useRef(true);
@@ -12855,10 +12866,10 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
   const smashdownAdvantage = (i: number) => smashdown && smashdownMercy && smashdownThreshold > 1 && (smashdownWins[i] ?? 0) === smashdownThreshold - 1;
   const resetSmashdownSeries = () => {
     smashdownUsedRef.current = [];
-    smashdownWinsRef.current = [0, 0, 0, 0];
+    smashdownWinsRef.current = [0, 0, 0, 0, 0, 0, 0, 0];
     smashdownPlayedRef.current = 0;
     setSmashdownUsed([]);
-    setSmashdownWins([0, 0, 0, 0]);
+    setSmashdownWins([0, 0, 0, 0, 0, 0, 0, 0]);
     setSmashdownPlayed(0);
     setSmashdownMsg(null);
   };
@@ -12884,10 +12895,11 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
   const [stageForm, setStageForm] = useState<StageForm>("normal");
   // S-2911-NEW215: 次試合の選択を自動割り当て直す (使用済み/重複スロットのみ)。
   const applySmashdownAssign = (used: CharacterId[], count: number) => {
-    const next = smashdownAssign(used, [selP1, selP2, selP3, selP4], count);
+    const next = smashdownAssign(used, [selP1, selP2, selP3, selP4, ...selExtra], count);
     setSelP1(next[0]); setSelP2(next[1]);
     if (next[2]) setSelP3(next[2]);
     if (next[3]) setSelP4(next[3]);
+    setSelExtra([next[4] ?? selExtra[0], next[5] ?? selExtra[1], next[6] ?? selExtra[2], next[7] ?? selExtra[3]]);
   };
   // S-2911-NEW215: スマッシュダウンの排他 (連戦/スーパーサドンデス/チーム戦と
   // 併用不可)。オンで他を倒し、シリーズを初期化して選択を割り当て直す。
@@ -12918,7 +12930,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
       setStaminaHp(0);
       setFsMeterOn(false);
       setUnderdogBoost(false);
-      setHandicaps([0, 0, 0, 0]);
+      setHandicaps([0, 0, 0, 0, 0, 0, 0, 0]);
       setStageForm("normal");
       // S-2911-NEW295: いろいろ乱闘とは併用不可 (スペシャル乱闘の別モード)。
       setCustomSmash(normalizeCustomSmash());
@@ -13007,7 +13019,110 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
   // S-CTL1: タップジャンプ・スティック感度 (本家のコントローラー設定)。
   // 変更は localStorage に保存し、次回の試合から適用する。
   const [ctlSettings, setCtlSettings] = useState<CtlSettings>(() => loadCtlSettings());
-  const updateCtlSettings = (s: CtlSettings) => { setCtlSettings(s); saveCtlSettings(s); };
+  // S-2911-NEW313: 名前プロフィール (名前ごとに ctlSettings＋キー配置)。
+  // 既存の全体設定 (ctlSettings / keyConfig の localStorage) はそのまま残し、
+  // プロフィールは別キーに保存する。P2 の操作設定は未選択時は全体設定に従う。
+  type NameProfile = { ctl: CtlSettings; keyConfig: FighterKeyConfig };
+  const NAME_PROFILE_KEY = "xcord:fighter:name-profiles";
+  const loadNameProfiles = (): Record<string, NameProfile> => {
+    try {
+      const raw = localStorage.getItem(NAME_PROFILE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw) as Record<string, { ctl?: Partial<CtlSettings>; keyConfig?: unknown }>;
+      const out: Record<string, NameProfile> = {};
+      for (const [name, v] of Object.entries(parsed)) {
+        if (!name || !v || typeof v !== "object") continue;
+        out[name.slice(0, 10)] = {
+          ctl: {
+            tapJump: typeof v.ctl?.tapJump === "boolean" ? v.ctl.tapJump : true,
+            stickSensitivity: v.ctl?.stickSensitivity === 0.5 || v.ctl?.stickSensitivity === 1.5 ? v.ctl.stickSensitivity : 1,
+            abSmash: typeof v.ctl?.abSmash === "boolean" ? v.ctl.abSmash : false,
+            rumble: typeof v.ctl?.rumble === "boolean" ? v.ctl.rumble : true,
+          },
+          keyConfig: normalizeFighterKeyConfig(v.keyConfig),
+        };
+      }
+      return out;
+    } catch { return {}; }
+  };
+  const [nameProfiles, setNameProfiles] = useState<Record<string, NameProfile>>(() => loadNameProfiles());
+  const nameProfilesRef = useRef(nameProfiles);
+  const [activeProfileP1, setActiveProfileP1] = useState("");
+  const [activeProfileP2, setActiveProfileP2] = useState("");
+  const activeProfileRef = useRef({ p1: "", p2: "" });
+  const [ctlP2, setCtlP2] = useState<CtlSettings | null>(null);
+  const effCtlP2 = ctlP2 ?? ctlSettings;
+  const persistNameProfiles = (next: Record<string, NameProfile>) => {
+    nameProfilesRef.current = next;
+    setNameProfiles(next);
+    try { localStorage.setItem(NAME_PROFILE_KEY, JSON.stringify(next)); } catch { /* 保存失敗は無視 */ }
+  };
+  // 選択中の名前があれば、操作設定の変更をその名前へ書き戻す (本家通り)。
+  const writeBackProfile = (patch: Partial<NameProfile>, slot?: 1 | 2) => {
+    const names = (slot === 1 ? [activeProfileRef.current.p1]
+      : slot === 2 ? [activeProfileRef.current.p2]
+      : [activeProfileRef.current.p1, activeProfileRef.current.p2]).filter(Boolean);
+    if (names.length === 0) return;
+    const next = { ...nameProfilesRef.current };
+    for (const n of names) if (next[n]) next[n] = { ...next[n], ...patch };
+    persistNameProfiles(next);
+  };
+  const updateCtlSettings = (s: CtlSettings) => {
+    setCtlSettings(s); saveCtlSettings(s);
+    if (activeProfileRef.current.p1) writeBackProfile({ ctl: s }, 1);
+  };
+  const updateCtlP2 = (s: CtlSettings) => {
+    setCtlP2(s);
+    if (activeProfileRef.current.p2) {
+      const n = activeProfileRef.current.p2;
+      const next = { ...nameProfilesRef.current };
+      if (next[n]) { next[n] = { ...next[n], ctl: s }; persistNameProfiles(next); }
+    }
+  };
+  const updateKeyConfig = (next: FighterKeyConfig, skipWriteBack = false) => {
+    keyConfigRef.current = next;
+    setKeyConfig(next);
+    saveFighterKeyConfig(next);
+    if (!skipWriteBack) writeBackProfile({ keyConfig: structuredClone(next) });
+  };
+  const updateKeyConfigRef = useRef(updateKeyConfig);
+  updateKeyConfigRef.current = updateKeyConfig;
+  const applyNameProfile = (slot: 1 | 2, name: string) => {
+    const prof = nameProfilesRef.current[name];
+    if (!prof) return;
+    if (slot === 1) {
+      setTagP1(name);
+      setActiveProfileP1(name); activeProfileRef.current.p1 = name;
+      setCtlSettings(prof.ctl); saveCtlSettings(prof.ctl);
+      // P2 のキー配置は現在のまま (相手の名前設定を壊さない)。
+      updateKeyConfig({ ...structuredClone(prof.keyConfig), p2: keyConfigRef.current.p2 }, true);
+    } else {
+      setTagP2(name);
+      setActiveProfileP2(name); activeProfileRef.current.p2 = name;
+      setCtlP2(prof.ctl);
+      updateKeyConfig({ ...keyConfigRef.current, p2: structuredClone(prof.keyConfig.p2) }, true);
+    }
+    playSfx("cursor");
+  };
+  const saveNameProfile = (slot: 1 | 2) => {
+    const name = (slot === 1 ? tagP1 : tagP2).trim().slice(0, 10);
+    if (!name) return;
+    const next = { ...nameProfilesRef.current, [name]: { ctl: slot === 1 ? ctlSettings : effCtlP2, keyConfig: structuredClone(keyConfigRef.current) } };
+    persistNameProfiles(next);
+    if (slot === 1) { setActiveProfileP1(name); activeProfileRef.current.p1 = name; }
+    else { setActiveProfileP2(name); activeProfileRef.current.p2 = name; setCtlP2(effCtlP2); }
+    playSfx("confirm");
+  };
+  const deleteNameProfile = (slot: 1 | 2) => {
+    const name = slot === 1 ? activeProfileRef.current.p1 : activeProfileRef.current.p2;
+    if (!name) return;
+    const next = { ...nameProfilesRef.current };
+    delete next[name];
+    persistNameProfiles(next);
+    if (activeProfileRef.current.p1 === name) { setActiveProfileP1(""); activeProfileRef.current.p1 = ""; }
+    if (activeProfileRef.current.p2 === name) { setActiveProfileP2(""); activeProfileRef.current.p2 = ""; }
+    playSfx("back");
+  };
   const ctlSettingsRef = useRef(ctlSettings);
   useEffect(() => { ctlSettingsRef.current = ctlSettings; }, [ctlSettings]);
   // 描画ループは [phase] 固定の effect のため、カラーは ref 経由で読む。
@@ -13034,8 +13149,10 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
     // 2026-12-14 体感改善: 確定前は基本状態だけ先読みする (全技は VS 入りで開始)。
     preloadBasicFighterFrames(selP1);
     preloadBasicFighterFrames(selP2);
-    if (playerCount >= 3) preloadBasicFighterFrames(selP3);
-    if (playerCount >= 4) preloadBasicFighterFrames(selP4);
+    // S-2911-NEW308: 5人以上は選択中の先読みを P1/P2 に絞る (弱いPC対策。
+    // CPU スロット分は VS ゲートの基本状態読み込みで賄う)。
+    if (playerCount >= 3 && playerCount <= 4) preloadBasicFighterFrames(selP3);
+    if (playerCount === 4) preloadBasicFighterFrames(selP4);
   }, [phase, selP1, selP2, selP3, selP4, playerCount]);
   // V-T3d: 勝利ポーズ選択 (十字キー上・右・左で 3 種から選ぶ。表示は肖像の構図違いのみ)。
   const [victoryPoseIdx, setVictoryPoseIdx] = useState(0);
@@ -13163,7 +13280,45 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
     }
     setHud(snapshot(m));
   };
-  const [pickSlot, setPickSlot] = useState<"p1" | "p2" | "p3" | "p4">("p1");
+  // S-2911-NEW310/311/312: ポーズ中の変更も試合へ即時反映する。
+  const applyTrainingShuffleInMatch = (v: "none" | "some" | "lots") => {
+    setTrainingShuffle(v);
+    const m = matchRef.current;
+    if (m.training) m.trainingShuffle = v;
+  };
+  const applyTrainingStaleInMatch = (v: boolean) => {
+    setTrainingStaleOn(v);
+    const m = matchRef.current;
+    if (m.training) m.trainingStaleOn = v;
+  };
+  const applyTrainingRageInMatch = (v: boolean) => {
+    setTrainingRageOn(v);
+    const m = matchRef.current;
+    if (m.training) m.trainingRageOn = v;
+  };
+  const applyTrainingShowHitboxInMatch = (v: boolean) => {
+    setTrainingShowHitbox(v);
+    const m = matchRef.current;
+    if (m.training) m.trainingShowHitbox = v;
+  };
+  // S-2911-NEW312: セーブステート保存/復元。
+  const saveTrainingSnap = () => {
+    if (!matchRef.current.training) return;
+    trainingSnapRef.current = createTrainingSnapshot(matchRef.current);
+    setHasTrainingSnap(true);
+    playSfx("confirm");
+  };
+  const loadTrainingSnap = () => {
+    const snap = trainingSnapRef.current;
+    if (!snap || !matchRef.current.training) return;
+    applyTrainingSnapshot(matchRef.current, snap);
+    popRef.current = [];
+    sparkRef.current = [];
+    setHud(snapshot(matchRef.current));
+    playSfx("confirm");
+  };
+  type PickSlot = "p1" | "p2" | "p3" | "p4" | "p5" | "p6" | "p7" | "p8";
+  const [pickSlot, setPickSlot] = useState<PickSlot>("p1");
   const [hoverChar, setHoverChar] = useState<CharacterId | null>(null); // 手カーソルの追従先 (P1-7)
   const [padName, setPadName] = useState<string | null>(null);
   const [padMapping, setPadMapping] = useState<PadMapping>(() => loadPadMapping());
@@ -13217,6 +13372,9 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
       // S-NEW24: 3〜4人乱闘の HUD 用に全員分も載せる (p1/p2 は従来の互換用)。
       // nearHud はチップ i が占める画面幅 [i/n, (i+1)/n) の裏に誰かいるかで見る (NEW306)。
       players: m.fighters.map((f, i) => ({ name: f.name, damage: f.damage, hp: f.hp ?? 0, stocks: f.stocks, preSuddenDeathStocks: f.preSuddenDeathStocks ?? 0, kos: f.kos, dealt: f.dealt, points: f.kos - (m.sds?.[i] ?? 0), charId: f.charId, steve: steveHudData(f), wing: wingHudData(f), rob: robHudData(f), mac: macHudData(f), joker: jokerHudData(f), rage: isRaging(f), eyeGlow: eyeGlowFor(f), parryGlint: f.parryFlash > 0, nearHud: m.fighters.some((o) => fighterBehindMeter(o, camRef.current, i / m.fighters.length, (i + 1) / m.fighters.length)), fsMeter: f.fsMeter ?? 0, fsTriggerT: f.fsTriggerT ?? 0, fsStandby: f.fsStandby ?? false, team: f.team ?? -1, isCpu: f.isCpu ?? false, everDamaged: f.everDamaged ?? false, totalHeal: f.totalHeal ?? 0, peakDamage: f.peakDamage ?? 0, maxLaunchDist: f.maxLaunchDist ?? 0, longestNoAttack: f.longestNoAttack ?? 0, lastAttackAt: f.lastAttackAt ?? 0 })),
+      // S-2911-NEW312: トレーニングのコンボ数・与ダメージ (P1)。
+      comboHits: m.fighters[0]?.comboHits ?? 0,
+      comboDamage: m.fighters[0]?.comboDamage ?? 0,
       staminaHp: m.staminaHp ?? 0,
       fsMeterOn: m.fsMeterOn ?? false,
       // S-2511-NEW3 (1106): チーム戦か (HUD のチームバッジ表示に使う)。
@@ -13306,12 +13464,18 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
     const m = mode === "ffa"
       ? createMatch({
           stageId: effStageId,
-          players: ov?.players ?? [
-            { name: ov?.p1Name ?? (tagP1.trim() || p1.name), charId: sP1, isCpu: demoRef.current, team: effTeamMode ? (teamOf[0] ?? -1) : -1 },
-            { name: ov?.p2Name ?? (tagP2.trim() || p2.name), charId: sP2, isCpu: demoRef.current, team: effTeamMode ? (teamOf[1] ?? -1) : -1 },
-            ...(playerCount >= 3 ? [{ name: tagP3.trim() || getCharacter(selP3).name, charId: selP3, isCpu: true, team: effTeamMode ? (teamOf[2] ?? -1) : -1 }] : []),
-            ...(playerCount >= 4 ? [{ name: tagP4.trim() || getCharacter(selP4).name, charId: selP4, isCpu: true, team: effTeamMode ? (teamOf[3] ?? -1) : -1 }] : []),
-          ],
+          // S-2911-NEW308: P1・P2 は人間、P3〜P8 は CPU (最大8人。チーム戦も8人まで)。
+          players: ov?.players ?? [selP1, selP2, selP3, selP4, ...selExtra].slice(0, Math.max(2, Math.min(8, playerCount))).map((charId, i) => ({
+            name: i === 0 ? (ov?.p1Name ?? (tagP1.trim() || p1.name))
+              : i === 1 ? (ov?.p2Name ?? (tagP2.trim() || p2.name))
+              : ([tagP3, tagP4, ...tagExtra][i - 2]?.trim() || getCharacter(charId).name),
+            charId: i === 0 ? sP1 : i === 1 ? sP2 : charId,
+            isCpu: demoRef.current || i >= 2,
+            team: effTeamMode ? (teamOf[i] ?? -1) : -1,
+            // S-2911-NEW313: 名前プロフィールの操作設定 (P1/P2)。
+            ...(i === 0 ? { tapJump: ctlSettings.tapJump, stickSensitivity: ctlSettings.stickSensitivity, abSmash: ctlSettings.abSmash } : {}),
+            ...(i === 1 ? { tapJump: effCtlP2.tapJump, stickSensitivity: effCtlP2.stickSensitivity, abSmash: effCtlP2.abSmash } : {}),
+          })),
           stocks: effStocks,
           timeLimit,
           timeBattle: effTimeBattle,
@@ -13354,6 +13518,11 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
           trainingFixedDamage: trainingFixed,
           trainingDamage,
           trainingP1Damage,
+          // S-2911-NEW310/311/312
+          trainingShuffle,
+          trainingStaleOn,
+          trainingRageOn,
+          trainingShowHitbox,
           fsMeterOn: effFsMeterOn,
           itemsOn: effItemsOn,
           launchRate: effLaunchRate,
@@ -13382,6 +13551,8 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
           tapJump: ctlSettings.tapJump,
           stickSensitivity: ctlSettings.stickSensitivity,
           abSmash: ctlSettings.abSmash,
+          // S-2911-NEW313: 2P の名前プロフィール操作設定。
+          ...(mode === "two" ? { p2Ctl: { tapJump: effCtlP2.tapJump, stickSensitivity: effCtlP2.stickSensitivity, abSmash: effCtlP2.abSmash } } : {}),
           fsMeterOn: effFsMeterOn,
           itemsOn: effItemsOn,
           launchRate: effLaunchRate,
@@ -13416,6 +13587,10 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
     morphTransRef.current = null;
     m.recording = (mode === "cpu" || mode === "two") && !demoRef.current && !superSudden && !smashdown && !ov && !morphOn;
     matchRef.current = m;
+    // S-2911-NEW309: カメラ斜めは 2D 描画の変換で出すため 3D 表示を切る。
+    if (m.customSmash?.camera === "angled") setUse3d(false);
+    trainingSnapRef.current = null;
+    setHasTrainingSnap(false);
     sfxPrevRef.current = freshSfxPrev(m);
     reportedRef.current = false;
     setResultSnap(null);
@@ -13455,7 +13630,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
           charId: f.charId,
           name: ch.name,
           nameEn: ch.nameEn,
-          tag: [tagP1, tagP2, tagP3, tagP4][i]?.trim() ?? "",
+          tag: [tagP1, tagP2, tagP3, tagP4, ...tagExtra][i]?.trim() ?? "",
           label: `P${i + 1}`,
           // V-2706-NEW36: デモ対戦は両方 CPU。
           isCpu: f.isCpu ?? false, // V-2911-NEW232: エンジンの isCpu を唯一の真実にする
@@ -13470,7 +13645,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
     phaseRef.current = "versus";
     // V-0906-NEW7: ステージ曲を試合開始時に反映する (選んだ曲があれば流す)。
     applyStageMusic(effStageId);
-  }, [selP1, selP2, selP3, selP4, stageId, stocks, timeLimit, timeBattle, stageForm, tagP1, tagP2, tagP3, tagP4, colP1, colP2, staminaHp, playerCount, trainingBehavior, trainingDamage, trainingP1Damage, trainingFixed, fsMeterOn, itemsOn, teamMode, teamAttack, teamOf, launchRate, hazardsOn, ctlSettings, handicaps, underdogBoost, stageMode, stageTurn, superSudden, superSuddenShrink, superSuddenBobombs, customSmash, customBalanceOn, customBalance, randomStagePool, morphOn, morphStageId, morphInterval, smashdown]);
+  }, [selP1, selP2, selP3, selP4, selExtra, stageId, stocks, timeLimit, timeBattle, stageForm, tagP1, tagP2, tagP3, tagP4, tagExtra, colP1, colP2, staminaHp, playerCount, trainingBehavior, trainingDamage, trainingP1Damage, trainingFixed, trainingShuffle, trainingStaleOn, trainingRageOn, trainingShowHitbox, fsMeterOn, itemsOn, teamMode, teamAttack, teamOf, launchRate, hazardsOn, ctlSettings, ctlP2, handicaps, underdogBoost, stageMode, stageTurn, superSudden, superSuddenShrink, superSuddenBobombs, customSmash, customBalanceOn, customBalance, randomStagePool, morphOn, morphStageId, morphInterval, smashdown]);
 
   useEffect(() => {
     modeRef.current = mode;
@@ -13497,7 +13672,17 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
     // ブレイク等先頭24コマ (実測 1人あたり追加1.4〜5.1MB) を無制限並列で
     // 投げ、ゲートのコマ取得と帯域を取り合っていた。カウントダウン
     // 3.2秒の間に進むため試合開始時の絵は変わらない。
-    if (versus) for (const pl of versus.players) preloadFighterFrames(pl.charId as CharacterId);
+    if (versus) {
+      // S-2911-NEW308: 5人以上は全技プリロードを P1/P2 に絞り、CPU スロットは
+      // 基本状態のみ先読みする (弱いPC対策。残りは使うときに読む)。
+      const seen = new Set<string>();
+      versus.players.forEach((pl, i) => {
+        if (seen.has(pl.charId)) return;
+        seen.add(pl.charId);
+        if (versus.players.length >= 5 && i >= 2) preloadBasicFighterFrames(pl.charId as CharacterId);
+        else preloadFighterFrames(pl.charId as CharacterId);
+      });
+    }
     setPhase("fight");
     phaseRef.current = "fight";
   }, [versus]);
@@ -13510,7 +13695,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
     versusEnteredAtRef.current = performance.now();
     setVersusLoaded(false);
     setVersusProgress({ loaded: 0, total: 0, missing: 0 });
-    const charIds = versus.players.map((p) => p.charId);
+    const charIds = [...new Set(versus.players.map((p) => p.charId))];
     // bg 段階取得は VS ゲートの読み込みと競合させないため止め、ゲート
     // 通過後に再開する。全技プリロードもゲート通過後 (proceedToFight)。
     // ここでは pin だけして、ゲートで読んだ基本状態が追放されないようにする。
@@ -13598,8 +13783,8 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
     if (phase !== "select") return;
     loadFighterRender(selP1, "high");
     loadFighterRender(selP2, "high");
-    if (playerCount >= 3) loadFighterRender(selP3, "high");
-    if (playerCount >= 4) loadFighterRender(selP4, "high");
+    if (playerCount >= 3 && playerCount <= 4) loadFighterRender(selP3, "high");
+    if (playerCount === 4) loadFighterRender(selP4, "high");
   }, [phase, selP1, selP2, selP3, selP4, playerCount]);
   // 2026-12-14 試合前ロード短縮: キャラセレクトの顔絵がすぐ出るよう、
   // 選択画面で暇な間に未取得レンダーを1件ずつ低優先で段階読み込みする
@@ -13643,11 +13828,11 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
   // キャッシュで即終わる)。
   useEffect(() => {
     if (phase !== "select" || selStep !== "stage") return;
-    const ids = [selP1, selP2, ...(playerCount >= 3 ? [selP3] : []), ...(playerCount >= 4 ? [selP4] : [])];
+    const ids = [...new Set([selP1, selP2, selP3, selP4, ...selExtra].slice(0, mode === "ffa" ? playerCount : 2))];
     registerFighterFrameSink(sinkFighterFrame);
     registerFighterFrameManifestSink(sinkFighterManifest);
     void loadFighterFramesForChars(ids).catch(() => undefined);
-  }, [phase, selStep, selP1, selP2, selP3, selP4, playerCount]);
+  }, [phase, selStep, selP1, selP2, selP3, selP4, selExtra, playerCount, mode]);
 
   // キーボード入力 (S-NEW26: キー設定で決めた配置を使う。割り当て中のキー押下は
   // そのまま新しいキーとして取り込む。Escape は割り当てをやめる)。
@@ -13667,9 +13852,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
         } else {
           (next[rb.scope] as Record<string, string>)[rb.action] = e.code;
         }
-        keyConfigRef.current = next;
-        setKeyConfig(next);
-        saveFighterKeyConfig(next);
+        updateKeyConfigRef.current(next);
         setKeyRebind(null);
         (document.activeElement as HTMLElement | null)?.blur();
         return;
@@ -14339,6 +14522,13 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
       if (pausedRef.current) { cx += pausePanRef.current.x / scale; cy += pausePanRef.current.y / scale; }
       // 画面シェイク (C12 / C8): カメラを動かす方式 (桜井式)。ステージ + ファイター全体が揺れる。
       const sh = shakeOffset(m.shake, m.shakeKind ?? null, m.time);
+      // S-2911-NEW309: いろいろ乱闘「カメラ: 斜め」。画面中心基準の軽い
+      // シアー＋縦圧縮で斜め視点にする (drawStage 本体は触らない)。
+      if (m.customSmash?.camera === "angled") {
+        ctx.translate(STAGE_W / 2, STAGE_H / 2);
+        ctx.transform(1, 0, -0.18, 0.88, 0, 0);
+        ctx.translate(-STAGE_W / 2, -STAGE_H / 2);
+      }
       ctx.translate(STAGE_W / 2 + sh.x, STAGE_H / 2 + sh.y);
       ctx.scale(scale, scale);
       ctx.translate(-cx, -cy);
@@ -14742,6 +14932,34 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
         ctx.restore();
       }
       drawFx();
+      // S-2911-NEW312: トレーニング判定表示。ハートボックス (黄枠) と
+      // アクティブな攻撃判定円 (赤) をワールド座標で重ねる。
+      if (m.training && m.trainingShowHitbox) {
+        ctx.save();
+        ctx.lineWidth = 2 / scale;
+        for (const f of m.fighters) {
+          if (f.eliminated || f.respawn > 0) continue;
+          ctx.strokeStyle = "rgba(250,204,21,0.95)";
+          ctx.fillStyle = "rgba(250,204,21,0.12)";
+          ctx.beginPath();
+          ctx.rect(f.x, f.y, f.w, f.h);
+          ctx.fill();
+          ctx.stroke();
+        }
+        for (const hb of getActiveHitboxes(m)) {
+          ctx.strokeStyle = "rgba(239,68,68,0.95)";
+          ctx.fillStyle = "rgba(239,68,68,0.25)";
+          ctx.beginPath();
+          ctx.arc(hb.x, hb.y, hb.radius, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.strokeStyle = "rgba(250,204,21,0.9)";
+          ctx.beginPath();
+          ctx.rect(hb.hurt.left, hb.hurt.top, hb.hurt.right - hb.hurt.left, hb.hurt.bottom - hb.hurt.top);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
       ctx.restore();
       // KO スプラッシュ (画面固定。CAMERA §33 / C10) と KO 種別オーバーレイ (Star / Screen)。
       drawKoSplashScreen(scale, cx, cy);
@@ -15460,7 +15678,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
       const count = modeRef.current === "ffa" ? playerCount : 2;
       const effMax = Math.max(1, Math.min(smashdownMaxRef.current, smashdownMaxCap(count)));
       const decided = smashdownIsDecided({ played: smashdownPlayedRef.current, maxMatches: effMax, mercy: smashdownMercyRef.current, wins: smashdownWinsRef.current, usedCount: smashdownUsedRef.current.length, playerCount: count });
-      const sels = [selP1, selP2, selP3, selP4].slice(0, count);
+      const sels = [selP1, selP2, selP3, selP4, ...selExtra].slice(0, count);
       const invalid = sels.some((c, i) => smashdownUsedRef.current.includes(c) || sels.indexOf(c) !== i);
       if (decided || invalid) {
         if (decided) resetSmashdownSeries();
@@ -15883,63 +16101,121 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
         {koStars[ch.id] > 0 && (
           <span className="text-[11px] leading-none text-amber-300" title={`前試合のKO ${koStars[ch.id]}`}>{"★".repeat(koStarsShown(koStars[ch.id]))}{koStars[ch.id] > 5 ? `×${koStars[ch.id]}` : ""}</span>
         )}
-        {(isP1 || isP2) && (
-          <span className="absolute left-1 top-1 flex gap-1">
+        {(isP1 || isP2 || (mode === "ffa" && [selP3, selP4, ...selExtra].slice(0, Math.max(0, playerCount - 2)).includes(ch.id))) && (
+          <span className="absolute left-1 top-1 flex flex-wrap gap-1">
             {isP1 && <span className="rounded-full px-1.5 py-0.5 text-xs font-black text-white" style={{ background: PLAYER_COLORS[0] }}>1P</span>}
             {isP2 && <span className="rounded-full px-1.5 py-0.5 text-xs font-black text-white" style={{ background: mode === "cpu" ? "#9ca3af" : PLAYER_COLORS[1] }}>{mode === "cpu" ? "CPU" : "2P"}</span>}
+            {mode === "ffa" && [selP3, selP4, ...selExtra].slice(0, Math.max(0, playerCount - 2)).map((sel, i) => sel === ch.id ? (
+              <span key={i} className="rounded-full px-1.5 py-0.5 text-xs font-black text-white" style={{ background: PLAYER_COLORS[i + 2] }}>{i + 3}P</span>
+            ) : null)}
           </span>
         )}
       </button>
     );
   };
 
-  // 1グリッドで両枠を選ぶ: まず1P、次にCPU (2P)。選んだセルをもう一度押すとその枠を選び直す。
+  // S-2911-NEW308: スロット (P1〜P8) の選択値・セッター・表示順。
+  const slotSels: Record<PickSlot, CharacterId> = { p1: selP1, p2: selP2, p3: selP3, p4: selP4, p5: selExtra[0], p6: selExtra[1], p7: selExtra[2], p8: selExtra[3] };
+  const slotSetters: Record<PickSlot, (id: CharacterId) => void> = {
+    p1: setSelP1, p2: setSelP2, p3: setSelP3, p4: setSelP4,
+    p5: (id) => setSelExtra((prev) => [id, prev[1], prev[2], prev[3]]),
+    p6: (id) => setSelExtra((prev) => [prev[0], id, prev[2], prev[3]]),
+    p7: (id) => setSelExtra((prev) => [prev[0], prev[1], id, prev[3]]),
+    p8: (id) => setSelExtra((prev) => [prev[0], prev[1], prev[2], id]),
+  };
+  const slotOrder: PickSlot[] = mode === "ffa"
+    ? (["p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8"] as PickSlot[]).slice(0, Math.max(2, Math.min(8, playerCount)))
+    : ["p1", "p2"];
+  const effPickSlot: PickSlot = slotOrder.includes(pickSlot) ? pickSlot : "p1";
+  // S-2911-NEW308/309: いろいろ乱闘ON時は本家通り最大4人、それ以外は8人。
+  const customSmashAnyOn = customSmash.size !== "off" || customSmash.head !== "off" || customSmash.body !== "off" ||
+    customSmash.status !== "off" || customSmash.gravity !== "off" || customSmash.speed !== "off" || customSmash.camera !== "off";
+  const maxPlayerCount = customSmashAnyOn ? 4 : 8;
+  const changePlayerCount = (delta: number) => {
+    const n = Math.max(2, Math.min(maxPlayerCount, playerCount + delta));
+    setPlayerCount(n);
+    if (smashdown) {
+      setSmashdownMaxMatches((prev) => Math.max(1, Math.min(prev, smashdownMaxCap(n))));
+      applySmashdownAssign(smashdownUsedRef.current, n);
+    }
+  };
+
+  // 1グリッドで全枠を選ぶ: 選んだセルをもう一度押すとその枠を選び直す。
   const pickChar = (id: CharacterId) => {
     playSfx("cursor");
-    // R-1906-NEW7: セット進行中はキャラ変更不可 (本家通り)。
     if (setActive) return;
-    // S-2911-NEW215: 使用済みキャラは選べない (グリッドからも消える)。
     if (smashdown && smashdownUsed.includes(id)) return;
-    // 裏技 S1 (Team C)：同じファイターを5回連続クリックすると虹パレットを解禁する。
     const tap = nextSecretTap(secretTapRef.current, id, Date.now());
     secretTapRef.current = tap;
     if (tap && tap.count >= FIGHTER_SECRET_TAP_COUNT && !isRainbowPaletteUnlocked()) {
       unlockRainbowPalette();
       setSecretMsg("🌈 隠しカラー「虹」を解禁した！ カラー選択に9色目が増えたよ");
     }
-    // S-SELECT-1: 選び直しの判定はこのモードで表示されている枠だけを見る。
-    // 非表示の枠 (cpu/2人対戦時の p3/p4。初期値はランダム) に入っているキャラを
-    // 押すと pickSlot が隠し枠へ移動し、枠ボタンが無いため次のクリックが
-    // 隠し枠に入る不具合があった (2026-11-22 実測: クッパで枠表示が消えた)。
-    const order: ("p1" | "p2" | "p3" | "p4")[] = mode === "ffa" ? (playerCount >= 4 ? ["p1", "p2", "p3", "p4"] : playerCount >= 3 ? ["p1", "p2", "p3"] : ["p1", "p2"]) : ["p1", "p2"];
-    const setters = { p1: setSelP1, p2: setSelP2, p3: setSelP3, p4: setSelP4 } as const;
-    const sels = { p1: selP1, p2: selP2, p3: selP3, p4: selP4 } as const;
-    for (const s of order) {
-      if (sels[s] === id) { setPickSlot(s); return; }
+    // S-SELECT-1: 表示されている枠だけを見る (隠し枠へ移動しない)。
+    for (const sl of slotOrder) {
+      if (slotSels[sl] === id) { setPickSlot(sl); return; }
     }
-    setters[pickSlot](id);
-    const idx = order.indexOf(pickSlot);
-    setPickSlot(order[(idx + 1) % order.length]);
+    slotSetters[effPickSlot](id);
+    const idx = slotOrder.indexOf(effPickSlot);
+    setPickSlot(slotOrder[(idx + 1) % slotOrder.length]);
   };
-  const randomizeSlot = (slot: "p1" | "p2" | "p3" | "p4") => {
+  const randomizeSlot = (slot: PickSlot) => {
     playSfx("cursor");
-    // R-1906-NEW7: セット進行中はキャラ変更不可 (本家通り)。
     if (setActive) return;
-    const setters = { p1: setSelP1, p2: setSelP2, p3: setSelP3, p4: setSelP4 } as const;
-    const sels = { p1: selP1, p2: selP2, p3: selP3, p4: selP4 } as const;
-    // S-2911-NEW215: スマッシュダウンでは使用済み+他スロット選択を除外する
-    // (同一試合の同キャラ重複も本家不可)。
     if (smashdown) {
-      const order0: ("p1" | "p2" | "p3" | "p4")[] = mode === "ffa" ? (playerCount >= 4 ? ["p1", "p2", "p3", "p4"] : playerCount >= 3 ? ["p1", "p2", "p3"] : ["p1", "p2"]) : ["p1", "p2"];
       const exclude = new Set<CharacterId>(smashdownUsed);
-      for (const s2 of order0) if (s2 !== slot) exclude.add(sels[s2]);
-      setters[slot](randomCharId(sels[slot], exclude));
+      for (const sl of slotOrder) if (sl !== slot) exclude.add(slotSels[sl]);
+      slotSetters[slot](randomCharId(slotSels[slot], exclude));
     } else {
-      setters[slot](randomCharId(sels[slot]));
+      slotSetters[slot](randomCharId(slotSels[slot]));
     }
-    const order: ("p1" | "p2" | "p3" | "p4")[] = mode === "ffa" ? (playerCount >= 4 ? ["p1", "p2", "p3", "p4"] : playerCount >= 3 ? ["p1", "p2", "p3"] : ["p1", "p2"]) : ["p1", "p2"];
-    const idx = order.indexOf(slot);
-    setPickSlot(order[(idx + 1) % order.length]);
+    const idx = slotOrder.indexOf(slot);
+    if (idx >= 0) setPickSlot(slotOrder[(idx + 1) % slotOrder.length]);
+  };
+
+  // S-2911-NEW313: 名前プロフィールの選択・保存・削除行 (P1/P2 共通)。
+  const renderNameProfileRow = (slot: 1 | 2) => {
+    const active = slot === 1 ? activeProfileP1 : activeProfileP2;
+    const tag = slot === 1 ? tagP1 : tagP2;
+    return (
+      <div className="mt-1 flex flex-wrap items-center gap-1.5">
+        <span className="text-sm font-bold text-white/85">名前</span>
+        <select
+          value={active}
+          onChange={(e) => {
+            const name = e.target.value;
+            if (!name) {
+              if (slot === 1) { setActiveProfileP1(""); activeProfileRef.current.p1 = ""; }
+              else { setActiveProfileP2(""); activeProfileRef.current.p2 = ""; }
+            } else applyNameProfile(slot, name);
+          }}
+          aria-label={`${slot}Pの名前プロフィール`}
+          className="rounded-full border border-white/25 bg-white/10 px-2 py-1.5 text-sm font-bold text-white outline-none"
+        >
+          <option value="" className="text-slate-900">なし</option>
+          {Object.keys(nameProfiles).map((name) => (
+            <option key={name} value={name} className="text-slate-900">{name}</option>
+          ))}
+        </select>
+        <button
+          type="button"
+          disabled={!tag.trim()}
+          onClick={() => saveNameProfile(slot)}
+          className="rounded-full bg-white/10 px-2.5 py-1.5 text-sm font-bold text-white hover:bg-white/20 disabled:opacity-40"
+        >
+          設定を保存
+        </button>
+        {active && (
+          <button
+            type="button"
+            onClick={() => deleteNameProfile(slot)}
+            className="rounded-full bg-white/10 px-2.5 py-1.5 text-sm font-bold text-white hover:bg-white/20"
+          >
+            削除
+          </button>
+        )}
+      </div>
+    );
   };
 
   // V-2911-NEW195/NEW196: 結果画面の特殊表示 (B班の契約フィールド。無ければ通常表示)。
@@ -16124,7 +16400,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                     aria-pressed={mode === m} onClick={() => { setMode(m); if (smashdown) { const count = m === "ffa" ? playerCount : 2; setSmashdownMaxMatches((prev) => Math.max(1, Math.min(prev, smashdownMaxCap(count)))); applySmashdownAssign(smashdownUsedRef.current, count); } }}
                     className={`px-2.5 py-1 rounded-full font-bold disabled:opacity-40 ${mode === m ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white"}`}
                   >
-                    {m === "cpu" ? "CPU対戦" : m === "two" ? "2人対戦" : m === "ffa" ? "3〜4人乱闘" : "練習モード"}
+                    {m === "cpu" ? "CPU対戦" : m === "two" ? "2人対戦" : m === "ffa" ? "大乱闘" : "練習モード"}
                   </button>
                 ))}
               </div>
@@ -16166,7 +16442,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
               {/* S-2911-NEW281: CPU スロット別のレベル (未設定は共通値)。 */}
               {(mode === "cpu" || (mode === "ffa" && playerCount >= 3)) && (
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {(mode === "cpu" ? [1] : [2, 3].slice(0, Math.max(0, playerCount - 2))).map((slot) => (
+                  {(mode === "cpu" ? [1] : [2, 3, 4, 5, 6, 7].slice(0, Math.max(0, playerCount - 2))).map((slot) => (
                     <label key={slot} className="flex items-center gap-1 text-sm font-bold text-white">
                       {mode === "cpu" ? "CPU" : `P${slot + 1} CPU`}
                       <select
@@ -16431,7 +16707,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-sm font-bold text-white">ダメージハンデ</span>
-                {(mode === "ffa" ? [0, 1, 2, 3].slice(0, playerCount) : [0, 1]).map((i) => (
+                {(mode === "ffa" ? [0, 1, 2, 3, 4, 5, 6, 7].slice(0, playerCount) : [0, 1]).map((i) => (
                   <label key={i} className="flex items-center gap-1 text-sm font-bold text-white">
                     {mode === "cpu" && i === 1 ? "CPU" : `P${i + 1}`}
                     <select
@@ -16633,69 +16909,37 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                   renderPortrait={(charId, size) => <PortraitCanvas charId={charId} size={size} face />}
                 />
               )}
-              {/* S-2911-NEW212: いろいろ乱闘 (ローカル専用。実装済みカテゴリのみ。
-                  ラベルのみ・説明文なし)。
-                  S-2911-NEW295: トレーニングでは表示しない (スーパー
-                  サドンデス/スマッシュダウン中はボタン無効+トグル側で倒す)。 */}
+              {/* S-2911-NEW212/309: いろいろ乱闘 (ローカル専用。全カテゴリ。
+                  ラベルのみ・説明文なし)。S-2911-NEW295: トレーニングでは
+                  表示しない (スーパーサドンデス/スマッシュダウン中は無効)。 */}
               {mode !== "training" && (
               <div className="space-y-2 rounded-2xl bg-white/5 p-3">
                 <div className="text-base font-black text-white">いろいろ乱闘</div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-sm font-bold text-white">重力</span>
-                  {([
-                    { v: "off", label: "なし" },
-                    { v: "light", label: "軽い" },
-                    { v: "heavy", label: "重い" },
-                  ] as const).map((o) => (
-                    <button
-                      key={o.v}
-                      type="button"
-                      disabled={smashdown || superSudden}
-                      aria-pressed={customSmash.gravity === o.v}
-                      onClick={() => updateCustomSmash({ gravity: o.v })}
-                      className={`px-2.5 py-1 rounded-full font-bold disabled:opacity-40 ${customSmash.gravity === o.v ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white"}`}
-                    >
-                      {o.label}
-                    </button>
-                  ))}
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-sm font-bold text-white">速度</span>
-                  {([
-                    { v: "off", label: "なし" },
-                    { v: "slow", label: "遅い" },
-                    { v: "fast", label: "速い" },
-                  ] as const).map((o) => (
-                    <button
-                      key={o.v}
-                      type="button"
-                      disabled={smashdown || superSudden}
-                      aria-pressed={customSmash.speed === o.v}
-                      onClick={() => updateCustomSmash({ speed: o.v })}
-                      className={`px-2.5 py-1 rounded-full font-bold disabled:opacity-40 ${customSmash.speed === o.v ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white"}`}
-                    >
-                      {o.label}
-                    </button>
-                  ))}
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-sm font-bold text-white">カメラ</span>
-                  {([
-                    { v: "off", label: "なし" },
-                    { v: "fixed", label: "固定" },
-                  ] as const).map((o) => (
-                    <button
-                      key={o.v}
-                      type="button"
-                      disabled={smashdown || superSudden}
-                      aria-pressed={customSmash.camera === o.v}
-                      onClick={() => updateCustomSmash({ camera: o.v })}
-                      className={`px-2.5 py-1 rounded-full font-bold disabled:opacity-40 ${customSmash.camera === o.v ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white"}`}
-                    >
-                      {o.label}
-                    </button>
-                  ))}
-                </div>
+                {([
+                  { key: "size", label: "大きさ", options: [["off", "なし"], ["mega", "巨大"], ["mini", "小さい"]] },
+                  { key: "head", label: "頭", options: [["off", "なし"], ["flower", "フラワー"], ["bunny", "バニー"]] },
+                  { key: "body", label: "体", options: [["off", "なし"], ["metal", "メタル"], ["clear", "透明"], ["tail", "しっぽ"], ["rocket", "ロケット"], ["screw", "スクリュー"], ["backShield", "背中シールド"]] },
+                  { key: "status", label: "状態", options: [["off", "なし"], ["curry", "カレー"], ["reflect", "反射"]] },
+                  { key: "gravity", label: "重力", options: [["off", "なし"], ["light", "軽い"], ["heavy", "重い"]] },
+                  { key: "speed", label: "速度", options: [["off", "なし"], ["slow", "遅い"], ["fast", "速い"]] },
+                  { key: "camera", label: "カメラ", options: [["off", "なし"], ["fixed", "固定"], ["angled", "斜め"]] },
+                ] as { key: keyof CustomSmashOptions; label: string; options: [string, string][] }[]).map((cat) => (
+                  <div key={cat.key} className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-sm font-bold text-white">{cat.label}</span>
+                    {cat.options.map(([v, label]) => (
+                      <button
+                        key={v}
+                        type="button"
+                        disabled={smashdown || superSudden}
+                        aria-pressed={customSmash[cat.key] === v}
+                        onClick={() => updateCustomSmash({ [cat.key]: v } as Partial<CustomSmashOptions>)}
+                        className={`px-2.5 py-1 rounded-full font-bold disabled:opacity-40 ${customSmash[cat.key] === v ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white"}`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                ))}
               </div>
               )}
               <div className="space-y-2 rounded-2xl bg-white/5 p-3">
@@ -16738,15 +16982,15 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                             if (typeof r.itemsOn === "boolean") setItemsOn(r.itemsOn);
                             if (typeof r.cpuLevelNum === "number") setCpuLevelNum(r.cpuLevelNum);
                             // S-2911-NEW281/282/285: 旧保存データ (未定義) は現行状態を壊さない。
-                            if (Array.isArray(r.cpuLevelBySlot)) setCpuLevelBySlot([0, 1, 2, 3].map((i) => { const v = r.cpuLevelBySlot?.[i]; return typeof v === "number" && Number.isFinite(v) ? Math.max(1, Math.min(9, Math.floor(v))) : null; }));
+                            if (Array.isArray(r.cpuLevelBySlot)) setCpuLevelBySlot([0, 1, 2, 3, 4, 5, 6, 7].map((i) => { const v = r.cpuLevelBySlot?.[i]; return typeof v === "number" && Number.isFinite(v) ? Math.max(1, Math.min(9, Math.floor(v))) : null; }));
                             if (typeof r.pauseEnabled === "boolean") setPauseEnabled(r.pauseEnabled);
                             if (typeof r.scoreDisplay === "boolean") setScoreDisplay(r.scoreDisplay);
                             if (typeof r.damageDisplay === "boolean") setDamageDisplay(r.damageDisplay);
                             if (Array.isArray(r.randomStageIds)) updateRandomStagePool(r.randomStageIds.filter((id): id is string => typeof id === "string"));
-                            if (typeof r.playerCount === "number") setPlayerCount(r.playerCount);
+                            if (typeof r.playerCount === "number" && Number.isFinite(r.playerCount)) setPlayerCount(Math.max(2, Math.min(8, Math.floor(r.playerCount))));
                             if (r.stageMode) setStageMode(r.stageMode);
                             if (typeof r.firstTo === "number") setFirstTo(r.firstTo);
-                            if (Array.isArray(r.handicaps)) setHandicaps([...r.handicaps, 0, 0, 0, 0].slice(0, 4));
+                            if (Array.isArray(r.handicaps)) setHandicaps([...r.handicaps, 0, 0, 0, 0, 0, 0, 0, 0].slice(0, 8));
                             if (typeof r.underdogBoost === "boolean") setUnderdogBoost(r.underdogBoost);
                             if (typeof r.customBalanceOn === "boolean") setCustomBalanceOn(r.customBalanceOn); // S-2911-NEW211
                             if (typeof r.superSudden === "boolean") setSuperSudden(r.superSudden);
@@ -16758,7 +17002,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                             // localStorage 対策に新規分は範囲へ丸める。
                             if (typeof r.teamMode === "boolean") setTeamMode(r.teamMode);
                             if (typeof r.teamAttack === "boolean") setTeamAttack(r.teamAttack);
-                            if (Array.isArray(r.teamOf)) setTeamOf([0, 1, 2, 3].map((i) => { const v = r.teamOf?.[i]; return typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.min(3, Math.floor(v))) : [0, 1, 0, 1][i]; }));
+                            if (Array.isArray(r.teamOf)) setTeamOf([0, 1, 2, 3, 4, 5, 6, 7].map((i) => { const v = r.teamOf?.[i]; return typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.min(3, Math.floor(v))) : i % 2; }));
                             if (typeof r.teammateTranslucent === "boolean") setTeammateTranslucent(r.teammateTranslucent);
                             if (r.stageForm === "normal" || r.stageForm === "omega" || r.stageForm === "battlefield") setStageForm(r.stageForm);
                             else if ((r.stageForm as string) === "random" || (r.stageForm as string) === "nogimmick") setStageForm("normal");
@@ -16770,17 +17014,14 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                             if (typeof r.trainingFixed === "boolean") setTrainingFixed(r.trainingFixed);
                             if (typeof r.trainingSpeed === "number" && [0.25, 0.5, 2 / 3, 1, 1.5, 2].includes(r.trainingSpeed)) setTrainingSpeed(r.trainingSpeed);
                             if (typeof r.showGrid === "boolean") setShowGrid(r.showGrid);
-                            // S-2911-NEW212: いろいろ乱闘 (旧保存データは未定義 = 全 off)。
-                            // 未実装カテゴリとカメラ angled は UI に出さないため読込時に off へ倒す。
+                            // S-2911-NEW212/309: いろいろ乱闘 (旧保存データは未定義 = 全 off)。
+                            // いずれか on なら最大4人に丸める。
                             {
-                              const cs = normalizeCustomSmash(r.customSmash);
-                              const nextCs: CustomSmashOptions = {
-                                ...cs, size: "off", head: "off", body: "off", status: "off",
-                                camera: cs.camera === "fixed" ? "fixed" : "off",
-                              };
+                              const nextCs = normalizeCustomSmash(r.customSmash);
                               setCustomSmash(nextCs);
-                              if ((nextCs.gravity !== "off" || nextCs.speed !== "off" || nextCs.camera !== "off") &&
-                                  typeof r.playerCount === "number") {
+                              const anyOn = nextCs.size !== "off" || nextCs.head !== "off" || nextCs.body !== "off" ||
+                                nextCs.status !== "off" || nextCs.gravity !== "off" || nextCs.speed !== "off" || nextCs.camera !== "off";
+                              if (anyOn && typeof r.playerCount === "number") {
                                 setPlayerCount(Math.min(4, r.playerCount));
                               }
                             }
@@ -16796,7 +17037,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                               setStaminaHp(0);
                               setFsMeterOn(false);
                               setUnderdogBoost(false);
-                              setHandicaps([0, 0, 0, 0]);
+                              setHandicaps([0, 0, 0, 0, 0, 0, 0, 0]);
                               setStageForm("normal");
                               // S-2911-NEW295: いろいろ乱闘も倒す。
                               setCustomSmash(normalizeCustomSmash());
@@ -16828,10 +17069,10 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
               {mode === "ffa" && (
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="text-sm font-bold text-white">人数</span>
-                  <button type="button" aria-label="人数を減らす" onClick={() => { const n = Math.max(2, playerCount - 1); setPlayerCount(n); if (smashdown) { setSmashdownMaxMatches((prev) => Math.max(1, Math.min(prev, smashdownMaxCap(n)))); applySmashdownAssign(smashdownUsedRef.current, n); } }} disabled={playerCount <= 2 || smashdownSeriesActive} className="px-2.5 py-1 rounded-full font-bold bg-white/10 text-white hover:bg-white/20 disabled:opacity-40">－</button>
+                  <button type="button" aria-label="人数を減らす" onClick={() => changePlayerCount(-1)} disabled={playerCount <= 2 || smashdownSeriesActive} className="px-2.5 py-1 rounded-full font-bold bg-white/10 text-white hover:bg-white/20 disabled:opacity-40">－</button>
                   <span className="px-1 font-bold text-white">{playerCount}人</span>
-                  <button type="button" aria-label="人数を増やす" onClick={() => { const n = Math.min(4, playerCount + 1); setPlayerCount(n); if (smashdown) { setSmashdownMaxMatches((prev) => Math.max(1, Math.min(prev, smashdownMaxCap(n)))); applySmashdownAssign(smashdownUsedRef.current, n); } }} disabled={playerCount >= 4 || smashdownSeriesActive} className="px-2.5 py-1 rounded-full font-bold bg-white/10 text-white hover:bg-white/20 disabled:opacity-40">＋</button>
-                  <span className="text-sm leading-relaxed text-white/90">2〜4人。P1・P2 は人間、P3・P4 は CPU です。5〜8人は selP5〜8・HUD・エンジンの拡張が必要なため未対応です。</span>
+                  <button type="button" aria-label="人数を増やす" onClick={() => changePlayerCount(1)} disabled={playerCount >= maxPlayerCount || smashdownSeriesActive} className="px-2.5 py-1 rounded-full font-bold bg-white/10 text-white hover:bg-white/20 disabled:opacity-40">＋</button>
+                  <span className="text-sm leading-relaxed text-white/90">2〜8人。P1・P2 は人間、P3〜P8 は CPU。いろいろ乱闘ON時は最大4人。</span>
                 </div>
               )}
               {mode === "training" && (
@@ -16845,6 +17086,10 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                     fixed={trainingFixed} onFixed={setTrainingFixed}
                     speed={trainingSpeed} onSpeed={setTrainingSpeed}
                     showGrid={showGrid} onShowGrid={setShowGrid}
+                    shuffle={trainingShuffle} onShuffle={setTrainingShuffle}
+                    staleOn={trainingStaleOn} onStaleOn={setTrainingStaleOn}
+                    rageOn={trainingRageOn} onRageOn={setTrainingRageOn}
+                    showHitbox={trainingShowHitbox} onShowHitbox={setTrainingShowHitbox}
                   />
                   <p className="text-sm leading-relaxed text-white/90">時間無制限・ダミーは無限ストック。戦闘中はポーズメニューからも変更できます（「1F進める」でコマ送りもできます）。</p>
                 </div>
@@ -16859,7 +17104,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                       {sc === "solo" ? "ソロ" : sc === "p1" ? "1P" : "2P"}
                     </button>
                   ))}
-                  <button type="button" onClick={() => { const next = structuredClone(DEFAULT_KEY_CONFIG); setKeyConfig(next); saveFighterKeyConfig(next); }} className="px-2.5 py-1 rounded-full font-bold bg-white/10 text-white">既定に戻す</button>
+                  <button type="button" onClick={() => updateKeyConfig(structuredClone(DEFAULT_KEY_CONFIG))} className="px-2.5 py-1 rounded-full font-bold bg-white/10 text-white">既定に戻す</button>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
                   {FIGHTER_ACTIONS.map((a) => {
@@ -16882,7 +17127,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                     );
                   })}
                   {CSTICK_MODES.map((m) => (
-                    <button key={m.id} type="button" title={m.desc} onClick={() => { const next = structuredClone(keyConfig); next.cstick.mode = m.id; setKeyConfig(next); saveFighterKeyConfig(next); }} className={`px-2 py-1 rounded-full font-bold ${keyConfig.cstick.mode === m.id ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white"}`}>{m.label}</button>
+                    <button key={m.id} type="button" title={m.desc} onClick={() => { const next = structuredClone(keyConfig); next.cstick.mode = m.id; updateKeyConfig(next); }} className={`px-2 py-1 rounded-full font-bold ${keyConfig.cstick.mode === m.id ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white"}`}>{m.label}</button>
                   ))}
                 </div>
                 <p className="text-sm leading-relaxed text-white/90">ボタンを押してからキーを押すと割り当てが変わります (Esc でやめる)。Cスティックは押した方向の技を出します。</p>
@@ -16907,27 +17152,27 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
               )}
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-sm font-bold text-white/85">選ぶ枠</span>
-                {((mode === "ffa" ? (playerCount >= 4 ? ["p1", "p2", "p3", "p4"] : playerCount >= 3 ? ["p1", "p2", "p3"] : ["p1", "p2"]) : ["p1", "p2"]) as ("p1" | "p2" | "p3" | "p4")[]).map((s) => (
+                {slotOrder.map((s) => (
                   <button
                     key={s}
                     type="button"
                     onClick={() => setPickSlot(s)}
-                    className={`px-3 py-1.5 rounded-full text-sm font-bold ${pickSlot === s ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white hover:bg-white/20"}`}
+                    className={`px-3 py-1.5 rounded-full text-sm font-bold ${effPickSlot === s ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white hover:bg-white/20"}`}
                   >
-                    {s === "p1" ? "1Pを選ぶ" : s === "p2" ? (mode === "cpu" ? "CPUを選ぶ" : mode === "training" ? "ダミーを選ぶ" : "2Pを選ぶ") : s === "p3" ? "3P (CPU) を選ぶ" : "4P (CPU) を選ぶ"}
+                    {s === "p1" ? "1Pを選ぶ" : s === "p2" ? (mode === "cpu" ? "CPUを選ぶ" : mode === "training" ? "ダミーを選ぶ" : "2Pを選ぶ") : `${s.slice(1)}P (CPU) を選ぶ`}
                   </button>
                 ))}
                 {mode === "ffa" && (
                   <>
                     <span className="text-sm font-bold text-white/85">人数</span>
-                    <button type="button" aria-label="人数を減らす" onClick={() => { const n = Math.max(2, playerCount - 1); setPlayerCount(n); if (smashdown) { setSmashdownMaxMatches((prev) => Math.max(1, Math.min(prev, smashdownMaxCap(n)))); applySmashdownAssign(smashdownUsedRef.current, n); } }} disabled={playerCount <= 2 || smashdownSeriesActive} className="px-2.5 py-1.5 rounded-full font-bold bg-white/10 text-white hover:bg-white/20 disabled:opacity-40">－</button>
+                    <button type="button" aria-label="人数を減らす" onClick={() => changePlayerCount(-1)} disabled={playerCount <= 2 || smashdownSeriesActive} className="px-2.5 py-1.5 rounded-full font-bold bg-white/10 text-white hover:bg-white/20 disabled:opacity-40">－</button>
                     <span className="px-1 text-sm font-bold text-white">{playerCount}人</span>
-                    <button type="button" aria-label="人数を増やす" onClick={() => { const n = Math.min(4, playerCount + 1); setPlayerCount(n); if (smashdown) { setSmashdownMaxMatches((prev) => Math.max(1, Math.min(prev, smashdownMaxCap(n)))); applySmashdownAssign(smashdownUsedRef.current, n); } }} disabled={playerCount >= 4 || smashdownSeriesActive} className="px-2.5 py-1.5 rounded-full font-bold bg-white/10 text-white hover:bg-white/20 disabled:opacity-40">＋</button>
+                    <button type="button" aria-label="人数を増やす" onClick={() => changePlayerCount(1)} disabled={playerCount >= maxPlayerCount || smashdownSeriesActive} className="px-2.5 py-1.5 rounded-full font-bold bg-white/10 text-white hover:bg-white/20 disabled:opacity-40">＋</button>
                   </>
                 )}
                 <span className="text-sm text-white/85">
                   1P: <span className="font-bold text-white">{selChar1.name}</span> ／ {mode === "cpu" ? "CPU" : mode === "training" ? "ダミー" : "2P"}: <span className="font-bold text-white">{selChar2.name}</span>
-                  {mode === "ffa" && (<> ／ 3P: <span className="font-bold text-white">{getCharacter(selP3).name}</span>{playerCount >= 4 && (<> ／ 4P: <span className="font-bold text-white">{getCharacter(selP4).name}</span></>)}</>)}
+                  {mode === "ffa" && [selP3, selP4, ...selExtra].slice(0, Math.max(0, playerCount - 2)).map((sel, i) => (<span key={i}> ／ {i + 3}P: <span className="font-bold text-white">{getCharacter(sel).name}</span></span>))}
                   {/* S-2911-NEW215: 勝ち星 (本家はキャラ選択画面に表示)。 */}
                   {smashdown && (<span className="ml-2 font-bold text-amber-200">{Array.from({ length: effPlayerCount }, (_, i) => `P${i + 1} ★${smashdownWins[i] ?? 0}`).join(" ／ ")}</span>)}
                 </span>
@@ -16945,26 +17190,16 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                 >
                   <Dices size={14} /> {mode === "cpu" ? "CPU" : mode === "training" ? "ダミー" : "2P"}ランダム
                 </button>
-                {mode === "ffa" && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => randomizeSlot("p3")}
-                      className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1.5 text-sm font-bold text-white hover:bg-white/20 active:scale-95"
-                    >
-                      <Dices size={14} /> 3Pランダム
-                    </button>
-                    {playerCount >= 4 && (
-                      <button
-                        type="button"
-                        onClick={() => randomizeSlot("p4")}
-                        className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1.5 text-sm font-bold text-white hover:bg-white/20 active:scale-95"
-                      >
-                        <Dices size={14} /> 4Pランダム
-                      </button>
-                    )}
-                  </>
-                )}
+                {mode === "ffa" && slotOrder.slice(2).map((sl) => (
+                  <button
+                    key={sl}
+                    type="button"
+                    onClick={() => randomizeSlot(sl)}
+                    className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1.5 text-sm font-bold text-white hover:bg-white/20 active:scale-95"
+                  >
+                    <Dices size={14} /> {sl.slice(1)}Pランダム
+                  </button>
+                ))}
               </div>
               {/* V-2911-NEW316: 裏技ヒント文は常時表示しない。解禁時のみ知らせる。 */}
               {secretMsg && (
@@ -16981,7 +17216,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                   type="button"
                   title="ランダム（おまかせで選ぶ）"
                   aria-label="ランダムで選ぶ"
-                  onClick={() => randomizeSlot(pickSlot)}
+                  onClick={() => randomizeSlot(effPickSlot)}
                   className="relative flex flex-col items-center justify-center gap-0.5 rounded-xl p-1 transition active:scale-95 hover:bg-white/10 min-h-[104px]"
                 >
                   <span className="fg-font text-3xl font-black text-white">?</span>
@@ -17024,11 +17259,14 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                     <input
                       value={tagP1}
                       onChange={(e) => setTagP1(e.target.value.slice(0, 10))}
+                      onBlur={(e) => { const name = e.target.value.trim(); if (nameProfilesRef.current[name]) applyNameProfile(1, name); }}
+                      list="fighter-name-profiles"
                       placeholder={selChar1.name}
                       aria-label="1Pのタグ"
                       className="w-28 rounded-full bg-white/10 px-2.5 py-1.5 text-sm font-bold text-white placeholder:text-white/80 outline-none focus:ring-2 focus:ring-white/50"
                     />
                   </div>
+                  {renderNameProfileRow(1)}
                 </div>
                 <div className="game-chip rounded-2xl p-3 text-sm text-white/90 space-y-1">
                   {/* 大きな顔アップ (DRAWP-T1-9item3): 選択中のキャラの顔のドアップ＋シリーズシンボル。本家通り顔を大きく出す。 */}
@@ -17065,19 +17303,29 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                     <input
                       value={tagP2}
                       onChange={(e) => setTagP2(e.target.value.slice(0, 10))}
+                      onBlur={(e) => { const name = e.target.value.trim(); if (nameProfilesRef.current[name]) applyNameProfile(2, name); }}
+                      list="fighter-name-profiles"
                       placeholder={mode === "cpu" ? `CPU・${selChar2.name}` : selChar2.name}
                       aria-label={mode === "cpu" ? "CPUのタグ" : "2Pのタグ"}
                       className="w-28 rounded-full bg-white/10 px-2.5 py-1.5 text-sm font-bold text-white placeholder:text-white/80 outline-none focus:ring-2 focus:ring-white/50"
                     />
                   </div>
+                  {mode !== "cpu" && mode !== "training" && renderNameProfileRow(2)}
+                  <datalist id="fighter-name-profiles">
+                    {Object.keys(nameProfiles).map((name) => <option key={name} value={name} />)}
+                  </datalist>
                 </div>
               </div>
               {mode === "ffa" && (
                 <div className="grid gap-3 md:grid-cols-2">
-                  {[3, 4].filter((n) => n <= playerCount).map((n) => {
-                    const sel = n === 3 ? selP3 : selP4;
-                    const tag = n === 3 ? tagP3 : tagP4;
-                    const setTag = n === 3 ? setTagP3 : setTagP4;
+                  {[3, 4, 5, 6, 7, 8].filter((n) => n <= playerCount).map((n) => {
+                    const sel = [selP3, selP4, ...selExtra][n - 3];
+                    const tag = [tagP3, tagP4, ...tagExtra][n - 3];
+                    const setTag = (v: string) => {
+                      if (n === 3) setTagP3(v);
+                      else if (n === 4) setTagP4(v);
+                      else setTagExtra((prev) => prev.map((t, i) => (i === n - 5 ? v : t)));
+                    };
                     const ch = getCharacter(sel);
                     return (
                       <div key={n} className="game-chip rounded-2xl p-3 text-sm text-white/90 space-y-1">
@@ -17096,7 +17344,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                           <span className="text-sm font-bold text-white/85">タグ</span>
                           <input value={tag} onChange={(e) => setTag(e.target.value.slice(0, 10))} placeholder={ch.name} aria-label={`${n}Pのタグ`} className="w-28 rounded-full bg-white/10 px-2.5 py-1.5 text-sm font-bold text-white placeholder:text-white/80 outline-none focus:ring-2 focus:ring-white/50" />
                         </div>
-                        <button type="button" onClick={() => setPickSlot(n === 3 ? "p3" : "p4")} className="rounded-full bg-white/10 px-2.5 py-1.5 text-sm font-bold text-white hover:bg-white/20">この枠を選ぶ</button>
+                        <button type="button" onClick={() => setPickSlot(`p${n}` as PickSlot)} className="rounded-full bg-white/10 px-2.5 py-1.5 text-sm font-bold text-white hover:bg-white/20">この枠を選ぶ</button>
                       </div>
                     );
                   })}
@@ -17350,7 +17598,10 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
               <ControlsLegend twoPlayer />
             </div>
             <PadConfigSection padName={padName} mapping={padMapping} rebindAction={rebindAction} onRebind={setRebindAction} onReset={resetPadMapping} />
+            <div className="mt-3 text-sm font-black text-white">1P{activeProfileP1 ? `（${activeProfileP1}）` : ""}</div>
             <ControlSettingsSection tapJump={ctlSettings.tapJump} stickSensitivity={ctlSettings.stickSensitivity} abSmash={ctlSettings.abSmash} rumble={ctlSettings.rumble} onChange={updateCtlSettings} />
+            <div className="mt-3 text-sm font-black text-white">2P{activeProfileP2 ? `（${activeProfileP2}）` : ""}</div>
+            <ControlSettingsSection tapJump={effCtlP2.tapJump} stickSensitivity={effCtlP2.stickSensitivity} abSmash={effCtlP2.abSmash} rumble={effCtlP2.rumble} onChange={updateCtlP2} />
             <button
               type="button"
               onClick={() => setShowMoves((v) => !v)}
@@ -17403,6 +17654,11 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
               {paused && (
                 <button type="button" onClick={() => { frameAdvanceRef.current = true; }} className="px-2.5 py-1 rounded-full text-sm font-bold bg-amber-400 text-slate-900">1F進める</button>
               )}
+              {/* S-2911-NEW312: セーブステート・判定表示・コンボ表示。 */}
+              <button type="button" onClick={saveTrainingSnap} className="px-2.5 py-1 rounded-full text-sm font-bold bg-white/10 text-white/80">状態を保存</button>
+              <button type="button" disabled={!hasTrainingSnap} onClick={loadTrainingSnap} className="px-2.5 py-1 rounded-full text-sm font-bold bg-white/10 text-white/80 disabled:opacity-40">状態を復元</button>
+              <button type="button" aria-pressed={trainingShowHitbox} onClick={() => applyTrainingShowHitboxInMatch(!trainingShowHitbox)} className={`px-2.5 py-1 rounded-full text-sm font-bold ${trainingShowHitbox ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}>判定 {trainingShowHitbox ? "ON" : "OFF"}</button>
+              <span className="px-1 text-sm font-black tabular-nums text-amber-200" aria-live="polite">コンボ {hud.comboHits} / {hud.comboDamage.toFixed(1)}%</span>
               <button type="button" onClick={() => { reset(); }} className="px-2.5 py-1 rounded-full text-sm font-bold bg-white/10 text-white/80">リセット</button>
             </div>
           )}
@@ -17424,6 +17680,13 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
           {/* S-NEW25: 練習モードのグリッド (距離感の目安。64px 間隔)。 */}
           {mode === "training" && showGrid && (
             <div className="pointer-events-none absolute inset-0 z-20" style={{ backgroundImage: "linear-gradient(rgba(255,255,255,0.12) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.12) 1px, transparent 1px)", backgroundSize: "64px 64px" }} />
+          )}
+          {/* S-2911-NEW312: コンボ数・与ダメージ (本家トレーニング表示)。 */}
+          {phase === "fight" && mode === "training" && hud.comboHits > 0 && (
+            <div className="pointer-events-none absolute left-3 top-3 z-20 rounded-2xl bg-black/55 px-3 py-1.5 text-left" aria-live="polite">
+              <div className="fg-font text-2xl font-black leading-none text-amber-300">{hud.comboHits} コンボ</div>
+              <div className="text-sm font-bold tabular-nums text-white">{hud.comboDamage.toFixed(1)}%</div>
+            </div>
           )}
           {/* V-2911-NEW188: ポーズカメラのフレーム (ポーズ中のみ。画面の縁に装飾を重ねる。
               「ゲームロゴ」は本家の例示 (右下の黒いゲームロゴ) の近似。 */}
@@ -18073,6 +18336,10 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                   fixed={trainingFixed} onFixed={applyTrainingFixedInMatch}
                   speed={trainingSpeed} onSpeed={setTrainingSpeed}
                   showGrid={showGrid} onShowGrid={setShowGrid}
+                  shuffle={trainingShuffle} onShuffle={applyTrainingShuffleInMatch}
+                  staleOn={trainingStaleOn} onStaleOn={applyTrainingStaleInMatch}
+                  rageOn={trainingRageOn} onRageOn={applyTrainingRageInMatch}
+                  showHitbox={trainingShowHitbox} onShowHitbox={applyTrainingShowHitboxInMatch}
                 />
               </div>
             )}

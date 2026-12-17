@@ -53,11 +53,10 @@ function validKeyMap(v: unknown, fallback: KeyMap): KeyMap {
   return out;
 }
 
-export function loadFighterKeyConfig(): FighterKeyConfig {
+/** S-2911-NEW313: 名前プロフィール等、保存済みキー配置の検証・正規化。 */
+export function normalizeFighterKeyConfig(input: unknown): FighterKeyConfig {
   try {
-    const raw = localStorage.getItem(FIGHTER_KEY_CONFIG_KEY);
-    if (!raw) return structuredClone(DEFAULT_KEY_CONFIG);
-    const v = JSON.parse(raw) as Partial<FighterKeyConfig>;
+    const v = (input ?? {}) as Partial<FighterKeyConfig>;
     const cstick = v.cstick && typeof v.cstick === "object" ? v.cstick : DEFAULT_KEY_CONFIG.cstick;
     const mode = CSTICK_MODES.some((m) => m.id === cstick.mode) ? cstick.mode : "smash";
     const pick = (code: unknown, fallback: string) => (typeof code === "string" && code.length > 0 && !RESERVED_CODES.has(code) ? code : fallback);
@@ -73,6 +72,16 @@ export function loadFighterKeyConfig(): FighterKeyConfig {
         mode,
       },
     };
+  } catch {
+    return structuredClone(DEFAULT_KEY_CONFIG);
+  }
+}
+
+export function loadFighterKeyConfig(): FighterKeyConfig {
+  try {
+    const raw = localStorage.getItem(FIGHTER_KEY_CONFIG_KEY);
+    if (!raw) return structuredClone(DEFAULT_KEY_CONFIG);
+    return normalizeFighterKeyConfig(JSON.parse(raw));
   } catch {
     return structuredClone(DEFAULT_KEY_CONFIG);
   }
