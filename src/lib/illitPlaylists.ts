@@ -90,10 +90,70 @@ export function addSongToIllitPlaylist(
   playlistId: string,
   songId: IllitSongId,
 ): IllitPlaylist[] {
-  return list.map((p) =>
-    p.id === playlistId && !p.songIds.includes(songId)
-      ? { ...p, songIds: [...p.songIds, songId], updatedAt: Date.now() }
-      : p,
+  return addSongToIllitPlaylistResult(list, playlistId, songId).list;
+}
+
+/** 追加結果つきの addSongToIllitPlaylist (UI のフィードバック用)。
+ * added: 実際に追加された。duplicate: 既に入っていたので追加しなかった。
+ * プレイリストが見つからない場合はどちらも false。 */
+export interface AddSongToIllitPlaylistResult {
+  list: IllitPlaylist[];
+  added: boolean;
+  duplicate: boolean;
+}
+
+export function addSongToIllitPlaylistResult(
+  list: IllitPlaylist[],
+  playlistId: string,
+  songId: IllitSongId,
+): AddSongToIllitPlaylistResult {
+  const target = list.find((p) => p.id === playlistId);
+  if (!target) return { list, added: false, duplicate: false };
+  if (target.songIds.includes(songId)) {
+    return { list, added: false, duplicate: true };
+  }
+  return {
+    list: list.map((p) =>
+      p.id === playlistId
+        ? { ...p, songIds: [...p.songIds, songId], updatedAt: Date.now() }
+        : p,
+    ),
+    added: true,
+    duplicate: false,
+  };
+}
+
+/** 曲 id 列から重複を除く (最初の出現順を保つ)。 */
+export function dedupeIllitSongIds(songIds: readonly IllitSongId[]): IllitSongId[] {
+  return [...new Set(songIds)];
+}
+
+/** キュー保存時の自動プレイリスト名 (例: 「キュー 12/17 07:13」)。
+ * existingNames と重なる場合は「(2)」「(3)」…を付ける。 */
+export function defaultQueuePlaylistName(
+  existingNames: readonly string[] = [],
+  now: Date = new Date(),
+): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const base = `キュー ${now.getMonth() + 1}/${now.getDate()} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+  if (!existingNames.includes(base)) return base;
+  for (let n = 2; ; n += 1) {
+    const candidate = `${base} (${n})`;
+    if (!existingNames.includes(candidate)) return candidate;
+  }
+}
+
+/** 再生キューからプレイリストを作る。重複曲は除き、名前が空なら
+ * defaultQueuePlaylistName で自動生成する (existingNames との重複回避つき)。 */
+export function createIllitPlaylistFromQueue(
+  queueSongIds: readonly IllitSongId[],
+  name = "",
+  existingNames: readonly string[] = [],
+): IllitPlaylist {
+  const trimmed = name.trim();
+  return createIllitPlaylist(
+    trimmed.length > 0 ? trimmed : defaultQueuePlaylistName(existingNames),
+    dedupeIllitSongIds(queueSongIds),
   );
 }
 

@@ -46,6 +46,13 @@ import {
 } from "./audioSource";
 import type { MegaFlacEntry } from "./megaFlac";
 import { saveMusicQueueSnapshot, clearMusicQueueSnapshot } from "./musicQueue";
+import {
+  getMusicPlaybackSettings,
+  isMusicFxEnabled,
+  shouldUseMegaFlac,
+  subscribeMusicPlaybackSettings,
+  MUSIC_EQ_BAND_FREQS,
+} from "./musicPlaybackSettings";
 
 export type IllitSongId = string;
 
@@ -2120,6 +2127,284 @@ const ILLIT_FLAC_FIRST_PREFIX_TIMEOUT_MS = 90_000;
 /** プレフィックスの範囲外へのシーク予約 (全バッファ到着まで待つ)。 */
 let illitFlacPendingSeekSec: number | null = null;
 
+/** ---- 再生設定 (クロスフェード / 音質 / EQ / 音量均一化) ----
+ * 設定本体は musicPlaybackSettings.ts。既定値 (クロスフェード 0 秒・
+ * ロスレス優先・EQ フラット・均一化オフ) では従来の再生経路と
+ * まったく同じになるよう、WebAudio チェーンは EQ か均一化が
+ * 有効なときだけ通す。 */
+
+/** EQ / 均一化チェーン (有効化されたときだけ作る)。 */
+interface IllitFxChain {
+  input: GainNode;
+  filters: BiquadFilterNode[];
+  compressor: DynamicsCompressorNode;
+  makeup: GainNode;
+}
+let illitFxChain: IllitFxChain | null = null;
+/** MediaElementSource 化済みの Opus 要素 (要素ごとに 1 回だけ作れる)。
+ *  一度繋いだ要素は外せないため、無効化時はフラット + バイパスで素通しにする。
+ *  Blob URL (同一オリジン) のため CORS で無音になることはない。 */
+const illitRoutedAudioEls = new Map<
+  HTMLAudioElement,
+  { src: MediaElementAudioSourceNode; gain: GainNode }
+>();
+/** 今の FLAC ゲインが FX チェーンに繋がっているか。 */
+let illitFlacGainRouted = false;
+/** FX 有効時に AudioContext が止まっていたら再開を試みる間隔管理。 */
+let illitFxResumeLastTry = 0;
+
+/** クロスフェード中の旧曲デッキ (フェードアウト側)。 */
+type IllitCrossfadeTail =
+  | { kind: "opus"; el: HTMLAudioElement }
+  | { kind: "flac"; src: AudioBufferSourceNode; gain: GainNode };
+let illitCrossfade: { tail: IllitCrossfadeTail; startedAtMs: number; durSec: number } | null =
+  null;
+/** クロスフェード自身の advanceIllitQueue 実行中 (loadIllitSong の
+ *  キャンセル判定から除外するため)。 */
+let illitCrossfadeAdvanceDepth = 0;
+/** 先読み済みの次曲 Opus 要素 (ギャップレス / クロスフェード用)。
+ *  Blob URL の取得だけでなく要素まで作っておき、曲送り時はそのまま再生する。 */
+let illitPreparedNextEl: { songId: string; el: HTMLAudioElement } | null = null;
+/** 先読み取得中の曲 id (tick からの重複取得防止)。 */
+let illitPrefetchInFlightId: string | null = null;
+/** 先読みの最終試行 (失敗時の tick からの連打防止。60 秒あける)。 */
+let illitPrefetchLastAttempt: { songId: string; atMs: number } | null = null;
+
+function discardIllitPreparedNext(): void {
+  if (!illitPreparedNextEl) return;
+  try {
+    illitPreparedNextEl.el.pause();
+  } catch {
+    /* なくても動く */
+  }
+  illitRoutedAudioEls.delete(illitPreparedNextEl.el);
+  illitPreparedNextEl = null;
+}
+
+/** クロスフェードの進行度 0..1。していないときは null。 */
+function illitCrossfadeProgress(): number | null {
+  if (!illitCrossfade) return null;
+  const p = (Date.now() - illitCrossfade.startedAtMs) / (illitCrossfade.durSec * 1000);
+  return Math.min(1, Math.max(0, p));
+}
+
+/** 今の曲の音量係数 (クロスフェード中は等パワーでフェードイン)。 */
+function illitCurrentFadeFactor(): number {
+  const p = illitCrossfadeProgress();
+  if (p == null) return 1;
+  return Math.sin((p * Math.PI) / 2);
+}
+
+/** 旧曲デッキの音量係数 (等パワーでフェードアウト)。 */
+function illitTailFadeFactor(): number {
+  const p = illitCrossfadeProgress();
+  if (p == null) return 0;
+  return Math.cos((p * Math.PI) / 2);
+}
+
+/** マスター音量 × フェード係数を両デッキへ反映する。 */
+function applyIllitDeckVolumes(): void {
+  const cur = Math.min(1, Math.max(0, illitVolume * illitCurrentFadeFactor()));
+  if (illitAudioEl) {
+    const routed = illitRoutedAudioEls.get(illitAudioEl);
+    if (routed) {
+      // チェーン経由の要素はデッキゲインで音量を決める (要素の volume は 1)。
+      routed.gain.gain.value = cur;
+    } else {
+      try {
+        illitAudioEl.volume = cur;
+      } catch {
+        /* なくても動く */
+      }
+    }
+  }
+  if (illitFlacGain) illitFlacGain.gain.value = cur;
+  if (illitCrossfade) {
+    const tailVol = Math.min(1, Math.max(0, illitVolume * illitTailFadeFactor()));
+    const tail = illitCrossfade.tail;
+    if (tail.kind === "opus") {
+      const routed = illitRoutedAudioEls.get(tail.el);
+      if (routed) {
+        routed.gain.gain.value = tailVol;
+      } else {
+        try {
+          tail.el.volume = tailVol;
+        } catch {
+          /* なくても動く */
+        }
+      }
+    } else {
+      try {
+        tail.gain.gain.cancelScheduledValues(illitAudioCtx?.currentTime ?? 0);
+      } catch {
+        /* なくても動く */
+      }
+      tail.gain.gain.value = tailVol;
+    }
+  }
+}
+
+/** 旧曲デッキを止めて破棄する。 */
+function stopIllitCrossfadeTail(tail: IllitCrossfadeTail): void {
+  if (tail.kind === "opus") {
+    try {
+      tail.el.pause();
+    } catch {
+      /* なくても動く */
+    }
+    tail.el.onended = null;
+    illitRoutedAudioEls.delete(tail.el);
+  } else {
+    try {
+      tail.src.onended = null;
+      tail.src.stop();
+    } catch {
+      /* なくても動く */
+    }
+    try {
+      tail.src.disconnect();
+    } catch {
+      /* なくても動く */
+    }
+    try {
+      tail.gain.disconnect();
+    } catch {
+      /* なくても動く */
+    }
+  }
+}
+
+/** クロスフェードを打ち切る (旧曲を即止め、今の曲を通常音量に戻す)。
+ *  一時停止・停止・シーク・手動の曲送りで呼ぶ。 */
+function cancelIllitCrossfade(): void {
+  if (!illitCrossfade) return;
+  stopIllitCrossfadeTail(illitCrossfade.tail);
+  illitCrossfade = null;
+  applyIllitDeckVolumes();
+}
+
+/** EQ / 均一化チェーンを作る (無ければ)。作れなければ null (素通し)。 */
+function ensureIllitFxChain(ctx: AudioContext): IllitFxChain | null {
+  if (illitFxChain) return illitFxChain;
+  try {
+    const input = ctx.createGain();
+    const types: BiquadFilterType[] = ["lowshelf", "peaking", "peaking", "peaking", "highshelf"];
+    const filters = MUSIC_EQ_BAND_FREQS.map((freq, i) => {
+      const f = ctx.createBiquadFilter();
+      f.type = types[i] ?? "peaking";
+      f.frequency.value = freq;
+      f.Q.value = 1;
+      f.gain.value = 0;
+      return f;
+    });
+    const compressor = ctx.createDynamicsCompressor();
+    const makeup = ctx.createGain();
+    let node: AudioNode = input;
+    for (const f of filters) {
+      node.connect(f);
+      node = f;
+    }
+    node.connect(compressor);
+    compressor.connect(makeup);
+    makeup.connect(ctx.destination);
+    illitFxChain = { input, filters, compressor, makeup };
+    applyIllitFxSettings();
+    return illitFxChain;
+  } catch {
+    return null;
+  }
+}
+
+/** 設定を FX チェーンへ反映する。無効化時はフラット + バイパスで素通し
+ *  (一度繋いだ Opus 要素は外せないため)。有効化時は今のデッキも繋ぐ。 */
+function applyIllitFxSettings(): void {
+  const settings = getMusicPlaybackSettings();
+  const enabled = isMusicFxEnabled(settings);
+  const ctx = illitAudioCtx;
+  if (enabled && ctx) {
+    const chain = ensureIllitFxChain(ctx);
+    if (chain) {
+      if (illitAudioEl) routeIllitAudioElThroughFx(illitAudioEl);
+      if (illitFlacGain && !illitFlacGainRouted) {
+        try {
+          illitFlacGain.disconnect();
+          illitFlacGain.connect(chain.input);
+          illitFlacGainRouted = true;
+        } catch {
+          /* 繋げなければ素通しのまま */
+        }
+      }
+    }
+  }
+  if (!illitFxChain || !ctx) return;
+  const t = ctx.currentTime;
+  illitFxChain.filters.forEach((f, i) => {
+    const db = enabled ? settings.eqBands[i] ?? 0 : 0;
+    try {
+      f.gain.setTargetAtTime(db, t, 0.03);
+    } catch {
+      f.gain.value = db;
+    }
+  });
+  const comp = illitFxChain.compressor;
+  if (enabled && settings.normalize) {
+    // 簡易均一化: 曲ごとのラウドネス測定値が無いため、コンプレッサーで
+    // 大きい曲を抑えて少し持ち上げる方式 (ReplayGain ではない)。
+    comp.threshold.value = -18;
+    comp.knee.value = 20;
+    comp.ratio.value = 3;
+    comp.attack.value = 0.01;
+    comp.release.value = 0.3;
+    illitFxChain.makeup.gain.value = 1.1;
+  } else {
+    comp.threshold.value = 0;
+    comp.knee.value = 0;
+    comp.ratio.value = 1;
+    comp.attack.value = 0.003;
+    comp.release.value = 0.25;
+    illitFxChain.makeup.gain.value = 1;
+  }
+}
+
+/** FLAC ゲインの接続先 (FX 有効時はチェーン入口、無効時は直接出力)。 */
+function illitFxDestination(ctx: AudioContext): AudioNode {
+  if (isMusicFxEnabled()) {
+    const chain = ensureIllitFxChain(ctx);
+    if (chain) {
+      illitFlacGainRouted = true;
+      return chain.input;
+    }
+  }
+  illitFlacGainRouted = false;
+  return ctx.destination;
+}
+
+/** Opus 要素を FX チェーンへ繋ぐ (要素ごとに 1 回だけ)。
+ *  AudioContext が止まっていると無音になるため、再開も試みる
+ *  (設定変更はユーザー操作起点のため通常は再開できる)。 */
+function routeIllitAudioElThroughFx(el: HTMLAudioElement): void {
+  const ctx = illitAudioCtx;
+  if (!ctx || illitRoutedAudioEls.has(el)) return;
+  const chain = ensureIllitFxChain(ctx);
+  if (!chain) return;
+  try {
+    const src = ctx.createMediaElementSource(el);
+    const gain = ctx.createGain();
+    gain.gain.value = Math.min(1, Math.max(0, illitVolume * illitCurrentFadeFactor()));
+    src.connect(gain);
+    gain.connect(chain.input);
+    illitRoutedAudioEls.set(el, { src, gain });
+    try {
+      el.volume = 1;
+    } catch {
+      /* なくても動く */
+    }
+    if (ctx.state === "suspended") void ctx.resume();
+  } catch {
+    /* 繋げなければ素通しのまま鳴る */
+  }
+}
+
 /** 短い待ち (ポーリング用)。 */
 function illitSleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -2335,6 +2620,7 @@ function stopIllitAudioEl(): void {
     /* 止められなくても進む */
   }
   illitAudioEl.onended = null;
+  illitRoutedAudioEls.delete(illitAudioEl);
   illitAudioEl = null;
 }
 
@@ -2403,6 +2689,7 @@ function stopIllitFlacSource(): void {
       /* なくても動く */
     }
     illitFlacGain = null;
+    illitFlacGainRouted = false;
   }
 }
 
@@ -2437,8 +2724,8 @@ function startIllitFlacSource(offsetSec: number): void {
   stopIllitFlacSource();
   const offset = Math.min(Math.max(0, offsetSec), Math.max(0, buf.duration - 0.05));
   const gain = ctx.createGain();
-  gain.gain.value = illitVolume;
-  gain.connect(ctx.destination);
+  gain.gain.value = illitVolume * illitCurrentFadeFactor();
+  gain.connect(illitFxDestination(ctx));
   const src = ctx.createBufferSource();
   src.buffer = buf;
   src.connect(gain);
@@ -2514,36 +2801,6 @@ function emitIllitFlacProgress(): void {
  * 回ったまま無音で「再生中」表示になり、キューも進まなくなるため、
  * 失敗したら illitAudioBlocked を立て、次ジェスチャで resumeOnGesture
  * が再試行する。成功したらフラグを下ろす。 */
-/** 曲の頭と終わりの音をなめらかにする (プチッという切れ目を無くす)。
- *  頭 0.6 秒でフェードイン、終わりの 2 秒でフェードアウトする。
- *  音量は illitVolume × フェード係数。曲の途中は係数 1 なので、
- *  ユーザーの音量設定 (setIllitBgmVolume) とは干渉しない。
- *  50ms ごとに更新し (timeupdate は約 250ms で粗いため)、
- *  Audio 要素が入れ替わる・終わると自分で止まる。 */
-const ILLIT_FADE_IN_SEC = 0.6;
-const ILLIT_FADE_OUT_SEC = 2;
-function attachIllitFade(el: HTMLAudioElement): void {
-  if (typeof window === "undefined") return;
-  const id = window.setInterval(() => {
-    if (illitAudioEl !== el || el.ended) {
-      window.clearInterval(id);
-      return;
-    }
-    if (el.paused) return;
-    const d = el.duration;
-    const p = el.currentTime;
-    // 長さ不明・短すぎる音源 (効果音) はフェードしない。
-    if (!isFinite(d)) return;
-    if (d < 10) {
-      if (el.volume !== illitVolume) el.volume = Math.min(1, illitVolume);
-      return;
-    }
-    const f = Math.max(0, Math.min(1, p / ILLIT_FADE_IN_SEC, (d - p) / ILLIT_FADE_OUT_SEC));
-    const v = Math.max(0, Math.min(1, illitVolume * f));
-    if (Math.abs(el.volume - v) > 0.002) el.volume = v;
-  }, 50);
-}
-
 function playIllitAudioEl(el: HTMLAudioElement): void {
   try {
     const p = el.play();
@@ -2592,13 +2849,13 @@ function swapIllitFlacBuffer(nextBuf: AudioBuffer, fullReady: boolean): void {
   }
   const gain = ctx.createGain();
   gain.gain.value = 0;
-  gain.connect(ctx.destination);
+  gain.connect(illitFxDestination(ctx));
   const src = ctx.createBufferSource();
   src.buffer = nextBuf;
   src.connect(gain);
   const now = ctx.currentTime;
   gain.gain.setValueAtTime(0, now);
-  gain.gain.linearRampToValueAtTime(illitVolume, now + 0.08);
+  gain.gain.linearRampToValueAtTime(illitVolume * illitCurrentFadeFactor(), now + 0.08);
   if (oldGain) {
     try {
       oldGain.gain.setValueAtTime(oldGain.gain.value, now);
@@ -2817,23 +3074,57 @@ async function playIllitFlacStreaming(
 /** 次の曲を先読みする (キュー再生時のみ)。今の曲のフル読み込みが
  *  終わってから始める (MEGA の ~2MB/s を今の曲と分け合わないため)。
  *  FLAC は DL＋全デコードまで済ませてキャッシュに置き、
- *  Opus は Blob URL を作っておく。失敗は無視する
- *  (本番の読み込みで再試行する)。 */
-function maybePrefetchIllitNext(): void {
+ *  Opus は Blob URL と Audio 要素まで作っておく (ギャップレス /
+ *  クロスフェードでそのまま再生できる)。失敗は無視する
+ *  (本番の読み込みで再試行する)。
+ *  音質が data-saver / auto (回線が細い) のときは FLAC を落とさず、
+ *  Opus の先読みも曲の終わり近く (illitTick の force) まで遅らせる。 */
+function maybePrefetchIllitNext(opts?: { force?: boolean }): void {
   if (illitMode !== "queue" || illitTimer == null || illitUserStopped) return;
   const nextId = getIllitNextSongId();
   if (!nextId || nextId === illitSong?.id) return;
   const next = getIllitSong(nextId);
   if (!next.audioFile) return;
-  if (illitFlacBufferCache.has(nextId)) return;
-  const curId = illitSong?.id;
   const resolved = resolveAudioSource(next);
-  if (resolved.kind === "git-opus" || !resolved.megaEntry) {
-    void getIllitAudioUrl(next).catch(() => {});
+  const useFlac = !!resolved.megaEntry && shouldUseMegaFlac();
+  if (
+    illitPrefetchLastAttempt?.songId === nextId &&
+    Date.now() - illitPrefetchLastAttempt.atMs < 60_000 &&
+    !illitFlacBufferCache.has(nextId) &&
+    illitPreparedNextEl?.songId !== nextId
+  ) {
     return;
   }
+  if (!useFlac) {
+    if (illitPreparedNextEl?.songId === nextId) return;
+    if (illitPrefetchInFlightId === nextId) return;
+    // 音質を落とす設定のときは、終わり近くまで先読みしない (通信量節約)。
+    if (!opts?.force && getMusicPlaybackSettings().quality !== "lossless") return;
+    illitPrefetchInFlightId = nextId;
+    illitPrefetchLastAttempt = { songId: nextId, atMs: Date.now() };
+    void getIllitAudioUrl(next)
+      .then((url) => {
+        if (!url || typeof Audio === "undefined") return;
+        if (getIllitNextSongId() !== nextId) return;
+        if (illitPreparedNextEl?.songId === nextId) return;
+        discardIllitPreparedNext();
+        const el = new Audio(url);
+        el.preload = "auto";
+        el.volume = 0;
+        illitPreparedNextEl = { songId: nextId, el };
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (illitPrefetchInFlightId === nextId) illitPrefetchInFlightId = null;
+      });
+    return;
+  }
+  if (illitFlacBufferCache.has(nextId)) return;
   if (illitFlacDownloads.has(nextId)) return;
+  const curId = illitSong?.id;
   const entry = resolved.megaEntry;
+  if (!entry) return;
+  illitPrefetchLastAttempt = { songId: nextId, atMs: Date.now() };
   const dl = startMegaFlacDownload(entry);
   illitFlacDownloads.set(nextId, dl);
   void (async () => {
@@ -2850,6 +3141,93 @@ function maybePrefetchIllitNext(): void {
       illitFlacDownloads.delete(nextId);
     }
   })();
+}
+
+/** 次の曲がクロスフェードで即再生できる状態か (先読み完了済みか)。
+ *  準備できていなければクロスフェードせず、曲終わりの通常送りに任せる
+ *  (旧曲だけフェードアウトして無音の間が空く方が悪いため)。 */
+function isIllitNextReadyForCrossfade(next: IllitSong): boolean {
+  if (!next.audioFile) return false;
+  const resolved = resolveAudioSource(next);
+  if (resolved.megaEntry && shouldUseMegaFlac()) {
+    return illitFlacBufferCache.has(next.id);
+  }
+  return illitAudioUrlCache.has(next.id) || illitPreparedNextEl?.songId === next.id;
+}
+
+/** クロスフェード開始の判定 (illitTick から呼ぶ)。キュー再生で次の曲が
+ *  決まっていて先読み済みのときだけ、残り時間が設定秒数以下になったら
+ *  旧曲デッキをフェードアウト側へ切り離して次曲を頭から始める。
+ *  リピート1曲・シングル (1曲ループ)・自動再生への接続・シンセ曲は対象外。 */
+function maybeStartIllitCrossfade(): void {
+  const settings = getMusicPlaybackSettings();
+  if (settings.crossfadeSec <= 0 || illitCrossfade) return;
+  if (illitMode !== "queue" || illitRepeat === "one") return;
+  if (illitTimer == null || illitSuspended || illitUserStopped) return;
+  const song = illitSong;
+  if (!song?.audioFile || illitAudioFailed) return;
+  const nextId = getIllitNextSongId();
+  if (!nextId || nextId === song.id) return;
+  const next = getIllitSong(nextId);
+  if (!isIllitNextReadyForCrossfade(next)) return;
+  const cur = illitCurrentPosition();
+  if (!cur || cur.durationSec <= 0) return;
+  const remaining = cur.durationSec - cur.positionSec;
+  // 短い曲では曲長の 4 割までに抑える。
+  const effSec = Math.min(settings.crossfadeSec, cur.durationSec * 0.4);
+  if (effSec < 0.5 || remaining > effSec || remaining < 0.35) return;
+  // 一時停止・自動再生ブロック中は始めない。
+  if (illitFlacActive && illitFlacPausedAt != null) return;
+  if (!illitFlacActive && illitAudioEl?.paused) return;
+  // 旧曲デッキを切り離す (loadIllitSong の停止処理に巻き込まれないように)。
+  let tail: IllitCrossfadeTail | null = null;
+  if (illitFlacActive && illitFlacSource && illitFlacGain) {
+    tail = { kind: "flac", src: illitFlacSource, gain: illitFlacGain };
+    tail.src.onended = null;
+    illitFlacSource = null;
+    illitFlacGain = null;
+    illitFlacGainRouted = false;
+    illitFlacActive = false;
+    illitFlacPausedAt = null;
+  } else if (illitAudioEl) {
+    tail = { kind: "opus", el: illitAudioEl };
+    tail.el.onended = null;
+    illitAudioEl = null;
+  }
+  if (!tail) return;
+  illitCrossfade = { tail, startedAtMs: Date.now(), durSec: remaining };
+  // 旧曲は最後まで聴いた扱いにする (次は頭から)。
+  clearIllitResumePosition(song.id);
+  illitCrossfadeAdvanceDepth += 1;
+  let advanced = false;
+  try {
+    advanced = advanceIllitQueue();
+  } finally {
+    illitCrossfadeAdvanceDepth -= 1;
+  }
+  if (!advanced) {
+    // 次曲が決まっていた以上ここには来ない想定。来たら旧曲を止めて通常終了へ。
+    cancelIllitCrossfade();
+    onIllitAudioEnded();
+    return;
+  }
+  applyIllitDeckVolumes();
+  emitIllitPlayer();
+}
+
+/** クロスフェードの進行 (illitTick から呼ぶ)。完了したら旧曲を破棄する。 */
+function updateIllitCrossfade(): void {
+  if (!illitCrossfade) {
+    maybeStartIllitCrossfade();
+    return;
+  }
+  if ((illitCrossfadeProgress() ?? 1) >= 1) {
+    stopIllitCrossfadeTail(illitCrossfade.tail);
+    illitCrossfade = null;
+    applyIllitDeckVolumes();
+    return;
+  }
+  applyIllitDeckVolumes();
 }
 
 /** 原曲音源の再生を開始する (非同期)。読み込みに失敗したら
@@ -2869,7 +3247,7 @@ async function startIllitAudioEl(song: IllitSong): Promise<void> {
   if (!ctx) return;
   const resolved = resolveAudioSource(song);
   // FLAC: まずキャッシュを当てる (プリフェッチ済み・直前に再生した曲)。
-  if (resolved.megaEntry) {
+  if (resolved.megaEntry && shouldUseMegaFlac()) {
     const cached = illitFlacBufferCache.get(song.id);
     if (cached) {
       illitFlacBuffer = cached;
@@ -2906,12 +3284,18 @@ async function startIllitAudioEl(song: IllitSong): Promise<void> {
     if (!url) illitAudioFailed = true;
     return;
   }
-  const el = new Audio(url);
+  // 先読み済みの要素があればそのまま使う (ギャップレス)。
+  let el: HTMLAudioElement;
+  if (illitPreparedNextEl?.songId === song.id) {
+    el = illitPreparedNextEl.el;
+    illitPreparedNextEl = null;
+  } else {
+    el = new Audio(url);
+  }
   el.preload = "auto";
-  // フェードイン開始前の一瞬だけフル音量で鳴らないよう 0 から始める
-  // (attachIllitFade が 50ms 以内に正しい音量へ戻す。短い音源も同様)。
-  el.volume = 0;
-  attachIllitFade(el);
+  el.volume = illitVolume * illitCurrentFadeFactor();
+  // EQ / 均一化が有効なときだけ WebAudio チェーンを通す。
+  if (isMusicFxEnabled()) routeIllitAudioElThroughFx(el);
   // 進捗の購読者へ通知する (ミニプレイヤーの timeupdate 駆動用)。
   el.addEventListener("timeupdate", emitIllitPlayerProgress);
   el.addEventListener("loadedmetadata", emitIllitPlayerProgress);
@@ -2967,10 +3351,6 @@ function restartIllitAudioEl(): void {
   if (!illitAudioEl || illitSuspended) return;
   try {
     illitAudioEl.currentTime = 0;
-    // ended でフェード用 interval が自己停止し、音量 ≈0 のまま
-    // 無音リピートになる競合を防ぐため、付け直して頭から絞る。
-    illitAudioEl.volume = 0;
-    attachIllitFade(illitAudioEl);
     playIllitAudioEl(illitAudioEl);
   } catch {
     /* 再生できなくても進む */
@@ -3014,6 +3394,10 @@ function onIllitAudioEnded(): void {
  * 曲を選んだときは必ず頭から (fromStart)。一時停止からの再開だけが
  * 記憶した再生位置を使う (fromStart なしのとき)。 */
 function loadIllitSong(song: IllitSong, startTime: number, opts?: { fromStart?: boolean }): void {
+  // 手動の曲切り替えではクロスフェードを打ち切る (自身の送りは除く)。
+  if (illitCrossfadeAdvanceDepth === 0) cancelIllitCrossfade();
+  // 先読み要素が次の曲のものでなければ捨てる。
+  if (illitPreparedNextEl && illitPreparedNextEl.songId !== song.id) discardIllitPreparedNext();
   // 2026-11-29 日次 #15: 直前の曲のデコード済み FLAC バッファをキャッシュに
   // 退避する (全ファイル分デコード済みのときだけ)。従来は illitSong = song
   // の代入後に `illitSong.id !== song.id` を判定していたため常に false の
@@ -3410,7 +3794,24 @@ function illitTick(): void {
   if (illitSuspended) return;
   // 原曲音源の曲は Audio 要素が再生する (読み込み待ちを含む)。
   // 音源の読み込みに失敗したときだけシンセにフォールバックする。
-  if (song.audioFile && !illitAudioFailed) {
+  // クロスフェードの開始・進行 (開始時は illitSong が次曲に変わる)。
+  updateIllitCrossfade();
+  const curSong = illitSong ?? song;
+  if (curSong.audioFile && !illitAudioFailed) {
+    // 終わり近くでの先読み (data-saver の遅延先読み・FLAC プレフィックス中の保険)。
+    const posNow = illitCurrentPosition();
+    if (posNow && posNow.durationSec > 0 && posNow.durationSec - posNow.positionSec <= 75) {
+      maybePrefetchIllitNext({ force: true });
+    }
+    // FX チェーン経由のとき AudioContext が止まると無音になるため再開を試みる。
+    if (
+      isMusicFxEnabled() &&
+      ctx.state === "suspended" &&
+      Date.now() - illitFxResumeLastTry > 2000
+    ) {
+      illitFxResumeLastTry = Date.now();
+      void ctx.resume();
+    }
     // ended イベントの取りこぼし対策: 終了していたら同じ処理をする。
     if (illitAudioEl && illitAudioEl.ended) onIllitAudioEnded();
     if (illitFlacActive && illitFlacEnded()) onIllitAudioEnded();
@@ -3644,6 +4045,7 @@ export function getIllitPlayerTimes(): { positionSec: number; durationSec: numbe
 export function seekIllitBgmToRatio(ratio: number): void {
   const song = illitSong;
   if (!song || illitTimer == null) return;
+  cancelIllitCrossfade();
   const r = Math.min(1, Math.max(0, ratio));
   if (song.audioFile && !illitAudioFailed) {
     if (illitFlacActive) {
@@ -3717,6 +4119,8 @@ export function seekIllitBgmBySeconds(deltaSec: number): void {
 
 /** タイマーと発音中ノードだけ止める (モード・キューは残す)。 */
 function haltIllitAudio(): void {
+  cancelIllitCrossfade();
+  discardIllitPreparedNext();
   if (illitTimer != null) {
     clearInterval(illitTimer);
     illitTimer = null;
@@ -3804,6 +4208,7 @@ export function stopIllitBgm(userInitiated = false): void {
 export function restartIllitSongFromStart(): void {
   const song = illitSong;
   if (!song || illitTimer == null) return;
+  cancelIllitCrossfade();
   clearIllitResumePosition(song.id);
   illitLoopCount = 0;
   if (song.audioFile && illitFlacActive) {
@@ -3969,8 +4374,7 @@ export function getIllitBgmVolume(): number {
 export function setIllitBgmVolume(v: number, opts?: { persist?: boolean }): void {
   const clamped = Math.min(1, Math.max(0, v));
   illitVolume = clamped;
-  if (illitAudioEl) illitAudioEl.volume = clamped;
-  if (illitFlacGain) illitFlacGain.gain.value = clamped;
+  applyIllitDeckVolumes();
   // 2026-12-13 日次 #14: ゲーム中のダッキング適用は永続化しない
   // (persist:false)。保存するとリロード後にダッキング済み音量を
   // ユーザー音量と誤認し、さらに 0.35 倍されて二重に下がっていた。
@@ -4152,6 +4556,7 @@ function restoreIllitBgmState(paused = false): boolean {
  * スケジューラを止める (予約位置は ctx 時刻のまま残るので続きから鳴る)。 */
 export function suspendIllitBgm(): void {
   if (illitTimer == null || illitSuspended) return;
+  cancelIllitCrossfade();
   illitSuspended = true;
   const song = illitSong;
   if (song?.audioFile && !illitAudioFailed) {
@@ -4274,6 +4679,9 @@ export function applyIllitBgmSettings(): void {
 // 自動再生制限の対策: ページ読み込み時に AudioContext が suspended の場合、
 // 最初のユーザー操作 (クリック / キー) で resume し、設定がオンなら再生開始する。
 if (typeof window !== "undefined") {
+  // 再生設定の変更を今の再生へ反映する (EQ / 均一化は即時、
+  // 音質は次の曲から、クロスフェードは次の曲送り判定から)。
+  subscribeMusicPlaybackSettings(() => applyIllitFxSettings());
   const resumeOnGesture = () => {
     // /games 進入中の一時停止では何もしない (離れたら resume が再開する)。
     if (illitSuspended) return;
