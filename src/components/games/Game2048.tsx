@@ -252,6 +252,7 @@ export default function Game2048({ resumeFromSave = false }: { resumeFromSave?: 
   const [shake, setShake] = useState(false);
   const [invalidHint, setInvalidHint] = useState(false);
   const invalidTimer = useRef<number | null>(null);
+  const shakeRaf = useRef<number | null>(null);
   // アンドゥ: 1 手前の盤面とスコアを最大 3 手分だけ残す (1 ゲーム 3 回まで)
   const [undoStack, setUndoStack] = useState<{ tiles: Tile[]; score: number }[]>(saved?.undoStack ?? []);
   const [undosUsed, setUndosUsed] = useState(saved?.undosUsed ?? 0);
@@ -325,6 +326,8 @@ export default function Game2048({ resumeFromSave = false }: { resumeFromSave?: 
   useEffect(() => {
     return () => {
       if (confirmTimer.current) window.clearTimeout(confirmTimer.current);
+      if (invalidTimer.current) window.clearTimeout(invalidTimer.current);
+      if (shakeRaf.current !== null) cancelAnimationFrame(shakeRaf.current);
     };
   }, []);
 
@@ -333,8 +336,12 @@ export default function Game2048({ resumeFromSave = false }: { resumeFromSave?: 
     setInvalidHint(true);
     // アニメーションを一度外してから付け直すことで、連打でも毎回揺れる
     setShake(false);
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => setShake(true));
+    if (shakeRaf.current !== null) cancelAnimationFrame(shakeRaf.current);
+    shakeRaf.current = requestAnimationFrame(() => {
+      shakeRaf.current = requestAnimationFrame(() => {
+        shakeRaf.current = null;
+        setShake(true);
+      });
     });
     if (invalidTimer.current) window.clearTimeout(invalidTimer.current);
     invalidTimer.current = window.setTimeout(() => {

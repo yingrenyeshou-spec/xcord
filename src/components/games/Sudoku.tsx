@@ -158,11 +158,24 @@ export default function Sudoku({ resumeFromSave = false }: { resumeFromSave?: bo
   const [newBest, setNewBest] = useState(false);
   const history = useRef<Snapshot[]>([]);
   const reported = useRef(false);
+  const startTimer = useRef<number | null>(null);
+  const recordTimer = useRef<number | null>(null);
+
+  // アンマウント時に、生成待ち・記録音のタイマーを解除する
+  useEffect(() => {
+    return () => {
+      if (startTimer.current !== null) window.clearTimeout(startTimer.current);
+      if (recordTimer.current !== null) window.clearTimeout(recordTimer.current);
+    };
+  }, []);
 
   const start = useCallback((d: SudokuDifficulty) => {
     setBusy(true);
+    // 連打しても生成は最後の 1 回だけにする (古い予約は取り消す)
+    if (startTimer.current !== null) window.clearTimeout(startTimer.current);
     // 生成は数十 ms かかることがあるので、描画を 1 フレーム挟んでから行う。
-    window.setTimeout(() => {
+    startTimer.current = window.setTimeout(() => {
+      startTimer.current = null;
       const clues = LEVELS.find((l) => l.id === d)?.clues ?? 40;
       const { puzzle: p, solution: s } = generatePuzzle(clues);
       history.current = [];
@@ -247,7 +260,8 @@ export default function Sudoku({ resumeFromSave = false }: { resumeFromSave?: bo
     const o = reportLocalGameResult("sudoku", "win", hintsNow === 0 ? { record: { key: `sudoku:${difficulty}:time`, value: seconds, lowerIsBetter: true } } : {});
     if (o.newRecord) {
       setNewBest(true);
-      window.setTimeout(() => playGameSfx("record"), 700);
+      if (recordTimer.current !== null) window.clearTimeout(recordTimer.current);
+      recordTimer.current = window.setTimeout(() => playGameSfx("record"), 700);
     }
   };
 
