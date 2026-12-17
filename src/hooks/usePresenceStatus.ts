@@ -34,14 +34,20 @@ export function usePresenceStatus(userIds: string[]) {
       queried?: string[];
     }) => {
       const scope = queried ? new Set(queried) : null;
+      const onlineSet = new Set(onlineIds);
       setMap((prev) => {
         const next: Record<string, PresenceInfo> = { ...prev };
+        let changed = false;
         for (const id of stableIds) {
           if (scope && !scope.has(id)) continue;
-          const online = onlineIds.includes(id);
-          next[id] = online ? { online: true, status: statuses?.[id] || "online" } : OFFLINE;
+          const online = onlineSet.has(id);
+          const value: PresenceInfo = online ? { online: true, status: statuses?.[id] || "online" } : OFFLINE;
+          if (prev[id]?.online === value.online && prev[id]?.status === value.status) continue;
+          next[id] = value;
+          changed = true;
         }
-        return next;
+        // 変化がなければ同じ参照を返し、サーバー画面全体の再描画を避ける
+        return changed ? next : prev;
       });
     };
     const applyUpdate = ({
@@ -54,10 +60,12 @@ export function usePresenceStatus(userIds: string[]) {
       status?: PresenceStatus;
     }) => {
       if (!stableIds.includes(userId)) return;
-      setMap((prev) => ({
-        ...prev,
-        [userId]: online ? { online: true, status: status || "online" } : OFFLINE,
-      }));
+      const value: PresenceInfo = online ? { online: true, status: status || "online" } : OFFLINE;
+      setMap((prev) =>
+        prev[userId]?.online === value.online && prev[userId]?.status === value.status
+          ? prev
+          : { ...prev, [userId]: value },
+      );
     };
 
     const subscribe = () => {

@@ -2185,7 +2185,7 @@ function MemberRow({
       <button
         ref={anchorRef}
         onClick={() => setOpen((v) => !v)}
-        className={`member-row ${open ? "is-open" : ""} ${isDimmed ? "is-offline" : ""}`}
+        className={`member-row [content-visibility:auto] [contain-intrinsic-size:auto_44px] ${open ? "is-open" : ""} ${isDimmed ? "is-offline" : ""}`}
         style={isDimmed ? { opacity: 0.85 } : undefined}
       >
         <div className="relative shrink-0">

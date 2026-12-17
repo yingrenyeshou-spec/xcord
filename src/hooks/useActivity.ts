@@ -42,7 +42,8 @@ export function useActivity(userIds: string[]) {
             if (Array.isArray(acts[id])) next[id] = acts[id];
             else delete next[id];
           }
-          return next;
+          // 中身が同じなら再描画しない
+          return JSON.stringify(next) === JSON.stringify(prev) ? prev : next;
         });
       } catch {
         // オフライン時は前回の表示を残す。
