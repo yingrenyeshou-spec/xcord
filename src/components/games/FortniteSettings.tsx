@@ -68,6 +68,7 @@ import {
   type FortniteFpsLimit,
   type FortniteKeyboardPreset,
   type FortniteSettings,
+  type TouchSprintMode,
   type FortniteVolumeSettings,
   type KeyConflictResolution,
 } from "@/lib/fortniteSettings";
@@ -674,9 +675,22 @@ export default function FortniteSettingsPanel({
         {/* モバイル（タッチデバイス）のときだけ出す。PC・パッドではタブ自体を出さない。
             自動アクション3本（Automatic Actions）。ラベルだけで説明文は付けない。
             エンジン側の自動実行は B班。配線はチームノートの「B班との契約」を参照。 */}
-        {isTouch && tab === "touch" && hit("タッチ モーション 自動アクション コンテナ ジップライン アセンダー 蘇生 touch motion automatic actions containers ziplines ascenders revive") && (
+        {isTouch && tab === "touch" && hit("タッチ モーション 自動アクション コンテナ ジップライン アセンダー 蘇生 ダッシュ スプリント touch motion automatic actions containers ziplines ascenders revive sprint") && (
           <>
             <div style={{ fontSize: 17, fontWeight: 900, marginTop: 22, paddingTop: 14, borderTop: "1px solid rgba(255,255,255,0.2)" }}>タッチとモーション</div>
+            <label style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 10, marginTop: 14, fontSize: 15 }}>
+              <span style={{ flex: "1 1 180px", minWidth: 180 }}>ダッシュ方式（スティック前倒し）</span>
+              <select
+                data-testid="fortnite-touch-sprint-mode"
+                value={settings.touchSprintMode}
+                onChange={(e) => onChange({ ...settings, touchSprintMode: e.target.value as TouchSprintMode })}
+                style={{ flex: "1 1 140px", minWidth: 140, padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(255,255,255,0.4)", background: "#1b2a3a", color: "#fff", fontSize: 14, cursor: "pointer" }}
+              >
+                <option value="both">スティック＋ボタン</option>
+                <option value="replace">スティックだけ</option>
+                <option value="off">ボタンだけ</option>
+              </select>
+            </label>
             <div style={{ fontSize: 15, fontWeight: 700, marginTop: 14 }}>自動アクション</div>
             {AUTOMATIC_ACTION_IDS.map((id) => (
               <label key={id} style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 8, fontSize: 15, cursor: "pointer" }}>

@@ -631,7 +631,17 @@ export interface FortniteSettings {
    * 既定 0.92＝従来の固定値と同じ。倒し具合がこの値を超えたらダッシュ）。
    */
   touchDashThreshold: number;
+  /**
+   * タッチのスプリント方式（M-40・2026-12-17 21:02巡。本家の
+   * Auto Sprint Lock Zone）。off＝スティック倒し切りでは走らない
+   * （ダッシュボタンだけ）、both＝スティック前倒し切りとダッシュ
+   * ボタンの併用（既定）、replace＝スティックだけでボタンは出さない。
+   */
+  touchSprintMode: TouchSprintMode;
 }
+
+/** タッチのスプリント方式（M-40）。 */
+export type TouchSprintMode = "off" | "both" | "replace";
 
 export interface FortniteActionDef {
   id: FortniteActionId;
@@ -843,6 +853,7 @@ export const DEFAULT_FORTNITE_SETTINGS: FortniteSettings = {
   turningVerticalBoost: 0,
   adsTurningBoost: 0,
   touchDashThreshold: 0.92,
+  touchSprintMode: "both",
   seeConfrontationalEmotes: "friends",
   soundQuality: "high",
   backgroundAudio: true,
@@ -1174,6 +1185,37 @@ export function aimAssistParamsFor(s: Pick<FortniteSettings, "aimAssistStrength"
     maxStepRadPerSec: AIM_ASSIST_MAX_STEP_RAD_PER_SEC * strength01,
     pullFraction: AIM_ASSIST_PULL_FRACTION * strength01,
   };
+}
+
+/**
+ * タッチの仮想ジョイスティックでスプリントになるか（M-40）。
+ * x＝右成分・z＝前成分（どちらも -1..1、上＝前が z 正）。
+ * 本家は「上（前）へ倒す」ことが条件で、横・後ろへの倒し切りでは
+ * 走らない。倒し量がしきい値を超え、かつ前方向から60°以内
+ * （z が倒し量の半分以上）のときだけスプリントにする。
+ * 60°は xcord の設計値（本家のロックゾーン形状は未確認）。
+ * mode が off のときはスティックでは走らない（ボタンだけ）。
+ */
+export function touchStickSprint(
+  mode: TouchSprintMode,
+  x: number,
+  z: number,
+  threshold: number,
+): boolean {
+  if (mode === "off") return false;
+  const mag = Math.hypot(x, z);
+  if (mag <= threshold) return false;
+  return z > 0 && z >= mag * 0.5;
+}
+
+/**
+ * エイムアシストが届く距離（M-41）。銃は従来どおり60m。
+ * 近接・ツルハシは振りの届く範囲だけに限る（採掘中に遠くの敵へ
+ * 視点が引っ張られないため。6mは xcord の設計値で本家数値は未確認）。
+ */
+export const AIM_ASSIST_MELEE_MAX_DIST_M = 6;
+export function aimAssistMaxDistM(melee: boolean): number {
+  return melee ? AIM_ASSIST_MELEE_MAX_DIST_M : AIM_ASSIST_MAX_DIST_M;
 }
 
 /**
@@ -1746,6 +1788,10 @@ export function loadFortniteSettings(): FortniteSettings {
         TOUCH_DASH_THRESHOLD_MIN,
         TOUCH_DASH_THRESHOLD_MAX,
       ),
+      touchSprintMode:
+        p.touchSprintMode === "off" || p.touchSprintMode === "replace"
+          ? p.touchSprintMode
+          : "both",
     };
   } catch {
     return fallback;

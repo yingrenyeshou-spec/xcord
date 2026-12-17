@@ -257,8 +257,11 @@ import {
   mouseLookDelta,
   padLookSpeedRadPerSec,
   primaryCode,
+  aimAssistMaxDistM,
+  aimAssistParamsFor,
   resolveSprintInput,
   touchLookDelta,
+  touchStickSprint,
   saveFortniteSettings,
   shouldContinueBackgroundAudio,
   keyLabel,
@@ -1170,6 +1173,12 @@ export default function FortniteGame() {
   const touchMoveRef = useRef({ active: false, x: 0, z: 0, sprint: false });
   /** タッチのジャンプボタン押下中か（1102 #1）。 */
   const touchJumpRef = useRef(false);
+  /** タッチのダッシュボタン押下中か（M-40。方式が replace のときは出さない）。 */
+  const touchSprintButtonRef = useRef(false);
+  /** タッチの発射・照準ボタン押下中か（M-41。マウスと区別して
+   *  エイムアシストの対象にするため firingRef/aimingRef と別に持つ）。 */
+  const touchFireRef = useRef(false);
+  const touchAimRef = useRef(false);
   /** タッチの「使う」ボタン押下中か（E-06：Eキー長押し＝インタラクト相当）。 */
   const touchInteractHeldRef = useRef(false);
   /** タッチのジョイスティックを掴んでいる指の id（1102 #1）。 */
@@ -3758,41 +3767,6 @@ export default function FortniteGame() {
             // K-77：D-pad 下の長押しでエモートホイールを開く＋ホイール内の
             // パッド選択（左右で移動・Aで決定・Bで閉じる）。
             pollPadEmoteWheel(pad, now);
-            // エイムアシスト（1102 #2）：パッドの照準・発射中に限る。
-            // クロスヘアから 15°以内・60m以内の最も近い敵へ、毎秒 0.5rad
-            // まで弱く寄せる（誤差の 30% ずつ）。マウスには適用しない。
-            if (padAimingRef.current || padFiringRef.current) {
-              const eyeY = p.pos.y + 1.5;
-              let best: { yawErr: number; pitchErr: number; ang: number } | null = null;
-              for (const t of state.bots) {
-                if (!t.alive || isTeammate(t, p)) continue;
-                const dx = t.pos.x - p.pos.x;
-                const dy = t.pos.y + 1.0 - eyeY;
-                const dz2 = t.pos.z - p.pos.z;
-                const dist = Math.hypot(dx, dy, dz2);
-                if (dist > 60 || dist < 1) continue;
-                const targetYaw = Math.atan2(-dx, -dz2);
-                let yawErr = targetYaw - yawRef.current;
-                while (yawErr > Math.PI) yawErr -= Math.PI * 2;
-                while (yawErr < -Math.PI) yawErr += Math.PI * 2;
-                const horiz = Math.hypot(dx, dz2);
-                const pitchErr = Math.atan2(dy, horiz) - pitchRef.current;
-                const ang = Math.hypot(yawErr, pitchErr);
-                if (ang > 0.26) continue; // 15°以内だけ
-                if (!best || ang < best.ang) best = { yawErr, pitchErr, ang };
-              }
-              if (best) {
-                const maxStep = 0.5 * dt;
-                yawRef.current += Math.max(-maxStep, Math.min(maxStep, best.yawErr * 0.3));
-                pitchRef.current = Math.max(
-                  -PITCH_LIMIT,
-                  Math.min(
-                    PITCH_LIMIT,
-                    pitchRef.current + Math.max(-maxStep, Math.min(maxStep, best.pitchErr * 0.3)),
-                  ),
-                );
-              }
-            }
           } else {
             padFiringRef.current = false;
             padAimingRef.current = false;
@@ -3801,6 +3775,50 @@ export default function FortniteGame() {
           }
         } catch {
           // Gamepad API が無くても遊べる
+        }
+        // エイムアシスト（1102 #2・M-41）：パッドとタッチの照準・発射中に限る。
+        // クロスヘアから 15°以内・60m以内の最も近い敵へ弱く寄せる。
+        // マウスには適用しない。近接・ツルハシ（スロット5／空スロット）の
+        // 振り中は届く範囲（6m）だけに限る。強さ設定（aimAssistStrength）も反映。
+        {
+          const padAssist = padAimingRef.current || padFiringRef.current;
+          const touchAssist = touchAimRef.current || touchFireRef.current;
+          const meleeEquipped = p.currentSlot === 5 || p.slots[p.currentSlot] === null;
+          const assistParams = aimAssistParamsFor(settingsRef.current);
+          if ((padAssist || touchAssist) && assistParams.enabled) {
+            const maxDist = aimAssistMaxDistM(meleeEquipped);
+            const eyeY = p.pos.y + 1.5;
+            let best: { yawErr: number; pitchErr: number; ang: number } | null = null;
+            for (const t of state.bots) {
+              if (!t.alive || isTeammate(t, p)) continue;
+              const dx = t.pos.x - p.pos.x;
+              const dy = t.pos.y + 1.0 - eyeY;
+              const dz2 = t.pos.z - p.pos.z;
+              const dist = Math.hypot(dx, dy, dz2);
+              if (dist > maxDist || dist < 1) continue;
+              const targetYaw = Math.atan2(-dx, -dz2);
+              let yawErr = targetYaw - yawRef.current;
+              while (yawErr > Math.PI) yawErr -= Math.PI * 2;
+              while (yawErr < -Math.PI) yawErr += Math.PI * 2;
+              const horiz = Math.hypot(dx, dz2);
+              const pitchErr = Math.atan2(dy, horiz) - pitchRef.current;
+              const ang = Math.hypot(yawErr, pitchErr);
+              if (ang > assistParams.maxAngleRad) continue; // 15°以内だけ
+              if (!best || ang < best.ang) best = { yawErr, pitchErr, ang };
+            }
+            if (best) {
+              const maxStep = assistParams.maxStepRadPerSec * dt;
+              const pull = assistParams.pullFraction;
+              yawRef.current += Math.max(-maxStep, Math.min(maxStep, best.yawErr * pull));
+              pitchRef.current = Math.max(
+                -PITCH_LIMIT,
+                Math.min(
+                  PITCH_LIMIT,
+                  pitchRef.current + Math.max(-maxStep, Math.min(maxStep, best.pitchErr * pull)),
+                ),
+              );
+            }
+          }
         }
         // エンジンが yaw で回転させるので、ここではローカル成分（右・前）をそのまま渡す。
         // ここで yaw 回転をかけると二重回転になり、W がワールド軸固定の移動になる。
@@ -3929,7 +3947,10 @@ export default function FortniteGame() {
               toggleOn: sprintToggleRef.current,
               autoRun: autoRunRef.current,
               padSprint,
-              touchSprint: touchMoveRef.current.sprint,
+              touchSprint:
+                touchMoveRef.current.sprint ||
+                (settingsRef.current.touchSprintMode !== "replace" &&
+                  touchSprintButtonRef.current),
             }),
           ),
           reload: pulses.reload,
@@ -7514,14 +7535,15 @@ export default function FortniteGame() {
       dy = (dy / len) * max;
     }
     setStickKnob({ x: dx, y: dy });
-    const mag = Math.hypot(dx, dy) / max;
-    // 上＝前（-dy が +moveZ）。端まで倒したらダッシュ（モバイルの走り）。
-    // A-16：ダッシュしきい値は設定（既定 0.92＝従来の固定値と同じ）。
+    // 上＝前（-dy が +moveZ）。前へ端まで倒したらダッシュ（M-40：
+    // 横・後ろへの倒し切りでは走らない。方式 off でも走らない）。
+    // A-16：ダッシュしきい値は設定（既定 0.92）。
+    const s = settingsRef.current;
     touchMoveRef.current = {
       active: true,
       x: dx / max,
       z: -dy / max,
-      sprint: mag > settingsRef.current.touchDashThreshold,
+      sprint: touchStickSprint(s.touchSprintMode, dx / max, -dy / max, s.touchDashThreshold),
     };
   };
   const onStickEnd = (e: ReactTouchEvent<HTMLDivElement>) => {
@@ -8546,9 +8568,9 @@ export default function FortniteGame() {
               置けなかった。ターボ建築は buildHeldRef を見るためここで立てる）。 */}
           <div
             data-testid="fortnite-touch-fire"
-            onTouchStart={(e) => { e.stopPropagation(); firingRef.current = true; if (stateRef.current?.player.buildMode) buildHeldRef.current = true; }}
-            onTouchEnd={(e) => { e.stopPropagation(); firingRef.current = false; buildHeldRef.current = false; }}
-            onTouchCancel={(e) => { e.stopPropagation(); firingRef.current = false; buildHeldRef.current = false; }}
+            onTouchStart={(e) => { e.stopPropagation(); firingRef.current = true; touchFireRef.current = true; if (stateRef.current?.player.buildMode) buildHeldRef.current = true; }}
+            onTouchEnd={(e) => { e.stopPropagation(); firingRef.current = false; touchFireRef.current = false; buildHeldRef.current = false; }}
+            onTouchCancel={(e) => { e.stopPropagation(); firingRef.current = false; touchFireRef.current = false; buildHeldRef.current = false; }}
             style={touchBtnStyle(76, 18, 196)}
           >
             発射
@@ -8563,12 +8585,24 @@ export default function FortniteGame() {
           >
             ジャンプ
           </div>
+          {/* ダッシュ（M-40。方式が replace＝スティックだけのときは出さない） */}
+          {settings.touchSprintMode !== "replace" && (
+            <div
+              data-testid="fortnite-touch-sprint"
+              onTouchStart={(e) => { e.stopPropagation(); touchSprintButtonRef.current = true; }}
+              onTouchEnd={(e) => { e.stopPropagation(); touchSprintButtonRef.current = false; }}
+              onTouchCancel={(e) => { e.stopPropagation(); touchSprintButtonRef.current = false; }}
+              style={touchBtnStyle(56, 262, 300)}
+            >
+              ダッシュ
+            </div>
+          )}
           {/* 照準（2102 #2。トグル方式はタップで反転、ホールド方式は押している間だけ） */}
           <div
             data-testid="fortnite-touch-aim"
-            onTouchStart={(e) => { e.stopPropagation(); if (settings.toggleTargeting) aimingRef.current = !aimingRef.current; else aimingRef.current = true; }}
-            onTouchEnd={(e) => { e.stopPropagation(); if (!settings.toggleTargeting) aimingRef.current = false; }}
-            onTouchCancel={(e) => { e.stopPropagation(); if (!settings.toggleTargeting) aimingRef.current = false; }}
+            onTouchStart={(e) => { e.stopPropagation(); if (settings.toggleTargeting) aimingRef.current = !aimingRef.current; else aimingRef.current = true; touchAimRef.current = aimingRef.current; }}
+            onTouchEnd={(e) => { e.stopPropagation(); if (!settings.toggleTargeting) { aimingRef.current = false; touchAimRef.current = false; } }}
+            onTouchCancel={(e) => { e.stopPropagation(); if (!settings.toggleTargeting) { aimingRef.current = false; touchAimRef.current = false; } }}
             style={touchBtnStyle(60, 18, 290)}
           >
             照準
