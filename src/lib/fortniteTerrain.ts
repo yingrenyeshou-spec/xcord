@@ -631,9 +631,14 @@ function makeHeightAt(grid: number[][]): (x: number, z: number) => number {
   };
 }
 
-/** POIあたりの建物数（設計書の配置ルール：3〜6棟）。 */
-const POI_BUILDING_MIN = 3;
-const POI_BUILDING_MAX = 6;
+/**
+ * POIあたりの建物数。旧設計は 3〜6 棟で「街」に見えなかったため、
+ * 通り沿いに2列＋奥の列で並ぶ 12〜18 棟の町にした。
+ * 中央の大都市（Hungry Heights）は更に +10 棟。
+ */
+const POI_BUILDING_MIN = 12;
+const POI_BUILDING_MAX = 18;
+const POI_CITY_BONUS: Record<string, number> = { "Hungry Heights": 10, "Wallside Watch": 4, "Burdies": 3, "Peely's Point": 3 };
 /** 街路沿いの建物同士の最小の隙間（m。街並みにするため旧配置の 15m から 5m に）。 */
 const BUILDING_GAP_STREET = 5;
 
@@ -730,20 +735,32 @@ export function createWorld(seed: number): World {
     const poi = pois[pi];
     const count =
       POI_BUILDING_MIN +
-      Math.floor(rng() * (POI_BUILDING_MAX - POI_BUILDING_MIN + 1)); // 3..6
+      Math.floor(rng() * (POI_BUILDING_MAX - POI_BUILDING_MIN + 1)) +
+      (POI_CITY_BONUS[def.name] ?? 0);
+    // 町の建物の種類：POI固有の候補に、家・店を足して町並みに変化を出す
+    // （大都市は塔も増やす）。
+    const townKinds: BuildingKind[] = [
+      ...def.kinds,
+      "house",
+      "house",
+      "shop",
+      ...(def.name === "Hungry Heights" ? (["tower", "tower", "shop"] as BuildingKind[]) : []),
+    ];
     // 街路：POI中心を通り、最寄りの幹線道路と平行な直線。dir=街路方向、perp=街路の法線。
     const dir = nearestRoadDir(poi.x, poi.z);
     const perp = { x: -dir.dz, z: dir.dx };
     let placedCount = 0;
-    for (let attempt = 0; attempt < 200 && placedCount < count; attempt++) {
-      const kind = def.kinds[Math.floor(rng() * def.kinds.length)];
+    for (let attempt = 0; attempt < 900 && placedCount < count; attempt++) {
+      const kind = townKinds[Math.floor(rng() * townKinds.length)];
       const spec = buildingSpecForKind(kind, rng);
       const h =
         spec.floors === 1 ? 6 + rng() * 2 : spec.floors === 2 ? 8 + rng() * 2 : 10 + rng() * 2;
       // 街路沿いの位置：街路方向に -44〜+44m、街路から 13〜18m 離れた両側のどちらか。
-      const along = -44 + rng() * 88;
+      // 町：街路の両側の手前の列（13〜18m）と、その奥の列（36〜42m）に並べる。
+      // 街路方向は -95〜+95m（旧 ±44m）。奥の列は裏通りができる。
+      const along = -95 + rng() * 190;
       const side = rng() < 0.5 ? 1 : -1;
-      const off = 13 + rng() * 5;
+      const off = rng() < 0.6 ? 13 + rng() * 5 : 36 + rng() * 6;
       const x = clamp(poi.x + dir.dx * along + perp.x * side * off, -950, 950);
       const z = clamp(poi.z + dir.dz * along + perp.z * side * off, -950, 950);
       // 向き：正面（ローカル +d/2）のワールド向きは (-sin rotY, cos rotY)。

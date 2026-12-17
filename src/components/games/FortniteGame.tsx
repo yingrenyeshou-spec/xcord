@@ -3279,6 +3279,15 @@ export default function FortniteGame() {
     }
     try {
       startBus(state);
+      {
+        // バス視点の初期角度：船首の前方右寄り・斜め上（以後は自由に回せる）。
+        const h0 = Math.atan2(
+          state.world.busTo.x - state.world.busFrom.x,
+          state.world.busTo.z - state.world.busFrom.z,
+        );
+        yawRef.current = h0 + 0.5;
+        pitchRef.current = -0.3;
+      }
       // バスエンジン音（2330 #18）：出発時から飛行中（25秒）ずっと鳴る
       // ループ。降下・試合終了時に止まる（メインループの駆動で止める）。
       startBusEngine();
@@ -4026,6 +4035,13 @@ export default function FortniteGame() {
           } catch {
             // エンジン班の実装待ち
           }
+          // 降下したら、バスの進行方向を向いた通常の三人称視点に戻す。
+          yawRef.current =
+            Math.atan2(
+              state.world.busTo.x - state.world.busFrom.x,
+              state.world.busTo.z - state.world.busFrom.z,
+            ) + Math.PI;
+          pitchRef.current = -0.15;
           setScreen("playing");
         }
       }
@@ -5912,22 +5928,25 @@ export default function FortniteGame() {
         !state.player.gliding &&
         !state.player.grounded;
       if (ridingBusCam) {
-        const busHx = Math.atan2(
-          state.world.busTo.x - state.world.busFrom.x,
-          state.world.busTo.z - state.world.busFrom.z,
-        );
-        const fwdX = Math.sin(busHx);
-        const fwdZ = Math.cos(busHx);
-        const sideX = Math.cos(busHx);
-        const sideZ = -Math.sin(busHx);
-        // ゆっくりした横の揺れで生きた画にする（船の真横に寄りすぎない）。
-        const sway = Math.sin(now / 2400) * 2.5;
+        // バス搭乗中は視点（マウス／右スティック／タッチ）でバスの周りを
+        // 自由に回れる（オービットカメラ）。yaw/pitch は通常の三人称と同じ
+        // 向き：カメラは中心から dir 方向に置かれ、中心を見る。
+        const BUS_CAM_DIST = 34;
+        const bp = Math.max(-1.2, Math.min(1.2, pitchRef.current));
+        const bcy = Math.cos(bp);
+        const bsy = Math.sin(bp);
+        const bdx = Math.sin(yawRef.current) * bcy;
+        const bdz = Math.cos(yawRef.current) * bcy;
+        const bdy = -bsy;
+        const cx0 = state.busPos.x;
+        const cy0 = state.busPos.y + 5;
+        const cz0 = state.busPos.z;
         ctx.camera.position.set(
-          state.busPos.x + fwdX * 26 + sideX * (7 + sway),
-          state.busPos.y + 9,
-          state.busPos.z + fwdZ * 26 + sideZ * (7 + sway),
+          cx0 + bdx * BUS_CAM_DIST,
+          cy0 + bdy * BUS_CAM_DIST,
+          cz0 + bdz * BUS_CAM_DIST,
         );
-        ctx.camera.lookAt(state.busPos.x, state.busPos.y + 6, state.busPos.z);
+        ctx.camera.lookAt(cx0, cy0, cz0);
       } else {
       const effPitch = pitchRef.current + (focusFighter.recoilPitch ?? 0);
       const effYaw = yawRef.current + (focusFighter.recoilYaw ?? 0);

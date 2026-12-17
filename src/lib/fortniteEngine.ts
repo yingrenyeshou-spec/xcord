@@ -221,7 +221,7 @@ import {
 const STATS_KEY = "xcord:fortnite-stats";
 
 /** バスの飛行高度（m）。terrain の busFrom/busTo は y=0 のためここで決める。 */
-const BUS_ALTITUDE = 300;
+const BUS_ALTITUDE = 400;
 /** バスがマップを横切る時間（秒）。 */
 const BUS_DURATION = 25;
 /** グライダー降下速度（m/s、ピッチ0の基準値）。 */
@@ -1110,6 +1110,15 @@ export const TREE_HP_SMALL = 150;
 export const TREE_HP_LARGE = 300;
 /** ブッシュのHP（マップ #25・設計値50。1ヒットで壊れる）。 */
 export const BUSH_HP = 50;
+/** フリーダイビング（視点ピッチで変化。m/s）。真下＝ダイブ／水平／真上＝ブレーキ。 */
+const DIVE_FALL_DOWN = 55;
+const DIVE_FALL_LEVEL = 22;
+const DIVE_FALL_UP = 15;
+const DIVE_FWD_DOWN = 6;
+const DIVE_FWD_LEVEL = 24;
+const DIVE_FWD_UP = 10;
+/** 落下速度の変化の速さ（m/s^2）。 */
+const DIVE_ACCEL = 40;
 /** スカイダイビングの最大降下速度（m/s。エモート #1・本家 Wiki「Movement」Skydiving節）。 */
 export const SKYDIVE_MAX_FALL_SPEED = 12.75;
 /** スカイダイビング中の前進速度（m/s。設計値。グライダー前進8より遅い）。 */
@@ -4439,18 +4448,30 @@ function stepSkydiving(state: GameState, f: FighterState, dt: number): void {
   }
   // 自由落下：重力で加速し、最大 12.75m/s で落下する。前進は 4m/s。
   fallPeakY.set(f, Math.max(fallPeakY.get(f) ?? f.pos.y, f.pos.y));
-  f.vy = Math.max(f.vy - 25 * dt, -SKYDIVE_MAX_FALL_SPEED);
+  // フォートナイト風のフリーダイビング：視点ピッチで落下速度と前進速度が変わる。
+  //  真下を向く（ダイブ）＝ 最速で落ちる（前進は遅い）
+  //  水平を向く＝ 速く横へ滑空しながら落ちる
+  //  上を向く（ブレーキ）＝ ゆっくり落ちる（前進も遅い）
+  // input.pitch は + が上向き。落下速度は加速度で目標値へ近づけるので、
+  // 視点を動かすとダイブ・引き起こしが滑らかにつながる。
+  const divePitch = clamp(f.input.pitch ?? 0, -1.2, 1.2);
+  let targetFall: number;
+  let targetFwd: number;
+  if (divePitch <= 0) {
+    const k = (divePitch + 1.2) / 1.2; // 0=真下 .. 1=水平
+    targetFall = DIVE_FALL_DOWN + (DIVE_FALL_LEVEL - DIVE_FALL_DOWN) * k;
+    targetFwd = DIVE_FWD_DOWN + (DIVE_FWD_LEVEL - DIVE_FWD_DOWN) * k;
+  } else {
+    const k = divePitch / 1.2; // 0=水平 .. 1=真上
+    targetFall = DIVE_FALL_LEVEL + (DIVE_FALL_UP - DIVE_FALL_LEVEL) * k;
+    targetFwd = DIVE_FWD_LEVEL + (DIVE_FWD_UP - DIVE_FWD_LEVEL) * k;
+  }
+  const wantVy = -targetFall;
+  const dvy = wantVy - f.vy;
+  f.vy += clamp(dvy, -DIVE_ACCEL * dt, DIVE_ACCEL * dt);
   const fw = forwardOf(f.yaw);
-  f.pos.x = clamp(
-    f.pos.x + fw.x * SKYDIVE_FORWARD_SPEED * dt,
-    -MAP_BOUND,
-    MAP_BOUND,
-  );
-  f.pos.z = clamp(
-    f.pos.z + fw.z * SKYDIVE_FORWARD_SPEED * dt,
-    -MAP_BOUND,
-    MAP_BOUND,
-  );
+  f.pos.x = clamp(f.pos.x + fw.x * targetFwd * dt, -MAP_BOUND, MAP_BOUND);
+  f.pos.z = clamp(f.pos.z + fw.z * targetFwd * dt, -MAP_BOUND, MAP_BOUND);
   const prevY = f.pos.y;
   f.pos.y += f.vy * dt;
   // 床・屋根への垂直すり抜け防止（グライダー C-2 と同じ landingSurface）。
