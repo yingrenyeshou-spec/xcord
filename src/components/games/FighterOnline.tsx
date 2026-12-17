@@ -41,12 +41,15 @@ import { FighterVsScreen, preloadFighterVsPortrait, type FighterVsLoadProgress, 
 import { steveHudData, wingHudData, robHudData, macHudData, jokerHudData, SteveHudRow, WingHudRow, RobHudRow, MacHudRow, JokerHudRow, type SteveHud, type WingHud, type RobHud, type MacHud, type JokerHud } from "./FighterHudRows";
 import { advanceInputReplay, createInputReplayPlayer, createReplayCamera, isValidInputReplayData, normalizeInputReplayData, panReplayCamera, resetReplayCamera, seekInputReplay, zoomReplayCamera, REPLAY_CAMERA_PAN_STEP, REPLAY_CAMERA_ZOOM_STEP, type InputReplayData, type InputReplayFrame, type InputReplayPlayer, type ReplayCamera } from "@/lib/fighterInputReplay";
 import { loadFighterKeyConfig } from "@/lib/fighterKeyConfig";
-import { applyCStickDir, applyKeyboardCStickInput, clonePadMapping, DEFAULT_PAD_MAPPING, firstPad, firstPressedPadButton, loadPadMapping, PAD_ACTIONS, PAD_BUTTON_NAMES, readPadInput, rumbleGamepad, savePadMapping, type CStickState, type PadAction, type PadMapping } from "@/lib/gamepad";
+import { applyCStickDir, applyKeyboardCStickInput, clonePadMapping, DEFAULT_PAD_MAPPING, firstPad, firstPressedPadButton, loadPadMapping, readPadInput, rumbleGamepad, savePadMapping, type CStickState, type PadAction, type PadMapping } from "@/lib/gamepad";
 import { dismissBanner } from "@/lib/bannerBus";
 import TopBannerCenter from "@/components/TopBannerCenter";
 import FullscreenCallBar from "@/components/FullscreenCallBar";
-import { shouldHandleFighterFullscreenKey, toggleFullscreenFrom } from "@/lib/useFullscreen";
-import { Dices, Keyboard, Maximize, Minimize, X } from "lucide-react";
+import { shouldHandleFighterFullscreenKey } from "@/lib/useFullscreen";
+import { Dices, Keyboard, X } from "lucide-react";
+import { ControlsLegend, DamageDigits, FullscreenButton, MoveList, PadConfigSection, useFullscreen } from "./fighter/shared/ui";
+import { FRAME_MATERIAL_EXCLUDED, FRAME_MOVE_NAME, FRAME_STATE_NAME } from "./fighter/shared/frameTables";
+import { RENDER_CACHE, getCachedFighterRender, getFighterRender, loadFighterRender, fetchWithTimeout } from "./fighter/shared/renderLoader";
 import { playFighterSfx, isFighterMuted, setFighterMuted, ensureFighterAudio, type FighterSfxKind } from "@/lib/fighterSounds";
 import { loadKoStars, recordMatchKoStars, koStarsShown } from "@/lib/fighterKoStars";
 import { loadProgress, saveProgress } from "@/lib/accountSync";
@@ -189,86 +192,6 @@ function getStageCached(id: string): StageDef {
   return stageDefCache;
 }
 
-// ---- フルスクリーン (両ファイルで同一) ----
-// 対象は GamesHub の外枠 (data-xcord-fullscreen-host)。タイトル・キャラ
-// セレクト・試合・オンラインを行き来しても全画面が解除されない。
-// キーは F (試合中の割り当てと衝突する場合は無効) と Alt+Enter。
-function useFullscreen(wrapRef: { current: HTMLDivElement | null }): { isFullscreen: boolean; toggleFullscreen: () => void } {
-  const [isFullscreen, setIsFullscreen] = useState(false);
-  useEffect(() => {
-    const onChange = () => setIsFullscreen(document.fullscreenElement != null);
-    onChange();
-    document.addEventListener("fullscreenchange", onChange);
-    return () => document.removeEventListener("fullscreenchange", onChange);
-  }, []);
-  const toggleFullscreen = useCallback(() => toggleFullscreenFrom(wrapRef.current), [wrapRef]);
-  return { isFullscreen, toggleFullscreen };
-}
-function FullscreenButton({ isFullscreen, onToggle, className }: { isFullscreen: boolean; onToggle: () => void; className?: string }) {
-  // 全画面API非対応 (iPhone Safari 等) では押しても何も起きないため出さない。
-  const [supported, setSupported] = useState(true);
-  useEffect(() => {
-    setSupported(typeof document !== "undefined" && typeof document.documentElement.requestFullscreen === "function");
-  }, []);
-  if (!supported) return null;
-  return (
-    <button
-      type="button"
-      onClick={onToggle}
-      aria-label={isFullscreen ? "全画面を終了" : "全画面表示"}
-      aria-pressed={isFullscreen}
-      title={isFullscreen ? "全画面を終了 (F / Alt+Enter)" : "全画面 (F / Alt+Enter)"}
-      className={className ?? "inline-flex shrink-0 items-center gap-1 rounded-full bg-white/10 px-3 py-1.5 text-sm font-bold text-white hover:bg-white/20 active:scale-95"}
-    >
-      {isFullscreen ? <Minimize size={14} /> : <Maximize size={14} />}
-      {isFullscreen ? "全画面終了" : "全画面"}
-    </button>
-  );
-}
-
-// ---- コントローラー設定 UI (両ファイルで同一) ----
-function PadConfigSection({ padName, mapping, rebindAction, onRebind, onReset }: {
-  padName: string | null;
-  mapping: PadMapping;
-  rebindAction: PadAction | null;
-  onRebind: (a: PadAction | null) => void;
-  onReset: () => void;
-}) {
-  return (
-    <div className="mt-3 space-y-2 rounded-2xl border border-white/20 bg-white/5 p-4">
-      <div className="text-base font-black text-white">コントローラー</div>
-      <p className="text-sm leading-relaxed text-white/85">
-        {padName ? `接続中：${padName}` : "コントローラーは未接続です。つなぐとここに名前が出ます。"}
-      </p>
-      <div className="space-y-1">
-        {PAD_ACTIONS.map((a) => {
-          const isMove = a.id === "move";
-          const btns = isMove
-            ? (a.fixed ?? "")
-            : mapping[a.id as PadAction].map((i) => PAD_BUTTON_NAMES[i] ?? `${i}番`).join(" / ");
-          const listening = !isMove && rebindAction === a.id;
-          return (
-            <div key={a.id} className="flex items-center gap-2 text-sm">
-              <span className="w-16 shrink-0 font-bold text-white">{a.label}</span>
-              <span className="min-w-0 flex-1 truncate text-white/85">{listening ? "ボタンを押してください…" : btns}</span>
-              {isMove ? (
-                <span className="text-sm font-bold text-white/85">固定</span>
-              ) : listening ? (
-                <button type="button" onClick={() => onRebind(null)} className="shrink-0 rounded-full bg-white/10 px-2.5 py-1.5 text-sm font-bold text-white hover:bg-white/20">キャンセル</button>
-              ) : (
-                <button type="button" onClick={() => onRebind(a.id as PadAction)} className="shrink-0 rounded-full bg-white/10 px-2.5 py-1.5 text-sm font-bold text-white hover:bg-white/20">変更</button>
-              )}
-            </div>
-          );
-        })}
-      </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <button type="button" onClick={onReset} className="rounded-full bg-white/10 px-3 py-1.5 text-sm font-bold text-white hover:bg-white/20">デフォルトに戻す</button>
-        <span className="text-sm text-white/85">割り当てはこの端末に保存されます。移動は左スティック / 十字キー固定です。</span>
-      </div>
-    </div>
-  );
-}
 
 // ---- 動き (アニメーション) ----
 // エンジンの状態 (vx / 接地 / 攻撃 / シールド / 被弾等) から、その瞬間のポーズを
@@ -494,14 +417,6 @@ function fighterBehindMeter(f: MatchState["fighters"][number], cam: { x: number;
   return sx >= STAGE_W * lo && sx < STAGE_W * hi && sy > STAGE_H - 120;
 }
 
-/** V-1706-NEW10: ダメージメーターの小数点 (本家 Damage meter: 一度でもダメージを
-    受けると小数点セパレータが上にずれたままになる。ストックを失っても 0% に
-    回復しても戻らない)。被弾済み (everDamaged) なら "." だけ上にずらして描く。 */
-function DamageDigits({ value, everDamaged }: { value: number; everDamaged: boolean }) {
-  return (<>{value.toFixed(1).split("").map((ch, di) => (
-    <span key={di} className={ch === "." && everDamaged ? "fg-decimal-up" : undefined}>{ch}</span>
-  ))}</>);
-}
 
 /** V-1706-NEW8: カズヤの投げの専用カメラアングル (本家 SmashWiki「Camera」:
     カズヤの投げの多くは鉄拳風の専用カメラアングルを使う。1v1 限定。
@@ -6584,62 +6499,7 @@ type FighterHud = {
   lastKoDamage: number; lastKoSlot: number; ko: { loser: number; by: number | null; seq: number; age: number } | null;
 };
 
-// ---- ファイターの公式レンダー画像 ----
-// public/fighter-renders/<file>.png.b64 (512px 透過 PNG を base64 化したテキスト。
-// GitHub への push はバイナリを送れないためテキスト化してある)。初回描画時に
-// fetch で読み、data URI にして Image に渡す。モジュールレベルの Map でキャッシュする。
-// 画像がまだ無い・読めない間は従来のベクター描画にフォールバックする。
-// 196K: レンダーはキャラ選択画面・ポートレート専用。試合中の drawCharacter は
-// レンダーを使わず、フレーム絵が無ければベクター描画に進む。
-// ファイル名は charId と同じ。ただしドンキーコングだけ dk.png.b64。
-function renderFileName(charId: CharacterId): string {
-  return charId === "donkeyKong" ? "dk" : charId;
-}
-const RENDER_CACHE = new Map<string, HTMLImageElement>();
-// LOAD-C (2026-12-14 オンライン安定性班): 失敗を永久に覚えず、再試行可能
-// 時刻 (epoch ms) を持つ。従来は一度の通信失敗でそのキャラのレンダーが
-// セッション中ずっと出なかった。
-const RENDER_FAILED = new Map<string, number>();
-// LOAD-C: fetch に上限時間を付ける。従来は無制限で、学校回線等で応答が
-// 止まると pending のまま二度と再試行されず絵が出ない経路があった。
-function fetchWithTimeout(url: string, timeoutMs: number): Promise<Response> {
-  const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), timeoutMs);
-  return fetch(url, { signal: ctrl.signal }).finally(() => clearTimeout(t));
-}
-function loadFighterRender(charId: CharacterId): HTMLImageElement | null {
-  if (typeof window === "undefined") return null;
-  // LOAD-C: 失敗後 30 秒は再試行しない (毎スナップショット fetch しない)。
-  const retryAt = RENDER_FAILED.get(charId);
-  if (retryAt != null) {
-    if (Date.now() < retryAt) return null;
-    RENDER_FAILED.delete(charId);
-  }
-  const hit = RENDER_CACHE.get(charId);
-  if (hit) return hit;
-  const img = new Image();
-  img.onload = () => { /* 読み込み完了 (getFighterRender が拾う) */ };
-  img.onerror = () => { RENDER_FAILED.set(charId, Date.now() + 30000); RENDER_CACHE.delete(charId); };
-  RENDER_CACHE.set(charId, img);
-  fetchWithTimeout(`/fighter-renders/${renderFileName(charId)}.png.b64`, 15000)
-    .then((r) => (r.ok ? r.text() : Promise.reject(new Error("render not found"))))
-    .then((b64) => { img.src = `data:image/png;base64,${b64.trim()}`; img.decode?.().catch(() => {}); })
-    .catch(() => { RENDER_FAILED.set(charId, Date.now() + 30000); RENDER_CACHE.delete(charId); });
-  return img;
-}
-// 読めた画像だけ返す。読み込み中・失敗時は null (ベクター描画へ)。
-function getFighterRender(charId: CharacterId): HTMLImageElement | null {
-  const img = loadFighterRender(charId);
-  if (!img || !img.complete || img.naturalWidth === 0) return null;
-  return img;
-}
-// P0-G: キャッシュにある画像だけ返す (fetch は開始しない)。ロビーの
-// 選択セルはこれで「読み込み済みのものだけ表示」にする。
-function getCachedFighterRender(charId: CharacterId): HTMLImageElement | null {
-  const img = RENDER_CACHE.get(charId);
-  if (!img || !img.complete || img.naturalWidth === 0) return null;
-  return img;
-}
+
 // ===== 1F フレーム絵ローダー (138) =====
 // public/fighter-frames/<char>/<move>/manifest.json を読み、選択したキャラの
 // 技のフレームだけ遅延読み込みする (全キャラ・全技を事前読込しない。軽量のため)。
@@ -6649,84 +6509,9 @@ type FighterFrameManifest = {
   frames: Array<{ f: number; file: string; feet_offset_y: number; bbox: [number, number, number, number] }>;
 };
 type FighterFrameImage = { img: HTMLImageElement; feetOffsetY: number; canvas: number | undefined };
-// 攻撃 kind → フレームフォルダ名 (サンプル: jab / fair / dashAttack)。
-// フォルダがない kind (air / special / カズヤのコマンド技等) は絵なし扱い。
-const FRAME_MOVE_NAME: Partial<Record<string, string>> = {
-  jab: "jab", dash: "dashAttack", fair: "fair", nair: "nair", bair: "bair", uair: "uair", dair: "dair",
-  ftilt: "ftilt", utilt: "utilt", dtilt: "dtilt",
-  fsmash: "fsmash", usmash: "usmash", dsmash: "dsmash",
-  neutralB: "neutralB", sideB: "sideB", upB: "upB", downB: "downB",
-  // K-R2: カズヤのコマンド技・斜め強・しゃがみジャブ (2026-11-24)。
-  uftilt: "uftilt",
-  dftilt: "dftilt",
-  // V-2911-NEW255: カズヤ斜め強4技 + crouchSpinKick (NEW49残差)。
-  btilt: "btilt", dbtilt: "dbtilt", ubtilt: "ubtilt",
-  crouchDftilt: "crouchDftilt", crouchSpinKick: "crouchSpinKick",
-  crouchJab: "crouchJab",
-  wgf: "wgf",
-  ewgf: "ewgf",
-  demonGodFist: "demonGodFist",
-  dragonUppercut: "dragonUppercut",
-  gatesOfHell: "gatesOfHell",
-  rageDrive: "rageDrive",
-  spinningDemon: "spinningDemon",
-  doubleDashAttack: "doubleDashAttack",
-  // V-FR5: つかみ・投げ・つかみ攻撃 (178d)。f.grabbing / f.throwAnim から選ぶ。
-  grab: "grab", fthrow: "fthrow", bthrow: "bthrow", uthrow: "uthrow", dthrow: "dthrow", pummel: "pummel",
-};
-// V-2911-NEW254/NEW250: 不良素材の一時除外リスト (2026-12-14 代表コマ目視)。
-// 別キャラ混入・名札/文字オーバーレイ・首なし/逆さま等のコマを含む
-// キャラ×フォルダは、素材が差し替えられるまでフレーム絵を使わず
-// ベクター構え (ため) / しゃがみ絵 (しゃがみ歩き) に落とす。
-// 差し替えが済んだら該当行を消すだけで有効化できる。
-const FRAME_MATERIAL_EXCLUDED = new Set<string>([
-  // fsmash_charge: link=Young Link混入、littlemac=逆さま、rob=横倒し別色、
-  // sephiroth=名札オーバーレイ、steve=首なし、yoshi=横倒し
-  "link/fsmash_charge", "littlemac/fsmash_charge", "rob/fsmash_charge",
-  "sephiroth/fsmash_charge", "steve/fsmash_charge", "yoshi/fsmash_charge",
-  // usmash_charge: chrom=横突き、fox=横倒し、ganondorf=マントのみ、
-  // link=エフェクト崩れ/首なし、marth=ロゴ重なり、rob=牛+マリオ混入、
-  // samus=別キャラ、pikachu=引き伸ばし、kirby=切断、donkeyKong=胴体切れ
-  "chrom/usmash_charge", "fox/usmash_charge", "ganondorf/usmash_charge",
-  "link/usmash_charge", "marth/usmash_charge", "rob/usmash_charge",
-  "samus/usmash_charge", "pikachu/usmash_charge", "kirby/usmash_charge",
-  "donkeyKong/usmash_charge",
-  // dsmash_charge: donkeyKong=文字オーバーレイ、fox=塊、joker=黒赤の塊、
-  // link=Young Link混入、marth=別人、pikachu=文字/接写、samus=潰れ、
-  // yoshi=バラバラ
-  "donkeyKong/dsmash_charge", "fox/dsmash_charge", "joker/dsmash_charge",
-  "link/dsmash_charge", "marth/dsmash_charge", "pikachu/dsmash_charge",
-  "samus/dsmash_charge", "yoshi/dsmash_charge",
-  // crouchwalk: bowser=甲羅のみ、yoshi=台座込み
-  "bowser/crouchwalk", "yoshi/crouchwalk",
-  // NEW264-A/263 (2026-12-14 目視QC): parry はカービィ以外 HUD断片・半透明崩れ。
-  // sleep は背景泡・切断・シルエット化が強いキャラを除外しベクター+Zzz に落とす。
-  "bowser/parry", "chrom/parry", "kazuya/parry",
-  "chrom/sleep", "donkeyKong/sleep", "falcon/sleep", "ganondorf/sleep",
-  "joker/sleep", "krool/sleep", "marth/sleep", "rob/sleep",
-  "sephiroth/sleep", "steve/sleep", "yoshi/sleep",
-]);
 
-// 基本状態 → フレームフォルダ名 (V-FR1)。攻撃 kind とは別扱い。
-// V-FR2: 移動ダッシュは "dash" (mario/dash は移動ダッシュの絵)、
-// ダッシュアタックは "dashAttack" (フォルダ未作成のため絵なし扱い)。
-// フォルダがない状態は絵なし扱い (manifest 404 → 1枚レンダーにフォールバック)。
-const FRAME_STATE_NAME: Partial<Record<string, string>> = {
-  idle: "idle", walk: "walk", dash: "dash", run: "run",
-  crouch: "crouch", shield: "shield", jumpsquat: "jumpsquat",
-  ledge: "ledge", platdrop: "platdrop",
-  shorthop: "shorthop", fullhop: "fullhop", doublejump: "doublejump",
-  airdrift: "airdrift", fastfall: "fastfall", airdodge: "airdodge",
-  helpless: "helpless", wallcling: "wallcling", walljump: "walljump",
-  footstool: "footstool", landlag: "landlag", turnaround: "turnaround",
-  // 2026-12-14 体感改善: 未参照素材の配線 (NEW258〜260・entrance・shieldBreak・ledgeJump)。
-  rollForward: "rollForward", rollBack: "rollBack", spotdodge: "spotdodge",
-  tauntUp: "tauntUp", tauntSide: "tauntSide", tauntDown: "tauntDown",
-  ledgeAttack: "ledgeAttack", ledgeRoll: "ledgeRoll", ledgeJump: "ledgeJump",
-  shieldBreak: "shieldBreak", entrance: "entrance",
-  // NEW264-A/263: 状態/KO系素材の配線 (buried/parry/sleep)。
-  buried: "buried", parry: "parry", sleep: "sleep",
-};
+
+
 // カラー (コスチューム) 選択 (196F): キャラ別 8色パレット (fighterCharacters.ts
 // の palettes。本家 SSBU のオルトコスチューム準拠)。色替えは canvas filter の
 // 近似 (hue-rotate / 黒・白・灰は grayscale+brightness)。0 = 通常色。
@@ -8139,7 +7924,7 @@ function sameHudData(a: unknown, b: unknown): boolean {
 function drawCharacter(
   ctx: Ctx, charId: CharacterId, cx: number, cy: number, size: number,
   facing: 1 | -1, t: number, pose: FighterPose, anim: FighterAnim = IDLE_ANIM,
-  extra?: { crown?: boolean; capeSway?: number; heldCrown?: boolean; heldBomb?: boolean; egg?: boolean; morphBall?: boolean; rollBall?: boolean; parryGlow?: boolean; frameImg?: FighterFrameImage | null; framePose?: string; colorFilter?: string; swallowing?: boolean; inhaling?: boolean; shocked?: boolean },
+  extra?: { crown?: boolean; capeSway?: number; heldCrown?: boolean; heldBomb?: boolean; egg?: boolean; morphBall?: boolean; rollBall?: boolean; parryGlow?: boolean; kroolFlutter?: boolean; frameImg?: FighterFrameImage | null; framePose?: string; colorFilter?: string; swallowing?: boolean; inhaling?: boolean; shocked?: boolean },
 ) {
   // swallowing/inhaling (K-36): 飲み込み中は体が膨らみ、吸い込み中は口を大きく開ける。
   const ch = getCharacter(charId);
@@ -8156,6 +7941,44 @@ function drawCharacter(
   const capeSway = extra?.capeSway ?? 0;
   const capeSwayX = Math.sin(t * 6) * capeSway;
   const capeSwayX2 = Math.sin(t * 6 + 1.3) * capeSway;
+  // V-2911-NEW338: クルールのバタバタ落下。プロペラは回転が弱まって残り、両腕をバタバタさせる。
+  // フレーム絵分岐・ベクター分岐の両方から同じ描画を重ねる (局所座標は頭が上・+x が前)。
+  const drawKroolFlutter = () => {
+    if (!extra?.kroolFlutter || charId !== "krool") return;
+    ctx.save();
+    // 背中のプロペラパック (上昇時の upB 描画より回転を落とす: 42→7 rad/s)。
+    ctx.fillStyle = "#2f9e44";
+    rr(ctx, -24, -14, 12, 18, 3);
+    ctx.strokeStyle = "#c8c8c8";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(0, -30);
+    ctx.lineTo(0, -40);
+    ctx.stroke();
+    ctx.save();
+    ctx.translate(0, -42);
+    ctx.rotate(t * 7);
+    ctx.beginPath();
+    ctx.moveTo(-16, 0);
+    ctx.lineTo(16, 0);
+    ctx.stroke();
+    ctx.restore();
+    // 腕バタバタ: 左右逆位相で上下に振る。
+    const flap = Math.sin(t * 22) * 12;
+    ctx.strokeStyle = c.main;
+    ctx.lineWidth = 7;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(-12, -4);
+    ctx.lineTo(-26, -14 - flap);
+    ctx.moveTo(12, -4);
+    ctx.lineTo(26, -14 + flap);
+    ctx.stroke();
+    ctx.fillStyle = "#c0392b";
+    circle(ctx, -27, -15 - flap, 5.5);
+    circle(ctx, 27, -15 + flap, 5.5);
+    ctx.restore();
+  };
   ctx.save();
   ctx.translate(cx, cy);
   ctx.scale(facing, 1);
@@ -8257,6 +8080,7 @@ function drawCharacter(
       }
       ctx.restore();
     }
+    drawKroolFlutter();
     ctx.restore();
     return;
   }
@@ -9313,6 +9137,7 @@ function drawCharacter(
   // した (本家 Ultimate は頭上に星2個＋オレンジのハロー。旧はここで星3個、
   // オーバーレイ側でも星3個と二重に描いていた)。
   // 拾った王冠を持っている (手元に小さく描く。本家: 投げアイテムとして持つ)。
+  drawKroolFlutter();
   if (extra?.heldCrown) drawCrown(ctx, 26, -4, 8, 0.3);
   // 拾った爆弾を持っている (手元に小さく描く。L-NEW-2。本家: 投げアイテムとして持つ)。
   if (extra?.heldBomb) {
@@ -10886,6 +10711,7 @@ function drawFighter(
   const charExtra = {
     crown: f.crown === "head",
     parryGlow: f.parryFlash > 0,
+    kroolFlutter: f.charId === "krool" && f.kroolFlutter && !f.grounded,
     // 1F フレーム絵 (138): 攻撃中のコマ絵 (なければ null → 1枚レンダー)。
     frameImg: shocked ? null : frameImgForDraw,
     shocked,
@@ -12708,119 +12534,6 @@ function OnlinePortrait({ charId, size = 180, filter, face = false }: { charId: 
   return <canvas ref={ref} style={{ width: size, height: size, filter: filter || undefined }} />;
 }
 
-// ---- わざリスト (エンジンのフレームデータを 60fps 換算で表示) ----
-
-const toFrames = (sec: number) => Math.max(1, Math.round(sec * 60));
-
-const NORMAL_MOVES: { label: string; kind: AttackKind }[] = [
-  { label: "弱攻撃", kind: "jab" },
-  { label: "ダッシュ攻撃", kind: "dash" },
-  { label: "横強攻撃", kind: "ftilt" },
-  { label: "上強攻撃", kind: "utilt" },
-  { label: "下強攻撃", kind: "dtilt" },
-  { label: "空中N", kind: "nair" },
-  { label: "前空中", kind: "fair" },
-  { label: "後空中", kind: "bair" },
-  { label: "上空中", kind: "uair" },
-  { label: "下空中", kind: "dair" },
-];
-const SMASH_MOVES: { label: string; kind: AttackKind }[] = [
-  { label: "横スマッシュ", kind: "fsmash" },
-  { label: "上スマッシュ", kind: "usmash" },
-  { label: "下スマッシュ", kind: "dsmash" },
-];
-const SPECIAL_KEYS = ["neutral", "side", "up", "down"] as const;
-const SPECIAL_LABELS: Record<(typeof SPECIAL_KEYS)[number], string> = {
-  neutral: "通常必殺",
-  side: "横必殺",
-  up: "上必殺",
-  down: "下必殺",
-};
-
-function MoveList({ charId }: { charId: CharacterId }) {
-  const ch = getCharacter(charId);
-  const row = (label: string, def: { startup: number; active: number; recovery: number; damage: number }) => (
-    <tr key={label} className="border-t border-white/10">
-      <td className="py-1 pr-2 font-bold text-white/90">{label}</td>
-      <td className="py-1 text-center tabular-nums">{Math.round(def.damage)}%</td>
-      <td className="py-1 text-center tabular-nums">{toFrames(def.startup)}F</td>
-    </tr>
-  );
-  return (
-    <div className="text-sm text-white/90">
-      <table className="w-full border-collapse">
-        <thead>
-          <tr className="text-white/80">
-            <th className="py-1 pr-2 text-left">わざ</th>
-            <th className="py-1 text-center">威力</th>
-            <th className="py-1 text-center">発生</th>
-          </tr>
-        </thead>
-        <tbody>
-          {NORMAL_MOVES.map((m) => row(m.label, getMoveDef(charId, m.kind)))}
-          {SMASH_MOVES.map((m) => row(`${m.label}（ため可）`, getMoveDef(charId, m.kind)))}
-          {SPECIAL_KEYS.map((k) => {
-            const s = ch.specials[k];
-            return row(`${SPECIAL_LABELS[k]}「${s.name}」`, s);
-          })}
-        </tbody>
-      </table>
-      <p className="mt-1 text-xs leading-relaxed text-white/75">発生は60fps換算。投げ：つかみ中に方向＋J／パンメル：J。受け身：倒れた瞬間に方向キー／起き上がり攻撃：倒れた状態でJ。がけ受け身：壁・天井に当たる直前にL。</p>
-      {charId === "donkeyKong" && (
-        <p className="mt-1 text-xs leading-relaxed text-white/75">DK：K長押しでためパンチ（最大28%）。横Bで埋め、つかみ中は運べる。</p>
-      )}
-      {charId === "krool" && (
-        <p className="mt-1 text-xs leading-relaxed text-white/75">クルール：空後・空下はメテオ。上Bは相手を運んで上昇。</p>
-      )}
-      {charId === "kazuya" && (
-        <p className="mt-1 text-xs leading-relaxed text-white/75">カズヤ：コマンド入力で強化版。100%+でダメージ1.1倍、下Bがレイジドライブ。</p>
-      )}
-    </div>
-  );
-}
-
-// ---- 操作ガイド (キーボードの配置をはっきり示す) ----
-
-function KeyCap({ label }: { label: string }) {
-  return (
-    <span className="inline-block min-w-[22px] rounded-md border border-white/25 bg-white/15 px-1.5 py-1 text-center font-black text-white">
-      {label}
-    </span>
-  );
-}
-
-function ControlsLegend({ twoPlayer }: { twoPlayer?: boolean }) {
-  const rows: { action: string; keys: string[] }[] = [
-    { action: "移動", keys: ["A", "D"] },
-    { action: "ジャンプ", keys: ["Space"] },
-    { action: "上", keys: ["W"] },
-    { action: "下", keys: ["S"] },
-    { action: "攻撃", keys: ["J"] },
-    { action: "強攻撃", keys: ["方向", "J"] },
-    { action: "スマッシュ", keys: ["方向×2", "J"] },
-    { action: "必殺", keys: ["K"] },
-    { action: "シールド", keys: ["L"] },
-    { action: "つかみ", keys: ["U"] },
-    { action: "回避（方向→L）", keys: ["L"] },
-    { action: "アピール", keys: ["I"] },
-  ];
-  return (
-    <div className="space-y-1">
-      {rows.map((r) => (
-        <div key={r.action} className="flex items-center gap-2 text-sm">
-          <span className="w-32 shrink-0 font-bold text-white/90">{r.action}</span>
-          <span className="flex items-center gap-1">
-            {r.keys.map((k) => <KeyCap key={k} label={k} />)}
-          </span>
-        </div>
-      ))}
-      <p className="text-xs leading-relaxed text-white/75 pt-1">強攻撃：方向＋J（同時押し）。スマッシュ：方向をはじいてから方向＋Jでため、離して発動。空中攻撃：空中で方向＋J（無方向＝空N）。W＋J/Kで上強・上必殺。走行中のはじき＋Jはダッシュ攻撃。</p>
-      {twoPlayer && (
-        <p className="text-sm text-white/80">2人対戦：1Pは A/D/W/E/S/F/G/R/T（シールドは左Shift）、2Pは矢印キー（シールドはEnter）。</p>
-      )}
-    </div>
-  );
-}
 
 /** ランダム選択。現在の選択とは別になるよう、他の中から1つ選ぶ (連打で毎回変わる)。 */
 function randomCharId(except?: string): CharacterId {
@@ -20387,7 +20100,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
             {showMoves && (
               <div className="rounded-2xl border border-white/15 bg-white/5 p-4 mt-2 text-sm">
                 <div className="mb-1 text-sm font-bold text-white">{getCharacter(charId).name} のわざ</div>
-                <MoveList charId={charId} />
+                <MoveList charId={charId} noteClassName="mt-1 text-xs leading-relaxed text-white/75" />
               </div>
             )}
           </div>
