@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "node server.js",
     "build": "prisma generate && next build",
-    "start": "node scripts/migrateOnStart.js && node scripts/restoreFromB2.js && node server.js --prod",
+    "start": "node scripts/migrateOnStart.js && node scripts/restoreFromB2.js && node scripts/gen-fighter-server.cjs && node server.js --prod",
     "postinstall": "prisma generate",
     "db:push": "prisma db push",
     "db:migrate": "prisma migrate deploy",
@@ -15,9 +15,10 @@
     "restore": "node scripts/restoreFromB2.js",
     "restore:strict": "XCORD_RESTORE_STRICT=true node scripts/restoreFromB2.js",
     "snapshot:db": "node scripts/takeDbSnapshot.js",
-    "prebuild": "node scripts/decodeFonts.cjs && node scripts/decodeIcons.cjs",
+    "prebuild": "node scripts/gen-fighter-server.cjs && node scripts/decodeFonts.cjs && node scripts/decodeIcons.cjs",
     "gate:live": "node scripts/live-release-gate.cjs --all",
-    "design:check": "node scripts/design-contrast-check.cjs"
+    "design:check": "node scripts/design-contrast-check.cjs",
+    "gen:fighter": "node scripts/gen-fighter-server.cjs"
   },
   "dependencies": {
     "@prisma/client": "^5.19.1",
