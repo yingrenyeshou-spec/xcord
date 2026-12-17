@@ -605,6 +605,9 @@ export type MultiHit = {
   /** 段別ヒットラグ倍率 (未指定時は技定義の hitlagMult)。リンク空中回転斬り
       最終段 2.0 倍 (C-L5) など */
   hitlagMult?: number;
+  /** 段別 SDI 倍率 (C-2906-NEW536。本家: ファイアフォックスため多段 0.6 倍。
+      未指定時は技定義の sdiMult、それも無ければ 1.0) */
+  sdiMult?: number;
   /** 再押し条件 (C-L9): true の段は、攻撃中に攻撃ボタンを再押ししたときだけ
       出る (リンク前スマ 2段目)。再押しがなければ窓に入った時点で飛ばす */
   requiresPress?: boolean;
@@ -665,6 +668,9 @@ export type AttackDef = {
   /** ヒットラグ倍率 h (本家 §1: 技ごとの倍率。既定 1.0。カズヤは 0.2〜0.6 倍)。
       未指定の場合はキャラ既定 (CharacterDef.hitlagMult) を使う */
   hitlagMult?: number;
+  /** SDI 倍率 (C-2906-NEW536。本家: 技ごとの SDI 移動距離倍率。既定 1.0。
+      段別指定 (MultiHit.sdiMult) があればそちらが優先する) */
+  sdiMult?: number;
   /** つまずき率 (0..1。本家: 下強などの T% (trip chance)。地上の相手に
       当たると確率で転倒する。マルス下強 35%・サムス下強 40% (本家 Hitbox 表)。
       垂直角度 (70〜110°) の技は本家でも転倒しないため applyHit で角度で弾く。C-N6) */
@@ -822,6 +828,12 @@ export type AttackDef = {
   /** 反射判定の窓 [開始秒, 終了秒] (C-MA3)。未指定時は技の判定窓
       (startup〜startup+active)。ケープ F9-20 など */
   reflectWindow?: [number, number];
+  /** 攻撃判定の窓 [開始秒, 終了秒] (C-2906-NEW533)。判定窓 (startup〜
+      startup+active) と分離したい技用。inActive と同じ両端 1F 早めの規約で
+      [開始-1/60, 終了-1/60) が実効窓になる (例: [3/60, 4/60] = 実F3 のみ)。
+      未指定時は判定窓全体。フォックス リフレクター (起動判定 F3 のみ・
+      反射窓は判定窓 F3-23 のまま) で使う */
+  hitWindow?: [number, number];
   /** 反射倍率 (C-MA4。SmashWiki「Reflection」)。未指定時は汎用
       (ダメージ 1.5・速度 横 1.3/縦 0.5・寿命 min 2.5 秒) */
   reflectDmgMult?: number;
@@ -876,8 +888,8 @@ function mkDef(
     reach: number; radius: number; moveScale: number; landingLagF?: number; cooldown?: number;
     hitDir?: "front" | "back" | "up" | "down" | "center"; spike?: boolean;
     autocancel?: [number, number][]; electric?: boolean;
-    hitlagMult?: number; hitstunMod?: number; angleDeg?: number;
-    hits?: MultiHit[]; reflectWindow?: [number, number];
+    hitlagMult?: number; sdiMult?: number; hitstunMod?: number; angleDeg?: number;
+    hits?: MultiHit[]; reflectWindow?: [number, number]; hitWindow?: [number, number];
     shieldBonus?: number; tripChance?: number; shieldstunMult?: number;
     intangible?: AttackDef["intangible"];
   },
@@ -888,8 +900,8 @@ function mkDef(
     startupF, activeF, recoveryF,
     landingLagF: o.landingLagF ?? 0,
     autocancel: o.autocancel, electric: o.electric,
-    hitlagMult: o.hitlagMult, hitstunMod: o.hitstunMod, angleDeg: o.angleDeg,
-    hits: o.hits, reflectWindow: o.reflectWindow,
+    hitlagMult: o.hitlagMult, sdiMult: o.sdiMult, hitstunMod: o.hitstunMod, angleDeg: o.angleDeg,
+    hits: o.hits, reflectWindow: o.reflectWindow, hitWindow: o.hitWindow,
     shieldBonus: o.shieldBonus, tripChance: o.tripChance, intangible: o.intangible, shieldstunMult: o.shieldstunMult, // S-2911-NEW195: mkDef 経由でも届くよう伝播
     damage: o.damage, baseKb: o.baseKb, growthKb: o.growthKb, lift: o.lift,
     reach: o.reach, radius: o.radius,
@@ -2061,6 +2073,10 @@ export type FighterState = {
   macJoltAirUsed: boolean;
   /** SDI 禁止 (EWGF 用。本家 §14-9): このヒットストップでは SDI できない。 */
   sdiBlocked: boolean;
+  /** SDI 倍率 (C-2906-NEW536): 直近の被弾の技別 SDI 移動距離倍率。
+      applyHit が段/技定義から写し、applySdi/applyAsdi/シールド ASDI が掛ける。
+      ヒットラグ明けに 1 へ戻す。既定 1 */
+  sdiMult: number;
   /** アピール中のタイマー */
   tauntT: number;
   /** アピール開始からの経過ティック数 (V-2417-NEW3: 本家は 50F = 100 ティックで
@@ -3534,6 +3550,7 @@ export function createFighter(id: number, name: string, spawn: Vec2, facing: 1 |
     macLungeFireAtMin: false,
     macJoltAirUsed: false,
     sdiBlocked: false,
+    sdiMult: 1,
     tauntT: 0,
     tauntTicks: 0,
     fastFall: false,
@@ -5600,6 +5617,8 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
       // 根元の吹っ飛び角度 (196Z3 §51。ドルフィンスラッシュ)。SpecialDef から伝播させる。
       rootAngleDeg: spec.rootAngleDeg,
       reflectWindow: spec.reflectWindow,
+      // 攻撃判定窓・SDI 倍率 (C-2906-NEW533/536)。SpecialDef から伝播させる。
+      hitWindow: spec.hitWindow, sdiMult: spec.sdiMult,
       reflectDmgMult: spec.reflectDmgMult, reflectSpeedMult: spec.reflectSpeedMult,
       reflectLifeMult: spec.reflectLifeMult, reflectMaxDmg: spec.reflectMaxDmg,
       // カウンターの反撃倍率 (クルール ガットチェック 1.5倍・マルス 1.2倍)。
@@ -6777,7 +6796,7 @@ function applyAsdi(f: FighterState, input: FighterInput): void {
   const deg = ((Math.atan2(-f.vy, f.vx) * 180) / Math.PI + 360) % 360;
   if (deg >= 70 && deg < 110) return;
   // 8 方向に量子化し、SDI と同じく 1 回の移動量を上限とする。
-  const mag = 8 * sdiMagMult(f);
+  const mag = 8 * sdiMagMult(f) * f.sdiMult; // C-2906-NEW536: 技別 SDI 倍率
   let dx = sx * mag;
   let dy = -sy * mag;
   if (f.grounded && dy < 0) dy = 0;
@@ -6807,7 +6826,7 @@ function applySdi(f: FighterState, input: FighterInput, state: MatchState): void
   f.sdiDir = dir;
   if (!shield) f.sdiReadyAt = state.fightTime + 4 / 60;
   // S-SDI2: 連続 5 ヒットごとに 1.15 倍逓増する。
-  const mag = (shield ? 8 : 12) * sdiMagMult(f);
+  const mag = (shield ? 8 : 12) * sdiMagMult(f) * f.sdiMult; // C-2906-NEW536: 技別 SDI 倍率
   let dx = sx * mag;
   let dy = -sy * mag;
   // S-2506-NEW4: 20 回以上連続で被弾した後は、地上にいても上方向の SDI が
@@ -7134,6 +7153,10 @@ function tryGrabConnect(f: FighterState, state: MatchState): boolean {
   // 解除する (ため量は保持。被弾経路を通らないため個別に消す)。
   victim.samusCharging = false; victim.samusPreChargeT = 0; victim.samusBallT = 0;
   victim.eggRoll = null; // C-2906-NEW510: つかまれたらごろごろ状態も解除
+  // C-2906-NEW521/522: つかまれたらカッター着地待ち・ハンマーためも解除
+  // (孤児化すると解放直後の無入力振り/次着地の衝撃波誤発火になる)。
+  victim.cutterPending = false;
+  victim.hammerCharging = false; victim.hammerCharge = 0; victim.hammerChargeF = 0; victim.hammerReleased = false; victim.hammerRecoilT = 0;
   victim.grabStartup = 0;
   victim.tumble = false;
   victim.tumbleT = 0;
@@ -7693,6 +7716,10 @@ function tryCommandGrabConnect(f: FighterState, state: MatchState, range: number
   // 解除する (ため量は保持。被弾経路を通らないため個別に消す)。
   victim.samusCharging = false; victim.samusPreChargeT = 0; victim.samusBallT = 0;
   victim.eggRoll = null; // C-2906-NEW510: つかまれたらごろごろ状態も解除
+  // C-2906-NEW521/522: つかまれたらカッター着地待ち・ハンマーためも解除
+  // (孤児化すると解放直後の無入力振り/次着地の衝撃波誤発火になる)。
+  victim.cutterPending = false;
+  victim.hammerCharging = false; victim.hammerCharge = 0; victim.hammerChargeF = 0; victim.hammerReleased = false; victim.hammerRecoilT = 0;
   victim.grabStartup = 0;
   victim.tumble = false;
   victim.tumbleT = 0;
@@ -7969,6 +7996,9 @@ type HitOpts = {
   forceShield?: boolean;
   /** SDI 禁止 (EWGF 用。本家 §14-9): このヒットストップでは SDI できない。 */
   noSdi?: boolean;
+  /** SDI 倍率 (C-2906-NEW536。本家: ファイアフォックスため多段 0.6 倍。
+      未指定時は 1.0。被害者の sdiMult へ写す) */
+  sdiMult?: number;
   /** オートシフト効果 (S-2506-NEW2。本家: カズヤの10連コンボ専用。
       このヒットで ASDI が電気と同じく 2 回分適用される) */
   autoshift?: boolean;
@@ -8801,16 +8831,25 @@ export function updateFinalSmashTeamB(state: MatchState, f: FighterState): void 
       if (fr >= 30) { atk.totalOverride = 40 / 60; }
       if (fr < 40) {
         for (const o of fsEnemiesTeamB(state, f)) {
+          // C-2906-NEW537: 捕縛はシールド・無敵・回避を無視しない (本家は
+          // その場回避で避けられる。SmashWiki「Team Star Fox」)。発生F・
+          // 範囲の数値は未確認のため現行の近似のまま。
+          if (o.shielding || o.invuln > 0 || o.dodge) continue;
           const ocx = o.x + o.w / 2; const ocy = o.y + o.h / 2;
           const ahead = (ocx - cx) * f.facing;
           if (ahead > 0 && ahead < 420 && Math.abs(ocy - cy) < 110) {
             if ((atk.fsVictims ?? []).length < 3) {
               if (!(atk.fsVictims ?? []).includes(o.id)) {
-                (atk.fsVictims ?? (atk.fsVictims = [])).push(o.id);
+                // C-2906-NEW537: 捕縛登録は 3% ヒットの成立と連動させる
+                // (カウンター等でダメージが入らなければ捕まえない)。
+                const dmgBefore = o.damage;
                 fsHitTeamB(state, f, o, 3, 0, 0, 45, { fixedKb: 10, noInterrupt: true, lift: 0 });
-                atk.totalOverride = undefined;
-                atk.fsNextF = fr + 10;
-                atk.fsShots = 0;
+                if (o.damage > dmgBefore) {
+                  (atk.fsVictims ?? (atk.fsVictims = [])).push(o.id);
+                  atk.totalOverride = undefined;
+                  atk.fsNextF = fr + 10;
+                  atk.fsShots = 0;
+                }
               }
             } else {
               // 4人目以降はカットシーンに入らず縦ふっとび (本家通り)。
@@ -9669,6 +9708,7 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     victim.sdiDir = -1;
     victim.sdiReadyAt = 0;
     victim.sdiBlocked = !!o.noSdi;
+    victim.sdiMult = o.sdiMult ?? 1; // C-2906-NEW536
     victim.sdiHitCount++;
     // 通常シールドで受けた後はシールドストゥン終了 +3F までパリィ禁止
     // (本家: 多段技の各段パリィ防止。パリィはシールドストゥン終了 3F 後から再開)。
@@ -10393,6 +10433,7 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     victim.hammerChargeF = 0;
     victim.hammerReleased = false;
     victim.hammerRecoilT = 0;
+    victim.cutterPending = false; // C-2906-NEW521: 被弾中断でカッター着地待ちを消す
     // ためパンチのためは被弾で完全消失 (本家。旧: ため量が残り再開できた)。
     victim.punchCharge = 0;
     // コマンドつかみ (本家 §14-4): 掴み手が吹っ飛ばされたら相手を解放する。
@@ -10514,6 +10555,7 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
   victim.sdiReadyAt = 0;
   // EWGF (本家 §14-9): このヒットストップでは SDI できない。
   victim.sdiBlocked = !!o.noSdi;
+  victim.sdiMult = o.sdiMult ?? 1; // C-2906-NEW536: 技別 SDI 倍率を被害者へ
   // ASDI の予約 (S-ASDI): 電気属性の技 (effect が electric の場合も含む) と
   // オートシフト効果の技 (S-2506-NEW2: カズヤの10連コンボ専用) でヒットラグが
   // あるとき、ヒットラグ明けに自動シフトが待つ。麻痺・クランプルのフラグは
@@ -10982,6 +11024,10 @@ function fireStoneShockwave(state: MatchState, f: FighterState, def: AttackDef, 
   if (shockDmg == null) return;
   for (const o of state.fighters) {
     if (o === f || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0) continue;
+    // C-2906-NEW532: 衝撃波は崖つかまり中・拘束中には当てない。空中相手は
+    // 足元が衝撃波の高さ付近にある場合のみ (足場越しの巻き込みを抑える)。
+    if (o.ledge || o.swallowed != null || o.grabbedBy != null) continue;
+    if (!o.grounded && Math.abs((o.y + o.h) - (f.y + f.h)) > 40) continue;
     const dx = o.x + o.w / 2 - (f.x + f.w / 2);
     if (Math.abs(dx) < 130 && Math.abs(o.y - f.y) < 80) {
       applyHit(state, f, o, {
@@ -16234,11 +16280,12 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         // diPending は立てない — ふっとばし角度を変えてはいけない)。
         if (f.shieldAsdi) {
           const sdir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
-          if (sdir !== 0) f.x += sdir * 4 * sdiMagMult(f);
+          if (sdir !== 0) f.x += sdir * 4 * sdiMagMult(f) * f.sdiMult; // C-2906-NEW536
           f.shieldAsdi = false;
         }
         f.shieldSdi = false;
         f.sdiBlocked = false;
+        f.sdiMult = 1; // C-2906-NEW536
         if (f.diPending) {
           // V-2811-NEW5: Zoom 中は確定済みの入力で DI を読む (未確定なら従来通り
           // ヒットラグ明けのティックの入力)。確定後は予約を消す。
@@ -16521,11 +16568,20 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         sw.t -= STEP;
         // K-2: 連打で抜ける (本家: 地上 スティック 12F・ボタン 21.6F、
         // カービィ空中時は スティック 16F・ボタン 28.8F。最低 14F まで)。
-        const mashDirK = (input.left && !f.prevLeft) || (input.right && !f.prevRight) || (input.up && !f.prevUp) || (input.down && !f.prevDown);
-        const mashBtnK = (input.attack && !f.prevAttack) || (input.jump && !f.prevJump) || (input.special && !f.prevSpecial) || (input.shield && !f.prevShield);
-        const airMash = kirby && !kirby.grounded;
-        if (mashDirK) sw.t = Math.max(14 / 60, sw.t - (airMash ? 16 : 12) / 60);
-        if (mashBtnK) sw.t = Math.max(14 / 60, sw.t - (airMash ? 28.8 : 21.6) / 60);
+        // C-2906-NEW524: 卵化/埋まりと同じ mashCdT クールダウンを共有する
+        // (旧: 方向+ボタンの同ティック二重短縮・CDなしで毎ティック通った)。
+        f.mashCdT = Math.max(0, f.mashCdT - STEP);
+        const mashIdK = mashInputId(input, f);
+        if (mashIdK != null) {
+          const mashActK = mashActionOf(mashIdK);
+          const airMash = kirby && !kirby.grounded;
+          if (f.mashCdT <= 1e-9) {
+            sw.t = Math.max(14 / 60, sw.t - (mashActK === "stick" ? (airMash ? 16 : 12) : (airMash ? 28.8 : 21.6)) / 60);
+            f.mashCdT = (f.mashLastInput === mashIdK ? 1 : (f.mashLastAction != null && f.mashLastAction !== mashActK ? 3 : 2)) / 60;
+          }
+          f.mashLastInput = mashIdK;
+          f.mashLastAction = mashActK;
+        }
         f.x = kirby.x + kirby.w / 2 - f.w / 2;
         f.y = kirby.y + kirby.h * 0.2 - f.h / 2;
         f.vx = 0;
@@ -17012,7 +17068,8 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
     // ファイアフォックス) は攻撃ブロックで vx/vy を直接設定するため、このロックの
     // 影響を受けない (移動ブロックは攻撃ブロックより先に走る)。
     const upBStartupLock = def != null && f.attack != null && f.attack.kind === "upB" && f.attack.t < def.startup;
-    const moveScale = f.punchCharging || f.skullCharging || f.samusCharging || f.fluddCharging || f.linkBowCharging || f.shieldBreakerCharging || f.flareCharging || f.shadowFlareCharging || f.gyroCharging || f.chromFlareCharging || f.macLungeCharging || f.smashCharge || upBStartupLock || (f.itemThrowPending != null && f.grounded) ? 0 : def && f.attack ? def.moveScale : 1;
+    // C-2906-NEW528: ハンマーため中は歩行0.4倍 (本家。旧: 通常走行/ダッシュ可)。
+    const moveScale = f.hammerCharging ? 0.4 : f.punchCharging || f.skullCharging || f.samusCharging || f.fluddCharging || f.linkBowCharging || f.shieldBreakerCharging || f.flareCharging || f.shadowFlareCharging || f.gyroCharging || f.chromFlareCharging || f.macLungeCharging || f.smashCharge || upBStartupLock || (f.itemThrowPending != null && f.grounded) ? 0 : def && f.attack ? def.moveScale : 1;
 
     // ---- 回避 (シールドを押した瞬間の入力で決まる) ----
     // フレームデータはキャラ別 (本家準拠)。無敵は開始数F後から付くため、
@@ -17632,6 +17689,9 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         f.dealtRaw += 6;
         victim.taken += 6 * v1DamageMult(state) * customBalanceMult(state, f);
         victim.hitstun = 0.7;
+        // C-2906-NEW527: 吐き出し全体 地上31F/空中39F 相当の後隙
+        // (旧: 即時行動可。放出F8の遅延は未実装のため部分修正)。
+        f.attackCooldown = Math.max(f.attackCooldown, (f.grounded ? 31 : 39) / 60);
         victim.lastHitBy = f.id;
         victim.lastHitAt = state.time; // S-2911-NEW210: クレジット期限の起点
         victim.flashing = 0.1;
@@ -17664,6 +17724,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         victim.vy = 0;
         victim.grounded = false;
         victim.hitstun = 0.5;
+        f.attackCooldown = Math.max(f.attackCooldown, 21 / 60); // C-2906-NEW527: 飲み込み全体21F
         victim.lastHitBy = f.id;
         victim.lastHitAt = state.time; // S-2911-NEW210: クレジット期限の起点
       }
@@ -20772,6 +20833,8 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
             victim.attack = null;
             victim.smashCharge = null;
             victim.eggRoll = null; // C-2906-NEW510: 卵化でごろごろ状態も解除
+            victim.cutterPending = false; // C-2906-NEW521
+            victim.hammerCharging = false; victim.hammerCharge = 0; victim.hammerChargeF = 0; victim.hammerReleased = false; victim.hammerRecoilT = 0; // C-2906-NEW522
             atk.eggHit = true;
             atk.totalOverride = 62 / 60;
           }
@@ -21270,6 +21333,8 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         const center = hitboxCenter(f, d);
         for (const victim of state.fighters) {
           if (victim === f || victim.respawn > 0 || victim.stocks <= 0 || victim.invuln > 0) continue;
+          // C-2906-NEW532: 拘束中(吸い込まれ/つかまれ)・ダウン中には落下ヒットを当てない。
+          if (victim.swallowed != null || victim.grabbedBy != null || victim.downed > 0) continue;
           if (state.teamMode && !state.teamAttack && f.team >= 0 && victim.team === f.team) continue;
           if (atk.hitVictimKeys?.["stone:" + victim.id]) continue;
           if (!circleHitsBox(center.x, center.y, d.radius, victim)) continue;
@@ -21281,13 +21346,15 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           });
         }
       }
-      // ストーンの B キャンセル (K-24。本家: 空中で必殺ボタンを再入力すると解除できる。
-      // 最短 18F。スティーブ採掘の B キャンセルと同型)。
-      if (beh === "stone" && f.charId === "kirby" && !f.grounded && frame >= 17 && f.specialBuffer > 0) {
+      // ストーンの B キャンセル (K-24。本家: 必殺ボタンを再入力すると解除できる。
+      // 最短 18F。C-2906-NEW531: 地上でも解除可にし、解除硬直31Fを付ける。
+      // 旧: 空中のみ・約2Fで即行動可。持続の約3秒化は総F固定のまま未実装)。
+      if (beh === "stone" && f.charId === "kirby" && frame >= 17 && f.specialBuffer > 0) {
         f.specialBuffer = 0;
         f.holdUsedSpecial = true;
         f.attack = null;
-        f.attackCooldown = 0.03;
+        f.attackCooldown = Math.max(f.attackCooldown, 31 / 60);
+        f.landingLag = Math.max(f.landingLag, 31 / 60);
       }
       // DK ハンドスラップ (UFD。196M): 地上版は F12-13 / F23-24 の 2 窓
       // (各 14%。衝撃波は地上の相手にのみ当たる)。空中版は F19-21 の 5% +
@@ -21408,6 +21475,20 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           }
           f.vx = f.facing * dashSpeed;
           if (!atk.grounded) f.vy = Math.min(f.vy, 300);
+        }
+        // C-2906-NEW534: 地上開始のイリュージョンは崖手前で止まる (本家
+        // SSB4 以降。SmashWiki「Fox Illusion」: 地上版は掴める崖を越えない)。
+        // 突進中 (F21-29) だけでなく判定後の滑走でも、立っている足場の端の
+        // 手前 (中心が端から 10px 内側) で前方速度を止める。空中開始は対象外。
+        if (atk.grounded && f.grounded && frame >= 20) {
+          const plat = state.platforms[f.groundPlatform];
+          if (plat) {
+            const cxNow = f.x + f.w / 2;
+            const limit = f.facing > 0 ? plat.x + plat.w - 10 : plat.x + 10;
+            const dist = (limit - cxNow) * f.facing;
+            if (dist <= 0) { if (f.vx * f.facing > 0) f.vx = 0; }
+            else if (f.vx * f.facing > dist / STEP) f.vx = f.facing * (dist / STEP);
+          }
         }
       } else if (beh === "dashHit" && inActive) {
         if (f.charId === "pikachu") {
@@ -22398,9 +22479,9 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         // C-2906-NEW462: 条件適合かつ箱内の最初の相手を選ぶ (NEW458 と同形)。
         // 旧実装は条件適合の先頭1人だけ箱判定していたため、先頭が箱外だと
         // 箱内の別の相手を吸えなかった (多人数戦のみ)。吸えるのは1人だけ。
-        // 味方攻撃オフ時の味方除外は足さない (本家未確認・現行維持)。
+        // C-2906-NEW526: 味方攻撃オフ時は味方を飲めない (コマンドつかみと同規約)。
         const victim = state.fighters.find((o) => {
-          if (!(o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !o.ledge && o.grabbedBy == null && o.swallowed == null && o.buried <= 0)) return false;
+          if (!(o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !o.ledge && o.grabbedBy == null && o.swallowed == null && o.buried <= 0 && !(state.teamMode && !state.teamAttack && f.team >= 0 && o.team === f.team))) return false;
           const dx = o.x + o.w / 2 - (f.x + f.w / 2);
           const dy = o.y - f.y;
           return Math.abs(dx) < 90 && Math.abs(dy) < 60 && Math.sign(dx) === f.facing;
@@ -22418,6 +22499,8 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
             f.jumpsLeft = maxAirJumps(f);
             victim.attack = null;
             victim.smashCharge = null;
+            victim.cutterPending = false; // C-2906-NEW521
+            victim.hammerCharging = false; victim.hammerCharge = 0; victim.hammerChargeF = 0; victim.hammerReleased = false; victim.hammerRecoilT = 0; // C-2906-NEW522
           }
         }
         // K-5: 飛び道具の吸い込み (本家: インヘイルは飛び道具も吸える。吸った弾は
@@ -22430,6 +22513,8 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         // 300px/s の引き寄せは本項目では行わず、箱に入った瞬間に消す)。
         for (const p of state.projectiles) {
           if (p.owner === f.id || p.kind === "crown" || p.life <= 0) continue;
+          // C-2906-NEW526: 味方攻撃オフ時は味方の飛び道具も消さない。
+          if (state.teamMode && !state.teamAttack && f.team >= 0 && state.fighters.find((o) => o.id === p.owner)?.team === f.team) continue;
           const dx = p.x - (f.x + f.w / 2);
           const dy = p.y - (f.y + f.h / 2);
           if (Math.abs(dx) < 90 && Math.abs(dy) < 60 && Math.sign(dx) === f.facing) {
@@ -22451,6 +22536,11 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
             if (o === f || o.respawn > 0 || o.stocks <= 0 || o.invuln > 0 || o.ledge) continue;
             if (o.hitstun > 0 || o.tumble) continue;
             if (o.swallowed != null || o.grabbedBy != null) continue;
+            // C-2906-NEW525: 吸引は前方のみ。味方(攻撃オフ)・シールド中・
+            // ダウン/埋まり/クランプル中は速度上書きで引き寄せない。
+            if (state.teamMode && !state.teamAttack && f.team >= 0 && o.team === f.team) continue;
+            if (o.shielding || o.downed > 0 || o.buried > 0 || o.crumple > 0) continue;
+            if (Math.sign((o.x + o.w / 2) - (f.x + f.w / 2)) !== f.facing) continue;
             const oCx = o.x + o.w / 2;
             const oCy = o.y + o.h / 2;
             const dx = mouthX - oCx;
@@ -22755,6 +22845,8 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
                 // (Hitlag頁)。mhIsTip は上の段別チップ判定 (段の tip で判定)。
                 // チップのない段・マルス以外は従来通り。
                 hitlagMult: f.charId === "marth" && h.tip != null ? (mhIsTip ? 1.25 : 0.7) : (h.hitlagMult ?? d.hitlagMult ?? 1),
+                // 段別 SDI 倍率 (C-2906-NEW536: ファイアフォックスため 0.6 倍)。
+                sdiMult: h.sdiMult ?? d.sdiMult,
                 noAttackerHitlag: d.noAttackerHitlag ?? false,
                 spike: spikeNow,
                 // メテオ角度 (P10: カズヤ下スマ 277°。未指定時は従来比)。
@@ -22861,18 +22953,23 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       // 前判定が当たっても後ろ判定・肘判定を試す (下スマ前ヒットで後ろ窓が
       // 死なない)。同じ相手が複数の判定円に重なってもこのティックは1回だけ
       // (meleeHitIds。前判定優先・拳優先の現行優先順を保存)。
-      if (hasMelee && !atk.skipHitThisTick && (inActive || backHitF)) {
+      // C-2906-NEW533: hitWindow がある技は前判定をその窓だけに絞る
+      // (フォックス リフレクターは起動判定 F3 の1Fのみ。本家 UFD/Dragdown。
+      // 反射窓は判定窓 F3-23 のまま分離する。保持ループで atk.t が startup へ
+      // 戻っても窓 [2/60, 3/60) の外なので再発火せず、同一相手1回も維持)。
+      const inHitWindow = !d.hitWindow || (atk.t + 1e-9 >= d.hitWindow[0] - 1 / 60 && atk.t + 1e-9 < d.hitWindow[1] - 1 / 60);
+      if (hasMelee && !atk.skipHitThisTick && ((inActive && inHitWindow) || backHitF)) {
         const center = hitboxCenter(f, d);
         // 味方攻撃オフの味方は除外する (旧: 味方が先頭だと applyHit が早期
         // return するのに atk.hits が立ち、敵にも当たらなかった)。
-        const frontVictims = inActive
+        const frontVictims = inActive && inHitWindow
           ? state.fighters.filter((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !(atk.hitVictimKeys?.["front:" + o.id]) && !(state.teamMode && !state.teamAttack && f.team >= 0 && o.team === f.team) && (attackHitboxHits(f, d, o) || parryBubbleHit(o, center.x, center.y, d.radius)))
           : [];
         // S-CLANK: 相殺チェック (本家 SmashWiki「Priority」)。両者の判定円が重なれば
         // 相殺し、このティックのヒットは発生しない (強い方の技は継続する)。
         // C-2906-NEW459: 相殺は最初の前判定相手にだけ評価し、成立時はその
         // ティックの単発ヒット全体を止める (保守的維持。相手別相殺は本家未確認)。
-        const clanked = inActive && frontVictims.length > 0
+        const clanked = inActive && inHitWindow && frontVictims.length > 0
           ? resolveClank(f, d, center, frontVictims[0], state.fighters.length)
           : false;
         const meleeHits: { victim: FighterState; hitBack: boolean; hitElbow: boolean; hitCenter: { x: number; y: number }; stageKey: string }[] = [];
@@ -23105,6 +23202,8 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
             // あって誰も渡していなかった (デッドコード) ため、ここで配線する。
             forceShield: atk.kind === "ewgf",
             noSdi: atk.kind === "ewgf",
+            // 技別 SDI 倍率 (C-2906-NEW536)。未指定技は undefined = 1.0。
+            sdiMult: d.sdiMult,
             // 下スマッシュの後ろ判定は専用角度 (C-MA9: マリオは後ろ 30°)。
             angleDeg: hitBack ? (d.backAngleDeg ?? zone.angleDeg) : zone.angleDeg,
             // 間接・非飛び道具 (S-PR2b): スティーブ空下など。
@@ -23448,7 +23547,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
             // 発生 2F 後に updateProjectiles でクリーンフェーズ (6%・桜井角度・364/0.91) へ切り替える。
             damage: 5, baseKb: 564, growthKb: 2.51, lift: 80,
             angleDeg: 70,
-            vx: f.facing * 420, radius: 26, life: 1.4, gravity: 0,
+            vx: f.facing * 420, radius: 26, life: 19 / 60, gravity: 0, // C-2906-NEW530: 着地波判定F3-19 (旧84F)
             staleKind: "upB",
             // S-DP1: ファイナルカッターの波は本家では直接飛び道具 (パリィ時 +8F)。
             direct: true,
@@ -24195,7 +24294,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
             // 発生 2F 後に updateProjectiles でクリーンフェーズ (6%・桜井角度・364/0.91) へ切り替える。
             damage: 5, baseKb: 564, growthKb: 2.51, lift: 80,
             angleDeg: 70,
-            vx: f.facing * 420, radius: 26, life: 1.4, gravity: 0,
+            vx: f.facing * 420, radius: 26, life: 19 / 60, gravity: 0, // C-2906-NEW530: 着地波判定F3-19 (旧84F)
             staleKind: "upB",
             // S-DP1: ファイナルカッターの波は本家では直接飛び道具 (パリィ時 +8F)。
             direct: true,
@@ -24312,7 +24411,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
             // 発生 2F 後に updateProjectiles でクリーンフェーズ (6%・桜井角度・364/0.91) へ切り替える。
             damage: 5, baseKb: 564, growthKb: 2.51, lift: 80,
             angleDeg: 70,
-            vx: f.facing * 420, radius: 26, life: 1.4, gravity: 0,
+            vx: f.facing * 420, radius: 26, life: 19 / 60, gravity: 0, // C-2906-NEW530: 着地波判定F3-19 (旧84F)
             staleKind: "upB",
             // S-DP1: ファイナルカッターの波は本家では直接飛び道具 (パリィ時 +8F)。
             direct: true,
@@ -24623,6 +24722,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           // 解除する (ため量は保持。旧: 崖に残留し孤児化した)。
           f.samusCharging = false; f.samusPreChargeT = 0; f.samusBallT = 0;
           f.eggRoll = null; // C-2906-NEW510: 崖つかみでごろごろ状態も解除
+          f.cutterPending = false; // C-2906-NEW521: 崖つかみでカッター着地待ちを消す
           f.hammerCharge = 0;
           f.hammerChargeF = 0;
           f.hammerReleased = false;
@@ -24971,6 +25071,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         f.hammerChargeF = 0;
         f.hammerReleased = false;
         f.hammerRecoilT = 0;
+        f.cutterPending = false; // C-2906-NEW521: KO/リスポーンでカッター着地待ちを消す
         f.punchCharge = 0;
         f.skullCharging = false;
         f.skullCharge = 0;
@@ -25022,6 +25123,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         f.sdiDir = -1;
         f.sdiReadyAt = 0;
         f.sdiBlocked = false;
+        f.sdiMult = 1; // C-2906-NEW536
         f.asdiPending = false;
         f.sdiHitCount = 0;
         f.sdiFreeT = 0;
