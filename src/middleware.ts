@@ -20,7 +20,7 @@ const PUBLIC_PATHS = ["/login", "/register", "/support", "/recover"];
 // /api/webhooks/ (複数形) しか無く常時 401 で到達不能だった。完全一致のみ
 // (配下の将来ルートまで公開しない)。ボディ上限・IP RL はルート側で
 // 署名検証前に行う。
-const PUBLIC_API_PREFIXES = ["/api/auth", "/api/register", "/api/support", "/api/health", "/api/account-switch", "/api/account-recovery", "/api/internal", "/api/webhooks/", "/api/bot/", "/api/live/webhook"];
+const PUBLIC_API_PREFIXES = ["/api/auth", "/api/register", "/api/support", "/api/health", "/api/account-switch", "/api/site-transfer", "/api/account-recovery", "/api/internal", "/api/webhooks/", "/api/bot/", "/api/live/webhook"];
 
 // 全 API のボディ上限 (2MB)。/api/upload と /api/ai/ (base64 画像添付) は
 // 個別の上限があるので対象外。Content-Length が無いチャンク転送はここでは

@@ -40,11 +40,25 @@ export default function SiteRedirectBanner() {
     } catch {}
   }, [setting]);
 
+  // ログイン引き継ぎ付きで移動する。発行に失敗したら通常の移動先へ。
+  const move = async () => {
+    if (!setting) return;
+    try {
+      const r = await fetch("/api/site-transfer/start", { method: "POST" });
+      const data = r.ok ? await r.json() : null;
+      window.location.href = data?.url || setting.targetUrl;
+    } catch {
+      window.location.href = setting.targetUrl;
+    }
+  };
+  const moveRef = useRef(move);
+  moveRef.current = move;
+
   useEffect(() => {
     if (!visible || !setting || setting.mode !== "redirect") return;
     const delay = Math.min(30, Math.max(0, setting.delaySeconds ?? 3));
     if (delay === 0) {
-      window.location.href = setting.targetUrl;
+      void moveRef.current();
       return;
     }
     setRemaining(delay);
@@ -53,7 +67,7 @@ export default function SiteRedirectBanner() {
       const left = delay - (Date.now() - started) / 1000;
       if (left <= 0) {
         if (timerRef.current) clearInterval(timerRef.current);
-        window.location.href = setting.targetUrl;
+        void moveRef.current();
       } else {
         setRemaining(Math.ceil(left));
       }
@@ -92,6 +106,10 @@ export default function SiteRedirectBanner() {
       </span>
       <a
         href={setting.targetUrl}
+        onClick={(e) => {
+          e.preventDefault();
+          void move();
+        }}
         className="inline-flex items-center gap-1 rounded-md bg-white px-3 py-1 font-semibold"
         style={{ color: "var(--accent-btn)" }}
       >

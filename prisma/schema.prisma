@@ -144,6 +144,7 @@ model User {
 
   loginSessions       LoginSession[]
   accountSwitchTokens AccountSwitchToken[]
+  siteTransferTokens  SiteTransferToken[]
   supportTickets      SupportTicket[]
   createdInvites      ServerInvite[]
   pushSubscriptions   PushSubscription[]
@@ -1754,6 +1755,21 @@ model AccountSwitchToken {
   expiresAt  DateTime
   createdAt  DateTime  @default(now())
   lastUsedAt DateTime?
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+}
+
+// サイト間ログイン引き継ぎの使い捨てトークン (2026-12-17)。
+// 60秒有効・1回限り。usedAt を原子的に更新して消費する。
+model SiteTransferToken {
+  id         String    @id
+  userId     String
+  tokenHash  String    @unique
+  clientHash String
+  expiresAt  DateTime
+  usedAt     DateTime?
+  createdAt  DateTime  @default(now())
   user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, expiresAt])
