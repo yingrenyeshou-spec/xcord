@@ -6,11 +6,16 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { deleteImageKitAttachments } from "@/lib/imagekit-server";
 import { prismaErrorResponse } from "@/lib/apiErrors";
+import { isRateLimited } from "@/lib/rateLimit";
 
 export async function DELETE(_req: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-17 連続スイープ 1741 #9: DB削除＋ImageKit外部削除にRLが無かった。
+  if (isRateLimited(`music-download-track-delete:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
   try {
     const track = await prisma.userTrack.findFirst({
       where: { id: params.id, userId: session.user.id },

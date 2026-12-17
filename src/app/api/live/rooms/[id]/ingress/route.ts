@@ -14,6 +14,7 @@ import {
   updateObsIngress,
   parseObsQualityPreset,
 } from "@/lib/liveKitServer";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -32,11 +33,18 @@ export async function POST(req: Request, context: Ctx) {
   const { id } = await context.params;
   let regenerate = false;
   let preset: ReturnType<typeof parseObsQualityPreset> = null;
+  // 2026-12-17 連続スイープ 1741 #8: 生 req.json() を
+  // parseJsonBody (1MB 上限・413) に寄せる。空・不正ボディは
+  // 従来どおり既定値で進める。
+  let body: any;
   try {
-    const body = await req.json().catch(() => ({}));
-    regenerate = body?.regenerate === true;
-    preset = parseObsQualityPreset(body?.preset);
-  } catch { /* empty body ok */ }
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
+  regenerate = body?.regenerate === true;
+  preset = parseObsQualityPreset(body?.preset);
 
   const client = liveKitIngressClient();
   if (!client) return NextResponse.json({ error: "ライブ配信サービスが設定されていません" }, { status: 503 });

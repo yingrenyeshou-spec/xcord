@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { requireAdminSession } from "@/lib/requireAdmin";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { logAudit } from "@/lib/auditLog";
+import { isRateLimited } from "@/lib/rateLimit";
 import {
   SITE_REDIRECT_DEFAULT,
   validateSiteRedirectInput,
@@ -45,6 +46,11 @@ export async function GET() {
 export async function PUT(req: Request) {
   const session = await requireAdminSession();
   if (!session?.user?.id) return NextResponse.json({ error: "権限なし" }, { status: 403 });
+  // 2026-12-17 連続スイープ 1741 #9: 毎回upsert＋監査ログの管理書き込みに
+  // RLが無かった。他の管理書き込みと同じ10回/分。
+  if (isRateLimited(`admin-site-redirect:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
 
   let body: any;
   try {

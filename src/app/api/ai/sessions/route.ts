@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { forbiddenControlChars, safeText } from "@/lib/validation";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
+import { isAllowedAiSessionImageUrl } from "@/lib/imagekitUrl";
 
 export const runtime = "nodejs";
 
@@ -51,7 +52,18 @@ function sanitizeMessage(m: any) {
   if (typeof m.id === "string" && m.id) msg.id = m.id.slice(0, 100);
   msg.role = m.role === "user" || m.role === "assistant" ? m.role : "user";
   msg.kind = m.kind === "image" ? "image" : "text";
-  msg.content = typeof m.content === "string" ? m.content.slice(0, MAX_MESSAGE_CONTENT) : "";
+  // 2026-12-17 連続スイープ 1741 #10: kind:"image" の content は画像URL
+  // として描画されるため、任意ホストを保存させない (許可ホストか
+  // data:image/ のみ。不許可は空にして描画側でも出さない)。
+  msg.content =
+    typeof m.content !== "string"
+      ? ""
+      : msg.kind === "image"
+        ? // 上限超えの data URL は切り詰めると壊れるため保存しない。
+          m.content.length <= MAX_MESSAGE_CONTENT && isAllowedAiSessionImageUrl(m.content)
+          ? m.content
+          : ""
+        : m.content.slice(0, MAX_MESSAGE_CONTENT);
   if (typeof m.prompt === "string" && m.prompt) msg.prompt = m.prompt.slice(0, MAX_MESSAGE_CONTENT);
   if (typeof m.error === "boolean") msg.error = m.error;
   if (typeof m.answered === "boolean") msg.answered = m.answered;
@@ -60,7 +72,31 @@ function sanitizeMessage(m: any) {
   if (Array.isArray(m.steps)) msg.steps = cloneJsonSafe(m.steps.slice(0, 50), 1);
   if (Array.isArray(m.tasks)) msg.tasks = cloneJsonSafe(m.tasks.slice(0, 50), 1);
   if (Array.isArray(m.questions)) msg.questions = cloneJsonSafe(m.questions.slice(0, 20), 1);
-  if (Array.isArray(m.attachments)) msg.attachments = cloneJsonSafe(m.attachments.slice(0, 20), 1);
+  if (Array.isArray(m.attachments)) {
+    // #10: 添付は StudioAttachmentMeta の既知フィールドだけに再構築し、
+    // thumbnail は許可画像URL (通常は data:image/jpeg) のみ残す。
+    // 従来の cloneJsonSafe は文字列を8000字で切り、thumbnail の
+    // data URL が途中で切れて壊れることもあったため上限を分ける
+    // (全体は MAX_PAYLOAD_BYTES で別途弾く)。
+    msg.attachments = m.attachments
+      .slice(0, 20)
+      .filter((a: any) => a && typeof a === "object" && !Array.isArray(a))
+      .map((a: any) => {
+        const att: Record<string, any> = {
+          name: typeof a.name === "string" ? a.name.slice(0, 200) : "",
+          kind: a.kind === "image" ? "image" : "text",
+        };
+        if (
+          att.kind === "image" &&
+          typeof a.thumbnail === "string" &&
+          a.thumbnail.length <= 60_000 &&
+          isAllowedAiSessionImageUrl(a.thumbnail)
+        ) {
+          att.thumbnail = a.thumbnail;
+        }
+        return att;
+      });
+  }
   return msg;
 }
 

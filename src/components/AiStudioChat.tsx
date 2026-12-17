@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { optimizedImageUrl } from "@/lib/imagekitUrl";
+import { optimizedImageUrl, isAllowedAiSessionImageUrl } from "@/lib/imagekitUrl";
 import { clearClientRequestId, resolveClientRequestId, type ClientRequestIdSlot } from "@/lib/clientRequestId";
 import { safeHref } from "@/lib/safeHref";
 import {
@@ -1546,6 +1546,9 @@ export default function AiStudioChat() {
                 }
               >
                 {m.kind === "image" ? (
+                  // 2026-12-17 連続スイープ 1741 #10: 保存済みの細工セッションでも
+                  // 任意ホストへ GET しないよう、許可画像URL以外は描画しない。
+                  isAllowedAiSessionImageUrl(m.content) ? (
                   <div className="space-y-2">
                     <img loading="lazy" src={optimizedImageUrl(m.content, 800)} alt={m.prompt || "生成画像"} className="rounded-lg max-w-full max-h-72 object-cover" />
                     <div className="flex flex-wrap gap-1.5">
@@ -1588,6 +1591,9 @@ export default function AiStudioChat() {
                       </div>
                     )}
                   </div>
+                  ) : (
+                    <div className="text-xs text-muted">画像を表示できません</div>
+                  )
                 ) : m.role === "assistant" && !m.error ? (
                   <>
                     <div className="xc-ai-block-head">
@@ -1612,7 +1618,7 @@ export default function AiStudioChat() {
                         </div>
                       )}
                       {(m.responseId || m.serviceTier) && (
-                        <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 px-1 text-[11px] text-muted/80" aria-label="APIレスポンス情報">
+                        <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 px-1 text-[10px] text-muted/80" aria-label="APIレスポンス情報">
                           {m.serviceTier && <span>API tier: {m.serviceTier}</span>}
                           {m.responseId && <span className="break-all font-mono">Response ID: {m.responseId}</span>}
                         </div>
@@ -1665,7 +1671,7 @@ export default function AiStudioChat() {
                             key={i}
                             className="flex items-center gap-1.5 bg-white/15 rounded-full pl-1.5 pr-2 py-1 text-xs max-w-[160px]"
                           >
-                            {a.kind === "image" && a.thumbnail ? (
+                            {a.kind === "image" && a.thumbnail && isAllowedAiSessionImageUrl(a.thumbnail) ? (
                               <img loading="lazy" src={optimizedImageUrl(a.thumbnail, 48)} alt={a.name} className="w-5 h-5 rounded-full object-cover shrink-0" />
                             ) : (
                               <FileText size={13} className="shrink-0" />
@@ -1728,7 +1734,7 @@ export default function AiStudioChat() {
             <div className="flex flex-wrap gap-2">
               {pendingAttachments.filter((a) => a.kind === "image").map((a) => (
                 <div key={a.id} className="relative rounded-2xl overflow-hidden border border-app bg-tertiary">
-                  {a.thumbnail && <img loading="lazy" src={optimizedImageUrl(a.thumbnail, 192)} alt={a.name} className="w-24 h-24 object-cover" />}
+                  {a.thumbnail && isAllowedAiSessionImageUrl(a.thumbnail) && <img loading="lazy" src={optimizedImageUrl(a.thumbnail, 192)} alt={a.name} className="w-24 h-24 object-cover" />}
                   <button onClick={() => removeAttachment(a.id)} className="absolute top-1 right-1 w-6 h-6 rounded-full bg-black/65 text-white flex items-center justify-center" title="削除"><X size={12} /></button>
                 </div>
               ))}
@@ -1777,7 +1783,7 @@ export default function AiStudioChat() {
                   key={a.id}
                   className="flex items-center gap-1.5 bg-tertiary rounded-full pl-1.5 pr-2 py-1 text-xs text-primary max-w-[180px]"
                 >
-                  {a.kind === "image" && a.thumbnail ? (
+                  {a.kind === "image" && a.thumbnail && isAllowedAiSessionImageUrl(a.thumbnail) ? (
                     <img loading="lazy" src={optimizedImageUrl(a.thumbnail, 48)} alt={a.name} className="w-5 h-5 rounded-full object-cover shrink-0" />
                   ) : (
                     <FileText size={13} className="shrink-0 text-muted" />

@@ -20,18 +20,36 @@ import {
   type GatewayTrack,
 } from "@/lib/musicDownloadServer";
 
+// 同時実行制限: 1 件で最大 80MB をメモリに抱えるため、ユーザー別同時
+// 1 件 + 全体 2 件まで。超過は待たせず 429 (枠・レート制限は消費しない)。
+const MAX_CONCURRENT_DOWNLOADS = 2;
+const activeDownloadUsers = new Set<string>();
+let activeDownloadCount = 0;
+
+function concurrencyError(userId: string): NextResponse | null {
+  if (activeDownloadUsers.has(userId)) {
+    return NextResponse.json(
+      { error: "すでに曲を取得中です。終わってからもう一度お試しください" },
+      { status: 429 }
+    );
+  }
+  if (activeDownloadCount >= MAX_CONCURRENT_DOWNLOADS) {
+    return NextResponse.json(
+      { error: "混み合っています。しばらくしてから再度お試しください" },
+      { status: 429 }
+    );
+  }
+  return null;
+}
+
 export async function POST(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const userId = session.user.id;
 
-  // 失敗時は枠が戻るため、ゲートウェイへの連打だけ別途抑える。
-  if (isRateLimited(`music-download:${userId}`, 20, 10 * 60_000)) {
-    return NextResponse.json(
-      { error: "ダウンロードが多すぎます。しばらくしてから再度お試しください" },
-      { status: 429 }
-    );
-  }
+  // 同時実行の超過はレート制限を消費する前に弾く。
+  const busy = concurrencyError(userId);
+  if (busy) return busy;
 
   let body: unknown;
   try {
@@ -48,6 +66,29 @@ export async function POST(req: Request) {
       : "";
   if (!/^[A-Za-z0-9_-]{4,32}$/.test(asin)) {
     return NextResponse.json({ error: "曲が指定されていません" }, { status: 400 });
+  }
+
+  // 本文解析の間に他リクエストが入りうるため、取得直前に再判定して確保する
+  // (判定から確保までは await を挟まないので競合しない)。
+  const busyAgain = concurrencyError(userId);
+  if (busyAgain) return busyAgain;
+  activeDownloadUsers.add(userId);
+  activeDownloadCount += 1;
+  try {
+    return await processMusicDownload(userId, asin);
+  } finally {
+    activeDownloadUsers.delete(userId);
+    activeDownloadCount -= 1;
+  }
+}
+
+async function processMusicDownload(userId: string, asin: string) {
+  // 失敗時は枠が戻るため、ゲートウェイへの連打だけ別途抑える。
+  if (isRateLimited(`music-download:${userId}`, 20, 10 * 60_000)) {
+    return NextResponse.json(
+      { error: "ダウンロードが多すぎます。しばらくしてから再度お試しください" },
+      { status: 429 }
+    );
   }
 
   // 枠予約 (既存曲・上限超過はここで確定し、ゲートウェイは叩かない)。
@@ -84,6 +125,7 @@ export async function POST(req: Request) {
     } catch (err) {
       if (err instanceof MusicGatewayError && err.status === 404) throw err;
       if (err instanceof MusicGatewayError && err.status === 503) throw err;
+      if (err instanceof MusicGatewayError && err.status === 429) throw err;
       meta = null;
     }
 

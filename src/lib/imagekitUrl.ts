@@ -211,6 +211,22 @@ export function isAllowedGameDrawingUrl(url: string): boolean {
   }
 }
 
+// 2026-12-17 連続スイープ 1741 #10: AIセッション画像 (kind:"image" の
+// content と添付 thumbnail) 専用の許可判定。保存 (ai/sessions) と描画
+// (AiStudioChat) の両方で使う。正規の生成画像は /api/ai/image が
+// ImageKit (ai-studio フォルダ) へ保存した URL、添付 thumbnail は
+// canvas 由来の data:image/jpeg;base64。任意ホストを許すと細工
+// セッションを開いただけで攻撃者ホストへ GET が飛ぶため、
+// isAllowedPostImageUrl か data:image/ (ラスタ画像・base64) のみに限る。
+const AI_SESSION_DATA_IMAGE_RE =
+  /^data:image\/(?:png|jpe?g|gif|webp|avif);base64,[A-Za-z0-9+/]+={0,2}$/;
+
+export function isAllowedAiSessionImageUrl(url: unknown): url is string {
+  if (typeof url !== "string" || !url) return false;
+  if (url.startsWith("data:")) return AI_SESSION_DATA_IMAGE_RE.test(url);
+  return isAllowedPostImageUrl(url);
+}
+
 // B1 (2026-11-21 01:41 #9): ImageKit の許可判定をホスト一致から、自サイトの
 // IMAGEKIT_URL_ENDPOINT のパス前方一致に変える。ホスト一致だけだと攻撃者自身の
 // 無料 ImageKit アカウントの画像 (https://ik.imagekit.io/<攻撃者のID>/track.png)

@@ -11,6 +11,8 @@ export const MUSIC_DOWNLOAD_LIMIT_VERIFIED = 50;
 const ITUNES_TIMEOUT_MS = 15_000;
 const YOUTUBE_TIMEOUT_MS = 15_000;
 const AUDIO_DOWNLOAD_TIMEOUT_MS = 60_000;
+// 音声取得全体のデッドライン (チャンク毎 60 秒だけだと低速応答で無制限に伸びる)。
+const AUDIO_DOWNLOAD_DEADLINE_MS = 120_000;
 const MAX_AUDIO_BYTES = 80 * 1024 * 1024;
 
 const UNAVAILABLE_MESSAGE = "現在、曲を取得できません。しばらくしてから再度お試しください";
@@ -124,20 +126,40 @@ type ItunesResult = {
   kind?: string;
 };
 
+// 2026-12-17 連続スイープ 1741 #11: iTunes応答のジャケット/プレビューURLは
+// https判定のみで、ホストが固定されていなかった (上流汚染時に任意ホストの
+// 画像/音声をブラウザに読ませられる)。実際のApple配信ホストに固定する:
+// artworkUrl100 は is1-ssl.mzstatic.com 等の *.mzstatic.com、
+// previewUrl は audio-ssl.itunes.apple.com (確認済みの実応答形式)。
+function isAllowedItunesAssetUrl(raw: string | undefined, kind: "cover" | "preview"): string | null {
+  if (!raw) return null;
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== "https:" || u.username || u.password) return null;
+    if (u.port && u.port !== "443") return null;
+    const host = u.hostname.toLowerCase().replace(/\.$/, "");
+    const isMzstatic = host === "mzstatic.com" || host.endsWith(".mzstatic.com");
+    const isItunes = host === "itunes.apple.com" || host.endsWith(".itunes.apple.com");
+    if (kind === "cover" ? !isMzstatic : !isMzstatic && !isItunes) return null;
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
 function parseItunesTrack(r: ItunesResult): GatewayTrack | null {
   if (!r.trackId || !r.trackName) return null;
   const cover = r.artworkUrl100
     ? r.artworkUrl100.replace("100x100bb", "600x600bb")
-    : null;
+    : undefined;
   return {
     asin: `itunes-${r.trackId}`,
     title: r.trackName,
     artist: r.artistName ?? "不明なアーティスト",
     album: r.collectionName ?? null,
     durationSec: r.trackTimeMillis ? Math.round(r.trackTimeMillis / 1000) : null,
-    coverUrl: cover && /^https:\/\//.test(cover) ? cover : null,
-    previewUrl:
-      r.previewUrl && /^https:\/\//.test(r.previewUrl) ? r.previewUrl : null,
+    coverUrl: isAllowedItunesAssetUrl(cover, "cover"),
+    previewUrl: isAllowedItunesAssetUrl(r.previewUrl, "preview"),
   };
 }
 
@@ -145,7 +167,34 @@ function parseItunesTrack(r: ItunesResult): GatewayTrack | null {
 const searchCache = new Map<string, { at: number; tracks: GatewayTrack[] }>();
 const SEARCH_CACHE_MS = 10 * 60_000;
 
+// 上流枠はサーバー IP 全体で共有されるため、全体トークンバケットで
+// 約15回/分に抑える (検索・lookup 共通。キャッシュヒットと合流した
+// リクエストはトークンを消費しない)。1 人が枠を使い切って全員の
+// 検索を落とすのを防ぐ。
+const ITUNES_BUCKET_CAPACITY = 15;
+const ITUNES_REFILL_PER_MS = 15 / 60_000;
+let itunesTokens = ITUNES_BUCKET_CAPACITY;
+let itunesTokensAt = Date.now();
+function takeItunesToken(): boolean {
+  const now = Date.now();
+  itunesTokens = Math.min(
+    ITUNES_BUCKET_CAPACITY,
+    itunesTokens + (now - itunesTokensAt) * ITUNES_REFILL_PER_MS
+  );
+  itunesTokensAt = now;
+  if (itunesTokens < 1) return false;
+  itunesTokens -= 1;
+  return true;
+}
+
+// キャッシュミスの合流: 同一クエリ/同一曲の同時リクエストは上流へ 1 回だけ。
+const searchInFlight = new Map<string, Promise<GatewayTrack[]>>();
+const lookupInFlight = new Map<string, Promise<GatewayTrack | null>>();
+
 async function itunesGet(url: string): Promise<{ results?: ItunesResult[] }> {
+  if (!takeItunesToken()) {
+    throw new MusicGatewayError(429, "混み合っています。しばらくしてから再度お試しください");
+  }
   let res: Response;
   try {
     res = await fetch(url, {
@@ -176,6 +225,23 @@ export async function searchGatewayTracks(query: string, limit = 20): Promise<Ga
   const key = query.trim().toLowerCase();
   const cached = searchCache.get(key);
   if (cached && Date.now() - cached.at < SEARCH_CACHE_MS) return cached.tracks;
+  const flightKey = `${limit}:${key}`;
+  const inFlight = searchInFlight.get(flightKey);
+  if (inFlight) return inFlight;
+  const promise = searchGatewayTracksUncached(query, key, limit);
+  searchInFlight.set(flightKey, promise);
+  try {
+    return await promise;
+  } finally {
+    if (searchInFlight.get(flightKey) === promise) searchInFlight.delete(flightKey);
+  }
+}
+
+async function searchGatewayTracksUncached(
+  query: string,
+  key: string,
+  limit: number
+): Promise<GatewayTrack[]> {
   const raw = await itunesGet(
     `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&entity=song&country=JP&limit=${limit}`
   );
@@ -197,11 +263,21 @@ export async function searchGatewayTracks(query: string, limit = 20): Promise<Ga
 export async function getGatewayTrack(asin: string): Promise<GatewayTrack | null> {
   const m = asin.match(/^itunes-(\d+)$/);
   if (!m) return null;
-  const raw = await itunesGet(
-    `https://itunes.apple.com/lookup?id=${m[1]}&country=JP`
-  );
-  const first = (raw.results ?? []).find((r) => r.trackId);
-  return first ? parseItunesTrack(first) : null;
+  const inFlight = lookupInFlight.get(asin);
+  if (inFlight) return inFlight;
+  const promise = (async () => {
+    const raw = await itunesGet(
+      `https://itunes.apple.com/lookup?id=${m[1]}&country=JP`
+    );
+    const first = (raw.results ?? []).find((r) => r.trackId);
+    return first ? parseItunesTrack(first) : null;
+  })();
+  lookupInFlight.set(asin, promise);
+  try {
+    return await promise;
+  } finally {
+    if (lookupInFlight.get(asin) === promise) lookupInFlight.delete(asin);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -478,57 +554,144 @@ function sniffAudio(buffer: Buffer): { mime: string; ext: string } | null {
  * googlevideo から音声全量を取得する。1MiB ずつの Range で順に取り、
  * 合計が contentLength と一致した場合だけ成功とする。
  * 途中で 403 等になったら失敗 (呼び出し側で枠が戻る)。
+ * サイズ上限は事前 (expectedBytes) とストリーム読み中の両方で判定し、
+ * 上限を超えたら即 abort する (全量をメモリに載せてから捨てない)。
+ * 全体デッドライン付き。
  */
 async function downloadAudioBytes(
   url: string,
   userAgent: string,
   expectedBytes: number | null
 ): Promise<Buffer> {
-  const host = (() => {
+  // 2026-12-17 連続スイープ 1741 #6: 初回 URL だけでなく
+  // リダイレクト先もホップ毎に同じホスト検証を通す
+  // (redirect:"follow" だと allowlist 外へ追従してしまう)。
+  const isGoogleVideoUrl = (raw: string): boolean => {
     try {
-      return new URL(url).hostname;
+      return new URL(raw).hostname.endsWith(".googlevideo.com");
     } catch {
-      return "";
+      return false;
     }
-  })();
-  if (!host.endsWith(".googlevideo.com")) {
+  };
+  if (!isGoogleVideoUrl(url)) {
     throw new MusicGatewayError(503, UNAVAILABLE_MESSAGE);
   }
+  const expected =
+    expectedBytes !== null && Number.isFinite(expectedBytes) && expectedBytes > 0
+      ? Math.floor(expectedBytes)
+      : null;
+  // 既知の上限超えは 1 バイトも取得せずに拒否する。
+  if (expected !== null && expected > MAX_AUDIO_BYTES) {
+    throw new MusicGatewayError(422, "この曲はサイズが大きすぎるため取得できません");
+  }
+  const deadline = Date.now() + AUDIO_DOWNLOAD_DEADLINE_MS;
   const CHUNK = 1024 * 1024;
+  // サイズ既知なら先に確保してコピーする (parts + concat の約 2 倍を避ける)。
+  const preallocated = expected !== null ? Buffer.alloc(expected) : null;
   const parts: Buffer[] = [];
   let offset = 0;
   for (;;) {
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      throw new MusicGatewayError(503, UNAVAILABLE_MESSAGE);
+    }
     const end = offset + CHUNK - 1;
-    let res: Response;
+    const controller = new AbortController();
+    const timer = setTimeout(
+      () => controller.abort(),
+      Math.min(AUDIO_DOWNLOAD_TIMEOUT_MS, remainingMs)
+    );
+    let status = 0;
+    let received = 0;
     try {
-      res = await fetch(url, {
-        headers: { "User-Agent": userAgent, Range: `bytes=${offset}-${end}` },
-        redirect: "follow",
-        signal: AbortSignal.timeout(AUDIO_DOWNLOAD_TIMEOUT_MS),
-      });
-    } catch {
-      throw new MusicGatewayError(503, UNAVAILABLE_MESSAGE);
+      let res: Response;
+      try {
+        let currentUrl = url;
+        for (let hop = 0; ; hop++) {
+          res = await fetch(currentUrl, {
+            headers: { "User-Agent": userAgent, Range: `bytes=${offset}-${end}` },
+            redirect: "manual",
+            signal: controller.signal,
+          });
+          if (![301, 302, 303, 307, 308].includes(res.status)) break;
+          const location = res.headers.get("location");
+          await res.body?.cancel().catch(() => undefined);
+          if (!location || hop >= 3) {
+            throw new MusicGatewayError(503, UNAVAILABLE_MESSAGE);
+          }
+          const nextUrl = new URL(location, currentUrl).toString();
+          if (!isGoogleVideoUrl(nextUrl)) {
+            throw new MusicGatewayError(503, UNAVAILABLE_MESSAGE);
+          }
+          currentUrl = nextUrl;
+        }
+      } catch (e) {
+        if (e instanceof MusicGatewayError) throw e;
+        throw new MusicGatewayError(503, UNAVAILABLE_MESSAGE);
+      }
+      status = res.status;
+      if (status !== 206 && status !== 200) {
+        logger.warn("youtube audio download failed", { status, offset });
+        throw new MusicGatewayError(503, UNAVAILABLE_MESSAGE);
+      }
+      if (!res.body) throw new MusicGatewayError(503, UNAVAILABLE_MESSAGE);
+      // 宣言サイズが上限・残量を超えていれば本文を読まずに abort する。
+      const declared = Number(res.headers.get("content-length"));
+      if (
+        Number.isFinite(declared) &&
+        declared > 0 &&
+        (offset + declared > MAX_AUDIO_BYTES ||
+          (expected !== null && offset + declared > expected))
+      ) {
+        controller.abort();
+        throw new MusicGatewayError(422, "この曲はサイズが大きすぎるため取得できません");
+      }
+      const reader = res.body.getReader();
+      for (;;) {
+        let chunk: ReadableStreamReadResult<Uint8Array>;
+        try {
+          chunk = await reader.read();
+        } catch {
+          throw new MusicGatewayError(503, UNAVAILABLE_MESSAGE);
+        }
+        if (chunk.done) break;
+        const value = chunk.value;
+        if (value.byteLength === 0) continue;
+        // 上限 (全体・既知サイズ) を超える分は載せずに即 abort する。
+        if (
+          offset + received + value.byteLength > MAX_AUDIO_BYTES ||
+          (expected !== null && offset + received + value.byteLength > expected)
+        ) {
+          controller.abort();
+          await reader.cancel().catch(() => undefined);
+          throw new MusicGatewayError(422, "この曲はサイズが大きすぎるため取得できません");
+        }
+        if (preallocated) {
+          preallocated.set(value, offset + received);
+        } else {
+          parts.push(Buffer.from(value));
+        }
+        received += value.byteLength;
+        if (Date.now() >= deadline) {
+          controller.abort();
+          await reader.cancel().catch(() => undefined);
+          throw new MusicGatewayError(503, UNAVAILABLE_MESSAGE);
+        }
+      }
+    } finally {
+      clearTimeout(timer);
     }
-    if (res.status !== 206 && res.status !== 200) {
-      logger.warn("youtube audio download failed", { status: res.status, offset });
-      throw new MusicGatewayError(503, UNAVAILABLE_MESSAGE);
-    }
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length === 0) break;
-    parts.push(buf);
-    offset += buf.length;
-    if (offset > MAX_AUDIO_BYTES) {
-      throw new MusicGatewayError(422, "この曲はサイズが大きすぎるため取得できません");
-    }
-    if (expectedBytes !== null && offset >= expectedBytes) break;
-    if (buf.length < CHUNK) break;
-    if (res.status === 200) break; // Range 非対応で全量が来た場合
+    if (received === 0) break;
+    offset += received;
+    if (expected !== null && offset >= expected) break;
+    if (received < CHUNK) break;
+    if (status === 200) break; // Range 非対応で全量が来た場合
   }
-  const buffer = Buffer.concat(parts);
-  if (expectedBytes !== null && buffer.length !== expectedBytes) {
+  const buffer = preallocated ? preallocated.subarray(0, offset) : Buffer.concat(parts);
+  if (expected !== null && buffer.length !== expected) {
     logger.warn("youtube audio size mismatch", {
       got: buffer.length,
-      expected: expectedBytes,
+      expected,
     });
     throw new MusicGatewayError(503, UNAVAILABLE_MESSAGE);
   }

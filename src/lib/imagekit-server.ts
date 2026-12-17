@@ -5,6 +5,7 @@
 import ImageKit from "imagekit";
 import { logger } from "@/lib/logger";
 import { prisma } from "@/lib/prisma";
+import { escapeLikePattern } from "@/lib/likeEscape";
 
 // ここで即座に `new ImageKit(...)` すると、環境変数が無いときに
 // ImageKit SDK 自体が例外を投げ、Next.js のビルド(ページデータ収集)時に
@@ -82,11 +83,15 @@ export async function isAttachmentUrlReferenced(url: string): Promise<boolean> {
   // フラグメント違いも同一ファイルとして照合する。スカラー列は
   // 正規化形 + "?" / "#" の前方一致、配列列 (images[]) は
   // Prisma で前方一致できないため unnest の生 SQL で正規化比較する。
+  // 2026-12-17 連続スイープ 1741 #12: startsWith は LIKE に展開されるため、
+  // clean 内の % / _ / \ をエスケープしないとワイルドカードとして働き、
+  // 参照ありと誤判定して削除が恒常skipされていた。
+  const escapedClean = escapeLikePattern(clean);
   const scalarMatch = (field: string): any => ({
     OR: [
       { [field]: inV },
-      { [field]: { startsWith: `${clean}?` } },
-      { [field]: { startsWith: `${clean}#` } },
+      { [field]: { startsWith: `${escapedClean}?` } },
+      { [field]: { startsWith: `${escapedClean}#` } },
     ],
   });
   const sel = { id: true } as const;

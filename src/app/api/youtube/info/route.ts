@@ -14,6 +14,23 @@ import {
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+// 全体予算: info は失敗時に Innertube へ最大 3 回増幅するため、
+// ユーザー別制限に加えて全体 60 回/分 + 同時 5 件まで。
+const GLOBAL_INFO_LIMIT_PER_MIN = 60;
+const MAX_CONCURRENT_INFO = 5;
+const globalInfoHits: number[] = [];
+let activeInfoCount = 0;
+
+function takeGlobalInfoBudget(): boolean {
+  const now = Date.now();
+  while (globalInfoHits.length > 0 && now - globalInfoHits[0] >= 60_000) {
+    globalInfoHits.shift();
+  }
+  if (globalInfoHits.length >= GLOBAL_INFO_LIMIT_PER_MIN) return false;
+  globalInfoHits.push(now);
+  return true;
+}
+
 export async function POST(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) {
@@ -46,6 +63,14 @@ export async function POST(req: Request) {
     );
   }
 
+  // 全体予算・同時数は上流を叩く直前に確保し、終了で必ず戻す。
+  if (activeInfoCount >= MAX_CONCURRENT_INFO || !takeGlobalInfoBudget()) {
+    return NextResponse.json(
+      { error: "混み合っています。少し待ってからもう一度試してください" },
+      { status: 429 }
+    );
+  }
+  activeInfoCount += 1;
   try {
     const info = await getYouTubeInfo(videoId);
     return NextResponse.json(info);
@@ -57,5 +82,7 @@ export async function POST(req: Request) {
       { error: "動画情報の取得に失敗しました。少し待ってからもう一度試してください" },
       { status: 502 }
     );
+  } finally {
+    activeInfoCount -= 1;
   }
 }

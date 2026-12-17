@@ -6,6 +6,7 @@ import { canViewLiveArchive } from "@/lib/liveStreamAccess";
 import { createLiveArchiveDownloadUrl } from "@/lib/liveKitServer";
 import { deleteLiveArchive, LiveArchiveActionError, retryLiveArchiveFromList } from "@/lib/liveArchive";
 import { isRateLimited } from "@/lib/rateLimit";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 export const runtime = "nodejs";
 type Ctx = { params: Promise<{ id: string }> };
@@ -15,6 +16,12 @@ type Ctx = { params: Promise<{ id: string }> };
 export async function GET(req: Request, context: Ctx) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-17 連続スイープ 1741 #7: GET にも RL を付ける
+  // (DELETE/POST にはあった)。再生・シークの Range リクエストを
+  // 妨げないよう 120回/分と緩めにし、接続占有だけを抑える。
+  if (isRateLimited(`live-archive-playback:${session.user.id}`, 120, 60_000)) {
+    return NextResponse.json({ error: "再生リクエストが多すぎます。少し待ってください" }, { status: 429 });
+  }
   const { id } = await context.params;
   const stream = await prisma.liveStream.findUnique({
     where: { id },
@@ -29,13 +36,34 @@ export async function GET(req: Request, context: Ctx) {
 
   try {
     const url = createLiveArchiveDownloadUrl(stream.archiveObjectKey, 300);
-    const range = req.headers.get("range");
-    const upstream = await fetch(url, {
-      method: "GET",
-      headers: range ? { Range: range } : undefined,
-      cache: "no-store",
-      redirect: "error",
-    });
+    // 2026-12-17 連続スイープ 1741 #7: Range は形式を検証してから
+    // 上流へ渡す (youtube/download と同じ形式。マルチレンジ等は
+    // 無視して全量取得に落とす)。
+    const rangeHeader = req.headers.get("range");
+    const range =
+      rangeHeader && /^bytes=\d*-\d*$/.test(rangeHeader.trim())
+        ? rangeHeader.trim()
+        : null;
+    // ヘッダー受信までのタイムアウト (本文のストリーミング自体は
+    // 長時間続くため、fetch が返ったらタイマーは外す)。
+    // クライアント切断時は上流も止める。
+    const upstreamController = new AbortController();
+    const onClientAbort = () => upstreamController.abort();
+    if (req.signal.aborted) upstreamController.abort();
+    else req.signal.addEventListener("abort", onClientAbort, { once: true });
+    const headerTimer = setTimeout(() => upstreamController.abort(), 20_000);
+    let upstream: Response;
+    try {
+      upstream = await fetch(url, {
+        method: "GET",
+        headers: range ? { Range: range } : undefined,
+        cache: "no-store",
+        redirect: "error",
+        signal: upstreamController.signal,
+      });
+    } finally {
+      clearTimeout(headerTimer);
+    }
     if (!upstream.ok && upstream.status !== 206) {
       await upstream.body?.cancel().catch(() => undefined);
       return NextResponse.json({ error: "動画ファイルを取得できませんでした" }, { status: upstream.status === 404 ? 404 : 502 });
@@ -90,7 +118,15 @@ export async function POST(req: Request, context: Ctx) {
   if (isRateLimited(`live-archive-retry:${session.user.id}`, 20, 60_000)) {
     return NextResponse.json({ error: "操作回数が多すぎます" }, { status: 429 });
   }
-  const body = await req.json().catch(() => ({}));
+  // 2026-12-17 連続スイープ 1741 #8: 生 req.json() を
+  // parseJsonBody (1MB 上限・413) に寄せる。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   if (body?.action !== "retry") return NextResponse.json({ error: "不明な操作です" }, { status: 400 });
   const { id } = await context.params;
   try {

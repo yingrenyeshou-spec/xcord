@@ -9,6 +9,7 @@ import { isReservedUsername } from "@/lib/reserved-paths";
 import { isUsernameReservedForOther } from "@/lib/usernameReservation";
 import { prismaErrorResponse } from "@/lib/apiErrors";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
+import { isSameOriginRequest } from "@/lib/sameOrigin";
 
 const schema = z.object({
   username: usernameSchema,
@@ -25,6 +26,15 @@ const schema = z.object({
 });
 
 export async function POST(req: Request) {
+  // 2026-12-17 連続スイープ 1741 #5: ミドルウェアは公開APIとして
+  // /api/register を CSRF チェックより前に素通しするため、ここで
+  // 自オリジン確認を行う。他サイトが訪問者のブラウザから単純
+  // リクエストでアカウントを量産し IP 別制限を迂回するのを防ぐ
+  // (同一オリジンの登録フォームと Origin・Referer 無しの
+  // サーバー間呼び出しは従来どおり通る)。
+  if (!isSameOriginRequest(req)) {
+    return NextResponse.json({ error: "オリジンが一致しません" }, { status: 403 });
+  }
   try {
     const ip = getClientIp(req.headers);
     if (isRateLimited(`register:ip:${ip}`, 5, 60_000)) {

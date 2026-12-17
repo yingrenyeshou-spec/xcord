@@ -22,6 +22,9 @@ export const maxDuration = 300;
 
 // ダウンロード中のユーザー (同時 1 件制限)。
 const activeDownloads = new Set<string>();
+// 全体同時数の上限。アカウントを増やしても転送を並行させすぎない。
+const MAX_CONCURRENT_DOWNLOADS = 3;
+let activeDownloadCount = 0;
 
 const UPSTREAM_HEADER_TIMEOUT_MS = 20_000;
 // contentLength が概算・不明な場合の転送上限 (200MB + 余裕)。
@@ -53,7 +56,14 @@ export async function GET(req: Request) {
       429
     );
   }
+  if (activeDownloadCount >= MAX_CONCURRENT_DOWNLOADS) {
+    return errorJson(
+      "混み合っています。少し待ってからもう一度試してください",
+      429
+    );
+  }
   activeDownloads.add(userId);
+  activeDownloadCount += 1;
 
   // クライアント切断で上流も止める。リスナーは転送終了まで外さない
   // (Response を返した後もストリームは続くため)。
@@ -67,6 +77,7 @@ export async function GET(req: Request) {
     if (finished) return;
     finished = true;
     activeDownloads.delete(userId);
+    activeDownloadCount -= 1;
     req.signal.removeEventListener("abort", onClientAbort);
   };
 
@@ -90,14 +101,35 @@ export async function GET(req: Request) {
     );
     let upstream: Response;
     try {
-      upstream = await fetch(resolved.url, {
-        headers: {
-          "User-Agent": resolved.userAgent,
-          ...(range ? { Range: range } : {}),
-        },
-        signal: upstreamController.signal,
-        redirect: "follow",
-      });
+      // 2026-12-17 連続スイープ 1741 #6: リダイレクト先もホップ毎に
+      // 検証する (判定は lib の isAllowedStreamUrl と同じ https +
+      // googlevideo.com)。redirect:"follow" だと allowlist 外の
+      // ホストへ追従してそのままユーザーへ流してしまう。
+      let currentUrl = resolved.url;
+      for (let hop = 0; ; hop++) {
+        upstream = await fetch(currentUrl, {
+          headers: {
+            "User-Agent": resolved.userAgent,
+            ...(range ? { Range: range } : {}),
+          },
+          signal: upstreamController.signal,
+          redirect: "manual",
+        });
+        if (![301, 302, 303, 307, 308].includes(upstream.status)) break;
+        const location = upstream.headers.get("location");
+        await upstream.body?.cancel().catch(() => undefined);
+        if (!location || hop >= 3) {
+          throw new Error("upstream redirect not allowed");
+        }
+        const next = new URL(location, currentUrl);
+        if (
+          next.protocol !== "https:" ||
+          !(next.hostname === "googlevideo.com" || next.hostname.endsWith(".googlevideo.com"))
+        ) {
+          throw new Error("upstream redirect not allowed");
+        }
+        currentUrl = next.toString();
+      }
     } finally {
       clearTimeout(headerTimer);
     }

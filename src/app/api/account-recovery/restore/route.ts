@@ -11,6 +11,7 @@ import { bioSchema, displayNameSchema, forbiddenControlChars, parseSocialHandle,
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { isReservedUsername } from "@/lib/reserved-paths";
 import { isUsernameReservedForOther } from "@/lib/usernameReservation";
+import { isSameOriginRequest } from "@/lib/sameOrigin";
 
 const bodySchema = z.object({
   // 2026-12-12 連続スイープ 2341 #21: 設定時と同じ 8〜128字
@@ -30,6 +31,12 @@ const bodySchema = z.object({
 });
 
 export async function POST(req: NextRequest) {
+  // 2026-12-17 連続スイープ 1741 #5: 多層防御。token ルートと同じく
+  // 自オリジン確認を冒頭で行う (ミドルウェアは /api/account-recovery
+  // を CSRF チェックより前に素通しするため)。
+  if (!isSameOriginRequest(req)) {
+    return NextResponse.json({ error: "オリジンが一致しません" }, { status: 403 });
+  }
   const ip = getClientIp(req.headers);
   if (isRateLimited(`account-recovery:${ip}`, 5, 10 * 60_000)) {
     return NextResponse.json({ error: "復旧の試行回数が多すぎます。しばらくしてからお試しください" }, { status: 429 });

@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { createLiveDockToken } from "@/lib/liveDockToken";
 import { disconnectStaleLiveDockSockets } from "@/lib/liveDockRealtime";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -18,8 +19,16 @@ export async function POST(req: Request, context: Ctx) {
     return NextResponse.json({ error: "発行が速すぎます。少し待ってください" }, { status: 429 });
   }
   const { id } = await context.params;
+  // 2026-12-17 連続スイープ 1741 #8: 生 req.json() を
+  // parseJsonBody (1MB 上限・413) に寄せる。空・不正ボディは
+  // 従来どおり通常発行として扱う。
   let body: any = {};
-  try { body = await req.json(); } catch { /* 空ボディは通常発行 */ }
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   const regenerate = body?.regenerate === true;
 
   const stream = await prisma.liveStream.findUnique({
