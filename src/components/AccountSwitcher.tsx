@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { signOut } from "next-auth/react";
 import Link from "next/link";
 import { Check, LogOut, Plus, UserPlus, MoreHorizontal, Keyboard } from "lucide-react";
@@ -24,10 +25,16 @@ export default function AccountSwitcher({
   me,
   session,
   compact,
+  inline = false,
+  onNavigate,
 }: {
   me: any;
   session: any;
   compact: boolean;
+  /** true: ボタン無しでメニュー本体をその場に常時表示する (スマホの「もっと見る」内で使う)。 */
+  inline?: boolean;
+  /** inline 時、リンクを押した後に親のメニューを閉じるためのコールバック。 */
+  onNavigate?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [accounts, setAccounts] = useState<SavedAccount[]>([]);
@@ -40,11 +47,13 @@ export default function AccountSwitcher({
   const [errorKind, setErrorKind] = useState<"" | "expired" | "other-device" | "generic">("");
   const [errorUsername, setErrorUsername] = useState("");
   const panelRef = useRef<HTMLDivElement>(null);
+  // inline のときは常に開いた状態 (トリガーボタン・ポップオーバーは使わない)。
+  const panelOpen = inline || open;
 
   const currentUsername = me?.username || session?.user?.name || "";
 
   useEffect(() => {
-    if (open) {
+    if (panelOpen) {
       setAccounts(readSavedAccounts());
       // 現在のアカウントの切替トークンが未発行なら、表示時に再発行を試みる。
       // （ensureSwitchToken はトークンがある場合は何もしない。）
@@ -54,10 +63,10 @@ export default function AccountSwitcher({
           .catch(() => {});
       }
     }
-  }, [open ]);
+  }, [panelOpen]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || inline) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") setOpen(false);
     };
@@ -70,7 +79,7 @@ export default function AccountSwitcher({
       document.removeEventListener("keydown", onKey);
       document.removeEventListener("mousedown", onClick);
     };
-  }, [open ]);
+  }, [open, inline]);
 
   const others = accounts.filter((a) => a.username !== currentUsername);
 
@@ -84,8 +93,9 @@ export default function AccountSwitcher({
     setErrorUsername("");
     setSwitching(username);
     const result = await activateSavedAccount(username);
-    setSwitching("");
+    // 成功時は画面が切り替わるまで「切り替え中」の表示を残す (一瞬消えて戻るちらつきを避ける)。
     if (!result.ok) {
+      setSwitching("");
       // 401（期限切れ）と 403（別端末）でメッセージを出し分ける。
       // 403 はトークンを破棄していないため、パスワードでログインし直せば
       // この端末に再紐付けできる。
@@ -103,6 +113,7 @@ export default function AccountSwitcher({
       setAccounts(readSavedAccounts());
       return;
     }
+    try { navigator.vibrate?.(10); } catch { /* 非対応端末は無視 */ }
     window.location.href = "/home";
   };
 
@@ -161,7 +172,7 @@ export default function AccountSwitcher({
 
   return (
     <div ref={panelRef} className="relative">
-      <button
+      {!inline && <button
         type="button"
         onClick={() => setOpen((v) => !v)}
         className={`w-full border-t border-app p-3 flex items-center gap-2.5 text-left hover:bg-tertiary/60 transition-colors ${compact ? "mx-0" : "mx-2 mb-2 rounded-2xl border"}`}
@@ -179,10 +190,26 @@ export default function AccountSwitcher({
         <span className={`text-muted shrink-0 ${compact ? "hidden xl:flex" : ""}`}>
           <MoreHorizontal size={18} />
         </span>
-      </button>
+      </button>}
 
-      {open && (
-        <div className="absolute bottom-[calc(100%+8px)] left-0 z-50 w-[300px] max-w-[86vw] card !p-2 shadow-2xl animate-fade-up max-h-[calc(100dvh-6rem)] overflow-y-auto overscroll-contain">
+      {switching && typeof document !== "undefined" && createPortal(
+        <div role="status" aria-live="polite" className="fixed inset-0 z-[200] flex flex-col items-center justify-center gap-4 bg-black/60 backdrop-blur-sm animate-fade-up">
+          <Avatar
+            src={accounts.find((a) => a.username === switching)?.avatarUrl}
+            name={accounts.find((a) => a.username === switching)?.displayName || switching}
+            size={72}
+            className="ring-4 ring-white/25 animate-pulse"
+          />
+          <div className="text-center text-white">
+            <div className="text-lg font-black">@{switching} に切り替え中…</div>
+            <div className="mt-1 text-xs text-white/70">少しお待ちください</div>
+          </div>
+        </div>,
+        document.body,
+      )}
+
+      {panelOpen && (
+        <div className={inline ? "p-1" : "absolute bottom-[calc(100%+8px)] left-0 z-50 w-[300px] max-w-[86vw] card !p-2 shadow-2xl animate-fade-up max-h-[calc(100dvh-6rem)] overflow-y-auto overscroll-contain"}>
           <div className="px-3 pt-2 pb-1 text-xs font-bold text-muted">アカウントを切り替える</div>
 
           {/* 現在のアカウント */}
@@ -226,7 +253,8 @@ export default function AccountSwitcher({
                 type="button"
                 onClick={() => void forget(a.username)}
                 disabled={removing !== "" || switching !== ""}
-                className="text-xs text-muted hover:text-red-400 shrink-0 px-1 disabled:opacity-50"
+                className="text-xs text-muted hover:text-red-400 shrink-0 px-2 py-2 disabled:opacity-50"
+                aria-label={`@${a.username} をこの端末から削除`}
                 title="この端末から削除"
               >
                 {removing === a.username ? "削除中…" : "削除"}
@@ -249,6 +277,7 @@ export default function AccountSwitcher({
           <div className="border-t border-app mt-1 pt-1">
             <Link
               href="/login?add=1"
+              onClick={onNavigate}
               className="flex items-center gap-3 px-3 py-2.5 rounded-xl hover:bg-tertiary transition-colors text-sm font-medium"
             >
               <Plus size={18} className="text-muted shrink-0" />
@@ -256,11 +285,13 @@ export default function AccountSwitcher({
             </Link>
             <Link
               href="/register?add=1"
+              onClick={onNavigate}
               className="flex items-center gap-3 px-3 py-2.5 rounded-xl hover:bg-tertiary transition-colors text-sm font-medium"
             >
               <UserPlus size={18} className="text-muted shrink-0" />
               新しいアカウントを作成
             </Link>
+            {!inline && (
             <button
               type="button"
               onClick={() => { setOpen(false); window.dispatchEvent(new CustomEvent("app:shortcuts-open")); }}
@@ -269,6 +300,7 @@ export default function AccountSwitcher({
               <Keyboard size={18} className="text-muted shrink-0" />
               ショートカット一覧
             </button>
+            )}
             <button
               type="button"
               onClick={logout}

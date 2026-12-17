@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { SWITCH_TOKEN_TTL_MS } from "@/lib/switchTokenTtl";
 import { getServerSession } from "next-auth";
 import { randomBytes, createHash } from "crypto";
 import { authOptions } from "@/lib/auth";
@@ -87,7 +88,7 @@ export async function POST(req: Request) {
       if (!user) throw new Error("SWITCH_TOKEN_NO_SESSION");
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"switch-token:" + userId + ":" + deviceId}))`;
       await tx.accountSwitchToken.deleteMany({ where: { userId, deviceId } });
-      await tx.accountSwitchToken.create({ data: { userId, tokenHash, deviceId, expiresAt: new Date(Date.now() + 14 * 86400000) } });
+      await tx.accountSwitchToken.create({ data: { userId, tokenHash, deviceId, expiresAt: new Date(Date.now() + SWITCH_TOKEN_TTL_MS) } });
       await tx.accountSwitchToken.deleteMany({ where: { userId, expiresAt: { lt: new Date() } } });
       return user.username;
     });

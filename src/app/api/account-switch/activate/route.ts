@@ -1,4 +1,5 @@
 import { getClientIp } from "@/lib/clientIp";
+import { SWITCH_TOKEN_TTL_MS } from "@/lib/switchTokenTtl";
 import { NextRequest, NextResponse } from "next/server";
 import { createHash, randomUUID } from "crypto";
 import { encode } from "next-auth/jwt";
@@ -96,7 +97,7 @@ export async function POST(req: NextRequest) {
       }
       const rotated = await tx.accountSwitchToken.updateMany({
         where: { id: fresh.id, tokenHash: hash },
-        data: { tokenHash: nextHash, deviceId, lastUsedAt: new Date(), expiresAt: new Date(Date.now() + 14 * 86400000) },
+        data: { tokenHash: nextHash, deviceId, lastUsedAt: new Date(), expiresAt: new Date(Date.now() + SWITCH_TOKEN_TTL_MS) },
       });
       if (rotated.count === 0) throw new Error("ACTIVATE_ROTATION_CONFLICT");
       let sid: string = randomUUID();

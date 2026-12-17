@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
 import { useSession } from "next-auth/react";
 import Link from "next/link";
@@ -202,6 +202,8 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
       </aside>
 
       <MobileNav
+        me={me}
+        session={session}
         profileHref={profileHref}
         serverHref={serverHref}
         pathname={pathname || ""}
@@ -323,7 +325,9 @@ const MORE_MENU_LINKS = [
   { href: "/studio", label: "AI Studio", icon: <Sparkles size={18} /> },
 ];
 
-function MobileNav({ pathname, profileHref, serverHref, notificationCount, messageCount = 0, liveCount = 0 }: {
+function MobileNav({ me, session, pathname, profileHref, serverHref, notificationCount, messageCount = 0, liveCount = 0 }: {
+  me: any;
+  session: any;
   pathname: string;
   profileHref: string;
   serverHref: string;
@@ -344,6 +348,20 @@ function MobileNav({ pathname, profileHref, serverHref, notificationCount, messa
       },
     });
   }, [moreOpen]);
+
+  // 「自分」タブの長押しで開くアカウント切り替えシート (Xと同じ操作)。
+  const [accountSheetOpen, setAccountSheetOpen] = useState(false);
+  useEffect(() => {
+    if (!accountSheetOpen) return;
+    return registerEsc({
+      id: "mobile-account-sheet",
+      priority: 61,
+      close: () => {
+        setAccountSheetOpen(false);
+        return true;
+      },
+    });
+  }, [accountSheetOpen]);
 
   const inChannelDetail = /^\/servers\/[^/]+\/channels\//.test(pathname);
   const inDmOrGroupChat = /^\/dm\/[^/]+$/.test(pathname) || /^\/groups\/[^/]+$/.test(pathname);
@@ -377,12 +395,32 @@ function MobileNav({ pathname, profileHref, serverHref, notificationCount, messa
           ariaExpanded={moreOpen}
           onClick={() => setMoreOpen((o) => !o)}
         />
-        <MobileNavItem href={profileHref} active={pathname.startsWith("/profile") || pathname.startsWith("/settings")} icon={<User size={23} />} label="自分" />
+        <MobileNavItem
+          href={profileHref}
+          active={pathname.startsWith("/profile") || pathname.startsWith("/settings")}
+          icon={<User size={23} />}
+          label="自分"
+          longPressHint="長押しでアカウントを切り替え"
+          onLongPress={() => { setMoreOpen(false); setAccountSheetOpen(true); }}
+        />
       </nav>
+      {accountSheetOpen && (
+        <div className="fixed inset-0 z-[70] md:hidden" role="dialog" aria-modal="true" aria-label="アカウントを切り替える">
+          <div className="modal-overlay absolute inset-0" onClick={() => setAccountSheetOpen(false)} aria-hidden="true" />
+          <div className="dropdown-menu absolute inset-x-3 bottom-3 max-h-[calc(100dvh-2rem)] !overflow-y-auto overscroll-contain">
+            <AccountSwitcher me={me} session={session} compact={false} inline onNavigate={() => setAccountSheetOpen(false)} />
+          </div>
+        </div>
+      )}
       {moreOpen && (
         <div className="fixed inset-0 z-[70] md:hidden" role="dialog" aria-modal="true" aria-label="もっと見る">
           <div className="modal-overlay absolute inset-0" onClick={() => setMoreOpen(false)} aria-hidden="true" />
           <div className="dropdown-menu absolute inset-x-3 bottom-3 max-h-[calc(100dvh-2rem)] !overflow-y-auto overscroll-contain">
+            {/* アカウント切り替え・追加・サブ垢作成 (従来はPCのサイドバーにしか無く、
+                スマホでは設定画面まで行かないと切り替えられなかった)。 */}
+            <div className="border-b border-app mb-1 pb-1">
+              <AccountSwitcher me={me} session={session} compact={false} inline onNavigate={() => setMoreOpen(false)} />
+            </div>
             {/* O-1/I-1: クイック切替 (Ctrl+K) の画面上の入口。 */}
             <button
               type="button"
@@ -441,21 +479,65 @@ type MobileNavItemProps = {
   active: boolean;
   badge?: number;
   live?: boolean;
+  /** 長押し (0.45秒) で呼ばれる。指定すると、長押し後の離した指では遷移しない。 */
+  onLongPress?: () => void;
+  longPressHint?: string;
 };
 
-function MobileNavItem({ href, icon, label, active, badge = 0, live = false }: MobileNavItemProps) {
-  const accessibleLabel = badge > 0
+function MobileNavItem({ href, icon, label, active, badge = 0, live = false, onLongPress, longPressHint }: MobileNavItemProps) {
+  const baseLabel = badge > 0
     ? live
       ? `${label}、配信中 ${badge}件`
       : `${label}、未読 ${badge > 99 ? "99件以上" : `${badge}件`}`
     : label;
+  const accessibleLabel = longPressHint ? `${baseLabel}。${longPressHint}` : baseLabel;
+
+  // 長押し判定。長押しが発火したら、そのあとの click (指を離した時の遷移) は止める。
+  const timerRef = useRef<number | null>(null);
+  const firedRef = useRef(false);
+  const clearTimer = () => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  };
+  useEffect(() => clearTimer, []);
+  const longPressProps = onLongPress
+    ? {
+        onPointerDown: (e: React.PointerEvent) => {
+          if (e.pointerType === "mouse" && e.button !== 0) return;
+          firedRef.current = false;
+          clearTimer();
+          timerRef.current = window.setTimeout(() => {
+            timerRef.current = null;
+            firedRef.current = true;
+            try { navigator.vibrate?.(12); } catch { /* 非対応端末は無視 */ }
+            onLongPress();
+          }, 450);
+        },
+        onPointerUp: clearTimer,
+        onPointerLeave: clearTimer,
+        onPointerCancel: clearTimer,
+        // 長押しで出る OS のリンクメニュー・プレビューを抑える。
+        onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
+        onClick: (e: React.MouseEvent) => {
+          if (firedRef.current) {
+            e.preventDefault();
+            firedRef.current = false;
+          }
+        },
+        style: { WebkitTouchCallout: "none", WebkitUserSelect: "none", userSelect: "none" } as React.CSSProperties,
+      }
+    : {};
 
   return (
     <Link
       href={href}
       aria-current={active ? "page" : undefined}
       aria-label={accessibleLabel}
+      title={longPressHint}
       className={`mobile-nav-item ${active ? "is-active" : ""}`}
+      {...longPressProps}
     >
       <span className="mobile-nav-item-pill" aria-hidden="true" />
       <span className="relative inline-flex" aria-hidden="true">
