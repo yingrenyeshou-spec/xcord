@@ -38,6 +38,7 @@ import { LESSERA_SONGS } from "./lesseraBgm";
 import { KINGNU_SONGS } from "./kingnuBgm";
 import { HIGEDAN_SONGS } from "./higedanBgm";
 import { INMUKING_SONGS } from "./inmukingBgm";
+import { KIIIKIII_SONGS } from "./kiiikiiiBgm";
 import { versionedAudioUrl } from "./audioCacheVersion";
 import {
   resolveAudioSource,
@@ -1772,6 +1773,7 @@ export const ALL_BGM_SONGS: IllitSong[] = [
   ...KINGNU_SONGS,
   ...HIGEDAN_SONGS,
   ...INMUKING_SONGS,
+  ...KIIIKIII_SONGS,
 ];
 
 /** 今すぐ再生できる曲 (原曲音源があるか、シンセデータがあるもの) の id。
@@ -3523,6 +3525,7 @@ function illitAutoplayArtistOf(id: string): string | null {
     [KINGNU_SONGS, "kingnu"],
     [HIGEDAN_SONGS, "higedan"],
     [INMUKING_SONGS, "inmuking"],
+    [KIIIKIII_SONGS, "kiiikiii"],
   ];
   for (const [songs, artist] of lists) {
     if (songs.some((s) => s.id === id)) return artist;

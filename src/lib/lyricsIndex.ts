@@ -16,6 +16,18 @@ export interface LyricsMeta {
 
 /** 歌詞がある曲だけがキー。ない曲はこのインデックスに存在しない。 */
 export const LYRICS_INDEX: Record<string, LyricsMeta> = {
+  "kiiikiii-404-new-era": { kind: "synced", lines: 69, firstMs: 7450, lastMs: 173700 },
+  "kiiikiii-i-do-me": { kind: "synced", lines: 64, firstMs: 830, lastMs: 185500 },
+  "kiiikiii-pop-off-pop-off": { kind: "synced", lines: 43, firstMs: 170, lastMs: 139520 },
+  "kiiikiii-dancing-alone": { kind: "synced", lines: 59, firstMs: 360, lastMs: 183490 },
+  "kiiikiii-debut-song": { kind: "synced", lines: 35, firstMs: 2480, lastMs: 121350 },
+  "kiiikiii-btg": { kind: "synced", lines: 75, firstMs: 580, lastMs: 190350 },
+  "kiiikiii-groundwork": { kind: "synced", lines: 42, firstMs: 130, lastMs: 149810 },
+  "kiiikiii-delulu": { kind: "synced", lines: 73, firstMs: 1340, lastMs: 143310 },
+  "kiiikiii-underdogs": { kind: "synced", lines: 81, firstMs: 180, lastMs: 181560 },
+  "kiiikiii-ever2late": { kind: "synced", lines: 43, firstMs: 440, lastMs: 148990 },
+  "kiiikiii-candy-pink-magic-hole-flip-phone": { kind: "synced", lines: 50, firstMs: 170, lastMs: 162560 },
+  "kiiikiii-to-me-from-me": { kind: "synced", lines: 44, firstMs: 14180, lastMs: 194180 },
   "a2o-bad-habits-tonite": { kind: "synced", lines: 47, firstMs: 1020, lastMs: 185490 },
   "a2o-bbb": { kind: "synced", lines: 77, firstMs: 6990, lastMs: 213060 },
   "a2o-boss": { kind: "synced", lines: 66, firstMs: 9120, lastMs: 175060 },

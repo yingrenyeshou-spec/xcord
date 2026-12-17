@@ -162,6 +162,7 @@ const BRIGHT_CATCHY_ARTISTS: MusicArtistId[] = [
   "a2o",
   "xg",
   "hana",
+  "kiiikiii",
 ];
 export function isBrightCatchy(song: MusicSong): boolean {
   if (BRIGHT_CATCHY_SONG_IDS.has(song.id)) return true;

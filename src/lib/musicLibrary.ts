@@ -37,6 +37,7 @@ import { LESSERA_SONGS } from "./lesseraBgm";
 import { INMUKING_SONGS } from "./inmukingBgm";
 import { HIGEDAN_SONGS } from "./higedanBgm";
 import { KINGNU_SONGS } from "./kingnuBgm";
+import { KIIIKIII_SONGS } from "./kiiikiiiBgm";
 
 export type MusicArtistId =
   | "illit"
@@ -66,7 +67,8 @@ export type MusicArtistId =
   | "inmuking"
   | "yena"
   | "higedan"
-  | "kingnu";
+  | "kingnu"
+  | "kiiikiii";
 
 export interface MusicArtist {
   id: MusicArtistId;
@@ -271,6 +273,13 @@ export const MUSIC_ARTISTS: MusicArtist[] = [
     blurb: "「Pretender」「Subtitle」「I LOVE...」「ミックスナッツ」など 16 曲、原曲音源で聴けます。",
   },
   {
+    id: "kiiikiii",
+    name: "KiiiKiii",
+    color: "#22d3ee",
+    gradient: "linear-gradient(135deg, #22d3ee, #164e63)",
+    blurb: "「404 (New Era)」「I DO ME」「DANCING ALONE」など 12 曲、原曲音源で聴けます。",
+  },
+  {
     id: "kingnu",
     name: "King Gnu",
     color: "#b91c1c",
@@ -320,6 +329,7 @@ export const ALL_MUSIC_SONGS: MusicSong[] = [
   ...withArtist(INMUKING_SONGS, "inmuking"),
   ...withArtist(HIGEDAN_SONGS, "higedan"),
   ...withArtist(KINGNU_SONGS, "kingnu"),
+  ...withArtist(KIIIKIII_SONGS, "kiiikiii"),
 ];
 
 /** プレイヤー用の全曲一覧 (illitBgm.ts の ALL_BGM_SONGS と同じもの)。 */

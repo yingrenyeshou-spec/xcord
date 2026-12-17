@@ -42,6 +42,7 @@ export type RhythmGroup =
   | "yena"
   | "higedan"
   | "kingnu"
+  | "kiiikiii"
 ;
 
 export interface RhythmGroupMeta {
@@ -250,6 +251,13 @@ export const RHYTHM_GROUPS: Record<RhythmGroup, RhythmGroupMeta> = {
     artist: "King Gnu",
     gradient: "linear-gradient(135deg,#b91c1c 0%,#7f1d1d 55%,#111827 100%)",
     accent: "#b91c1c",
+  },
+  kiiikiii: {
+    id: "kiiikiii",
+    label: "KiiiKiii",
+    artist: "KiiiKiii",
+    gradient: "linear-gradient(135deg,#67e8f9 0%,#22d3ee 55%,#0e7490 100%)",
+    accent: "#22d3ee",
   },
 };
 
@@ -643,6 +651,22 @@ export const KINGNU_RHYTHM_SONGS: RhythmSong[] = [
   { id: "kingnu-doron", group: "kingnu", title: "どろん", bpm: 120, durationSec: 183, audioFile: "/kingnu-audio/doron.opus.b64" },
 ];
 
+/** KiiiKiii の曲。 */
+export const KIIIKIII_RHYTHM_SONGS: RhythmSong[] = [
+  { id: "kiiikiii-404-new-era", group: "kiiikiii", title: "404 (New Era)", bpm: 127, durationSec: 180, audioFile: "/kiiikiii-audio/404-new-era.opus.b64" , audioParts: 2 },
+  { id: "kiiikiii-i-do-me", group: "kiiikiii", title: "I DO ME", bpm: 97, durationSec: 191, audioFile: "/kiiikiii-audio/i-do-me.opus.b64" , audioParts: 2 },
+  { id: "kiiikiii-pop-off-pop-off", group: "kiiikiii", title: "Pop Off Pop Off", bpm: 131, durationSec: 141, audioFile: "/kiiikiii-audio/pop-off-pop-off.opus.b64" , audioParts: 2 },
+  { id: "kiiikiii-dancing-alone", group: "kiiikiii", title: "DANCING ALONE", bpm: 169, durationSec: 199, audioFile: "/kiiikiii-audio/dancing-alone.opus.b64" , audioParts: 2 },
+  { id: "kiiikiii-debut-song", group: "kiiikiii", title: "DEBUT SONG", bpm: 158, durationSec: 122, audioFile: "/kiiikiii-audio/debut-song.opus.b64" , audioParts: 2 },
+  { id: "kiiikiii-btg", group: "kiiikiii", title: "BTG", bpm: 110, durationSec: 190, audioFile: "/kiiikiii-audio/btg.opus.b64" , audioParts: 2 },
+  { id: "kiiikiii-groundwork", group: "kiiikiii", title: "GROUNDWORK", bpm: 96, durationSec: 153, audioFile: "/kiiikiii-audio/groundwork.opus.b64" , audioParts: 2 },
+  { id: "kiiikiii-delulu", group: "kiiikiii", title: "Delulu", bpm: 122, durationSec: 144, audioFile: "/kiiikiii-audio/delulu.opus.b64" , audioParts: 2 },
+  { id: "kiiikiii-underdogs", group: "kiiikiii", title: "UNDERDOGS", bpm: 162, durationSec: 183, audioFile: "/kiiikiii-audio/underdogs.opus.b64" , audioParts: 2 },
+  { id: "kiiikiii-ever2late", group: "kiiikiii", title: "Ever2Late!", bpm: 150, durationSec: 153, audioFile: "/kiiikiii-audio/ever2late.opus.b64" , audioParts: 2 },
+  { id: "kiiikiii-candy-pink-magic-hole-flip-phone", group: "kiiikiii", title: "Candy Pink Magic Hole Flip Phone", bpm: 148, durationSec: 166, audioFile: "/kiiikiii-audio/candy-pink-magic-hole-flip-phone.opus.b64" , audioParts: 2 },
+  { id: "kiiikiii-to-me-from-me", group: "kiiikiii", title: "To Me From Me", bpm: 100, durationSec: 198, audioFile: "/kiiikiii-audio/to-me-from-me.opus.b64" , audioParts: 2 },
+];
+
 /** 遊べる曲一覧。ILLIT は audioFile 付き (＝原曲音源がディスクにある)
  * の曲だけを自動で拾う。無い曲はリストに入れない。 */
 export const RHYTHM_SONGS: RhythmSong[] = [
@@ -682,6 +706,7 @@ export const RHYTHM_SONGS: RhythmSong[] = [
   ...INMUKING_RHYTHM_SONGS,
   ...HIGEDAN_RHYTHM_SONGS,
   ...KINGNU_RHYTHM_SONGS,
+  ...KIIIKIII_RHYTHM_SONGS,
 ];
 
 /** 実測による曲データの修正 (2026-11-19 の音声解析・第2版)。
@@ -709,6 +734,18 @@ export const RHYTHM_SONGS: RhythmSong[] = [
  * 2026-11-19 のアルバム版化ラウンドでさらに 44 曲（ILLIT 14＋新規 2、aespa 13、
  * H2H 6、IVE 5、NewJeans 4）を公式アルバム音源に差し替え、この表の値は新音源での実測値。 */
 const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: number; bpm?: number; offsetSections?: Array<{ untilSec: number; offsetMs: number }>; parityShiftMs?: number; difficultyOffsets?: { easy?: number; normal?: number; hard?: number; expert?: number } }> = {
+  "kiiikiii-404-new-era": { durationSec: 176, offsetMs: 0 },
+  "kiiikiii-i-do-me": { durationSec: 186, offsetMs: 2731 },
+  "kiiikiii-pop-off-pop-off": { durationSec: 139, offsetMs: 6 },
+  "kiiikiii-dancing-alone": { durationSec: 191, offsetMs: 634 },
+  "kiiikiii-debut-song": { durationSec: 118, offsetMs: 400 },
+  "kiiikiii-btg": { durationSec: 188, offsetMs: 434 },
+  "kiiikiii-groundwork": { durationSec: 149, offsetMs: 289 },
+  "kiiikiii-delulu": { durationSec: 142, offsetMs: 1113 },
+  "kiiikiii-underdogs": { durationSec: 181, offsetMs: 353 },
+  "kiiikiii-ever2late": { durationSec: 148, offsetMs: 240 },
+  "kiiikiii-candy-pink-magic-hole-flip-phone": { durationSec: 163, offsetMs: 74 },
+  "kiiikiii-to-me-from-me": { durationSec: 194, offsetMs: 1500 },
   "vaundy-odori-ko": { durationSec: 229, offsetMs: 210 },
   "vaundy-fukakouryoku": { durationSec: 196, offsetMs: 660, parityShiftMs: 30},
   "vaundy-napori": { durationSec: 194, offsetMs: 325 },

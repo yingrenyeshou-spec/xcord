@@ -15,7 +15,7 @@
     "restore": "node scripts/restoreFromB2.js",
     "restore:strict": "XCORD_RESTORE_STRICT=true node scripts/restoreFromB2.js",
     "snapshot:db": "node scripts/takeDbSnapshot.js",
-    "prebuild": "node scripts/gen-fighter-server.cjs && node scripts/decodeFonts.cjs && node scripts/decodeIcons.cjs",
+    "prebuild": "node scripts/gen-fighter-server.cjs && node scripts/decodeFonts.cjs && node scripts/decodeIcons.cjs && node scripts/decodeCovers.cjs",
     "gate:live": "node scripts/live-release-gate.cjs --all --tsc",
     "design:check": "node scripts/design-contrast-check.cjs",
     "gen:fighter": "node scripts/gen-fighter-server.cjs"
