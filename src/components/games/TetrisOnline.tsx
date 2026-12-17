@@ -1025,11 +1025,6 @@ export default function TetrisOnline({
                           （{ratingDelta.opponentDelta >= 0 ? "+" : ""}{ratingDelta.opponentDelta}）
                         </span>
                       )}
-                      {(ratingDelta.gainMultiplier ?? 1) < 1 && (
-                        <span className="text-[11px] font-bold text-white/55">
-                          新規ゲスト相手のため、勝ち分の増加は抑えめです
-                        </span>
-                      )}
                       {(ratingDelta.provisionalLeft ?? 0) > 0 && (
                         <span className="text-[11px] font-black text-amber-300">
                           認定戦あと{ratingDelta.provisionalLeft}戦（大きく動く）

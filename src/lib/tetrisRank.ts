@@ -122,7 +122,7 @@ export type TetrisRatingDelta = {
   /** ゲストが絡む試合か / 自分がゲストか (2026-12-15)。 */
   guestMatch?: boolean;
   isGuest?: boolean;
-  /** 新規ゲスト・同一IP対策で勝者ゲインに掛かった倍率 (1=通常)。 */
+  /** 旧・勝者ゲイン倍率 (2026-12-17廃止。ゲストも登録も常に1)。 */
   gainMultiplier?: number;
   /** 相手側の増減 (結果画面で双方分を出す)。 */
   opponentName?: string;
