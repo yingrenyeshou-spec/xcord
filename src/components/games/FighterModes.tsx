@@ -48,20 +48,62 @@ export function defaultTeam(first: CharacterId, size: number, avoid: CharacterId
 }
 
 // ---- 団体戦 (Squad Strike) ----
+/** S-2911-NEW302: 本家の3形式。tag=1試合連続で倒れたら次が即登場 /
+ *  elimination=勝ち抜き (回復量設定可) / bestof=勝敗数 (全戦消化して勝ち数判定)。 */
+export type SquadFormat = "tag" | "elimination" | "bestof";
+export const SQUAD_FORMAT_LABELS: { id: SquadFormat; label: string }[] = [
+  { id: "tag", label: "タッグ" },
+  { id: "elimination", label: "勝ち抜き" },
+  { id: "bestof", label: "勝敗数" },
+];
 export type SquadState = {
   a: CharacterId[]; b: CharacterId[];
   ai: number; bi: number; // 現在出ている選手の番号
   aDmg: number; bDmg: number; // 引継ぎダメージ%
+  format: SquadFormat; heal: number; // 勝ち抜きの回復量 0-100 (10刻み)
+  aWins: number; bWins: number; // 勝敗数形式の勝ち数
   done: boolean; champion: "a" | "b" | null;
 };
-export function newSquad(a: CharacterId[], b: CharacterId[]): SquadState {
-  return { a: [...a], b: [...b], ai: 0, bi: 0, aDmg: 0, bDmg: 0, done: false, champion: null };
+export function newSquad(a: CharacterId[], b: CharacterId[], format: SquadFormat = "elimination", heal = 0): SquadState {
+  return {
+    a: [...a], b: [...b], ai: 0, bi: 0, aDmg: 0, bDmg: 0,
+    format, heal: Math.max(0, Math.min(100, Math.round(heal / 10) * 10)),
+    aWins: 0, bWins: 0, done: false, champion: null,
+  };
 }
-/** winner: 1=A側 / 2=B側 / null=引き分け (両者退場)。winnerDmg は勝者の残り%。 */
+/** チーム内重複を解消する (S-2911-NEW302: 本家は同一チーム内重複不可)。
+ *  重複した枠は未使用キャラへ順送りする。 */
+export function dedupeTeam(team: CharacterId[]): CharacterId[] {
+  const used = new Set<CharacterId>();
+  return team.map((c) => {
+    let cur = c;
+    while (used.has(cur)) cur = nextCharId(cur);
+    used.add(cur);
+    return cur;
+  });
+}
+/** winner: 1=A側 / 2=B側 / null=引き分け (両者退場)。winnerDmg は勝者の残り%。
+ *  tag は試合内で交代が済んでいるため、ここでは最終結果だけ記録する。 */
 export function advanceSquad(s: SquadState, winner: 1 | 2 | null, winnerDmg: number): SquadState {
   const n = { ...s };
-  if (winner === 1) { n.bi += 1; n.aDmg = Math.max(0, Math.min(300, Math.round(winnerDmg))); n.bDmg = 0; }
-  else if (winner === 2) { n.ai += 1; n.bDmg = Math.max(0, Math.min(300, Math.round(winnerDmg))); n.aDmg = 0; }
+  if (s.format === "tag") {
+    n.done = true;
+    n.champion = winner === 1 ? "a" : winner === 2 ? "b" : null;
+    n.ai = winner === 2 ? n.a.length : n.ai;
+    n.bi = winner === 1 ? n.b.length : n.bi;
+    return n;
+  }
+  if (s.format === "bestof") {
+    if (winner === 1) n.aWins += 1;
+    else if (winner === 2) n.bWins += 1;
+    n.ai += 1; n.bi += 1; n.aDmg = 0; n.bDmg = 0;
+    n.done = n.ai >= n.a.length || n.bi >= n.b.length;
+    n.champion = n.done ? (n.aWins === n.bWins ? null : n.aWins > n.bWins ? "a" : "b") : null;
+    return n;
+  }
+  const carry = Math.max(0, Math.min(300, Math.round(winnerDmg) - s.heal));
+  if (winner === 1) { n.bi += 1; n.aDmg = carry; n.bDmg = 0; }
+  else if (winner === 2) { n.ai += 1; n.bDmg = carry; n.aDmg = 0; }
   else { n.ai += 1; n.bi += 1; n.aDmg = 0; n.bDmg = 0; }
   const aOut = n.ai >= n.a.length;
   const bOut = n.bi >= n.b.length;
@@ -74,10 +116,19 @@ export function advanceSquad(s: SquadState, winner: 1 | 2 | null, winnerDmg: num
 export type TourneyEntrant = { charId: CharacterId; name: string; isPlayer: boolean; level: number };
 export type TourneyMatch = { a: number | null; b: number | null; winner: number | null };
 export type TourneyState = { entrants: TourneyEntrant[]; matches: TourneyMatch[]; champion: number | null };
-/** 4人/8人。シード順は 1v8,4v5,2v7,3v6 (8人) / 1v4,2v3 (4人)。 */
+/** S-2911-NEW303: 4/8/16/32人 (本家最大32人)。シード順は標準の
+ *  再帰配置 (1v32,16v17,…)。 */
+export function tourneySeeds(n: number): number[] {
+  let seeds = [0, 1];
+  while (seeds.length < n) {
+    const m = seeds.length * 2;
+    seeds = seeds.flatMap((x) => [x, m - 1 - x]);
+  }
+  return seeds.slice(0, n);
+}
 export function newTourney(entrants: TourneyEntrant[]): TourneyState {
   const n = entrants.length;
-  const seeds = n === 8 ? [0, 7, 3, 4, 1, 6, 2, 5] : [0, 3, 1, 2];
+  const seeds = tourneySeeds(n);
   const matches: TourneyMatch[] = [];
   for (let i = 0; i < n / 2; i++) matches.push({ a: seeds[i * 2], b: seeds[i * 2 + 1], winner: null });
   while (matches.length < n - 1) matches.push({ a: null, b: null, winner: null });
@@ -110,71 +161,187 @@ export function simTourneyWinner(a: TourneyEntrant, b: TourneyEntrant, rng: numb
   return rng < Math.max(0.08, Math.min(0.92, p)) ? 0 : 1; // 0=a / 1=b
 }
 export function tourneyRoundLabel(s: TourneyState, matchIdx: number): string {
-  const remain = s.matches.length - matchIdx;
-  if (remain === 1) return "決勝";
-  if (remain <= 3) return "準決勝";
-  return "1回戦";
+  // ラウンド内の試合数から名前を決める (32人でも正しく出る)。
+  let start = 0;
+  let size = s.entrants.length / 2;
+  while (matchIdx >= start + size && size > 1) { start += size; size = Math.max(1, size / 2); }
+  if (size === 1) return "決勝";
+  if (size === 2) return "準決勝";
+  if (size === 4) return "準々決勝";
+  return `${size * 2}人戦`;
 }
 
 // ---- 勝ち上がり乱闘 (Classic) / 組み手 (Mob Smash) ----
-export type ClassicRound = { charId: CharacterId; level: number; stageId: string };
-export type ClassicState = { route: ClassicRound[]; idx: number; cleared: boolean; failed: boolean };
+export type ClassicRound = { charId: CharacterId; level: number; stageId: string; boss?: boolean; bonus?: boolean };
+/** S-2911-NEW304: キャラ固定・ホンキ度 (開始0.0-5.0、最大9.9)・
+ *  コンティニューでホンキ度-0.7 (本家ゴールド相当。チケットは未実装)。 */
+export type ClassicState = {
+  route: ClassicRound[]; idx: number; cleared: boolean; failed: boolean;
+  charId: CharacterId; intensity: number; continues: number;
+};
 export const CLASSIC_LEVELS = [2, 3, 4, 5, 6, 8];
-export function newClassic(route: ClassicRound[]): ClassicState {
-  return { route, idx: 0, cleared: false, failed: false };
+/** ホンキ度→CPUレベル (0.0でLv1、9.9でLv9 の線形近似。本家の正確な
+ *  対応表は未確認のため近似と明記する)。 */
+export function classicCpuLevel(intensity: number, roundIdx: number): number {
+  return Math.max(1, Math.min(9, 1 + Math.round(intensity * 0.8) + Math.floor(roundIdx / 3)));
 }
-export function advanceClassic(s: ClassicState, won: boolean): ClassicState {
+/** キャラごとに固定のルート (同じキャラなら毎回同じ相手・ステージ)。
+ *  6戦＋ボーナス＋ボス。ボスは本家マスターハンドが未実装のため
+ *  高レベルCPUで代用する (暫定)。 */
+export function classicRoute(charId: CharacterId, stageOrder: string[]): ClassicRound[] {
+  const ids = CHARACTER_LIST.map((c) => c.id).filter((id) => id !== charId);
+  const seed = CHARACTER_LIST.findIndex((c) => c.id === charId);
+  const route: ClassicRound[] = [];
+  for (let i = 0; i < 6; i++) {
+    route.push({
+      charId: ids[(seed * 3 + i * 3) % ids.length],
+      level: CLASSIC_LEVELS[i],
+      stageId: stageOrder[(seed + i) % stageOrder.length],
+    });
+  }
+  route.push({ charId: ids[(seed * 3 + 1) % ids.length], level: 1, stageId: stageOrder[(seed + 6) % stageOrder.length], bonus: true });
+  route.push({ charId: charId === "ganondorf" ? "bowser" : "ganondorf", level: 9, stageId: "final", boss: true });
+  return route;
+}
+export function newClassic(route: ClassicRound[], charId: CharacterId = "mario", intensity = 1.0): ClassicState {
+  return {
+    route, idx: 0, cleared: false, failed: false, charId,
+    intensity: Math.max(0, Math.min(5, Math.round(intensity * 10) / 10)), continues: 0,
+  };
+}
+/** wonDamage は勝った時の自分の% (ホンキ度上昇量の目安。本家の正確な
+ *  上昇式は未確認のため、無傷に近いほど大きく上がる近似)。 */
+export function advanceClassic(s: ClassicState, won: boolean, wonDamage = 100): ClassicState {
   if (!won) return { ...s, failed: true };
   const idx = s.idx + 1;
-  return { ...s, idx, failed: false, cleared: idx >= s.route.length };
+  const gain = s.route[s.idx]?.bonus ? 0.1 : wonDamage <= 0 ? 0.5 : wonDamage < 50 ? 0.4 : 0.3;
+  return {
+    ...s, idx, failed: false, cleared: idx >= s.route.length,
+    intensity: Math.min(9.9, Math.round((s.intensity + gain) * 10) / 10),
+  };
 }
-export type MobState = { kos: number; dmg: number; done: boolean; best: number };
-export function mobLevel(kos: number): number {
-  return Math.min(9, 2 + Math.floor(kos / 5));
+/** コンティニュー (本家ゴールド): ホンキ度-0.7 で同じ戦から再開。 */
+export function continueClassic(s: ClassicState): ClassicState {
+  return {
+    ...s, failed: false, continues: s.continues + 1,
+    intensity: Math.max(0, Math.round((s.intensity - 0.7) * 10) / 10),
+  };
+}
+/** S-2911-NEW305: 本家の3種。century=100人 (タイム記録) /
+ *  allstar=全ファイター順・ループ / cruel=高AI・高火力。戦場固定。 */
+export type MobType = "century" | "allstar" | "cruel";
+export const MOB_TYPE_LABELS: { id: MobType; label: string }[] = [
+  { id: "century", label: "100人組み手" },
+  { id: "allstar", label: "オールスター組み手" },
+  { id: "cruel", label: "クルエル組み手" },
+];
+export type MobState = { type: MobType; kos: number; dmg: number; done: boolean; best: number; timeSec: number; bestTimeSec: number };
+export function mobLevel(kos: number, type: MobType = "century"): number {
+  if (type === "cruel") return 9;
+  if (type === "allstar") return Math.min(6, 3 + Math.floor(kos / 10));
+  return Math.min(9, 2 + Math.floor(kos / 12));
+}
+/** 次に出る敵キャラ。allstar はロースター順にループ、他は順送り。 */
+export function mobEnemyChar(kos: number, offset: number): CharacterId {
+  return CHARACTER_LIST[(kos + offset) % CHARACTER_LIST.length].id;
 }
 const MOB_BEST_KEY = "xcord-fighter-mob-best";
-export function loadMobBest(): number {
-  try { return Math.max(0, Math.floor(Number(localStorage.getItem(MOB_BEST_KEY)) || 0)); } catch { return 0; }
+export function loadMobBest(type: MobType = "century"): number {
+  try { return Math.max(0, Math.floor(Number(localStorage.getItem(`${MOB_BEST_KEY}-${type}`)) || 0)); } catch { return 0; }
 }
-export function saveMobBest(v: number): void {
-  try { localStorage.setItem(MOB_BEST_KEY, String(v)); } catch { /* ignore */ }
+export function saveMobBest(v: number, type: MobType = "century"): void {
+  try { localStorage.setItem(`${MOB_BEST_KEY}-${type}`, String(v)); } catch { /* ignore */ }
+}
+export function loadMobBestTime(): number {
+  try { return Math.max(0, Number(localStorage.getItem(`${MOB_BEST_KEY}-century-time`)) || 0); } catch { return 0; }
+}
+export function saveMobBestTime(v: number): void {
+  try { localStorage.setItem(`${MOB_BEST_KEY}-century-time`, String(Math.round(v * 10) / 10)); } catch { /* ignore */ }
 }
 
 // ---- FP (amiibo 相当) ----
-export type FpProfile = { name: string; charId: CharacterId; level: number; exp: number; wins: number; losses: number };
+/** S-2911-NEW306: FPはキャラごとに紐づく (本家amiibo相当)。キャラを
+ *  変えるとそのキャラのFPに切り替わり、レベルは移行しない。
+ *  learn は相手の戦い方の記録 (与/被ダメージ比から性格を推定する最小版。
+ *  本家の行動模倣そのものは未実装)。 */
+export type FpProfile = {
+  name: string; charId: CharacterId; level: number; exp: number; wins: number; losses: number;
+  learnOn: boolean; learnDealt: number; learnTaken: number;
+};
 const FP_KEY = "xcord-fighter-fp";
+const FP_MAP_KEY = "xcord-fighter-fp-map";
 export const FP_MAX_LEVEL = 50;
-export function loadFp(): FpProfile {
-  const def: FpProfile = { name: "FP", charId: "mario", level: 1, exp: 0, wins: 0, losses: 0 };
+function normalizeFp(p: Partial<FpProfile>, charId: CharacterId): FpProfile {
+  return {
+    name: typeof p.name === "string" && p.name.trim() ? p.name.slice(0, 12) : "FP",
+    charId,
+    level: Math.max(1, Math.min(FP_MAX_LEVEL, Math.floor(p.level ?? 1))),
+    exp: Math.max(0, Math.floor(p.exp ?? 0)),
+    wins: Math.max(0, Math.floor(p.wins ?? 0)),
+    losses: Math.max(0, Math.floor(p.losses ?? 0)),
+    learnOn: p.learnOn !== false,
+    learnDealt: Math.max(0, Math.floor(p.learnDealt ?? 0)),
+    learnTaken: Math.max(0, Math.floor(p.learnTaken ?? 0)),
+  };
+}
+function loadFpMap(): Partial<Record<CharacterId, FpProfile>> {
   try {
-    const raw = localStorage.getItem(FP_KEY);
-    if (!raw) return def;
-    const p = JSON.parse(raw) as Partial<FpProfile>;
-    const charId = CHARACTER_LIST.some((c) => c.id === p.charId) ? (p.charId as CharacterId) : def.charId;
-    return {
-      name: typeof p.name === "string" && p.name.trim() ? p.name.slice(0, 12) : def.name,
-      charId,
-      level: Math.max(1, Math.min(FP_MAX_LEVEL, Math.floor(p.level ?? 1))),
-      exp: Math.max(0, Math.floor(p.exp ?? 0)),
-      wins: Math.max(0, Math.floor(p.wins ?? 0)),
-      losses: Math.max(0, Math.floor(p.losses ?? 0)),
-    };
-  } catch { return def; }
+    const raw = localStorage.getItem(FP_MAP_KEY);
+    if (raw) return JSON.parse(raw) as Partial<Record<CharacterId, FpProfile>>;
+    // 旧形式 (1体のみ) から移行する。
+    const old = localStorage.getItem(FP_KEY);
+    if (old) {
+      const p = JSON.parse(old) as Partial<FpProfile>;
+      const charId = CHARACTER_LIST.some((c) => c.id === p.charId) ? (p.charId as CharacterId) : "mario";
+      return { [charId]: normalizeFp(p, charId) };
+    }
+  } catch { /* ignore */ }
+  return {};
+}
+export function loadFp(charId: CharacterId = "mario"): FpProfile {
+  const map = loadFpMap();
+  const found = map[charId];
+  return found ? normalizeFp(found, charId) : normalizeFp({}, charId);
 }
 export function saveFp(p: FpProfile): void {
-  try { localStorage.setItem(FP_KEY, JSON.stringify(p)); } catch { /* ignore */ }
+  try {
+    const map = loadFpMap();
+    map[p.charId] = p;
+    localStorage.setItem(FP_MAP_KEY, JSON.stringify(map));
+  } catch { /* ignore */ }
+}
+/** 与ダメージ倍率 (Lv1 0.9倍→Lv50 1.3倍、線形。本家 R-NEW1515)。 */
+export function fpAtkMult(level: number): number {
+  return 0.9 + (Math.max(1, Math.min(FP_MAX_LEVEL, level)) - 1) / (FP_MAX_LEVEL - 1) * 0.4;
+}
+/** 被ダメージ倍率 (Lv1 1.11倍→Lv50 0.77倍、線形)。 */
+export function fpDefMult(level: number): number {
+  return 1.11 - (Math.max(1, Math.min(FP_MAX_LEVEL, level)) - 1) / (FP_MAX_LEVEL - 1) * 0.34;
+}
+/** 学習記録から性格表示 (最小版)。 */
+export function fpStyleLabel(p: FpProfile): string {
+  if (!p.learnOn) return "学習オフ";
+  const total = p.learnDealt + p.learnTaken;
+  if (total < 100) return "学習中";
+  const ratio = p.learnDealt / total;
+  return ratio > 0.6 ? "攻撃的" : ratio < 0.4 ? "守備的" : "バランス型";
 }
 export function fpExpToNext(level: number): number { return level * 10; }
 export function fpCpuLevel(level: number): number {
   return Math.max(1, Math.min(9, 1 + Math.floor((level - 1) / 6)));
 }
-/** 経験値を加算してレベルアップを反映した新しいプロフィールを返す。 */
-export function gainFpExp(p: FpProfile, gain: number, won: boolean): FpProfile {
+/** 経験値を加算してレベルアップを反映した新しいプロフィールを返す。
+ *  dealt/taken は学習記録 (学習オンのときだけ積む)。 */
+export function gainFpExp(p: FpProfile, gain: number, won: boolean, dealt = 0, taken = 0): FpProfile {
   let { level, exp } = p;
   exp += gain;
   while (level < FP_MAX_LEVEL && exp >= fpExpToNext(level)) { exp -= fpExpToNext(level); level += 1; }
   if (level >= FP_MAX_LEVEL) exp = 0;
-  return { ...p, level, exp, wins: p.wins + (won ? 1 : 0), losses: p.losses + (won ? 0 : 1) };
+  return {
+    ...p, level, exp, wins: p.wins + (won ? 1 : 0), losses: p.losses + (won ? 0 : 1),
+    learnDealt: p.learnDealt + (p.learnOn ? Math.max(0, Math.round(dealt)) : 0),
+    learnTaken: p.learnTaken + (p.learnOn ? Math.max(0, Math.round(taken)) : 0),
+  };
 }
 
 // ---- Stage Morph ----
@@ -195,14 +362,20 @@ export function BigModePanel(props: {
   bigMode: BigMode;
   onBigMode: (m: BigMode) => void;
   squadSize: number; onSquadSize: (n: number) => void;
+  squadFormat: SquadFormat; onSquadFormat: (f: SquadFormat) => void;
+  squadHeal: number; onSquadHeal: (n: number) => void;
   squadA: CharacterId[]; squadB: CharacterId[];
   onSquadChar: (side: "a" | "b", idx: number) => void;
   tourneySize: number; onTourneySize: (n: number) => void;
-  mobBest: number;
+  tourneyStocks: number; onTourneyStocks: (n: number) => void;
+  classicIntensity: number; onClassicIntensity: (n: number) => void;
+  mobType: MobType; onMobType: (t: MobType) => void;
+  mobBest: number; mobBestTime: number;
   fp: FpProfile; fpRole: "opponent" | "ally";
   onFpRole: (r: "opponent" | "ally") => void;
   onFpChar: () => void;
   onFpName: (name: string) => void;
+  onFpLearn: (on: boolean) => void;
   renderPortrait?: ModePortrait;
 }) {
   const { bigMode } = props;
@@ -224,6 +397,21 @@ export function BigModePanel(props: {
                 {n} vs {n}
               </button>
             ))}
+            {SQUAD_FORMAT_LABELS.map((f) => (
+              <button key={f.id} type="button" aria-pressed={props.squadFormat === f.id} onClick={() => props.onSquadFormat(f.id)} className={btn(props.squadFormat === f.id)}>
+                {f.label}
+              </button>
+            ))}
+            {props.squadFormat === "elimination" && (
+              <>
+                <span className="text-sm font-bold text-white">回復量</span>
+                {[0, 30, 50, 100].map((n) => (
+                  <button key={n} type="button" aria-pressed={props.squadHeal === n} onClick={() => props.onSquadHeal(n)} className={btn(props.squadHeal === n)}>
+                    {n}%
+                  </button>
+                ))}
+              </>
+            )}
           </div>
           {(["a", "b"] as const).map((side) => (
             <div key={side} className="flex flex-wrap items-center gap-1.5">
@@ -240,15 +428,41 @@ export function BigModePanel(props: {
       )}
       {bigMode === "tourney" && (
         <div className="flex flex-wrap items-center gap-1.5">
-          {[4, 8].map((n) => (
+          {[4, 8, 16, 32].map((n) => (
             <button key={n} type="button" aria-pressed={props.tourneySize === n} onClick={() => props.onTourneySize(n)} className={btn(props.tourneySize === n)}>
               {n}人
             </button>
           ))}
+          <span className="text-sm font-bold text-white">ストック</span>
+          {[1, 2, 3].map((n) => (
+            <button key={n} type="button" aria-pressed={props.tourneyStocks === n} onClick={() => props.onTourneyStocks(n)} className={btn(props.tourneyStocks === n)}>
+              {n}
+            </button>
+          ))}
         </div>
       )}
-      {bigMode === "mob" && props.mobBest > 0 && (
-        <div className="text-sm font-bold text-white">最高 {props.mobBest}人</div>
+      {bigMode === "classic" && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-sm font-bold text-white">ホンキ度</span>
+          {[0, 1, 2, 3, 4, 5].map((n) => (
+            <button key={n} type="button" aria-pressed={props.classicIntensity === n} onClick={() => props.onClassicIntensity(n)} className={btn(props.classicIntensity === n)}>
+              {n.toFixed(1)}
+            </button>
+          ))}
+        </div>
+      )}
+      {bigMode === "mob" && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {MOB_TYPE_LABELS.map((t) => (
+            <button key={t.id} type="button" aria-pressed={props.mobType === t.id} onClick={() => props.onMobType(t.id)} className={btn(props.mobType === t.id)}>
+              {t.label}
+            </button>
+          ))}
+          {props.mobBest > 0 && <span className="text-sm font-bold text-white">最高 {props.mobBest}人</span>}
+          {props.mobType === "century" && props.mobBestTime > 0 && (
+            <span className="text-sm font-bold text-white">最速 {Math.floor(props.mobBestTime / 60)}:{String(Math.floor(props.mobBestTime % 60)).padStart(2, "0")}</span>
+          )}
+        </div>
       )}
       {bigMode === "fp" && (
         <div className="space-y-1.5">
@@ -273,6 +487,8 @@ export function BigModePanel(props: {
           <div className="flex flex-wrap items-center gap-1.5">
             <button type="button" aria-pressed={props.fpRole === "opponent"} onClick={() => props.onFpRole("opponent")} className={btn(props.fpRole === "opponent")}>FPと対戦</button>
             <button type="button" aria-pressed={props.fpRole === "ally"} onClick={() => props.onFpRole("ally")} className={btn(props.fpRole === "ally")}>FPとチーム</button>
+            <button type="button" aria-pressed={props.fp.learnOn} onClick={() => props.onFpLearn(!props.fp.learnOn)} className={btn(props.fp.learnOn)}>学習{props.fp.learnOn ? "オン" : "オフ"}</button>
+            <span className="text-sm font-bold text-white/85">{fpStyleLabel(props.fp)}</span>
           </div>
         </div>
       )}
@@ -293,6 +509,7 @@ export function bigModeStatusText(args: {
   if (bigMode === "squad" && args.squad) {
     const s = args.squad;
     if (s.done) return s.champion ? `団体戦：${s.champion === "a" ? "赤チーム" : "青チーム"}の勝ち！` : "団体戦：引き分け";
+    if (s.format === "bestof") return `団体戦（勝敗数）赤 ${s.aWins}勝 ／ 青 ${s.bWins}勝　${s.ai + 1}/${s.a.length}戦目`;
     return `団体戦 ${s.a.length}vs${s.b.length}　赤 残り${s.a.length - s.ai}人 ／ 青 残り${s.b.length - s.bi}人`;
   }
   if (bigMode === "tourney" && args.tourney) {
@@ -309,11 +526,14 @@ export function bigModeStatusText(args: {
     const c = args.classic;
     if (c.cleared) return "勝ち上がり乱闘 クリア！"; // V-2911-NEW337: DESIGN.md 準拠で絵文字を除去
     const r = c.route[Math.min(c.idx, c.route.length - 1)];
-    return `勝ち上がり乱闘 ${c.idx + 1}/${c.route.length}戦目：vs ${getCharacter(r.charId).name} Lv.${r.level}${c.failed ? "（もう一度）" : ""}`;
+    const kind = r.boss ? "ボス戦" : r.bonus ? "ボーナス" : `${c.idx + 1}/${c.route.length}戦目`;
+    return `勝ち上がり乱闘 ${kind}：vs ${getCharacter(r.charId).name}　ホンキ度 ${c.intensity.toFixed(1)}${c.failed ? "（コンティニューでホンキ度-0.7）" : ""}`;
   }
   if (bigMode === "mob" && args.mob) {
     const m = args.mob;
-    return m.done ? `組み手：${m.kos}人（最高${m.best}人）` : `組み手：${m.kos}人撃破中`;
+    const label = MOB_TYPE_LABELS.find((t) => t.id === m.type)?.label ?? "組み手";
+    if (m.done && m.type === "century" && m.kos >= 100) return `${label}：クリア ${Math.floor(m.timeSec / 60)}:${String(Math.floor(m.timeSec % 60)).padStart(2, "0")}`;
+    return m.done ? `${label}：${m.kos}人（最高${m.best}人）` : `${label}：${m.kos}人撃破中`;
   }
   if (bigMode === "fp") {
     return `FP ${args.fp.name}（${getCharacter(args.fp.charId).name}）Lv.${args.fp.level}`;
@@ -339,7 +559,7 @@ export function bigModeHudText(args: {
   }
   if (bigMode === "classic" && args.classic) {
     const c = args.classic;
-    return c.cleared ? "クリア" : `${Math.min(c.idx + 1, c.route.length)}/${c.route.length}戦目`;
+    return c.cleared ? "クリア" : `${Math.min(c.idx + 1, c.route.length)}/${c.route.length}戦目 ホンキ度${c.intensity.toFixed(1)}`;
   }
   if (bigMode === "mob" && args.mob) return `${args.mob.kos}人撃破`;
   if (bigMode === "fp") return `FP ${args.fp.name} Lv.${args.fp.level}`;
@@ -386,7 +606,7 @@ export function ClassicRoute({ classic, renderPortrait }: { classic: ClassicStat
               {renderPortrait?.(r.charId, 36)}
               <span className="text-xs font-black text-white">{getCharacter(r.charId).name} Lv.{r.level}</span>
               <span className="text-[11px] font-bold text-white/70">{getStage(r.stageId).name}</span>
-              <span className={`text-[10px] font-black ${cur ? "text-amber-300" : "text-white/60"}`}>{done ? "済み" : cur ? `${i + 1}戦目` : `${i + 1}戦目`}</span>
+              <span className={`text-[10px] font-black ${cur ? "text-amber-300" : "text-white/60"}`}>{done ? "済み" : r.boss ? "ボス" : r.bonus ? "ボーナス" : `${i + 1}戦目`}</span>
             </div>
           </div>
         );
@@ -425,7 +645,7 @@ export function TourneyBracket({ tourney, renderPortrait }: { tourney: TourneySt
     let start = 0;
     let size = t.entrants.length / 2;
     while (size >= 1) {
-      rounds.push({ label: size === 1 ? "決勝" : size === 2 ? "準決勝" : "1回戦", start, size });
+      rounds.push({ label: size === 1 ? "決勝" : size === 2 ? "準決勝" : size === 4 ? "準々決勝" : `${size * 2}人戦`, start, size });
       start += size;
       size = Math.floor(size / 2);
     }
