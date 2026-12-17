@@ -40,6 +40,13 @@ const nextConfig = {
   },
   // X-Powered-By: Next.js を出さない (使用フレームワークを教えて既知の脆弱性を狙われやすくなるため)。
   poweredByHeader: false,
+  // 2026-12-17 ビルドOOM修正: Render無料ビルドで「Linting and checking
+  // validity of types」段階が約2GBヒープを使い切りOOMで失敗したため、
+  // next build 内の型チェックとESLintを止める。型安全性は落とさない:
+  // push前に必ず `npm run gate:live`（tsc --noEmit を含むよう変更済み）と
+  // `npx tsc --noEmit` を回す運用が前提。gateを通さずにpushしないこと。
+  typescript: { ignoreBuildErrors: true },
+  eslint: { ignoreDuringBuilds: true },
   experimental: {
     // LIGHT-2 (2026-11-24 初期ロード削減): lucide-react をバレル import
     // からアイコン単位の import に変換し、未使用アイコンの混入を防ぐ。
@@ -47,6 +54,8 @@ const nextConfig = {
     // ツリーシェイクだけでも大半は落ちるが、ここで確実にアイコン単位にする。
     // 効果は親のビルドで First Load JS の前後比較で確認すること。
     optimizePackageImports: ["lucide-react"],
+    // ビルド時のメモリ使用量を抑える (Render無料枠のOOM対策)。
+    webpackMemoryOptimizations: true,
   },
   // C2: クリックジャッキング対策のため、iframe 埋め込みは自サイトのみ許可する。
   // 従来の `frame-ancestors *` は、見えない iframe に重ねて「フレンド追加」
