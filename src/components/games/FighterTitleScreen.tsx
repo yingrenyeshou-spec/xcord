@@ -129,6 +129,26 @@ export default function FighterTitleScreen({ onSelect, onBack }: FighterTitleScr
   // キャラセレクトの顔がすぐ出るよう、滞在中アイドル時に先読み (最大8人・1人ずつ)。
   useEffect(() => prefetchFighterRendersIdle(FIGHTER_PREFETCH_CHARS), []);
 
+  // ゲーム本体 (FighterGame / FighterOnline は巨大チャンク) はタイトル滞在中に
+  // 先に読み込んでおく。モード決定後の「読み込み中…」待ちを短くする。
+  // 先読みの失敗は無視 (実際の遷移時に通常どおり再取得される)。
+  useEffect(() => {
+    const w = window as Window & { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number; cancelIdleCallback?: (h: number) => void };
+    const run = () => {
+      void import("./FighterGame").catch(() => {});
+    };
+    if (w.requestIdleCallback) {
+      const h = w.requestIdleCallback(run, { timeout: 1500 });
+      return () => w.cancelIdleCallback?.(h);
+    }
+    const t = setTimeout(run, 400);
+    return () => clearTimeout(t);
+  }, []);
+  // オンラインにカーソルが乗った / 触れた時点でオンライン側も先読み。
+  const prefetchOnline = useCallback(() => {
+    void import("./FighterOnline").catch(() => {});
+  }, []);
+
   useEffect(
     () => () => {
       if (selectTimer.current) clearTimeout(selectTimer.current);
@@ -151,19 +171,21 @@ export default function FighterTitleScreen({ onSelect, onBack }: FighterTitleScr
     (mode: FighterTitleMode) => {
       if (pressed) return;
       playFighterSfx("confirm");
+      if (mode === "online") prefetchOnline();
       setPressed(mode);
       // 決定のフラッシュを一瞬見せてから遷移 (本家の決定演出。本体は即ロード開始)。
       selectTimer.current = setTimeout(() => onSelect(mode), 110);
     },
-    [onSelect, pressed],
+    [onSelect, pressed, prefetchOnline],
   );
 
   const moveCursor = useCallback((index: number) => {
+    if (MODES[index]?.mode === "online") prefetchOnline();
     setCursor((prev) => {
       if (prev !== index) playFighterSfx("cursor");
       return index;
     });
-  }, []);
+  }, [prefetchOnline]);
 
   // キーボード操作 (本家: 方向キーでカーソル、A決定、B戻る)。
   useEffect(() => {
@@ -275,7 +297,7 @@ export default function FighterTitleScreen({ onSelect, onBack }: FighterTitleScr
                   type="button"
                   onClick={() => select(m.mode)}
                   onMouseEnter={() => moveCursor(i)}
-                  onFocus={() => setCursor(i)}
+                  onFocus={() => { if (MODES[i].mode === "online") prefetchOnline(); setCursor(i); }}
                   aria-label={`${m.title} ${m.sub}`}
                   className={`ft-tile ${m.tile} ${i === 0 ? "sm:col-span-3 sm:row-span-2 min-h-[220px] sm:min-h-0" : "sm:col-span-2 min-h-[120px] sm:min-h-0"} ${active ? "ft-tile-active" : ""} ${pressed === m.mode ? "ft-tile-pressed" : ""}`}
                   style={{ animationDelay: `${i * 70}ms` }}

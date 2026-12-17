@@ -40,6 +40,7 @@
 // - フレームデータはすべて 60fps 換算 (1f = 2 ティック)。発生/判定/硬直の
 //   秒数はフレーム数から導く。後隙は recovery に含め、別途の cooldown は
 //   再攻撃の誤爆防止 (0.03秒) のみにした。
+import { FIELD_ITEM_DEFS, itemFreqInterval, pickFieldItemKind, type FieldItemKind } from "./fighterItems";
 import {
   CHARACTERS, getCharacter, STEVE_TOOL_DAMAGE, STEVE_TOOL_DAMAGE_LATE, STEVE_GOLD_FRAMES,
   type CharacterId, type CharacterDef, type ProjectileKind, type SpecialBehavior, type HitEffect,
@@ -1991,6 +1992,14 @@ export type FighterState = {
       C-2906-NEW424/425: 壁・床に刺さった矢を拾った状態。攻撃で投げ、
       リンクが NB を使うと 2 本同時発射して消費する) */
   heldArrowOf: number | null;
+  /** ルール「アイテム」: 持っているフィールドアイテム (null = なし)。 */
+  heldFieldItem: HeldFieldItem | null;
+  /** フィールドアイテムを振っている経過秒 (0 = 振っていない)。 */
+  itemSwingT: number;
+  /** 振りで当たり判定を出したか */
+  itemSwingHit: boolean;
+  /** レイガンの連射待ち (秒) */
+  itemShotCd: number;
   /** S-2911-NEW226: アイテム投げの保留状態 (発生Fで投げ、総Fまで硬直)。
       tv は入力時点で確定した投げベクトルのスナップショット。null = なし。 */
   itemThrowPending: { kind: "crown" | "gyro" | "bomb" | "arrow"; t: number; releaseF: number; totalF: number; tv: ItemThrowVector; released: boolean } | null;
@@ -2512,6 +2521,35 @@ export type BombItem = {
   groundPlatform?: number;
 };
 
+/** ルール「アイテム」で出現するフィールドアイテム (fighterItems.ts の定義)。
+    x/y は足元中心。thrownBy が非 null の間は投げられて飛んでいる (当たり判定あり)。 */
+export type FieldItem = {
+  id: number;
+  kind: FieldItemKind;
+  x: number; y: number;
+  vx: number; vy: number;
+  grounded: boolean;
+  /** 拾えるようになるまでの猶予 (秒) */
+  armT: number;
+  /** 残り寿命 (秒)。0 で消える */
+  life: number;
+  groundPlatform?: number;
+  /** 投げた人の fighter id (飛行中のみ。着地で null) */
+  thrownBy: number | null;
+  /** 投げてからの経過 (秒。投げた本人に当たらない猶予などに使う) */
+  thrownT: number;
+  /** 残弾 (レイガン) */
+  ammo?: number;
+  /** 同じ相手に連続ヒットしないための記録 (fighter id → fightTime) */
+  hitAt?: Record<number, number>;
+};
+
+/** 手に持っているフィールドアイテム */
+export type HeldFieldItem = { kind: FieldItemKind; ammo: number };
+
+/** レイガンの弾 */
+export type ItemShot = { x: number; y: number; vx: number; owner: number; life: number };
+
 /** リンクの矢の落とし物 (C-2906-NEW424。王冠の CrownItem と同型)。
     壁・床に刺さった矢がアイテム化したもの。拾って投げられる。
     life は本家値未確認のため王冠・ジャイロと同じ 12 秒を仮採用する。 */
@@ -2875,6 +2913,18 @@ export type MatchState = {
   /** リンクの矢の落とし物一覧 (C-2906-NEW424。王冠・ジャイロ・爆弾と同型)。
       UI はこれを読んで落ちている矢を描く。 */
   arrowItems: ArrowItem[];
+  /** ルール「アイテム」: 場に出ているフィールドアイテム。 */
+  fieldItems: FieldItem[];
+  /** レイガンの弾 */
+  itemShots: ItemShot[];
+  /** 次のアイテム出現までの残り秒 */
+  itemSpawnT: number;
+  /** アイテムの出現頻度 (0 = なし。fighterItems の ITEM_FREQ_LEVELS) */
+  itemFreq: number;
+  /** 出現させるアイテムの種類 (null = 全種) */
+  itemKinds: FieldItemKind[] | null;
+  /** フィールドアイテムの連番 */
+  itemSeq: number;
   /** リモートボム爆発の持続判定一覧 (C-2906-NEW423。爆発 2F 化) */
   explosions: BombExplosion[];
   /** スティーブの設置物 (本家 STEVE_SPEC §1-§4。UI が読む)。
@@ -3498,6 +3548,10 @@ export function createFighter(id: number, name: string, spawn: Vec2, facing: 1 |
     heldBombHp: 50,
     heldBombHitCd: 0,
     heldArrowOf: null,
+    heldFieldItem: null,
+    itemSwingT: 0,
+    itemSwingHit: false,
+    itemShotCd: 0,
     itemThrowPending: null,
     robFuel: 1,
     armRotorMash: 0,
@@ -3718,6 +3772,10 @@ export function createMatch(opts: {
   /** N-QP-FSITEM: アイテムの ON/OFF (既定 false。本家: ルールのトグル。
       アイテム本体は未実装のため ON でも出ない)。 */
   itemsOn?: boolean;
+  /** ルール「アイテム」: 出現頻度 (0〜4。itemsOn が真かつ明示したときだけ出現。ローカル専用)。 */
+  itemFreq?: number;
+  /** ルール「アイテム」: 出現させる種類 (未指定 = 全種)。 */
+  itemKinds?: FieldItemKind[];
   /** N-QP-TEAM: チーム戦 (2v2) かどうか (既定 false)。 */
   teamMode?: boolean;
   /** S-2211-02: ふっとび率 (本家 Launch rate。既定 1.0。0.5〜2.0。
@@ -3938,6 +3996,14 @@ export function createMatch(opts: {
     gyroItems: [],
     bombItems: [],
     arrowItems: [],
+    fieldItems: [],
+    itemShots: [],
+    itemSpawnT: 6,
+    // 出現は呼び出し側が itemFreq を明示したときだけ (ローカル対戦用)。未指定は 0。
+    // オンライン・リプレイは決定論が要るため itemsOn だけでは出さない。
+    itemFreq: opts.itemsOn && opts.itemFreq != null ? Math.max(0, Math.min(4, Math.floor(opts.itemFreq))) : 0,
+    itemKinds: opts.itemKinds ?? null,
+    itemSeq: 1,
     explosions: [],
     steveBlocks: [],
     steveTnts: [],
@@ -9194,6 +9260,7 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
   if (victim.heldGyroOf != null && Math.random() < itemDropChance) dropHeldGyro(state, victim);
   if (victim.heldBombOf != null && Math.random() < itemDropChance) dropHeldBomb(state, victim);
   if (victim.heldArrowOf != null && Math.random() < itemDropChance) dropHeldArrow(state, victim);
+  if (victim.heldFieldItem != null && Math.random() < itemDropChance) dropHeldFieldItem(state, victim);
   // カービィ被弾時の飲み込み解除 (K-31。本家「Inhale」: 被弾で飲み込みが解け、
   // 相手は Grab release by knockback の Break 5.0% を受ける)。
   if (victim.charId === "kirby" && victim.swallowing != null && o.damage > 0) {
@@ -11149,7 +11216,7 @@ function consumeGrabPickup(f: FighterState): void {
     矢は C-2906-NEW424 で追加)。
     本家は同時に 1 個までしか持てない (SmashWiki「Item」)。 */
 function heldItemCount(f: FighterState): number {
-  return (f.heldCrownOf != null ? 1 : 0) + (f.heldGyroOf != null ? 1 : 0) + (f.heldBombOf != null ? 1 : 0) + (f.heldArrowOf != null ? 1 : 0);
+  return (f.heldCrownOf != null ? 1 : 0) + (f.heldGyroOf != null ? 1 : 0) + (f.heldBombOf != null ? 1 : 0) + (f.heldArrowOf != null ? 1 : 0) + (f.heldFieldItem != null ? 1 : 0);
 }
 
 /** S-2911-NEW225: もう 1 個持てるか (1 個所持制限)。自分の王冠の頭戻し・
@@ -11223,6 +11290,21 @@ function tryItemPickup(state: MatchState, f: FighterState): boolean {
     const d = Math.hypot(item.x - cx, item.y - cy);
     if (d < bestDist) { bestDist = d; bestKind = "arrow"; bestArrow = item; bestCrown = null; bestGyro = null; bestBomb = null; }
   }
+  // ルール「アイテム」のフィールドアイテム (最寄りなら優先して拾う)。
+  if (canHold) {
+    let bestField: FieldItem | null = null;
+    let fieldDist = bestKind ? bestDist : Infinity;
+    for (const it of state.fieldItems) {
+      if (!isPickableFieldItem(it)) continue;
+      if (Math.abs(it.x - cx) >= pb.rx || Math.abs(it.y - 20 - cy) >= pb.ry + 10) continue;
+      const d = Math.hypot(it.x - cx, it.y - 20 - cy);
+      if (d < fieldDist) { fieldDist = d; bestField = it; }
+    }
+    if (bestField) {
+      pickUpFieldItem(state, f, bestField);
+      return true;
+    }
+  }
   if (bestKind === "crown" && bestCrown) {
     if (f.charId === "krool" && f.id === bestCrown.ownerId) f.crown = "head";
     else f.heldCrownOf = bestCrown.ownerId;
@@ -11273,6 +11355,7 @@ function dropAllHeldItems(state: MatchState, f: FighterState): void {
   dropHeldGyro(state, f);
   dropHeldBomb(state, f);
   dropHeldArrow(state, f);
+  dropHeldFieldItem(state, f);
 }
 
 /** S-2911-NEW228: 接地中アイテムの足場実在検証。記録した足場インデックスは
@@ -11450,6 +11533,295 @@ function updateCrownItems(state: MatchState): void {
     }
   }
   state.crownItems = state.crownItems.filter((it) => it.life > 0);
+}
+
+// ===== フィールドアイテム (ルール「アイテム」。定義は fighterItems.ts) =====
+// 出現: 一定間隔で足場の上空から落ちてくる。拾い: 既存の立ち拾い (攻撃ボタン/
+// 拾い窓)。回復・無敵は触れた瞬間に自動で効く。使用: 攻撃ボタン (振る・撃つ・投げる)。
+// 被弾で落とす確率は他のアイテムと同じ (ダメージ/70)。ローカル対戦専用。
+
+const FIELD_ITEM_MAX = 4;
+const FIELD_ITEM_LIFE = 25;
+
+function isPickableFieldItem(it: FieldItem): boolean {
+  if (it.armT > 0 || it.life <= 0 || it.thrownBy != null) return false;
+  return FIELD_ITEM_DEFS[it.kind].use !== "instant";
+}
+
+function pickUpFieldItem(state: MatchState, f: FighterState, it: FieldItem): void {
+  const def = FIELD_ITEM_DEFS[it.kind];
+  f.heldFieldItem = { kind: it.kind, ammo: it.ammo ?? def.ammo ?? 0 };
+  if (!f.attack) f.attackCooldown = Math.max(f.attackCooldown, 20 / 60);
+  consumeGrabPickup(f);
+  it.life = 0;
+  state.fieldItems = state.fieldItems.filter((x) => x !== it);
+}
+
+function spawnFieldItemAt(state: MatchState, kind: FieldItemKind, x: number, y: number, vx = 0, vy = 0, armT = 0): FieldItem {
+  const def = FIELD_ITEM_DEFS[kind];
+  const it: FieldItem = {
+    id: state.itemSeq++, kind, x, y, vx, vy, grounded: false, armT, life: FIELD_ITEM_LIFE,
+    thrownBy: null, thrownT: 0, ammo: def.ammo,
+  };
+  state.fieldItems.push(it);
+  return it;
+}
+
+/** 持っているフィールドアイテムを落とす。被弾時は少し弾き、0.6 秒拾えない。 */
+function dropHeldFieldItem(state: MatchState, f: FighterState, voluntary = false): void {
+  const h = f.heldFieldItem;
+  if (!h) return;
+  f.heldFieldItem = null;
+  f.itemSwingT = 0;
+  f.itemSwingHit = false;
+  const it = spawnFieldItemAt(state, h.kind, f.x + f.w / 2, f.y + f.h * 0.4, voluntary ? 0 : f.facing * 200, voluntary ? 0 : -380, voluntary ? 0 : 0.6);
+  it.ammo = h.ammo;
+}
+
+function fieldItemFoe(state: MatchState, owner: FighterState | undefined, o: FighterState): boolean {
+  if (o.respawn > 0 || o.invuln > 0 || o.stocks <= 0) return false;
+  if (!owner) return true;
+  if (o.id === owner.id) return false;
+  if (state.teamMode && !state.teamAttack && o.team >= 0 && o.team === owner.team) return false;
+  return true;
+}
+
+/** 攻撃ボタン: 種類ごとに振る・撃つ・投げる。 */
+function useHeldFieldItem(state: MatchState, f: FighterState): void {
+  const h = f.heldFieldItem;
+  if (!h) return;
+  const def = FIELD_ITEM_DEFS[h.kind];
+  if (def.use === "melee") {
+    f.itemSwingT = 0.0001;
+    f.itemSwingHit = false;
+    f.attackCooldown = Math.max(f.attackCooldown, (def.total ?? 0.3));
+  } else if (def.use === "shoot") {
+    if (f.itemShotCd > 0) return;
+    f.itemShotCd = def.cooldown ?? 0.18;
+    f.attackCooldown = Math.max(f.attackCooldown, 0.12);
+    state.itemShots.push({ x: f.x + f.w / 2 + f.facing * (f.w / 2 + 8), y: f.y + f.h * 0.4, vx: f.facing * 1100, owner: f.id, life: 0.8 });
+    h.ammo -= 1;
+    if (h.ammo <= 0) f.heldFieldItem = null;
+  } else if (def.use === "throw") {
+    f.heldFieldItem = null;
+    f.attackCooldown = Math.max(f.attackCooldown, 20 / 60);
+    const it = spawnFieldItemAt(state, h.kind, f.x + f.w / 2 + f.facing * 10, f.y + f.h * 0.5, f.facing * (h.kind === "shell" ? 520 : 480), h.kind === "banana" ? -120 : -240);
+    it.thrownBy = f.id;
+    it.thrownT = 0;
+    it.hitAt = {};
+  }
+}
+
+function hitByFieldItem(state: MatchState, thrower: FighterState | undefined, victim: FighterState, it: FieldItem, o: { damage: number; baseKb: number; growthKb: number; lift: number; heavy?: boolean; tripChance?: number }): void {
+  const dir: 1 | -1 = victim.x + victim.w / 2 >= it.x ? 1 : -1;
+  applyHit(state, thrower ?? victim, victim, {
+    damage: o.damage, baseKb: o.baseKb, growthKb: o.growthKb, lift: o.lift,
+    dir, x: it.x, y: it.y - 20, heavy: !!o.heavy, isItem: true,
+    ...(o.tripChance ? { tripChance: o.tripChance } : {}),
+  });
+}
+
+function explodeFieldBobomb(state: MatchState, it: FieldItem): void {
+  const def = FIELD_ITEM_DEFS.bobomb;
+  const owner = it.thrownBy != null ? state.fighters.find((f) => f.id === it.thrownBy) : undefined;
+  const r = def.blast ?? 150;
+  for (const v of state.fighters) {
+    if (!fieldItemFoe(state, owner, v) && !(owner && v.id === owner.id && v.respawn <= 0 && v.invuln <= 0 && v.stocks > 0)) continue;
+    const dx = v.x + v.w / 2 - it.x;
+    const dy = v.y + v.h / 2 - (it.y - 20);
+    if (Math.abs(dx) < r && Math.abs(dy) < r * 0.85) {
+      hitByFieldItem(state, owner, v, it, { damage: def.damage ?? 17, baseKb: def.baseKb ?? 430, growthKb: def.growthKb ?? 3.4, lift: def.lift ?? 240, heavy: true });
+    }
+  }
+  state.shake = Math.min(1, state.shake + 0.7);
+  state.shakeKind = "large";
+}
+
+function healFighter(state: MatchState, f: FighterState, amount: number): void {
+  if (state.staminaHp > 0) f.hp = Math.min(state.staminaHp, f.hp + amount * state.staminaHp / 100 / 2);
+  f.damage = Math.max(0, f.damage - amount);
+}
+
+function updateFieldItems(state: MatchState): void {
+  const stage = getStage(state.stageId);
+  const b = stage.blast;
+  const active = !state.over && state.countdown <= 0 && state.finishing <= 0;
+
+  // 出現 (頻度 0 では出ない)。場に出ている数には上限がある。
+  if (active && state.itemFreq > 0) {
+    state.itemSpawnT -= STEP;
+    if (state.itemSpawnT <= 0) {
+      const interval = itemFreqInterval(state.itemFreq);
+      state.itemSpawnT = interval * (0.6 + Math.random() * 0.8);
+      const solid = state.platforms.filter((pl) => pl.w > 60);
+      const kind = pickFieldItemKind(state.itemKinds, Math.random());
+      if (kind && solid.length > 0 && state.fieldItems.length < FIELD_ITEM_MAX) {
+        const pl = solid[Math.floor(Math.random() * solid.length)];
+        spawnFieldItemAt(state, kind, pl.x + 30 + Math.random() * Math.max(1, pl.w - 60), Math.max(b.top + 60, pl.y - 520));
+      }
+    }
+  }
+
+  // 振り (近接アイテム): 発生に達した瞬間に前方の相手へ当たる。
+  for (const f of state.fighters) {
+    if (f.itemShotCd > 0) f.itemShotCd = Math.max(0, f.itemShotCd - STEP);
+    if (f.itemSwingT <= 0) continue;
+    const h = f.heldFieldItem;
+    if (!h || f.hitstun > 0 || f.respawn > 0) { f.itemSwingT = 0; f.itemSwingHit = false; continue; }
+    const def = FIELD_ITEM_DEFS[h.kind];
+    f.itemSwingT += STEP;
+    if (!f.itemSwingHit && f.itemSwingT >= (def.windup ?? 0.1)) {
+      f.itemSwingHit = true;
+      const cx = f.x + f.w / 2;
+      const cy = f.y + f.h / 2;
+      for (const v of state.fighters) {
+        if (!fieldItemFoe(state, f, v)) continue;
+        const dx = (v.x + v.w / 2 - cx) * f.facing;
+        const dy = v.y + v.h / 2 - cy;
+        if (dx > -10 && dx < (def.reach ?? 100) + v.w / 2 && Math.abs(dy) < (def.halfH ?? 60)) {
+          applyHit(state, f, v, {
+            damage: def.damage ?? 8, baseKb: def.baseKb ?? 300, growthKb: def.growthKb ?? 2.4, lift: def.lift ?? 100,
+            dir: f.facing, x: cx + f.facing * (def.reach ?? 100) * 0.7, y: cy, heavy: h.kind === "bat", isItem: true,
+          });
+        }
+      }
+    }
+    if (f.itemSwingT >= (def.total ?? 0.3)) { f.itemSwingT = 0; f.itemSwingHit = false; }
+  }
+
+  // レイガンの弾。
+  for (const sh of state.itemShots) {
+    sh.life -= STEP;
+    sh.x += sh.vx * STEP;
+    const owner = state.fighters.find((f) => f.id === sh.owner);
+    for (const v of state.fighters) {
+      if (sh.life <= 0) break;
+      if (!fieldItemFoe(state, owner, v)) continue;
+      if (Math.abs(v.x + v.w / 2 - sh.x) < v.w / 2 + 8 && Math.abs(v.y + v.h / 2 - sh.y) < v.h / 2 + 8) {
+        const d = FIELD_ITEM_DEFS.raygun;
+        applyHit(state, owner ?? v, v, {
+          damage: d.damage ?? 3, baseKb: d.baseKb ?? 70, growthKb: d.growthKb ?? 0.3, lift: d.lift ?? 20,
+          dir: sh.vx >= 0 ? 1 : -1, x: sh.x, y: sh.y, heavy: false, isItem: true, noInterrupt: false,
+        });
+        sh.life = 0;
+      }
+    }
+    if (sh.x < b.left - 40 || sh.x > b.right + 40) sh.life = 0;
+  }
+  state.itemShots = state.itemShots.filter((s) => s.life > 0);
+
+  // アイテム本体: 落下・着地・飛行中の当たり・自動効果。
+  for (const it of state.fieldItems) {
+    if (it.life <= 0) continue;
+    const def = FIELD_ITEM_DEFS[it.kind];
+    it.life -= STEP;
+    if (it.armT > 0) it.armT -= STEP;
+    if (it.thrownBy != null) it.thrownT += STEP;
+    verifyGroundedItem(state, it);
+    const sliding = it.kind === "shell" && it.thrownBy != null && it.grounded;
+    if (!it.grounded) {
+      it.vy = Math.min(it.vy + GRAVITY * STEP, 1400);
+      it.x += it.vx * STEP;
+      it.y += it.vy * STEP;
+      for (let pli = 0; pli < state.platforms.length; pli++) {
+        const pl = state.platforms[pli];
+        if (it.vy < 0) break;
+        if (it.x > pl.x && it.x < pl.x + pl.w && it.y >= pl.y - 4 && it.y <= pl.y + pl.h + 8) {
+          it.y = pl.y;
+          it.vy = 0;
+          it.grounded = true;
+          it.groundPlatform = pli;
+          // こうらは地面を滑り続ける。それ以外の投げ物は着地で壊れる / 止まる。
+          if (it.kind === "shell" && it.thrownBy != null) {
+            it.vx = Math.sign(it.vx || 1) * 460;
+          } else {
+            it.vx = 0;
+          }
+          break;
+        }
+      }
+    } else if (sliding) {
+      it.x += it.vx * STEP;
+      const pl = state.platforms[it.groundPlatform ?? -1];
+      if (pl && (it.x < pl.x + 4 || it.x > pl.x + pl.w - 4)) it.vx = -it.vx; // 端で反転
+    }
+
+    // 崖外で消える。
+    if (it.x < b.left - 40 || it.x > b.right + 40 || it.y > b.bottom + 40 || it.y + 8 < b.top - 400) { it.life = 0; continue; }
+
+    const thrower = it.thrownBy != null ? state.fighters.find((f) => f.id === it.thrownBy) : undefined;
+
+    // 飛行中 (投げ物) の当たり。
+    if (it.thrownBy != null) {
+      let burst = false;
+      for (const v of state.fighters) {
+        if (!fieldItemFoe(state, thrower, v)) continue;
+        if (v.id === it.thrownBy && it.thrownT < 0.25) continue;
+        const near = Math.abs(v.x + v.w / 2 - it.x) < v.w / 2 + 22 && Math.abs(v.y + v.h / 2 - (it.y - 20)) < v.h / 2 + 22;
+        if (!near) continue;
+        if (it.kind === "bobomb") { explodeFieldBobomb(state, it); burst = true; break; }
+        if (it.kind === "shell") {
+          it.hitAt = it.hitAt ?? {};
+          if (state.fightTime - (it.hitAt[v.id] ?? -9) < 0.6) continue;
+          it.hitAt[v.id] = state.fightTime;
+        }
+        hitByFieldItem(state, thrower, v, it, { damage: def.damage ?? 8, baseKb: def.baseKb ?? 250, growthKb: def.growthKb ?? 2, lift: def.lift ?? 100, tripChance: it.kind === "banana" ? 1 : 0 });
+        if (it.kind !== "shell") { burst = true; break; }
+      }
+      if (burst) { it.life = 0; continue; }
+      // 着地: ボムへいは爆発、木箱は壊れる、バナナは置かれる。こうらは滑る。
+      if (it.grounded && it.kind !== "shell") {
+        if (it.kind === "bobomb") { explodeFieldBobomb(state, it); it.life = 0; continue; }
+        if (it.kind === "crate") { it.life = 0; continue; }
+        it.thrownBy = null; // バナナ: そのまま置かれる
+        it.armT = 0.4;
+      }
+      continue;
+    }
+
+    // 置かれたバナナ: 触れると転ぶ (拾う操作とは別の小さい判定)。
+    if (it.kind === "banana" && it.grounded && it.armT <= 0) {
+      for (const v of state.fighters) {
+        if (v.respawn > 0 || v.invuln > 0 || v.stocks <= 0 || !v.grounded) continue;
+        if (Math.abs(v.x + v.w / 2 - it.x) < v.w / 2 + 4 && Math.abs(v.y + v.h - it.y) < 24) {
+          hitByFieldItem(state, undefined, v, it, { damage: def.damage ?? 3, baseKb: 60, growthKb: 0, lift: 0, tripChance: 1 });
+          it.life = 0;
+          break;
+        }
+      }
+      continue;
+    }
+
+    // 回復・無敵は触れただけで自動で効く。
+    if (def.use === "instant" && it.armT <= 0) {
+      for (const f of state.fighters) {
+        if (f.respawn > 0 || f.stocks <= 0) continue;
+        const cx = f.x + f.w / 2;
+        const cy = f.y + f.h / 2;
+        if (Math.abs(it.x - cx) < f.w / 2 + 26 && Math.abs(it.y - 20 - cy) < f.h / 2 + 26) {
+          if (def.heal) healFighter(state, f, def.heal);
+          if (def.invulnSec) f.invuln = Math.max(f.invuln, def.invulnSec);
+          f.itemsGrabbed = (f.itemsGrabbed ?? 0) + 1;
+          it.life = 0;
+          break;
+        }
+      }
+      continue;
+    }
+
+    // 拾い窓 (空中攻撃の出始めなど) が開いていれば接触で拾える。
+    if (isPickableFieldItem(it)) {
+      for (const f of state.fighters) {
+        if (!itemPickupGuardOk(f) || !itemPickupWindowActive(f) || !canHoldAnotherItem(f)) continue;
+        const pb = itemPickupBox(f);
+        if (Math.abs(it.x - (f.x + f.w / 2)) < pb.rx && Math.abs(it.y - 20 - (f.y + f.h / 2)) < pb.ry + 10) {
+          pickUpFieldItem(state, f, it);
+          break;
+        }
+      }
+    }
+  }
+  state.fieldItems = state.fieldItems.filter((it) => it.life > 0);
 }
 
 /** R.O.B. のジャイロが既に出ているか (拾える状態・飛んでいる・持っている)。
@@ -18676,7 +19048,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
     // つかみボタンだけ押すと持っているアイテムを落とす。空中は Z ドロップ、
     // 地上もドロップ。後隙なし。つかみは出ない。王冠・ジャイロ・爆弾の 3 系統。
     // 旧: 爆弾の空中 Z ドロップだけが後段にあったため、ここに 3 系統統一で移した)。
-    if ((f.heldCrownOf != null || f.heldGyroOf != null || f.heldBombOf != null || f.heldArrowOf != null) &&
+    if ((f.heldCrownOf != null || f.heldGyroOf != null || f.heldBombOf != null || f.heldArrowOf != null || f.heldFieldItem != null) &&
       (f.grabBuffer > 0 || (f.attackBuffer > 0 && f.shielding)) &&
       !attacking && !f.dodge && f.hitstun <= 0 && !f.smashCharge && !f.itemThrowPending) {
       f.grabBuffer = 0;
@@ -18686,6 +19058,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       if (f.heldCrownOf != null) dropHeldCrown(state, f, true);
       else if (f.heldGyroOf != null) dropHeldGyro(state, f, true);
       else if (f.heldArrowOf != null) dropHeldArrow(state, f, true);
+      else if (f.heldFieldItem != null) dropHeldFieldItem(state, f, true);
       else dropHeldBomb(state, f, true);
     }
 
@@ -19027,6 +19400,13 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       if (tvArrow.smash) { f.flashing = Math.max(f.flashing, 0.15); f.flickDir = null; f.flickReadyUntil = -1; }
       const fdArrow = itemThrowFrameData(f, input, state.fightTime);
       f.itemThrowPending = { kind: "arrow", t: 0, releaseF: fdArrow.releaseF, totalF: fdArrow.totalF, tv: tvArrow, released: false };
+    }
+
+    // ---- フィールドアイテムの使用 (ルール「アイテム」。攻撃ボタンで振る・撃つ・投げる) ----
+    if (f.heldFieldItem != null && canAct && !busyAttack && f.attackBuffer > 0 && !attacking && !shielding && !f.smashCharge && f.itemSwingT <= 0) {
+      f.attackBuffer = 0;
+      f.holdUsedAttack = true;
+      useHeldFieldItem(state, f);
     }
 
     // ---- 通常攻撃の開始 ----
@@ -25046,6 +25426,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
   updateGyroItems(state);
   updateBombItems(state);
   updateArrowItems(state);
+  updateFieldItems(state);
   // スティーブの設置物 (本家 §1-§4): トロッコ・TNT・ブロック・作業台の更新。
   updateSteveEntities(state, inputs);
 

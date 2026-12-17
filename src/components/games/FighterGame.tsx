@@ -8,6 +8,7 @@
 // - 「3, 2, 1, GO!」カウントダウン・サドンデス・KO ズーム + スローモーション
 // - オンライン対戦への拡張点: inputs をソケットから差し替えるだけで動くよう
 //   stepMatch(state, dt, [p1, p2]) の形に固定してある。
+import { FIELD_ITEM_DEFS, FIELD_ITEM_KINDS, ITEM_FREQ_LEVELS, sanitizeItemKinds, type FieldItemKind } from "../../lib/fighterItems";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   EMPTY_INPUT, STAGES, attackDefOf, cpuInputByLevel, createMatch, customSpeedMult, damageColor, drainEvents,
@@ -2169,6 +2170,92 @@ function drawArrowItems(ctx: Ctx, m: MatchState) {
     ctx.restore();
     ctx.restore();
   }
+}
+
+/** ルール「アイテム」: 落ちているアイテム・手持ち・振りの軌跡・レイガンの弾。
+    絵は絵文字 + 簡単な図形 (専用ドット絵は未作成)。 */
+function drawFieldItems(ctx: Ctx, m: MatchState) {
+  const items = m.fieldItems ?? [];
+  const shots = m.itemShots ?? [];
+  const anyHeld = m.fighters.some((f) => f.heldFieldItem != null);
+  if (items.length === 0 && shots.length === 0 && !anyHeld) return;
+  ctx.save();
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  for (const it of items) {
+    const def = FIELD_ITEM_DEFS[it.kind];
+    if (!def) continue;
+    ctx.save();
+    if (it.life < 3 && Math.floor(m.time * 10) % 2 === 0) ctx.globalAlpha = 0.3;
+    if (it.grounded) {
+      ctx.fillStyle = "rgba(0,0,0,0.25)";
+      ctx.beginPath();
+      ctx.ellipse(it.x, it.y + 2, 16, 4, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    const bob = it.grounded && it.thrownBy == null ? Math.sin(m.time * 4 + it.id) * 2 : 0;
+    ctx.translate(it.x, it.y - 18 + bob);
+    if (it.thrownBy != null) ctx.rotate(m.time * 14 * (it.vx >= 0 ? 1 : -1));
+    // 拾える印 (回復・無敵は触れるだけ、それ以外は攻撃ボタン): 薄い光の輪。
+    if (it.thrownBy == null && it.armT <= 0) {
+      ctx.strokeStyle = def.use === "instant" ? "rgba(255,230,120,0.75)" : "rgba(255,255,255,0.35)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, 21 + Math.sin(m.time * 5) * 1.5, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.font = "28px sans-serif";
+    ctx.fillText(def.emoji, 0, 1);
+    ctx.restore();
+  }
+  for (const f of m.fighters) {
+    const h = f.heldFieldItem;
+    if (!h || f.respawn > 0) continue;
+    const def = FIELD_ITEM_DEFS[h.kind];
+    if (!def) continue;
+    const cx = f.x + f.w / 2;
+    const cy = f.y + f.h * 0.45;
+    ctx.save();
+    ctx.translate(cx + f.facing * (f.w / 2 + 4), cy);
+    if (def.use === "melee" && f.itemSwingT > 0) {
+      // 振りの軌跡: 振り下ろしの扇形。
+      const t = Math.min(1, f.itemSwingT / (def.total ?? 0.3));
+      const reach = def.reach ?? 100;
+      ctx.save();
+      ctx.scale(f.facing, 1);
+      ctx.strokeStyle = h.kind === "beamsword" ? "rgba(120,220,255,0.9)" : "rgba(255,255,255,0.85)";
+      ctx.lineWidth = h.kind === "bat" ? 8 : 5;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.arc(-6, 0, reach * 0.8, -1.9 + t * 2.6 - 0.9, -1.9 + t * 2.6, false);
+      ctx.stroke();
+      ctx.restore();
+      ctx.scale(f.facing, 1);
+      ctx.rotate(-1.9 + t * 2.6);
+    } else {
+      ctx.scale(f.facing, 1);
+      ctx.rotate(-0.5);
+    }
+    ctx.font = "26px sans-serif";
+    ctx.fillText(def.emoji, 0, 0);
+    ctx.restore();
+    // 残弾 (レイガン)
+    if (def.use === "shoot") {
+      ctx.fillStyle = "#fff";
+      ctx.font = "bold 12px sans-serif";
+      ctx.fillText(String(h.ammo), cx, f.y - 14);
+    }
+  }
+  for (const sh of shots) {
+    ctx.strokeStyle = "#ff5a5a";
+    ctx.lineWidth = 4;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(sh.x - Math.sign(sh.vx) * 14, sh.y);
+    ctx.lineTo(sh.x, sh.y);
+    ctx.stroke();
+  }
+  ctx.restore();
 }
 
 // ---- スティーブのワールド描画・武器・エリトラ・HUD (両ファイルで同一) ----
@@ -12545,6 +12632,94 @@ function applyStageMusic(stageId: string): void {
   notifyIllitBgmChanged();
 }
 
+/** ステージ拒否 (本家 SP の大会ルール「ステージの拒否」の再現)。
+    候補から P1 が 1 つ、続いて P2 が 2 つ、P1 が 2 つ…と交互に拒否し、
+    最後に残った 1 つが対戦ステージになる。相手が CPU のときは CPU がランダムに拒否する。 */
+function StageBanPanel({ candidates, p1Label, p2Label, p2IsCpu, form, onDecide }: {
+  candidates: string[];
+  p1Label: string;
+  p2Label: string;
+  p2IsCpu: boolean;
+  form?: StageForm;
+  onDecide: (id: string) => void;
+}) {
+  const [banned, setBanned] = useState<string[]>([]);
+  const remaining = candidates.filter((id) => !banned.includes(id));
+  // 拒否の順番: 1 人目 1 回、その後 2 回ずつ交互 (0 = P1, 1 = P2)。
+  const turnOf = (k: number): 0 | 1 => (k === 0 ? 0 : (Math.floor((k - 1) / 2) % 2 === 0 ? 1 : 0));
+  const turn = turnOf(banned.length);
+  const done = remaining.length <= 1;
+  const cpuTurn = !done && turn === 1 && p2IsCpu;
+
+  const ban = useCallback((id: string) => {
+    setBanned((prev) => (prev.includes(id) ? prev : [...prev, id]));
+  }, []);
+
+  // 候補が変わったらやり直す。
+  const key = candidates.join(",");
+  useEffect(() => { setBanned([]); }, [key]);
+
+  // CPU の番はランダムに 1 つ拒否する。
+  useEffect(() => {
+    if (!cpuTurn) return;
+    const t = setTimeout(() => {
+      const pick = remaining[Math.floor(Math.random() * remaining.length)];
+      if (pick) ban(pick);
+    }, 650);
+    return () => clearTimeout(t);
+  }, [cpuTurn, remaining, ban]);
+
+  // 残り 1 つになったら決定。
+  // (onDecide は毎回作り直される関数なので ref 経由で呼び、決定時の 1 回だけ反映する。
+  //  こうしないと決定後に手動で選んだステージが毎回上書きされる。)
+  const decided = done ? remaining[0] : undefined;
+  const onDecideRef = useRef(onDecide);
+  onDecideRef.current = onDecide;
+  useEffect(() => {
+    if (decided) onDecideRef.current(decided);
+  }, [decided]);
+
+  const who = turn === 0 ? p1Label : p2Label;
+  return (
+    <div className="rounded-xl bg-white/5 p-3">
+      <div className="text-sm font-bold text-white">
+        {done
+          ? `決定: ${getStageCached(remaining[0]).name}`
+          : cpuTurn
+            ? `${p2Label} が拒否するステージを選んでいます…`
+            : `${who} が拒否するステージを選んでください（あと ${remaining.length - 1} 回）`}
+      </div>
+      <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
+        {candidates.map((id) => {
+          const st = getStageCached(id);
+          const isBanned = banned.includes(id);
+          const isFinal = done && id === remaining[0];
+          return (
+            <button
+              key={id}
+              type="button"
+              disabled={isBanned || done || cpuTurn}
+              onClick={() => { ban(id); playSfx("cursor"); }}
+              className={`relative overflow-hidden rounded-xl text-left ring-2 transition active:scale-[0.98] ${isFinal ? "ring-4 ring-yellow-300" : "ring-transparent"} ${isBanned ? "opacity-35" : "hover:ring-red-400"} disabled:cursor-default`}
+            >
+              <StagePreview stageId={id} form={form} />
+              {isBanned && <span className="absolute inset-0 flex items-center justify-center bg-black/55 text-lg font-black text-red-300">拒否</span>}
+              <div className="bg-black/40 px-2 py-1 text-sm font-black text-white">{st.name}</div>
+            </button>
+          );
+        })}
+      </div>
+      <button
+        type="button"
+        onClick={() => { setBanned([]); playSfx("back"); }}
+        className="mt-2 rounded-full bg-white/10 px-3 py-1.5 text-sm font-bold text-white hover:bg-white/20"
+      >
+        やり直す
+      </button>
+    </div>
+  );
+}
+
 function StageSelectGrid({ stageId, onSelect, form }: { stageId: string; onSelect: (id: string) => void; form?: StageForm }) {
   return (
     <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
@@ -12871,6 +13046,9 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
   // S-2511-NEW2 (1106): アイテムは未実装のため UI のトグルは無効化した。
   // フィールド自体は残し、ルール受け渡しは従来通り (ON でも出ない)。
   const [itemsOn, setItemsOn] = useState(false);
+  // ルール「アイテム」: 出現頻度 (0〜4) と、出現させる種類 (アイテムごとの ON/OFF)。
+  const [itemFreq, setItemFreq] = useState(2);
+  const [itemKinds, setItemKinds] = useState<FieldItemKind[]>(FIELD_ITEM_KINDS);
   // S-2511-NEW3 (1106): ローカル (ffa 3〜4人) のチーム戦設定。エンジンは
   // 対応済み (teamMode / teamAttack / shareStock)。チーム色は 4 色
   // (1906 NEW10 と共通: 赤・青・緑・黄)。既定は P1 赤・P2 青・P3 赤・P4 青。
@@ -13449,6 +13627,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
           abSmash: ctlSettings.abSmash,
           fsMeterOn,
           itemsOn,
+          ...(itemsOn ? { itemFreq, itemKinds } : {}),
           launchRate,
           hazardsOn,
           // S-2511-NEW3 (1106): ローカルのチーム戦設定をエンジンへ渡す。
@@ -13484,6 +13663,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
           trainingP1Damage,
           fsMeterOn,
           itemsOn,
+          ...(itemsOn ? { itemFreq, itemKinds } : {}),
           launchRate,
           hazardsOn,
           handicaps,
@@ -13511,6 +13691,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
           abSmash: ctlSettings.abSmash,
           fsMeterOn,
           itemsOn,
+          ...(itemsOn ? { itemFreq, itemKinds } : {}),
           launchRate,
           hazardsOn,
           handicaps,
@@ -13579,7 +13760,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
     phaseRef.current = "versus";
     // V-0906-NEW7: ステージ曲を試合開始時に反映する (選んだ曲があれば流す)。
     applyStageMusic(effStageId);
-  }, [selP1, selP2, selP3, selP4, stageId, stocks, timeLimit, timeBattle, stageForm, tagP1, tagP2, tagP3, tagP4, colP1, colP2, staminaHp, playerCount, trainingBehavior, trainingDamage, trainingP1Damage, trainingFixed, fsMeterOn, itemsOn, teamMode, teamAttack, teamOf, launchRate, hazardsOn, ctlSettings, handicaps, underdogBoost, stageMode, stageTurn, superSudden, superSuddenShrink, superSuddenBobombs, customSmash, customBalanceOn, customBalance, randomStagePool]);
+  }, [selP1, selP2, selP3, selP4, stageId, stocks, timeLimit, timeBattle, stageForm, tagP1, tagP2, tagP3, tagP4, colP1, colP2, staminaHp, playerCount, trainingBehavior, trainingDamage, trainingP1Damage, trainingFixed, fsMeterOn, itemsOn, itemFreq, itemKinds, teamMode, teamAttack, teamOf, launchRate, hazardsOn, ctlSettings, handicaps, underdogBoost, stageMode, stageTurn, superSudden, superSuddenShrink, superSuddenBobombs, customSmash, customBalanceOn, customBalance, randomStagePool]);
 
   useEffect(() => {
     modeRef.current = mode;
@@ -14525,6 +14706,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
       drawGyroItems(ctx, m);
       drawBombItems(ctx, m);
       drawArrowItems(ctx, m);
+      drawFieldItems(ctx, m);
       drawSteveWorld(ctx, m);
       drawSteveMinePops(ctx, m);
       detectThrowFlash(m);
@@ -15478,6 +15660,11 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
   };
 
   const arena = useMemo(() => getStageCached(stageId), [stageId]);
+  // ステージ拒否の候補: 「ランダム対象」のうち選択画面の並びで最大 7 つ (3 つ未満なら先頭 5 つ)。
+  const banCandidates = useMemo(() => {
+    const inPool = STAGE_SELECT_ORDER.filter((id) => randomStagePool.includes(id)).slice(0, 7);
+    return inPool.length >= 3 ? inPool : STAGE_SELECT_ORDER.slice(0, 5);
+  }, [randomStagePool]);
   const selChar1 = getCharacter(selP1);
   const selChar2 = getCharacter(selP2);
 
@@ -16012,20 +16199,64 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                 </button>
                 <span className="text-sm leading-relaxed text-white/90">オンにすると必殺ワザゲージがたまり、満タンで最後の切りふだが使える。</span>
               </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-sm font-bold text-white">アイテム</span>
-                {/* S-2511-NEW2 (1106): アイテムは未実装のためトグルは無効化する。
-                    フィールド自体は残し、ルール受け渡しは従来通り (ON でも出ない)。 */}
-                <button
-                  type="button"
-                  disabled
-                  aria-disabled="true"
-                  title="アイテムは未実装のため選べません"
-                  className="cursor-not-allowed rounded-full bg-white/5 px-3 py-1.5 text-sm font-bold text-white/75"
-                >
-                  アイテム：オフ（未実装）
-                </button>
-                <span className="text-sm leading-relaxed text-white/90">アイテムは未実装のため選択できません（オンにしてもアイテムは出ません）。</span>
+              <div className="flex flex-col gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-sm font-bold text-white">アイテム</span>
+                  <button
+                    type="button"
+                    aria-pressed={itemsOn}
+                    onClick={() => { setItemsOn(!itemsOn); playSfx("cursor"); }}
+                    className={`rounded-full px-3 py-1.5 text-sm font-bold ${itemsOn ? "bg-red-600 text-white" : "bg-white/10 text-white/85 hover:bg-white/20"}`}
+                  >
+                    {itemsOn ? "オン" : "オフ"}
+                  </button>
+                  <span className="text-sm leading-relaxed text-white/90">空から落ちてくる。攻撃ボタンで拾い、もう一度で使う（つかみボタンで落とす）。</span>
+                </div>
+                {itemsOn && (
+                  <>
+                    <div className="flex flex-wrap items-center gap-1.5" role="radiogroup" aria-label="アイテムの出現頻度">
+                      <span className="text-sm font-bold text-white">出現頻度</span>
+                      {ITEM_FREQ_LEVELS.filter((l) => l.id > 0).map((l) => (
+                        <button
+                          key={l.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={itemFreq === l.id}
+                          onClick={() => { setItemFreq(l.id); playSfx("cursor"); }}
+                          className={`rounded-full px-3 py-1.5 text-sm font-bold ${itemFreq === l.id ? "bg-red-600 text-white" : "bg-white/10 text-white/85 hover:bg-white/20"}`}
+                        >
+                          {l.label}
+                        </button>
+                      ))}
+                    </div>
+                    <details className="rounded-xl bg-white/5 p-2">
+                      <summary className="cursor-pointer text-sm font-bold text-white">出るアイテム {itemKinds.length}/{FIELD_ITEM_KINDS.length}</summary>
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        <button type="button" onClick={() => setItemKinds(FIELD_ITEM_KINDS)} className="rounded-full bg-white/10 px-3 py-1.5 text-sm font-bold text-white hover:bg-white/20">全部オン</button>
+                        <button type="button" onClick={() => setItemKinds([])} className="rounded-full bg-white/10 px-3 py-1.5 text-sm font-bold text-white hover:bg-white/20">全部オフ</button>
+                      </div>
+                      <div className="mt-2 grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+                        {FIELD_ITEM_KINDS.map((k) => {
+                          const on = itemKinds.includes(k);
+                          const d = FIELD_ITEM_DEFS[k];
+                          return (
+                            <button
+                              key={k}
+                              type="button"
+                              aria-pressed={on}
+                              onClick={() => { setItemKinds(on ? itemKinds.filter((x) => x !== k) : [...itemKinds, k]); playSfx("cursor"); }}
+                              className={`flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-sm font-bold ${on ? "bg-red-600/90 text-white" : "bg-white/10 text-white/60"}`}
+                            >
+                              <span aria-hidden="true">{d.emoji}</span>
+                              <span className="truncate">{d.name}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {itemKinds.length === 0 && <p className="mt-2 text-sm text-amber-300">すべてオフのため、アイテムは出ません。</p>}
+                    </details>
+                  </>
+                )}
               </div>
               {/* S-2511-NEW3 (1106) / S-2511-NEW10 (1906): ローカルのチーム戦
                   (3〜4人乱闘のときだけ。エンジンは対応済み)。チーム色は 4 色
@@ -16359,7 +16590,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                     onClick={() => {
                       const name = rulesetName.trim();
                       if (!name) return;
-                      const rs: FighterRuleset = { name, mode, stocks, timeLimit, timeBattle, staminaHp, fsMeterOn, itemsOn, launchRate, hazardsOn, cpuLevelNum, cpuLevelBySlot, pauseEnabled, scoreDisplay, damageDisplay, randomStageIds: randomStagePool, playerCount, stageMode, firstTo, handicaps, underdogBoost, superSudden, superSuddenShrink, superSuddenBobombs, teamMode, teamAttack, teamOf, teammateTranslucent, stageForm, trainingBehavior, trainingCpuLevel, trainingDamage, trainingP1Damage, trainingFixed, trainingSpeed, showGrid, customSmash, customBalanceOn };
+                      const rs: FighterRuleset = { name, mode, stocks, timeLimit, timeBattle, staminaHp, fsMeterOn, itemsOn, itemFreq, itemKinds, launchRate, hazardsOn, cpuLevelNum, cpuLevelBySlot, pauseEnabled, scoreDisplay, damageDisplay, randomStageIds: randomStagePool, playerCount, stageMode, firstTo, handicaps, underdogBoost, superSudden, superSuddenShrink, superSuddenBobombs, teamMode, teamAttack, teamOf, teammateTranslucent, stageForm, trainingBehavior, trainingCpuLevel, trainingDamage, trainingP1Damage, trainingFixed, trainingSpeed, showGrid, customSmash, customBalanceOn };
                       const next = [...rulesets.filter((r) => r.name !== name), rs];
                       setRulesets(next);
                       saveFighterRulesets(next);
@@ -16382,6 +16613,8 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                             if (r.mode === "cpu" || r.mode === "two" || r.mode === "ffa" || r.mode === "training") setMode(r.mode);
                             setStocks(r.stocks); setTimeLimit(r.timeLimit); if (typeof r.timeBattle === "boolean") setTimeBattle(r.timeBattle); setStaminaHp(r.staminaHp); setFsMeterOn(r.fsMeterOn); setLaunchRate(r.launchRate); setHazardsOn(r.hazardsOn);
                             if (typeof r.itemsOn === "boolean") setItemsOn(r.itemsOn);
+                            if (typeof r.itemFreq === "number" && Number.isFinite(r.itemFreq)) setItemFreq(Math.max(0, Math.min(4, Math.floor(r.itemFreq))));
+                            { const ks = sanitizeItemKinds(r.itemKinds); if (ks) setItemKinds(ks); }
                             if (typeof r.cpuLevelNum === "number") setCpuLevelNum(r.cpuLevelNum);
                             // S-2911-NEW281/282/285: 旧保存データ (未定義) は現行状態を壊さない。
                             if (Array.isArray(r.cpuLevelBySlot)) setCpuLevelBySlot([0, 1, 2, 3].map((i) => { const v = r.cpuLevelBySlot?.[i]; return typeof v === "number" && Number.isFinite(v) ? Math.max(1, Math.min(9, Math.floor(v))) : null; }));
@@ -16814,6 +17047,24 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                   })}
                 </div>
               </details>
+              {(mode === "cpu" || mode === "two") && (
+                <details className="rounded-xl bg-white/5 p-2">
+                  <summary className="cursor-pointer text-sm font-bold text-white">ステージ拒否（交互に拒否して決める）</summary>
+                  <div className="mt-2 text-sm text-white/80">
+                    候補は「ランダム対象」のステージ（最大7つ）。P1 が 1 つ、続いて交互に 2 つずつ拒否し、残った 1 つが対戦ステージになります。
+                  </div>
+                  <div className="mt-2">
+                    <StageBanPanel
+                      candidates={banCandidates}
+                      p1Label="P1"
+                      p2Label={mode === "cpu" ? "CPU" : "P2"}
+                      p2IsCpu={mode === "cpu"}
+                      form={stageForm}
+                      onDecide={(id) => { if (id !== stageId) setStageId(id); }}
+                    />
+                  </div>
+                </details>
+              )}
               {/* ステージフォーム (P2-11): 通常／Ω化（終点化）／戦場化。足場だけ変わる。 */}
               <div className="flex items-center gap-2">
                 <span className="text-sm font-bold text-white/85">フォーム</span>

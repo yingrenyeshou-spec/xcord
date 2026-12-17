@@ -208,6 +208,9 @@ export type FighterRuleset = {
   staminaHp: number;
   fsMeterOn: boolean;
   itemsOn?: boolean;
+  /** ルール「アイテム」: 出現頻度 (0〜4)・出現させる種類 (fighterItems の id)。ローカル専用。 */
+  itemFreq?: number;
+  itemKinds?: string[];
   launchRate: number;
   hazardsOn: boolean;
   cpuLevelNum?: number;
