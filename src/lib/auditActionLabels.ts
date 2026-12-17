@@ -20,9 +20,12 @@ export type AuditAction =
   | "admin.verification.approve" | "admin.verification.reject"
   | "admin.report.dismiss" | "admin.report.remove"
   | "admin.support.password_reset"
-  | "admin.broadcast" | "admin.site_redirect"
+  | "admin.broadcast"
   | "admin.update_notes.publish"
-  | "admin.ai.settings" | "admin.ai.autopost"
+  | "admin.ai.settings" | "admin.ai.autopost" | "admin.ai.xai_test"
+  | "admin.site_redirect"
+  // 2026-12-17 日次 #14: 認証バッジの直接付与・解除。
+  | "admin.user.verify" | "admin.user.unverify"
   // 2026-12-11 Wiki 改善第1波: Wiki ページの論理削除。
   | "wiki.delete";
 
@@ -69,6 +72,9 @@ export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = {
   "admin.update_notes.publish": "更新ノートのお知らせを公開",
   "admin.ai.settings": "AI設定を変更",
   "admin.ai.autopost": "AI自動投稿を今すぐ実行",
+  "admin.ai.xai_test": "xAI接続テストを実行",
+  "admin.user.verify": "青い認証バッジを直接付与",
+  "admin.user.unverify": "青い認証バッジを直接解除",
   // 2026-12-11 Wiki 改善第1波。
   "wiki.delete": "Wiki ページを削除",
 };

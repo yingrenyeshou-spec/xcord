@@ -5,6 +5,7 @@ import { authOptions } from "@/lib/auth";
 import { isRateLimited } from "@/lib/rateLimit";
 import { getClientIp } from "@/lib/clientIp";
 import { getExcludedAuthorIds } from "@/lib/postAccess";
+import { escapeLikePattern } from "@/lib/likeEscape";
 
 type FollowListType = "followers" | "following";
 
@@ -58,6 +59,18 @@ export async function GET(request: Request, context: { params: Promise<{ usernam
     return NextResponse.json({ error: "type が不正です" }, { status: 400 });
   }
 
+  // 2026-12-17 日次 #11: セッション＋レート制限をユーザー検索の前に
+  // 置く。従来は検索→404 判定の後で、存在しない名前は無制限に
+  // DB 照会・列挙できた。
+  const session = await getServerSession(authOptions);
+  const viewerId = session?.user?.id || null;
+  // 2026-11-23 設定班 2341 #4: 投稿検索・ユーザー検索と同じ 30回/分に制限する。
+  // 従来は制限が無く、未ログインでも 50 件ずつカーソルで無制限に辿って
+  // フォロー関係を全件スクレイピングできた。未ログイン時は IP 別バケット。
+  if (isRateLimited(`user-follows:${viewerId ?? `ip:${getClientIp(request.headers)}`}`, 30, 60_000)) {
+    return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
+
   const profileUser = await prisma.user.findUnique({
     where: { username: params.username.toLowerCase() },
     // 2026-12-10 連続スイープ 0741 #2: ヘッダー件数表示用に _count を返す。
@@ -67,16 +80,6 @@ export async function GET(request: Request, context: { params: Promise<{ usernam
 
   if (!profileUser) {
     return NextResponse.json({ error: "見つかりません" }, { status: 404 });
-  }
-
-  const session = await getServerSession(authOptions);
-  const viewerId = session?.user?.id || null;
-
-  // 2026-11-23 設定班 2341 #4: 投稿検索・ユーザー検索と同じ 30回/分に制限する。
-  // 従来は制限が無く、未ログインでも 50 件ずつカーソルで無制限に辿って
-  // フォロー関係を全件スクレイピングできた。未ログイン時は IP 別バケット。
-  if (isRateLimited(`user-follows:${viewerId ?? `ip:${getClientIp(request.headers)}`}`, 30, 60_000)) {
-    return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
   }
 
   // 鍵アカウントのフォロワー/フォロー中一覧は、本人・フォロワー・管理者以外には見せない
@@ -100,15 +103,30 @@ export async function GET(request: Request, context: { params: Promise<{ usernam
 
   // 2026-11-26 日次 Team C #21: 対象ユーザーにブロックされている閲覧者は
   // フォロワー／フォロー中一覧も読めない (投稿と同じ扱い)。管理者は例外。
+  // 2026-12-17 日次 #20: 自分がブロックした相手の一覧も見せない
+  // (片方向ゲートの解消。投稿タブの除外と同じ双方向判定)。
   if (viewerId && viewerId !== profileUser.id) {
-    const blockedByThem = await prisma.block.findUnique({
-      where: { blockerId_blockedId: { blockerId: profileUser.id, blockedId: viewerId } },
-      select: { id: true },
+    const blockRow = await prisma.block.findFirst({
+      where: {
+        OR: [
+          { blockerId: profileUser.id, blockedId: viewerId },
+          { blockerId: viewerId, blockedId: profileUser.id },
+        ],
+      },
+      select: { blockerId: true },
     });
-    if (blockedByThem) {
+    if (blockRow) {
       const viewer = await prisma.user.findUnique({ where: { id: viewerId }, select: { isAdmin: true } });
       if (!viewer?.isAdmin) {
-        return NextResponse.json({ error: "このユーザーにブロックされているため、フォロー一覧を見ることができません" }, { status: 403 });
+        return NextResponse.json(
+          {
+            error:
+              blockRow.blockerId === profileUser.id
+                ? "このユーザーにブロックされているため、フォロー一覧を見ることができません"
+                : "ブロック中のユーザーのフォロー一覧は見ることができません",
+          },
+          { status: 403 }
+        );
       }
     }
   }
@@ -124,8 +142,8 @@ export async function GET(request: Request, context: { params: Promise<{ usernam
       ? {
           [relation]: {
             OR: [
-              { username: { contains: q, mode: "insensitive" as const } },
-              { displayName: { contains: q, mode: "insensitive" as const } },
+              { username: { contains: escapeLikePattern(q), mode: "insensitive" as const } },
+              { displayName: { contains: escapeLikePattern(q), mode: "insensitive" as const } },
             ],
           },
         }

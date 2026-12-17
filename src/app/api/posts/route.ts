@@ -1255,6 +1255,11 @@ export async function GET(req: Request) {
     let cursor: { createdAt: Date; id: string } | null =
       cursorDate ? { createdAt: cursorDate, id: cursorIdParam || "" } : null;
     const collected: any[] = [];
+    // 2026-12-17 日次 #8: いいねタブと同じサーバーカーソル方式。
+    // 5 バッチ全てミュート当たると 0 件＋hasMore:false で古い返信に
+    // 到達できなかったため、未枯渇なら表示0件でも hasMore:true＋
+    // 生カーソル (nextCursor/nextCursorId) を返す。
+    let repliesExhausted = false;
     // 2026-11-28 0341 #18: take+1 (51 件) まで集めてサーバー主導の hasMore を返す
     // (ちょうど 50 件で「もっと見る」が空振りするのを防ぐ)。
     for (let b = 0; b < MAX_BATCHES && collected.length < PAGE_SIZE + 1; b++) {
@@ -1267,10 +1272,16 @@ export async function GET(req: Request) {
           parent: { select: { id: true, authorId: true, visibility: true, deletedAt: true, author: { select: authorSelect } } },
         },
       });
-      if (found.length === 0) break;
+      if (found.length === 0) {
+        repliesExhausted = true;
+        break;
+      }
       cursor = advanceRawCursor(found);
       collected.push(...notMuted(found));
-      if (found.length < BATCH_SIZE) break;
+      if (found.length < BATCH_SIZE) {
+        repliesExhausted = true;
+        break;
+      }
     }
     // 11:41 #2: ミュートワードに当たる返信を除く (補充ループで 50 件まで集める)。
     const visibleReplies = collected.slice(0, PAGE_SIZE);
@@ -1308,7 +1319,19 @@ export async function GET(req: Request) {
         replyToUsername: parentVisible ? p.parent.author?.username : undefined,
       };
     });
-    return NextResponse.json({ posts: shaped, hasMore: collected.length > PAGE_SIZE });
+    const repliesHasMore = collected.length > PAGE_SIZE || !repliesExhausted;
+    // 余りがあるときはページ末尾、無く未枯渇なら生カーソル
+    // (生カーソルだと余り分が消えるため。いいねタブと同じ)。
+    const repliesPageCursor =
+      collected.length > PAGE_SIZE
+        ? { createdAt: visibleReplies[PAGE_SIZE - 1].createdAt, id: visibleReplies[PAGE_SIZE - 1].id }
+        : cursor;
+    return NextResponse.json({
+      posts: shaped,
+      hasMore: repliesHasMore,
+      nextCursor: repliesHasMore && repliesPageCursor ? new Date(repliesPageCursor.createdAt).toISOString() : null,
+      nextCursorId: repliesHasMore && repliesPageCursor ? repliesPageCursor.id : null,
+    });
   }
 
   if (scope === "bookmarks") {
@@ -1609,6 +1632,9 @@ export async function GET(req: Request) {
     let cursor: { createdAt: Date; id: string } | null =
       cursorDate ? { createdAt: cursorDate, id: cursorIdParam || "" } : null;
     const collected: any[] = [];
+    // 2026-12-17 日次 #8: 返信タブと同じく未枯渇なら表示0件でも
+    // hasMore:true＋生カーソルを返す (ミュートの壁越え)。
+    let mediaExhausted = false;
     // 2026-11-22 1541 #17: 51 件集めて hasMore を決める (likes タブと同じ)。
     // ちょうど 50 件で「もっと見る」が空振りするのを防ぐ。
     for (let b = 0; b < MAX_BATCHES && collected.length < PAGE_SIZE + 1; b++) {
@@ -1618,10 +1644,16 @@ export async function GET(req: Request) {
         take: BATCH_SIZE,
         include: includeWithMe,
       });
-      if (found.length === 0) break;
+      if (found.length === 0) {
+        mediaExhausted = true;
+        break;
+      }
       cursor = advanceRawCursor(found);
       collected.push(...notMuted(found));
-      if (found.length < BATCH_SIZE) break;
+      if (found.length < BATCH_SIZE) {
+        mediaExhausted = true;
+        break;
+      }
     }
     // 11:41 #2: ミュートワードに当たる投稿を除く (補充ループで 50 件まで集める)。
     const visibleMedia = collected.slice(0, PAGE_SIZE);
@@ -1629,7 +1661,17 @@ export async function GET(req: Request) {
     // 2026-12-08 0341 #1: 返信件数を可視件数に寄せる (おすすめ分岐と同型)。
     await applyVisibleReplyCounts(visibleMedia, meId, isAdmin, allowedAuthorIds, closeFriendOwnerIds, shapeExcludedIds);
     await loadBookmarksFor(visibleMedia);
-    return NextResponse.json({ posts: visibleMedia.map(shape), hasMore: collected.length > PAGE_SIZE });
+    const mediaHasMore = collected.length > PAGE_SIZE || !mediaExhausted;
+    const mediaPageCursor =
+      collected.length > PAGE_SIZE
+        ? { createdAt: visibleMedia[PAGE_SIZE - 1].createdAt, id: visibleMedia[PAGE_SIZE - 1].id }
+        : cursor;
+    return NextResponse.json({
+      posts: visibleMedia.map(shape),
+      hasMore: mediaHasMore,
+      nextCursor: mediaHasMore && mediaPageCursor ? new Date(mediaPageCursor.createdAt).toISOString() : null,
+      nextCursorId: mediaHasMore && mediaPageCursor ? mediaPageCursor.id : null,
+    });
   }
 
   // SNS-1: ショート動画フィード用。動画付きの投稿だけを返す。
@@ -2017,10 +2059,30 @@ export async function GET(req: Request) {
     const PAGE_SIZE = 50;
     const BATCH_SIZE = takeN(PAGE_SIZE);
     const MAX_BATCHES = 5;
-    let postCursor: { createdAt: Date; id: string } | null =
-      cursorDate ? { createdAt: cursorDate, id: cursorIdParam || "" } : null;
-    let repostCursor: { createdAt: Date; id: string } | null = postCursor;
-    let firstBatch = true;
+    // 2026-12-17 日次 #8: 投稿タブもいいねタブと同じサーバー
+    // カーソル方式にする。未枯渇で余りが無いときは投稿/リポスト
+    // 別々の生カーソルを "p:<id>@<epochMs>|r:<id>@<epochMs>" と
+    // 符号化して nextCursorId に返す (単一境界時刻に丸めると、
+    // 新しい側の未走査区間を飛ばすため種別ごとに時刻も持つ)。
+    // 旧形式の素の id は従来通り初回バッチ inclusive で受ける。
+    const splitRaw = (cursorIdParam || "").match(/^p:([^|@]*)@(\d*)\|r:([^|@]*)@(\d*)$/);
+    let postCursor: { createdAt: Date; id: string } | null = splitRaw
+      ? splitRaw[2]
+        ? { createdAt: new Date(Number(splitRaw[2])), id: splitRaw[1] }
+        : cursorDate
+          ? { createdAt: cursorDate, id: "" }
+          : null
+      : cursorDate
+        ? { createdAt: cursorDate, id: cursorIdParam || "" }
+        : null;
+    let repostCursor: { createdAt: Date; id: string } | null = splitRaw
+      ? splitRaw[4]
+        ? { createdAt: new Date(Number(splitRaw[4])), id: splitRaw[3] }
+        : cursorDate
+          ? { createdAt: cursorDate, id: "" }
+          : null
+      : postCursor;
+    let firstBatch = !splitRaw;
     const collected: any[] = [];
     const seenCollectedIds = new Set<string>();
     const reposter = await prisma.user.findUnique({ where: { id: userId }, select: authorSelect });
@@ -2029,11 +2091,13 @@ export async function GET(req: Request) {
     // 5 バッチ打ち切りで返却件数だけ見ると、ミュートワードで弾かれた分だけ
     // hasMore が消えて奥の投稿に到達できなくなる。
     let userExhausted = false;
+    let userPostExhausted = false;
+    let userRepostExhausted = false;
     // 2026-11-28 0341 #18: take+1 (51 件) まで集めてサーバー主導の hasMore を返す
     // (ちょうど 50 件で「もっと見る」が空振りするのを防ぐ)。
     for (let b = 0; b < MAX_BATCHES && collected.length < PAGE_SIZE + 1; b++) {
-      const cursorWhere: any = cursorWhereFor(postCursor, firstBatch);
-      const repostCursorWhere: any = cursorWhereFor(repostCursor, firstBatch);
+      const cursorWhere: any = cursorWhereFor(postCursor, firstBatch && !!cursorDate);
+      const repostCursorWhere: any = cursorWhereFor(repostCursor, firstBatch && !!cursorDate);
       const repostWhere: any = { userId, ...repostCursorWhere };
       if (repostPostAnd.length > 0) repostWhere.post = { is: { AND: repostPostAnd } };
       const [authored, reposts] = await Promise.all([
@@ -2046,6 +2110,8 @@ export async function GET(req: Request) {
         }),
       ]);
       firstBatch = false;
+      if (authored.length < BATCH_SIZE) userPostExhausted = true;
+      if (reposts.length < BATCH_SIZE) userRepostExhausted = true;
       if (authored.length === 0 && reposts.length === 0) {
         userExhausted = true;
         break;
@@ -2074,11 +2140,37 @@ export async function GET(req: Request) {
     await applyVisibleReplyCounts(merged, meId, isAdmin, allowedAuthorIds, closeFriendOwnerIds, shapeExcludedIds);
     await loadBookmarksFor(merged);
 
+    // 2026-12-17 日次 #8: 表示0件でも未枯渇なら hasMore:true＋
+    // 生カーソルを返し、ミュートの壁を越えて奥へ辿れるようにする
+    // (いいねタブと同じ)。余りがあるときは従来通り表示末尾の
+    // 単一カーソル (初回 inclusive＋クライアント重複除去)。
+    const userHasMore = collected.length > PAGE_SIZE || !userExhausted;
+    const userLast = merged[merged.length - 1];
+    const userUseRawCursor = collected.length <= PAGE_SIZE && !userExhausted;
+    const encodeRawSide = (c: { createdAt: Date; id: string } | null) =>
+      c ? `${c.id}@${new Date(c.createdAt).getTime()}` : "@";
     return NextResponse.json({
       posts: merged.map(shape),
-      // 2026-12-09 連続スイープ 1941 #1 の残り: 5 バッチで打ち切られても未枯渇なら
-      // hasMore を true にする (おすすめ分岐と同じ形。0 件のときは false)。
-      hasMore: merged.length > 0 && (collected.length > PAGE_SIZE || !userExhausted),
+      hasMore: userHasMore,
+      nextCursor: !userHasMore
+        ? null
+        : userUseRawCursor
+          ? new Date(
+              Math.min(
+                postCursor ? new Date(postCursor.createdAt).getTime() : Infinity,
+                repostCursor ? new Date(repostCursor.createdAt).getTime() : Infinity
+              )
+            ).toISOString()
+          : userLast
+            ? new Date(userLast._sortAt || userLast.createdAt).toISOString()
+            : null,
+      nextCursorId: !userHasMore
+        ? null
+        : userUseRawCursor
+          ? `p:${encodeRawSide(userPostExhausted && !postCursor ? null : postCursor)}|r:${encodeRawSide(userRepostExhausted && !repostCursor ? null : repostCursor)}`
+          : userLast
+            ? userLast.repostId || userLast.id
+            : null,
     });
   }
 

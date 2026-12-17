@@ -7,7 +7,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { isValidProfileImageUrl } from "@/lib/imagekitUrl";
-import { bioSchema, forbiddenControlChars, parseSocialHandle, passwordSchema } from "@/lib/validation";
+import { bioSchema, displayNameSchema, forbiddenControlChars, parseSocialHandle, passwordSchema } from "@/lib/validation";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { isReservedUsername } from "@/lib/reserved-paths";
 import { isUsernameReservedForOther } from "@/lib/usernameReservation";
@@ -18,7 +18,7 @@ const bodySchema = z.object({
   password: passwordSchema,
   // C4: 使い捨ての復旧コード (設定画面でログイン中に発行したもの)。必須。
   recoveryCode: z.string().trim().min(10).max(200),
-  displayName: z.string().trim().min(1).max(30).regex(forbiddenControlChars, "制御文字は使用できません").optional(),
+  displayName: displayNameSchema.optional(),
   // 2026-11-22 2341 #2: PATCH /api/me と同じ bio 検証 (160 字・制御文字なし)。
   // 従来は max(300) のみで、160 字制限と制御文字チェックを迂回できていた。
   bio: bioSchema,
@@ -68,9 +68,9 @@ export async function POST(req: NextRequest) {
   if (parsedXHandle === undefined) {
     return NextResponse.json({ error: "Xハンドルは英数字と _ のみ使用できます" }, { status: 400 });
   }
-  const parsedInstagramHandle = parseSocialHandle(parsed.data.instagramHandle);
+  const parsedInstagramHandle = parseSocialHandle(parsed.data.instagramHandle, "instagram");
   if (parsedInstagramHandle === undefined) {
-    return NextResponse.json({ error: "Instagramハンドルは英数字と _ のみ使用できます" }, { status: 400 });
+    return NextResponse.json({ error: "Instagramハンドルは英数字と _ と . のみ使用できます" }, { status: 400 });
   }
   // 2026-12-13 連続スイープ 0741 #8: PATCH /api/me と同じ厳格判定
   // (DM フォルダ・非画像拡張子を拒否) を通す。

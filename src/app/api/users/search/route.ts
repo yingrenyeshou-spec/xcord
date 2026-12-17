@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { getExcludedAuthorIds } from "@/lib/postAccess";
 import { isRateLimited } from "@/lib/rateLimit";
 import { getClientIp } from "@/lib/clientIp";
+import { escapeLikePattern } from "@/lib/likeEscape";
 
 const USER_SELECT = {
   id: true,
@@ -35,9 +36,9 @@ export async function GET(req: Request) {
   // 呼び出し元 10 箇所は配列を期待するため、既定動作は変えない）。
   // limit／offset／cursor のいずれか付き時は { users, hasMore, nextCursor }
   // を返す（nextCursor は次の offset）。cursor は offset の旧名として
-  // 受け付ける。候補は最大 220 件まで集める（前方一致 20＋部分一致 100＋
-  // フォロー中救済 50＋表示名前方一致救済 50）ため、ページングで辿れる
-  // のも最大 220 件まで。
+  // 受け付ける。候補は最大 270 件まで集める（前方一致 20＋部分一致 100＋
+  // フォロー中救済 50＋表示名前方一致救済 50＋ユーザー名前方一致救済 50）
+  // ため、ページングで辿れるのも最大 270 件まで。
   const PAGE_SIZE = 20;
   const cursorParam = searchParams.get("cursor");
   const offsetParam = searchParams.get("offset");
@@ -71,6 +72,26 @@ export async function GET(req: Request) {
   // 2026-11-21 B2: ブロック/ミュート除外を take の前に DB 条件へ入れる。
   // 取得後に弾くと、上位 50 件が除外対象ばかりのときに一致が欠落する。
   const excludedIds = await getExcludedAuthorIds(meId);
+  // 2026-12-17 日次 #20: 親しい友達の追加検索 (?includeMuted=1) では
+  // 自分がミュート中の相手も候補に出す。従来は検索から除外され
+  // 追加できなかったのに、指定済みの相手をミュートしても指定は
+  // 残る非対称があった。ブロック関係 (双方向) は従来どおり除外。
+  if (meId && searchParams.get("includeMuted") === "1") {
+    const myMutes = await prisma.mute.findMany({
+      where: { muterId: meId },
+      select: { mutedId: true },
+    });
+    const myBlocks = await prisma.block.findMany({
+      where: { OR: [{ blockerId: meId }, { blockedId: meId }] },
+      select: { blockerId: true, blockedId: true },
+    });
+    const blockedIds = new Set(
+      myBlocks.map((b) => (b.blockerId === meId ? b.blockedId : b.blockerId))
+    );
+    for (const m of myMutes) {
+      if (!blockedIds.has(m.mutedId)) excludedIds.delete(m.mutedId);
+    }
+  }
   // 2026-12-04 1341 #5: 自分自身も検索結果から除外する。従来は自分が
   // 残り、新規DMで自分を選ぶと送信 400 の行き止まり会話が開けた。
   // candidateIds 側の除外だけでは返却に使われないため、ここで弾く。
@@ -92,8 +113,8 @@ export async function GET(req: Request) {
   });
   const exactWhere = {
     OR: [
-      { username: { startsWith: normalizedQuery } },
-      { displayName: { startsWith: q, mode: "insensitive" as const } },
+      { username: { startsWith: escapeLikePattern(normalizedQuery) } },
+      { displayName: { startsWith: escapeLikePattern(q), mode: "insensitive" as const } },
     ],
     ...(excludedIds.size > 0 ? { id: { notIn: Array.from(excludedIds) } } : {}),
   };
@@ -111,8 +132,8 @@ export async function GET(req: Request) {
   const users = await prisma.user.findMany({
     where: {
       OR: [
-        { username: { contains: normalizedQuery } },
-        { displayName: { contains: q, mode: "insensitive" } },
+        { username: { contains: escapeLikePattern(normalizedQuery) } },
+        { displayName: { contains: escapeLikePattern(q), mode: "insensitive" } },
       ],
       id: { notIn: [...Array.from(excludedIds), ...Array.from(exactIds)] },
     },
@@ -137,8 +158,8 @@ export async function GET(req: Request) {
     followedMatches = await prisma.user.findMany({
       where: {
         OR: [
-          { username: { contains: normalizedQuery } },
-          { displayName: { contains: q, mode: "insensitive" } },
+          { username: { contains: escapeLikePattern(normalizedQuery) } },
+          { displayName: { contains: escapeLikePattern(q), mode: "insensitive" } },
         ],
         id: { notIn: Array.from(alreadyIds) },
         followers: { some: { followerId: meId } },
@@ -165,12 +186,37 @@ export async function GET(req: Request) {
     ]);
     displayNameMatches = await prisma.user.findMany({
       where: {
-        displayName: { startsWith: q, mode: "insensitive" as const },
+        displayName: { startsWith: escapeLikePattern(q), mode: "insensitive" as const },
         id: { notIn: Array.from(alreadyIds) },
       },
       select: USER_SELECT,
       // 2026-12-12 連続スイープ 0741 #6: 救済クエリにも orderBy を付ける
       // （フォロー中ユーザー救済クエリと同型）。
+      orderBy: [{ username: "asc" }],
+      take: 50,
+    });
+  }
+  // 2026-12-14 連続スイープ 2341 #23: username 前方一致の救済クエリ。
+  // exactUsers は username／表示名 前方一致の OR を username asc・
+  // take: 20 で切るため、表示名前方一致の20人に枠を占有されると
+  // username 前方一致の21人目以降が contains (take: 100) でも漏れ得た
+  // (表示名前方一致救済 1541 #7 の username 側の双子)。既出を除いて
+  // username 前方一致だけを別クエリで必ず拾う。
+  let usernamePrefixMatches: typeof users = [];
+  {
+    const alreadyIds = new Set([
+      ...Array.from(excludedIds),
+      ...exactIds,
+      ...users.map((u) => u.id),
+      ...followedMatches.map((u) => u.id),
+      ...displayNameMatches.map((u) => u.id),
+    ]);
+    usernamePrefixMatches = await prisma.user.findMany({
+      where: {
+        username: { startsWith: escapeLikePattern(normalizedQuery) },
+        id: { notIn: Array.from(alreadyIds) },
+      },
+      select: USER_SELECT,
       orderBy: [{ username: "asc" }],
       take: 50,
     });
@@ -183,6 +229,7 @@ export async function GET(req: Request) {
     ...users,
     ...followedMatches,
     ...displayNameMatches,
+    ...usernamePrefixMatches,
   ];
 
   // 除外は上の where で済んでいるため、ここではそのまま使う。

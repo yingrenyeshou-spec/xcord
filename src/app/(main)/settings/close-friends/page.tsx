@@ -104,7 +104,7 @@ export default function CloseFriendsSettingsPage() {
       setSearching(true);
       setSearchError("");
       try {
-        const res = await fetch(`/api/users/search?q=${encodeURIComponent(value.trim())}`);
+        const res = await fetch(`/api/users/search?q=${encodeURIComponent(value.trim())}&includeMuted=1`);
         if (!res.ok) throw new Error(`検索に失敗しました (${res.status})`);
         const data = await res.json();
         if (seq !== searchSeq.current) return;
@@ -141,7 +141,10 @@ export default function CloseFriendsSettingsPage() {
       }
       // 2026-12-13 連続スイープ 1541 #47: 再取得完了まで busy を
       // 保持する（先に解除すると二重クリックでエラー表示になった）。
-      await mutate();
+      // 2026-12-17 日次 #16: 追加自体は成功しているため、再取得の失敗で
+      // catch に落として「追加に失敗しました」と誤表示しない
+      // (blocked/muted と同じ方式)。一覧の再取得失敗は error 表示側に出る。
+      await mutate().catch(() => {});
       // 2026-12-12 連続スイープ 2341 #24: 保留中の検索タイマーを止め、
       // 飛行中の検索も無効化する。従来は追加成功で消した検索結果が
       // タイマー発火で復活した。追加中に新たに入力していた場合
@@ -176,7 +179,9 @@ export default function CloseFriendsSettingsPage() {
         setRemoveError(data.error || "解除に失敗しました");
         return;
       }
-      await mutate();
+      // 2026-12-17 日次 #16: 解除自体は成功しているため、再取得の失敗で
+      // 「解除に失敗しました」と誤表示しない (add と同じ方式)。
+      await mutate().catch(() => {});
     } catch {
       setRemoveError("解除に失敗しました。通信を確認してもう一度お試しください");
     } finally {
@@ -296,6 +301,7 @@ export default function CloseFriendsSettingsPage() {
                 disabled={removing.has(c.user.username)}
                 className="icon-action icon-action-round text-muted hover:text-red-400 disabled:opacity-50"
                 title="親しい友達から解除"
+                aria-label={`${c.user.displayName}を親しい友達から解除`}
               >
                 <X size={16} />
               </button>

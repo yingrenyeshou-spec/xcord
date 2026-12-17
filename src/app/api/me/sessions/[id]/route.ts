@@ -23,7 +23,13 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   // UI は現在端末のログアウトボタンを出さないが、API 側にガードが無く
   // 直接叩くと自分の JWT が次回 401 になり即ログアウトした。
   const currentSid = (session.user as any).sid as string | undefined;
-  if (currentSid && params.id === currentSid) {
+  // 2026-12-17 日次 #15: sid 無し旧 JWT では現在端末かどうか判定
+  // できないため、一括削除側と同じく 400 にする (素通りすると
+  // 自端末を消して即ログアウト＋Push 巻き添えになる)。
+  if (!currentSid) {
+    return NextResponse.json({ error: "現在のセッションを確認できません。再ログインしてください" }, { status: 400 });
+  }
+  if (params.id === currentSid) {
     return NextResponse.json({ error: "現在のセッションは削除できません" }, { status: 400 });
   }
 
@@ -36,6 +42,7 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   // LoginSession は [userId, deviceId] で unique のため、現端末の
   // 行とは deviceId が異なり、現端末のトークンは消えない。
   let tokensRevoked = 0;
+  let pushSubscriptionsRemoved = 0;
   const deletedCount = await prisma.$transaction(async (tx) => {
     await lockAccountCredential(tx, session.user.id);
     const fresh = await tx.loginSession.findUnique({
@@ -53,10 +60,23 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
       });
       tokensRevoked = r.count;
     }
+    // 2026-12-14 連続スイープ 2341 #1: その端末のプッシュ購読も同じ
+    // Tx で消す。deviceId null の既存行は端末を特定できないため
+    // 安全側で一緒に消す (現端末分は再登録で deviceId 付きになる)。
+    const push = await tx.pushSubscription.deleteMany({
+      where: {
+        userId: session.user.id,
+        OR: [
+          ...(fresh.deviceId ? [{ deviceId: fresh.deviceId }] : []),
+          { deviceId: null },
+        ],
+      },
+    });
+    pushSubscriptionsRemoved = push.count;
     return deleted.count;
   });
   if (deletedCount === 0) {
     return NextResponse.json({ error: "見つかりません" }, { status: 404 });
   }
-  return NextResponse.json({ ok: true, tokensRevoked });
+  return NextResponse.json({ ok: true, tokensRevoked, pushSubscriptionsRemoved });
 }

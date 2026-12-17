@@ -4,7 +4,7 @@ import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
-import { bioSchema, forbiddenControlChars, parseSocialHandle, usernameSchema, passwordSchema } from "@/lib/validation";
+import { bioSchema, displayNameSchema, forbiddenControlChars, parseSocialHandle, usernameSchema, passwordSchema } from "@/lib/validation";
 import { isReservedUsername } from "@/lib/reserved-paths";
 import { isUsernameReservedForOther } from "@/lib/usernameReservation";
 import { prismaErrorResponse } from "@/lib/apiErrors";
@@ -18,7 +18,7 @@ const schema = z.object({
   // 2026-12-12 連続スイープ 2341 #21: PATCH /api/me と同じ検証に揃える。
   // displayName は trim 後 1〜30字 (空白のみ不可)、bio は 160字
   // (bioSchema)、SNS ハンドルは下で正規化＋文字種検証する。
-  displayName: z.string().trim().min(1).max(30).regex(forbiddenControlChars, "制御文字は使用できません").optional(),
+  displayName: displayNameSchema.optional(),
   bio: bioSchema,
   xHandle: z.string().max(200).regex(forbiddenControlChars, "制御文字は使用できません").optional(),
   instagramHandle: z.string().max(200).regex(forbiddenControlChars, "制御文字は使用できません").optional(),
@@ -51,9 +51,9 @@ export async function POST(req: Request) {
     if (parsedXHandle === undefined) {
       return NextResponse.json({ error: "Xハンドルは英数字と _ のみ使用できます" }, { status: 400 });
     }
-    const parsedInstagramHandle = parseSocialHandle(instagramHandle);
+    const parsedInstagramHandle = parseSocialHandle(instagramHandle, "instagram");
     if (parsedInstagramHandle === undefined) {
-      return NextResponse.json({ error: "Instagramハンドルは英数字と _ のみ使用できます" }, { status: 400 });
+      return NextResponse.json({ error: "Instagramハンドルは英数字と _ と . のみ使用できます" }, { status: 400 });
     }
 
     const exists = await prisma.user.findUnique({ where: { username: uname } });

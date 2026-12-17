@@ -3,13 +3,50 @@ import { useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 import { Sparkles, RefreshCw, ShieldAlert, CircleCheck } from "lucide-react";
 
-const fetcher = (url: string) => fetch(url).then((r) => r.json());
+// 2026-12-17 日次 #17: 非 2xx は throw して SWR の error にする。
+// 従来は { error } を data として返し、通信失敗時に「読み込み中」の
+// まま固まる／エラー表示に到達しない経路があった。
+const fetcher = async (url: string) => {
+  const r = await fetch(url);
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(body?.error || `読み込みに失敗しました (${r.status})`);
+  return body;
+};
+
+const FORM_FIELDS = [
+  "defaultProvider",
+  "autoFailoverEnabled",
+  "failoverThresholdPct",
+  "overrideProvider",
+  "geminiDailyLimit",
+  "groqDailyLimit",
+  "openrouterDailyLimit",
+  "autoPostEnabled",
+  "autoPostIntervalMinutes",
+] as const;
+
+const FIELD_LABEL: Record<string, string> = {
+  defaultProvider: "既定プロバイダ",
+  autoFailoverEnabled: "自動フェイルオーバー",
+  failoverThresholdPct: "切替閾値",
+  overrideProvider: "手動切替",
+  geminiDailyLimit: "Gemini上限",
+  groqDailyLimit: "Groq上限",
+  openrouterDailyLimit: "OpenRouter上限",
+  autoPostEnabled: "自主投稿",
+  autoPostIntervalMinutes: "投稿間隔",
+};
+
+function formFromSettings(settings: any) {
+  const form: Record<string, any> = {};
+  for (const key of FORM_FIELDS) form[key] = settings?.[key];
+  return form;
+}
 
 const PROVIDER_META: Record<string, { color: string }> = {
   gemini: { color: "#8B5CF6" },
   groq: { color: "#F97316" },
   openrouter: { color: "#3BA55D" },
-  xai: { color: "#111827" },
 };
 
 const REASON_LABEL: Record<string, string> = {
@@ -20,7 +57,7 @@ const REASON_LABEL: Record<string, string> = {
 };
 
 function providerLabel(p: string) {
-  return p === "gemini" ? "Gemini" : p === "groq" ? "Groq" : p === "openrouter" ? "OpenRouter" : p === "xai" ? "xAI / Grok" : p;
+  return p === "gemini" ? "Gemini" : p === "groq" ? "Groq" : p === "openrouter" ? "OpenRouter" : p;
 }
 
 // 管理者用: 各AIプロバイダ(Gemini / Groq / OpenRouter)の本日・今月の使用量、
@@ -29,15 +66,16 @@ function providerLabel(p: string) {
 export default function AiUsagePanel() {
   // LIGHT-2 (2026-11-24): 使用量の表示は 60 秒ごとに更新で十分
   // (ソケットではなく管理画面の数値表示。20 秒では定常リクエストが多い)。
-  const { data, mutate, isLoading } = useSWR("/api/admin/ai", fetcher, { refreshInterval: 60000 });
+  const { data, error, mutate, isLoading } = useSWR("/api/admin/ai", fetcher, { refreshInterval: 60000 });
   const [form, setForm] = useState<any>(null);
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");
   const [posting, setPosting] = useState(false);
   const [postMsg, setPostMsg] = useState("");
-  const [xaiTesting, setXaiTesting] = useState(false);
-  const [xaiTest, setXaiTest] = useState<any>(null);
-  const seeded = useRef(false);
+  // 2026-12-17 日次 #18: 最後にサーバーから受け取った設定値 (baseline)。
+  // 未編集項目はポーリングで追随させ、保存は baseline との差分だけ送る
+  // (古いフォーム全項目送信で他管理者の変更を上書きしない)。
+  const baselineRef = useRef<Record<string, any> | null>(null);
 
   const runAutoPostNow = async () => {
     setPosting(true);
@@ -63,55 +101,61 @@ export default function AiUsagePanel() {
     }
   };
 
-  const runXaiConnectionTest = async () => {
-    setXaiTesting(true);
-    setXaiTest(null);
-    try {
-      const response = await fetch("/api/admin/ai/xai-test", { method: "POST" });
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.error || "xAI接続テストに失敗しました");
-      setXaiTest(result);
-      mutate();
-    } catch (error) {
-      setXaiTest({ ok: false, error: error instanceof Error ? error.message : "接続テストに失敗しました" });
-    } finally {
-      setXaiTesting(false);
-    }
-  };
-
-  // サーバーから取得した設定を、ユーザーが編集を始める前に一度だけフォームへ反映する
-  // (ポーリングのたびに入力中の値を上書きしないため)
+  // サーバー設定をフォームへ反映する。編集中 (baseline と異なる) 項目は
+  // 入力値を守り、未編集項目だけ最新値へ追随させる (#18)。
   useEffect(() => {
-    if (data?.settings && !seeded.current) {
-      setForm({
-        defaultProvider: data.settings.defaultProvider,
-        autoFailoverEnabled: data.settings.autoFailoverEnabled,
-        failoverThresholdPct: data.settings.failoverThresholdPct,
-        overrideProvider: data.settings.overrideProvider,
-        geminiDailyLimit: data.settings.geminiDailyLimit,
-        groqDailyLimit: data.settings.groqDailyLimit,
-        openrouterDailyLimit: data.settings.openrouterDailyLimit,
-        autoPostEnabled: data.settings.autoPostEnabled,
-        autoPostIntervalMinutes: data.settings.autoPostIntervalMinutes,
-      });
-      seeded.current = true;
-    }
+    if (!data?.settings) return;
+    const serverForm = formFromSettings(data.settings);
+    const baseline = baselineRef.current;
+    baselineRef.current = serverForm;
+    setForm((prev: any) => {
+      if (!prev || !baseline) return serverForm;
+      const next = { ...prev };
+      for (const key of FORM_FIELDS) {
+        if (prev[key] === baseline[key]) next[key] = serverForm[key];
+      }
+      return next;
+    });
   }, [data]);
 
   const save = async () => {
     if (!form) return;
+    // #18: baseline と異なる項目だけ PATCH する。
+    const baseline = baselineRef.current || {};
+    const patch: Record<string, any> = {};
+    for (const key of FORM_FIELDS) {
+      if (form[key] !== baseline[key]) patch[key] = form[key];
+    }
+    if (Object.keys(patch).length === 0) {
+      setMsg("変更はありません");
+      mutate();
+      return;
+    }
     setSaving(true);
     setMsg("");
     try {
       const res = await fetch("/api/admin/ai", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(form),
+        body: JSON.stringify(patch),
       });
       const next = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(next.error || "保存に失敗しました");
-      setMsg("保存しました");
-      seeded.current = false;
+      // #17: API が無効値として捨てた項目 (ignored) を警告する。
+      // 従来は無効値でも「保存しました」とだけ表示していた。
+      const ignored: string[] = Array.isArray(next.ignored) ? next.ignored : [];
+      if (ignored.length > 0) {
+        setMsg(
+          `一部の項目は無効な値のため保存されませんでした: ${ignored.map((k) => FIELD_LABEL[k] || k).join("、")}`
+        );
+      } else {
+        setMsg("保存しました");
+      }
+      if (next.settings) {
+        const serverForm = formFromSettings(next.settings);
+        baselineRef.current = serverForm;
+        setForm(serverForm);
+      }
       mutate(next, { revalidate: false });
     } catch (e) {
       setMsg(e instanceof Error ? e.message : "保存に失敗しました");
@@ -120,20 +164,22 @@ export default function AiUsagePanel() {
     }
   };
 
+  // #17: 取得失敗時は読み込み中で固まらず、エラーと再読み込みを出す。
+  if (!data && error) {
+    return (
+      <section className="card space-y-3">
+        <div className="font-bold flex items-center gap-2"><Sparkles size={16} className="text-[var(--accent)]" /> AIプロバイダ使用量・設定</div>
+        <div className="text-sm text-red-400">読み込みに失敗しました。{error.message || ""}</div>
+        <button className="btn-ghost border border-app text-sm" onClick={() => mutate()}>再読み込み</button>
+      </section>
+    );
+  }
+
   if (isLoading || !data) {
     return (
       <section className="card space-y-3">
         <div className="font-bold flex items-center gap-2"><Sparkles size={16} className="text-[var(--accent)]" /> AIプロバイダ使用量・設定</div>
         <div className="text-sm text-muted">読み込み中...</div>
-      </section>
-    );
-  }
-
-  if (data.error) {
-    return (
-      <section className="card space-y-3">
-        <div className="font-bold flex items-center gap-2"><Sparkles size={16} className="text-[var(--accent)]" /> AIプロバイダ使用量・設定</div>
-        <div className="text-sm text-red-400">{data.error}</div>
       </section>
     );
   }
@@ -150,6 +196,10 @@ export default function AiUsagePanel() {
         </button>
       </div>
 
+      {error && (
+        <div className="text-sm text-red-400">最新データの取得に失敗しました（表示は前回取得分です）。{error.message || ""}</div>
+      )}
+
       <div className="rounded-2xl border border-app p-3 bg-tertiary/30 text-sm flex items-center gap-2">
         <CircleCheck size={16} className="text-[var(--accent)] shrink-0" />
         <div>
@@ -157,52 +207,6 @@ export default function AiUsagePanel() {
           <span className="text-muted"> ({REASON_LABEL[data.effectiveReason] || data.effectiveReason})</span>
         </div>
       </div>
-
-      {data.apiStatus && (
-        <div className="rounded-2xl border border-app bg-tertiary/25 p-3">
-          <div className="mb-2 text-sm font-extrabold">API接続設定（キーの値は表示しません）</div>
-          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-            {[
-              ["xAI / Grok", data.apiStatus.xai],
-              ["Groq", data.apiStatus.groq],
-              ["OpenRouter", data.apiStatus.openrouter],
-              ["Gemini", data.apiStatus.gemini],
-            ].map(([label, status]: any) => (
-              <div key={label} className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-app bg-secondary/55 px-3 py-2 text-xs">
-                <span className="font-bold text-primary">{label}{label === "xAI / Grok" && status?.model ? ` · ${status.model}` : ""}</span>
-                <span className={status?.configured ? "shrink-0 font-bold text-emerald-500" : "shrink-0 font-bold text-muted"}>
-                  {status?.configured ? "設定済み" : "未設定"}
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-      {data.apiStatus?.xai && (
-        <div className="rounded-2xl border border-app bg-tertiary/20 p-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="min-w-0">
-              <div className="text-sm font-extrabold">Grok API接続テスト</div>
-              <p className="mt-1 text-xs text-muted">短いテスト要求を1回送信します。検索・コード実行は無効です。API利用量は発生します。</p>
-            </div>
-            <button type="button" onClick={() => void runXaiConnectionTest()} disabled={!data.apiStatus.xai.configured || xaiTesting}
-              className="btn-ghost border border-app px-3 py-2 text-xs font-bold disabled:opacity-45">
-              {xaiTesting ? "接続確認中…" : "接続テスト"}
-            </button>
-          </div>
-          {xaiTest && (
-            <div role={xaiTest.ok ? "status" : "alert"} className={`mt-3 rounded-xl border px-3 py-2 text-xs ${xaiTest.ok ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-600" : "border-rose-500/35 bg-rose-500/10 text-rose-500"}`}>
-              {xaiTest.ok ? (
-                <div className="space-y-1">
-                  <div className="font-extrabold">接続成功 · {xaiTest.model}</div>
-                  <div>応答: {xaiTest.preview} · 入力 {Number(xaiTest.usage?.inputTokens || 0).toLocaleString()} / 出力 {Number(xaiTest.usage?.outputTokens || 0).toLocaleString()} tokens</div>
-                  {xaiTest.responseId && <div className="break-all font-mono text-[11px]">ID: {xaiTest.responseId}</div>}
-                </div>
-              ) : xaiTest.error}
-            </div>
-          )}
-        </div>
-      )}
 
       <div className="grid gap-3 sm:grid-cols-3">
         {data.providers.map((p: any) => (
@@ -213,7 +217,7 @@ export default function AiUsagePanel() {
                 {p.label}
               </div>
               {p.overThreshold && (
-                <span className="inline-flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded-full bg-amber-400/15 text-amber-300">
+                <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full bg-amber-400/15 text-amber-300">
                   <ShieldAlert size={10} /> 閾値超過
                 </span>
               )}
@@ -237,11 +241,6 @@ export default function AiUsagePanel() {
               <span>今月 {p.monthCount.toLocaleString()}</span>
               {p.rateLimitedToday > 0 && <span className="text-red-400">429エラー: {p.rateLimitedToday}件</span>}
             </div>
-            {p.monthTotalTokens > 0 && (
-              <div className="rounded-lg bg-tertiary/45 px-2.5 py-2 text-[11px] text-muted">
-                今月のトークン: 入力 {p.monthInputTokens.toLocaleString()} / 出力 {p.monthOutputTokens.toLocaleString()} / 合計 {p.monthTotalTokens.toLocaleString()}
-              </div>
-            )}
           </div>
         ))}
       </div>

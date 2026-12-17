@@ -1,7 +1,7 @@
 "use client";
 import { useSession } from "next-auth/react";
 import useSWR from "swr";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Megaphone, Search, Sparkles, Trash2, Flag, BadgeCheck } from "lucide-react";
 import Avatar from "@/components/Avatar";
 import UserBadge from "@/components/UserBadge";
@@ -56,13 +56,30 @@ export default function AdminPage() {
   // publishingNow と同じパターン)。
   const [reviewingId, setReviewingId] = useState<string | null>(null);
   const [resolvingReportId, setResolvingReportId] = useState<string | null>(null);
+  // 2026-12-17 日次 #20: 更新ノート削除・チケットclose/リセット・バッジ切替の処理中ガード。
+  const [deletingNoteId, setDeletingNoteId] = useState<string | null>(null);
+  const [closingTicketId, setClosingTicketId] = useState<string | null>(null);
+  const [resolvingTicketId, setResolvingTicketId] = useState<string | null>(null);
+  const [togglingVerifyId, setTogglingVerifyId] = useState<string | null>(null);
   // 2026-11-26 日次 #6: 却下理由の入力欄。却下ボタンを押した申請の ID を保持し、
   // 理由を note として API へ送る (API は body.note を adminNote に保存済み)。
   const [rejectingId, setRejectingId] = useState<string | null>(null);
   const [rejectNote, setRejectNote] = useState("");
   const [msg, setMsg] = useState("");
   const [q, setQ] = useState("");
-  const { data: usersData, error: usersError, mutate: mutateUsers } = useSWR(`/api/admin/users${q ? `?q=${encodeURIComponent(q)}` : ""}`, fetcher);
+  // 2026-12-17 日次 #1: 検索はデバウンスし、keepPreviousData で前回結果を
+  // 保持する。従来は1文字ごとに SWR キーが変わって data が undefined に
+  // なり、入場ゲートの早期 return で入力欄ごとアンマウントされていた。
+  const [debouncedQ, setDebouncedQ] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedQ(q), 300);
+    return () => clearTimeout(t);
+  }, [q]);
+  const { data: usersData, error: usersError, mutate: mutateUsers } = useSWR(
+    `/api/admin/users${debouncedQ ? `?q=${encodeURIComponent(debouncedQ)}` : ""}`,
+    fetcher,
+    { keepPreviousData: true }
+  );
   // 2026-12-10 日次 #6・#13: チケット／ユーザー／通報の「もっと見る」用追加分
   // (更新ノートの extraNotes と同じ流儀。検索 q が変わったらユーザー追加分を捨てる)。
   const [extraUsers, setExtraUsers] = useState<any[]>([]);
@@ -71,20 +88,17 @@ export default function AdminPage() {
   const [extraReports, setExtraReports] = useState<any[]>([]);
   const [reportsNextCursor, setReportsNextCursor] = useState<string | null | undefined>(undefined);
   const [loadingMoreReports, setLoadingMoreReports] = useState(false);
-  const [extraNotes, setExtraNotes] = useState<any[]>([]);
-  const [notesNextCursor, setNotesNextCursor] = useState<string | null | undefined>(undefined);
-  const [loadingMoreNotes, setLoadingMoreNotes] = useState(false);
   useEffect(() => {
     setExtraUsers([]);
     setUsersNextCursor(undefined);
-  }, [q]);
+  }, [debouncedQ]);
   const allUsers: any[] = [...(usersData?.users || []), ...extraUsers];
   const usersNextCursorValue = usersNextCursor !== undefined ? usersNextCursor : usersData?.nextCursor ?? null;
   const loadMoreUsers = async () => {
     if (!usersNextCursorValue || loadingMoreUsers) return;
     setLoadingMoreUsers(true);
     try {
-      const r = await fetch(`/api/admin/users?${q ? `q=${encodeURIComponent(q)}&` : ""}cursor=${encodeURIComponent(usersNextCursorValue)}`);
+      const r = await fetch(`/api/admin/users?${debouncedQ ? `q=${encodeURIComponent(debouncedQ)}&` : ""}cursor=${encodeURIComponent(usersNextCursorValue)}`);
       const data = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(data.error || "読み込みに失敗しました");
       setExtraUsers((prev) => [...prev, ...(data.users || [])]);
@@ -96,6 +110,10 @@ export default function AdminPage() {
     }
   };
   const [broadcastText, setBroadcastText] = useState("");
+  // #10: 下書きごとの冪等キー。送信失敗後に同じ本文で再送しても
+  // サーバー側で既存投稿に寄せられ、二重投稿・通知二重にならない。
+  // 本文を変えたら新しいキーにする。
+  const broadcastKeyRef = useRef<{ text: string; key: string } | null>(null);
   const [broadcasting, setBroadcasting] = useState(false);
   const { data: updateNotes, error: updateNotesError, mutate: mutateUpdateNotes } = useSWR("/api/admin/update-notes", fetcher);
   const { data: reportsData, error: reportsError, mutate: mutateReports } = useSWR("/api/admin/reports", fetcher);
@@ -117,9 +135,31 @@ export default function AdminPage() {
       setLoadingMoreReports(false);
     }
   };
-  const { data: verificationRequests, error: verificationError, mutate: mutateVerification } = useSWR("/api/admin/verification-requests", fetcher);
-  const pendingVerification: any[] = (verificationRequests || []).filter((r: any) => r.status === "pending");
-  const reviewedVerification: any[] = (verificationRequests || []).filter((r: any) => r.status !== "pending");
+  const { data: verificationData, error: verificationError, mutate: mutateVerification } = useSWR("/api/admin/verification-requests", fetcher);
+  // 2026-12-17 日次 #6: API は pending を別取得して { pending, reviewed,
+  // pendingTotal, pendingNextCursor } を返す。pending の続きはカーソルで辿る。
+  const [extraPending, setExtraPending] = useState<any[]>([]);
+  const [pendingNextCursor, setPendingNextCursor] = useState<string | null | undefined>(undefined);
+  const [loadingMorePending, setLoadingMorePending] = useState(false);
+  const pendingVerification: any[] = [...(verificationData?.pending || []), ...extraPending];
+  const pendingVerificationTotal: number = verificationData?.pendingTotal ?? pendingVerification.length;
+  const reviewedVerification: any[] = verificationData?.reviewed || [];
+  const pendingNextCursorValue = pendingNextCursor !== undefined ? pendingNextCursor : verificationData?.pendingNextCursor ?? null;
+  const loadMorePending = async () => {
+    if (!pendingNextCursorValue || loadingMorePending) return;
+    setLoadingMorePending(true);
+    try {
+      const r = await fetch(`/api/admin/verification-requests?pendingCursor=${encodeURIComponent(pendingNextCursorValue)}`);
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.error || "読み込みに失敗しました");
+      setExtraPending((prev) => [...prev, ...(data.pending || [])]);
+      setPendingNextCursor(data.pendingNextCursor ?? null);
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : "読み込みに失敗しました");
+    } finally {
+      setLoadingMorePending(false);
+    }
+  };
   const reviewVerification = async (id: string, action: "approve" | "reject", note?: string) => {
     if (reviewingId) return;
     setReviewingId(id);
@@ -132,6 +172,8 @@ export default function AdminPage() {
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
         setMsg(action === "approve" ? "認証バッジを付与しました。" : "申請を却下しました。");
+        setExtraPending([]);
+        setPendingNextCursor(undefined);
         mutateVerification();
       } else setMsg(data.error || "審査に失敗しました");
     } finally {
@@ -161,6 +203,11 @@ export default function AdminPage() {
   const [updateNoteText, setUpdateNoteText] = useState("");
   const [publishingNow, setPublishingNow] = useState(false);
   const [addingNote, setAddingNote] = useState(false);
+  // 早期return (読み込み中/管理者ゲート) より前に置く。後ろにあると
+  // 読み込み完了の瞬間にhooks数が増えてReact error #310で落ちる。
+  const [extraNotes, setExtraNotes] = useState<any[]>([]);
+  const [notesNextCursor, setNotesNextCursor] = useState<string | null | undefined>(undefined);
+  const [loadingMoreNotes, setLoadingMoreNotes] = useState(false);
 
   // 入場ゲートは JWT の isAdmin クレームでは判定しない。あれはログイン時の値が
   // 最大 30 日残るため、昇格した管理者が入れず、剥奪された管理者が見続ける。
@@ -169,7 +216,14 @@ export default function AdminPage() {
   // セッション読込中や API 読込中はゲートを出さず、読込中表示にする
   // (本物の管理者に一瞬「管理者専用ページです」を見せない)。
   const usersDenied = (usersError as any)?.status === 403;
-  const adminConfirmed = Array.isArray(usersData?.users);
+  // #1: 入場ゲートは一度確認できたら固定する。検索キー変更や一時的な
+  // 取得失敗でゲートが閉じ、入力欄ごと消えるのを防ぐ (403 の場合は
+  // usersDenied 側で管理者専用表示に切り替わる)。
+  const [adminConfirmedOnce, setAdminConfirmedOnce] = useState(false);
+  useEffect(() => {
+    if (Array.isArray(usersData?.users)) setAdminConfirmedOnce(true);
+  }, [usersData]);
+  const adminConfirmed = adminConfirmedOnce || Array.isArray(usersData?.users);
   const loadError = usersError || ticketsError || updateNotesError || reportsError || verificationError;
   const retryAll = () => {
     mutate();
@@ -195,6 +249,7 @@ export default function AdminPage() {
   }
 
   const resolve = async (id: string) => {
+    if (resolvingTicketId) return;
     const pw = newPwByTicket[id] || "";
     if (pw.length < 6) {
       setMsg("6文字以上");
@@ -202,12 +257,22 @@ export default function AdminPage() {
     }
     // 2026-12-10 日次 #7: 誤タップで全セッションから追い出す事故を防ぐため確認を挟む。
     if (!confirm("パスワードをリセットしますか？対象ユーザーは全ての端末からログアウトされます。")) return;
-    const res = await fetch(`/api/support/${id}/resolve`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ newPassword: pw }),
-    });
-    const data = await res.json();
+    setResolvingTicketId(id);
+    let res: Response;
+    let data: any;
+    try {
+      res = await fetch(`/api/support/${id}/resolve`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ newPassword: pw }),
+      });
+      data = await res.json().catch(() => ({}));
+    } catch {
+      setMsg("リセットに失敗しました。通信環境を確認してください");
+      return;
+    } finally {
+      setResolvingTicketId(null);
+    }
     if (res.ok) {
       // C1: API は平文パスワードを返さなくなった。入力した一時パスワードは
       // この画面にしかないため、チケットの連絡先情報の手段でユーザーへ伝える。
@@ -225,50 +290,98 @@ export default function AdminPage() {
 
   // バグ報告・要望・問い合わせチケットを対応済みにする (パスワード不要)。
   const closeTicket = async (id: string) => {
-    const res = await fetch(`/api/support/${id}/close`, { method: "POST" });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok) {
-      setMsg("チケットを対応済みにしました。");
-      setExtraTickets([]);
-      setTicketsNextCursor(undefined);
-      mutate();
-    } else setMsg(data.error || "対応に失敗しました");
+    // #20: 確認と処理中ガード (誤タップ・連打防止)。
+    if (closingTicketId) return;
+    if (!confirm("このチケットを対応済みにしますか？")) return;
+    setClosingTicketId(id);
+    try {
+      const res = await fetch(`/api/support/${id}/close`, { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setMsg("チケットを対応済みにしました。");
+        setExtraTickets([]);
+        setTicketsNextCursor(undefined);
+        mutate();
+      } else setMsg(data.error || "対応に失敗しました");
+    } catch {
+      setMsg("対応に失敗しました。通信環境を確認してください");
+    } finally {
+      setClosingTicketId(null);
+    }
   };
 
   const kindLabel = (k: string) =>
     k === "bug" ? "バグ報告" : k === "feature" ? "要望" : k === "inquiry" ? "問い合わせ" : "パスワード復旧";
 
   const toggleVerify = async (userId: string, value: boolean) => {
-    const res = await fetch(`/api/admin/users/${userId}/verify`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ value }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      setMsg(data.error || "更新に失敗しました");
-      return;
+    if (togglingVerifyId) return;
+    setTogglingVerifyId(userId);
+    // 2026-12-17 日次 #14: 「もっと見る」分の extraUsers も含めて楽観更新する。
+    // 従来は SWR 再取得分しか変わらず、51件目以降は古い表示のまま
+    // 同じ値を送り続けていた。失敗時は再取得で戻す。
+    setExtraUsers((prev) => prev.map((u) => (u.id === userId ? { ...u, isVerified: value } : u)));
+    mutateUsers(
+      (current: any) =>
+        current?.users
+          ? { ...current, users: current.users.map((u: any) => (u.id === userId ? { ...u, isVerified: value } : u)) }
+          : current,
+      { revalidate: false }
+    );
+    try {
+      const res = await fetch(`/api/admin/users/${userId}/verify`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ value }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setMsg(data.error || "更新に失敗しました");
+        setExtraUsers((prev) => prev.map((u) => (u.id === userId ? { ...u, isVerified: !value } : u)));
+        mutateUsers();
+        return;
+      }
+      setMsg(value ? "青い認証マークを付与しました" : "青い認証マークを解除しました");
+      mutateUsers();
+    } catch {
+      setMsg("更新に失敗しました。通信環境を確認してください");
+      setExtraUsers((prev) => prev.map((u) => (u.id === userId ? { ...u, isVerified: !value } : u)));
+      mutateUsers();
+    } finally {
+      setTogglingVerifyId(null);
     }
-    setMsg(value ? "青い認証マークを付与しました" : "青い認証マークを解除しました");
-    mutateUsers();
   };
 
   const broadcast = async () => {
-    if (!broadcastText.trim() || broadcasting) return;
-    setBroadcasting(true);
-    const res = await fetch("/api/admin/broadcast", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content: broadcastText.trim() }),
-    });
-    const data = await res.json().catch(() => ({}));
-    setBroadcasting(false);
-    if (!res.ok) {
-      setMsg(data.error || "送信に失敗しました");
-      return;
+    const text = broadcastText.trim();
+    if (!text || broadcasting) return;
+    if (!confirm("全ユーザーへ全体通知を送信しますか？")) return;
+    if (!broadcastKeyRef.current || broadcastKeyRef.current.text !== text) {
+      const key =
+        typeof crypto !== "undefined" && "randomUUID" in crypto
+          ? crypto.randomUUID()
+          : `${Date.now()}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+      broadcastKeyRef.current = { text, key };
     }
-    setBroadcastText("");
-    setMsg("全ユーザー向け通知ツイートを送信しました");
+    setBroadcasting(true);
+    try {
+      const res = await fetch("/api/admin/broadcast", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: text, idempotencyKey: broadcastKeyRef.current.key }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setMsg(data.error || "送信に失敗しました");
+        return;
+      }
+      broadcastKeyRef.current = null;
+      setBroadcastText("");
+      setMsg(data.deduplicated ? "送信済みでした（再送のため二重送信はしていません）" : "全ユーザー向け通知ツイートを送信しました");
+    } catch {
+      setMsg("送信に失敗しました。同じ内容で再送しても二重送信にはなりません");
+    } finally {
+      setBroadcasting(false);
+    }
   };
 
   const addUpdateNote = async () => {
@@ -292,15 +405,25 @@ export default function AdminPage() {
   };
 
   const deleteUpdateNote = async (id: string) => {
-    const res = await fetch(`/api/admin/update-notes/${id}`, { method: "DELETE" });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      setMsg(data.error || "削除に失敗しました");
-      return;
+    // #20: 確認と処理中ガード (誤タップ・連打防止)。
+    if (deletingNoteId) return;
+    if (!confirm("この更新ノートを削除しますか？")) return;
+    setDeletingNoteId(id);
+    try {
+      const res = await fetch(`/api/admin/update-notes/${id}`, { method: "DELETE" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setMsg(data.error || "削除に失敗しました");
+        return;
+      }
+      setExtraNotes([]);
+      setNotesNextCursor(undefined);
+      mutateUpdateNotes();
+    } catch {
+      setMsg("削除に失敗しました。通信環境を確認してください");
+    } finally {
+      setDeletingNoteId(null);
     }
-    setExtraNotes([]);
-    setNotesNextCursor(undefined);
-    mutateUpdateNotes();
   };
 
   // 2026-11-26 日次 #11: GET は { notes, nextCursor } を返す。未投稿メモが
@@ -325,7 +448,14 @@ export default function AdminPage() {
   };
 
   const pendingUpdateNotes = allUpdateNotes.filter((n: any) => !n.postedAt);
-  const postedUpdateNotes = allUpdateNotes.filter((n: any) => n.postedAt).slice(0, 5);
+  // #4: 投稿済み最新5件は API の postedNotes (postedAt desc) を使う。
+  // 一覧先頭から slice すると最古5件になっていた。
+  const postedUpdateNotes: any[] =
+    updateNotes?.postedNotes ??
+    allUpdateNotes
+      .filter((n: any) => n.postedAt)
+      .sort((a: any, b: any) => new Date(b.postedAt).getTime() - new Date(a.postedAt).getTime())
+      .slice(0, 5);
 
   return (
     <div className="flex-1 overflow-y-auto p-6 max-w-5xl mx-auto w-full space-y-6">
@@ -379,7 +509,7 @@ export default function AdminPage() {
       </section>
 
       <section className="card space-y-3">
-        <div className="flex items-center gap-2 font-bold"><BadgeCheck size={18} className="text-sky-400" /> 認証バッジの申請 ({pendingVerification.length}件)</div>
+        <div className="flex items-center gap-2 font-bold"><BadgeCheck size={18} className="text-sky-400" /> 認証バッジの申請 ({pendingVerificationTotal}件)</div>
         {pendingVerification.length === 0 ? (
           <div className="text-sm text-muted">審査中の申請はありません。</div>
         ) : (
@@ -423,6 +553,13 @@ export default function AdminPage() {
             </div>
           ))
         )}
+        {pendingNextCursorValue && (
+          <div className="flex justify-center">
+            <button className="btn-ghost border border-app text-sm" disabled={loadingMorePending} onClick={loadMorePending}>
+              {loadingMorePending ? "読み込み中..." : "もっと見る（未審査の続きを表示）"}
+            </button>
+          </div>
+        )}
         {reviewedVerification.length > 0 && (
           <details className="text-sm">
             <summary className="cursor-pointer text-muted">審査済み（{reviewedVerification.length}件）</summary>
@@ -455,7 +592,7 @@ export default function AdminPage() {
             placeholder="今回のアップデート内容を入力(例: DM画面の既読表示を修正)"
             value={updateNoteText}
             onChange={(e) => setUpdateNoteText(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Enter") addUpdateNote(); }}
+            onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) addUpdateNote(); }}
           />
           <button className="btn text-sm shrink-0" onClick={addUpdateNote} disabled={addingNote || !updateNoteText.trim()}>
             {addingNote ? "追加中..." : "追加"}
@@ -495,7 +632,7 @@ export default function AdminPage() {
             {pendingUpdateNotes.map((n: any) => (
               <div key={n.id} className="flex items-center gap-2 p-2.5 rounded-xl bg-tertiary/40">
                 <div className="flex-1 min-w-0 text-sm">{n.content}</div>
-                <button onClick={() => deleteUpdateNote(n.id)} className="btn-ghost p-1.5 text-red-400" title="削除">
+                <button onClick={() => deleteUpdateNote(n.id)} disabled={deletingNoteId === n.id} className="btn-ghost p-1.5 text-red-400 disabled:opacity-50" title="削除">
                   <Trash2 size={15} />
                 </button>
               </div>
@@ -543,8 +680,8 @@ export default function AdminPage() {
               {u.isAdmin ? (
                 <div className="text-xs px-3 py-1 rounded-full bg-amber-400/15 text-amber-300">金色の管理バッジ</div>
               ) : (
-                <button onClick={() => toggleVerify(u.id, !u.isVerified)} className={u.isVerified ? "btn-ghost border border-app text-sm" : "btn text-sm"}>
-                  {u.isVerified ? "青バッジ解除" : "青バッジ付与"}
+                <button onClick={() => toggleVerify(u.id, !u.isVerified)} disabled={togglingVerifyId === u.id} className={u.isVerified ? "btn-ghost border border-app text-sm disabled:opacity-50" : "btn text-sm disabled:opacity-50"}>
+                  {togglingVerifyId === u.id ? "処理中..." : u.isVerified ? "青バッジ解除" : "青バッジ付与"}
                 </button>
               )}
             </div>
@@ -598,7 +735,7 @@ export default function AdminPage() {
                 {t.status === "open" ? (
                   t.kind && t.kind !== "password" ? (
                     <div className="flex gap-2">
-                      <button className="btn" onClick={() => closeTicket(t.id)}>対応済みにする</button>
+                      <button className="btn disabled:opacity-50" disabled={closingTicketId === t.id} onClick={() => closeTicket(t.id)}>{closingTicketId === t.id ? "処理中..." : "対応済みにする"}</button>
                     </div>
                   ) : (
                     <div className="flex gap-2 items-end">
@@ -606,7 +743,7 @@ export default function AdminPage() {
                         <label className="text-sm text-muted">新しい一時パスワード</label>
                         <input className="input" value={newPwByTicket[t.id] || ""} onChange={(e) => setNewPwByTicket((prev) => ({ ...prev, [t.id]: e.target.value }))} placeholder="例: temp1234" />
                       </div>
-                      <button className="btn" onClick={() => resolve(t.id)}>リセット実行</button>
+                      <button className="btn disabled:opacity-50" disabled={resolvingTicketId === t.id} onClick={() => resolve(t.id)}>{resolvingTicketId === t.id ? "処理中..." : "リセット実行"}</button>
                     </div>
                   )
                 ) : (

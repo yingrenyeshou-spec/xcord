@@ -10,6 +10,7 @@ import UserBadge from "@/components/UserBadge";
 import LoadingScreen from "@/components/LoadingScreen";
 import { EmptyState } from "@/components/SiteCraft";
 import { normalizeHandle } from "@/lib/displayName";
+import { useSession } from "next-auth/react";
 
 type FollowListType = "followers" | "following";
 // 2026-11-22 1541 #11: 失敗時に throw する。従来は fetch の reject 時に
@@ -21,7 +22,11 @@ const fetcher = async (url: string) => {
   const r = await fetch(url);
   if (!r.ok) {
     const data: any = await r.json().catch(() => null);
-    throw new Error(data?.error || `読み込みに失敗しました (${r.status})`);
+    // 2026-12-17 日次 #19: ステータスも保持し、404/403 では再試行を
+    // 出さず戻る導線に切り替える (何度押しても同じ結果のため)。
+    const err: any = new Error(data?.error || `読み込みに失敗しました (${r.status})`);
+    err.status = r.status;
+    throw err;
   }
   return r.json();
 };
@@ -39,13 +44,27 @@ export default function ProfileFollowListPage({ type }: { type: FollowListType }
     return () => clearTimeout(t);
   }, [query]);
   const qParam = debouncedQuery ? `&q=${encodeURIComponent(debouncedQuery)}` : "";
+  // 2026-12-14 連続スイープ 2341 #5: SWR キーに閲覧者 ID を含める。
+  // isFollowing・viewerId は閲覧者依存のため、切替直後に旧アカウント
+  // のフォロー状態を表示・操作させない。
+  const { data: session, status: sessionStatus } = useSession();
+  const viewerKey = sessionStatus === "loading" ? null : ((session?.user as any)?.id as string | undefined) ?? "anon";
   // 2026-11-29 連続スイープ 2341 #3: keepPreviousData を付け、デバウンスで
   // SWR キーが変わっても前データを保つ。従来はキー変化のたびに data が
   // undefined になり `if (!data) return <LoadingScreen />` でページ全体
   // （検索 input を含む）がアンマウントされ、1文字打つたびにフォーカスが外れた。
-  const { data, error, mutate } = useSWR(username ? `/api/users/${username}/follows?type=${type}${qParam}` : null, fetcher, { keepPreviousData: true, shouldRetryOnError: false });
+  const { data, error, mutate } = useSWR(
+    username && viewerKey ? [`/api/users/${username}/follows?type=${type}${qParam}`, viewerKey] : null,
+    fetcher,
+    { keepPreviousData: true, shouldRetryOnError: false }
+  );
   // 2026-11-22 1541 #10: サーバー駆動のページング (50 件ずつ)。
   const [extraItems, setExtraItems] = useState<any[]>([]);
+  // #5: 追加ページの所有 (対象, 種別, 検索語, 閲覧者) を記録し、切替
+  // 直後の1描画でも旧追加分を出さない (effect のリセットは描画後)。
+  const extraOwner = `${username ?? ""}:${type}:${debouncedQuery}:${viewerKey ?? ""}`;
+  const [extraOwnerTag, setExtraOwnerTag] = useState(extraOwner);
+  const visibleExtraItems = extraOwnerTag === extraOwner ? extraItems : [];
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasMore, setHasMore] = useState(true);
   const baseItems: any[] = Array.isArray(data?.items) ? data.items : [];
@@ -67,11 +86,13 @@ export default function ProfileFollowListPage({ type }: { type: FollowListType }
     loadSeqRef.current++;
     staleDataRef.current = data === lastDataRef.current ? data : null;
     setExtraItems([]);
+    setExtraOwnerTag(extraOwner);
     setLoadingMore(false);
     setHasMore(true);
     // data は切替直前の旧データを記録するためだけに読む。
+    // extraOwner は username/type/debouncedQuery/viewerKey から決まる。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [username, type, debouncedQuery]);
+  }, [username, type, debouncedQuery, viewerKey]);
   useEffect(() => {
     if (data && data !== staleDataRef.current) setHasMore(!!(data as any).hasMore);
   }, [data]);
@@ -81,7 +102,7 @@ export default function ProfileFollowListPage({ type }: { type: FollowListType }
   }, [data]);
   const loadMore = async () => {
     if (loadingMore || !hasMore) return;
-    const all = [...baseItems, ...extraItems];
+    const all = [...baseItems, ...visibleExtraItems];
     const last = all[all.length - 1];
     if (!last?.followedAt) return;
     // 1541 #15: 開始時の世代を捕まえ、応答時に世代が変わっていれば
@@ -113,23 +134,43 @@ export default function ProfileFollowListPage({ type }: { type: FollowListType }
   // 重なっても描画時に id で dedup する。
   const items = useMemo(() => {
     const seen = new Set<string>();
-    return [...baseItems, ...extraItems].filter((i: any) => {
+    return [...baseItems, ...visibleExtraItems].filter((i: any) => {
       if (seen.has(i.id)) return false;
       seen.add(i.id);
       return true;
     });
-  }, [baseItems, extraItems]);
+  }, [baseItems, visibleExtraItems]);
 
   if (error) {
+    // 2026-12-17 日次 #19: 404 (存在しない) / 403 (鍵・ブロック等) は
+    // 再試行しても変わらないため再試行を出さず、プロフィールへ戻る
+    // 導線を出す (従来は再試行のみの行き止まりだった)。
+    const status = (error as any)?.status;
+    const noRetry = status === 404 || status === 403;
     return (
       <div className="flex-1 p-6 text-center text-muted">
         {error instanceof Error ? error.message : "フォロー一覧の読み込みに失敗しました"}
-        <button onClick={() => mutate()} className="block mx-auto mt-2 text-sm text-[var(--accent)] hover:underline">再試行する</button>
+        {noRetry ? (
+          <Link href={username ? `/profile/${encodeURIComponent(username)}` : "/home"} className="block mx-auto mt-2 text-sm text-[var(--accent)] hover:underline">プロフィールへ戻る</Link>
+        ) : (
+          <button onClick={() => mutate()} className="block mx-auto mt-2 text-sm text-[var(--accent)] hover:underline">再試行する</button>
+        )}
       </div>
     );
   }
   if (!data) return <LoadingScreen />;
-  if (data.error) return <div className="flex-1 p-6 text-muted">{data.error}</div>;
+  // #5: keepPreviousData で旧閲覧者の data が残っている間は描画しない
+  // (旧 isFollowing のボタン操作が新アカウントへ向くのを防ぐ)。
+  const expectedViewerId = viewerKey === "anon" ? null : viewerKey;
+  if ((data.viewerId ?? null) !== expectedViewerId) return <LoadingScreen />;
+  if (data.error) {
+    return (
+      <div className="flex-1 p-6 text-center text-muted">
+        {data.error}
+        <Link href={username ? `/profile/${encodeURIComponent(username)}` : "/home"} className="block mx-auto mt-2 text-sm text-[var(--accent)] hover:underline">プロフィールへ戻る</Link>
+      </div>
+    );
+  }
 
   const title = type === "following" ? "フォロー中" : "フォロワー";
   const followerCount = Number(data.user?._count?.followers ?? 0);
@@ -177,7 +218,14 @@ export default function ProfileFollowListPage({ type }: { type: FollowListType }
           />
         ) : (
           <div className="xc-follow-list">
-            {items.map((item: any) => <FollowUserRow key={item.id} item={item} viewerId={data.viewerId || null} onMutated={() => mutate()} />)}
+            {items.map((item: any) => (
+              <FollowUserRow
+                key={`${viewerKey}:${item.id}`}
+                item={item}
+                viewerId={data.viewerId || null}
+                onMutated={() => mutate()}
+              />
+            ))}
           </div>
         )}
         {/* 2026-11-26 日次 Team C #22: 検索中も「もっと見る」を残す。

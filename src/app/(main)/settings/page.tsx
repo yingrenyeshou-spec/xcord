@@ -42,12 +42,12 @@ const strictFetcher = async (key: string | readonly unknown[]) => {
 };
 
 const THEMES = [
-  { id: "dark", name: "ダーク", desc: "落ち着いた定番", color: "#171b25", surface: "#262d3b", ink: "#f2f4ff" },
-  { id: "light", name: "ライト", desc: "明るくクリア", color: "#f1f3f8", surface: "#ffffff", ink: "#273042" },
-  { id: "midnight", name: "ミッドナイト", desc: "深い黒に集中", color: "#050507", surface: "#1b1b20", ink: "#f5f5f8" },
-  { id: "ocean", name: "オーシャン", desc: "静かな深海の青", color: "#0f1b2d", surface: "#1e3550", ink: "#ecf5ff" },
-  { id: "forest", name: "フォレスト", desc: "穏やかな緑", color: "#14231b", surface: "#294236", ink: "#effbf3" },
-  { id: "rose", name: "ローズ", desc: "柔らかな赤紫", color: "#291923", surface: "#492c3c", ink: "#fff1f7" },
+  { id: "dark", name: "ダーク(既定)", color: "#313338" },
+  { id: "light", name: "ライト", color: "#FFFFFF" },
+  { id: "midnight", name: "ミッドナイト", color: "#000000" },
+  { id: "ocean", name: "オーシャン", color: "#0F1B2D" },
+  { id: "forest", name: "フォレスト", color: "#1A2820" },
+  { id: "rose", name: "ローズ", color: "#2D1B24" },
 ];
 
 const UI_MODES = [
@@ -113,16 +113,53 @@ export default function SettingsPage() {
   // 入力欄での Esc はブラウザ既定のままにするため、入力要素に
   // フォーカスがある時は閉じない。
   const router = useRouter();
+  // 2026-12-17 日次 #5: 未保存のプロフィール/AIデータ編集がある間は
+  // 離脱前に確認する。dirty 判定は baseline 比較で下部で行い、ここでは
+  // ref 経由で読む (ESC・リンククリック・戻る・リロード共通)。
+  const unsavedRef = useRef(false);
+  const unsavedGuardRef = useRef(false);
+  const unsavedLeavingRef = useRef(false);
+  const confirmUnsavedLeave = () =>
+    !unsavedRef.current ||
+    window.confirm("未保存の変更があります。保存せずに離れると変更は失われます。離れますか？");
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       const el = document.activeElement as HTMLElement | null;
       if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable)) return;
+      // #5: ESC で閉じる前に未保存確認 (× と同じ)。
+      if (!confirmUnsavedLeave()) return;
       router.push("/home");
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [router]);
+  // #5: 設定画面内のリンク (×・サイドバー外への導線等) でも離脱確認する。
+  // 設定タブ間の遷移 (/settings 自体) は編集が保持されるため確認しない。
+  useEffect(() => {
+    const onClick = (e: MouseEvent) => {
+      if (!unsavedRef.current || e.defaultPrevented) return;
+      if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      const anchor = (e.target as HTMLElement | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
+      if (!anchor || anchor.target === "_blank" || anchor.hasAttribute("download")) return;
+      let url: URL;
+      try {
+        url = new URL(anchor.href, window.location.href);
+      } catch {
+        return;
+      }
+      if (url.origin !== window.location.origin) return;
+      if (url.pathname === "/settings") return;
+      if (!confirmUnsavedLeave()) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+    document.addEventListener("click", onClick, true);
+    return () => document.removeEventListener("click", onClick, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   // D4: タブ切替時はスクロール位置を先頭に戻す（Discordと同じ。
   // 従来は .settings-page-main のスクロール位置がタブをまたいで
   // 持ち越され、別タブが途中から表示されていた）。
@@ -618,6 +655,13 @@ export default function SettingsPage() {
         setMsg("ユーザー名を変更するには現在のパスワードを入力してください");
         return;
       }
+      // 2026-12-17 日次 #20: ユーザー名変更は保存前に確認する。入力は
+      // 小文字化・使えない文字の除去で無言変換されるため、最終形を
+      // ここで見せてから実行する。
+      if (!window.confirm(`ユーザー名を @${me.username} から @${newUsername} に変更しますか？プロフィールのURLも変わります。`)) {
+        setMsg("ユーザー名の変更をキャンセルしました（他の変更も保存されていません）");
+        return;
+      }
     }
 
     // 2341 #10: 差分が無ければ PATCH 自体を送らない (改名のみの場合は
@@ -633,6 +677,15 @@ export default function SettingsPage() {
       if (!res.ok) {
         setMsg(`${data.error || "プロフィールの保存に失敗しました"}（ユーザー名の変更は行われていません）`);
         return;
+      }
+      // 2026-12-17 日次 #5: 保存できた項目は baseline を進める。応答 user に
+      // 含まれない項目 (バッジ等) があると syncProfileFormFromUser だけでは
+      // baseline が古いまま残り、保存後も「未保存」表示が消えなかった。
+      // 保存中に再編集した項目は現在値と食い違うため未保存のまま残る。
+      if (profileBaselineRef.current) {
+        for (const key of Object.keys(payload)) {
+          profileBaselineRef.current[key] = key === "birthday" ? (payload[key] || "") : payload[key];
+        }
       }
     }
     if (!wantsRename) {
@@ -663,6 +716,8 @@ export default function SettingsPage() {
     }
     // 2026-11-26 日次 #16: 改名成功時に旧名の保存済みアカウント行を新名へ移行する。
     const oldUsername = me.username;
+    // #5: 改名成功で baseline のユーザー名も進める (未保存表示を消す)。
+    if (profileBaselineRef.current) profileBaselineRef.current.username = newUsername;
     renameSavedAccount(oldUsername, newUsername);
     setSavedAccounts(readSavedAccounts());
     syncProfileFormFromUser(data2.user, sent);
@@ -990,6 +1045,11 @@ export default function SettingsPage() {
   }, []);
 
   const saveUiMode = async (mode: string) => {
+    // 2026-12-17 日次 #20: 現在選択中のモード再タップでは何もしない
+    // (従来は再保存＋リロードが走った)。
+    if (mode === uiMode) return;
+    // #5: 切替後のリロードで未保存編集が失われるため確認する。
+    if (!confirmUnsavedLeave()) return;
     // 2026-11-29 連続スイープ 1541 #9: 保存中ガード（state＋refの二重）。
     // 2つのモードを素早く押すと PATCH が2発飛び、先のリロードが後の
     // PATCH を中断しうるため、保存中は受け付けずリロードも最大1回だけにする。
@@ -1008,7 +1068,10 @@ export default function SettingsPage() {
         setMsg("UIモードを変更しました。反映のため画面をリロードします");
         mutate();
         if (!uiModeReloadTimerRef.current) {
-          uiModeReloadTimerRef.current = setTimeout(() => location.reload(), 800);
+          uiModeReloadTimerRef.current = setTimeout(() => {
+            unsavedLeavingRef.current = true;
+            location.reload();
+          }, 800);
         }
       } else {
         setUiMode(prev);
@@ -1137,6 +1200,12 @@ export default function SettingsPage() {
     // 400 になる二度手間だった。
     if (newPassword.length < 8) {
       setMsg("8文字以上必要です");
+      return;
+    }
+    // 2026-12-17 日次 #20: 72バイト上限も送る前に検査する
+    // (サーバー passwordSchema と同じ。日本語等は1文字で複数バイト)。
+    if (new TextEncoder().encode(newPassword).length > 72) {
+      setMsg("パスワードは72バイト以内で入力してください（日本語などは1文字で複数バイトになります）");
       return;
     }
     // 2026-12-10 日次 #4: 現在のパスワードと同じ新パスワードは送らない。
@@ -1304,6 +1373,13 @@ export default function SettingsPage() {
       setMsg("切り替えるアカウント名とパスワードを入力してください");
       return;
     }
+    // 2026-12-17 日次 #20: 現在のアカウントへの切替は実行しない。
+    if (me?.username && switchUsername.trim().toLowerCase() === String(me.username).toLowerCase()) {
+      setMsg("現在ログイン中のアカウントです");
+      return;
+    }
+    // #5: 切替で未保存編集が失われるため確認する。
+    if (!confirmUnsavedLeave()) return;
     setSwitchLoading(true);
     try {
       const result = await switchAccountWithPassword(switchUsername.trim(), switchPassword);
@@ -1321,10 +1397,15 @@ export default function SettingsPage() {
     }
     setMsg("アカウントを切り替えました");
     setSwitchPassword("");
+    unsavedLeavingRef.current = true;
     location.href = "/home";
   };
 
   const quickSwitchAccount = async (accountUsername: string) => {
+    // 2026-12-17 日次 #20: 現在のアカウント再タップでは切替を実行しない。
+    if (me?.username && accountUsername.toLowerCase() === String(me.username).toLowerCase()) return;
+    // #5: 切替で未保存編集が失われるため確認する。
+    if (!confirmUnsavedLeave()) return;
     // 2026-11-29 連続スイープ 1541 #10: 実行中は2回目の切替を始めない。
     if (quickSwitchUsername) return;
     setQuickSwitchUsername(accountUsername);
@@ -1345,6 +1426,7 @@ export default function SettingsPage() {
       setSavedAccounts(readSavedAccounts());
       return;
     }
+    unsavedLeavingRef.current = true;
     location.href = "/home";
   };
 
@@ -1379,6 +1461,92 @@ export default function SettingsPage() {
     const selected = bgmSongList.find((s) => s.id === bgmSong);
     return selected && !head.some((s) => s.id === selected.id) ? [...head, selected] : head;
   })();
+
+  // 2026-12-17 日次 #5: baseline (初期化時スナップショット) との比較で
+  // 未保存判定する。プロフィール保存で送る項目＋ユーザー名が対象。
+  // AIデータは別保存のため分けて数える。baseline 未設定 (読込前) は
+  // 未保存扱いしない。アバター/バナー読込中も離脱で失われるため含める。
+  const dirtyBase = profileBaselineRef.current;
+  const profileDirty = !!dirtyBase && (
+    displayName !== dirtyBase.displayName ||
+    bio !== dirtyBase.bio ||
+    profileLocation !== dirtyBase.location ||
+    website !== dirtyBase.website ||
+    birthday !== dirtyBase.birthday ||
+    avatarUrl !== dirtyBase.avatarUrl ||
+    bannerUrl !== dirtyBase.bannerUrl ||
+    normalizeSocialHandle(xHandle) !== dirtyBase.xHandle ||
+    normalizeSocialHandle(instagramHandle) !== dirtyBase.instagramHandle ||
+    username !== dirtyBase.username ||
+    customStatus !== dirtyBase.customStatus ||
+    avatarDecoration !== dirtyBase.avatarDecoration ||
+    JSON.stringify(equippedBadges) !== JSON.stringify(dirtyBase.badges || [])
+  );
+  const aiDirty = !!dirtyBase && aiPersonaNotes !== dirtyBase.aiPersonaNotes;
+  const unsaved = profileDirty || aiDirty || uploadingAvatar || uploadingBanner;
+  unsavedRef.current = unsaved;
+  // #5: リロード・タブを閉じる・外部遷移は beforeunload で確認する。
+  useEffect(() => {
+    if (!unsaved) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      // 確認済みの離脱 (UIモード切替のリロード・アカウント切替) では
+      // 二重に確認しない。
+      if (unsavedLeavingRef.current) return;
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [unsaved]);
+  // #5: ブラウザの戻る対策。未保存になった時点で同一URLのガード履歴を
+  // 1件積み、戻るでガードを越えたら確認する。キャンセル時はガードを
+  // 積み直して留まり、OK 時はもう1回戻って実際に離れる (タブ履歴が
+  // 残って設定画面内に留まった場合はガードを積み直す)。
+  useEffect(() => {
+    if (unsaved && !unsavedGuardRef.current) {
+      try {
+        window.history.pushState({ ...(window.history.state || {}), __xcordUnsavedGuard: true }, "", window.location.href);
+        unsavedGuardRef.current = true;
+      } catch {}
+    } else if (!unsaved && unsavedGuardRef.current) {
+      unsavedGuardRef.current = false;
+      // 保存で未保存が解消し、現在位置がガード履歴そのものなら取り除く
+      // (戻るを1回余分に押す必要をなくす)。タブ履歴の下にある場合は
+      // 触らない (越えた時点では未保存でないため素通りする)。
+      try {
+        if ((window.history.state as any)?.__xcordUnsavedGuard) window.history.back();
+      } catch {}
+    }
+  }, [unsaved]);
+  useEffect(() => {
+    const onPopState = () => {
+      if (!unsavedRef.current || unsavedLeavingRef.current) return;
+      // ガード履歴自体に戻っただけ (タブ履歴からの戻り) は設定画面内。
+      if ((window.history.state as any)?.__xcordUnsavedGuard) return;
+      if (confirmUnsavedLeave()) {
+        unsavedLeavingRef.current = true;
+        unsavedGuardRef.current = false;
+        window.history.back();
+        window.setTimeout(() => {
+          unsavedLeavingRef.current = false;
+          if (window.location.pathname === "/settings" && unsavedRef.current && !unsavedGuardRef.current) {
+            try {
+              window.history.pushState({ ...(window.history.state || {}), __xcordUnsavedGuard: true }, "", window.location.href);
+              unsavedGuardRef.current = true;
+            } catch {}
+          }
+        }, 300);
+      } else {
+        try {
+          window.history.pushState({ ...(window.history.state || {}), __xcordUnsavedGuard: true }, "", window.location.href);
+          unsavedGuardRef.current = true;
+        } catch {}
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // 2341 #1: me の再検証が成功するまでは設定画面を出さない
   // (旧アカウントの表示・保存・削除カードの誤作用を防ぐ)。
@@ -1469,6 +1637,9 @@ export default function SettingsPage() {
             <div>
               {/* 2026-11-27 AI-UI第2波 2-5 (6-11): 本家Xと同じく見出しは「設定」だけにする。キッカー「Xcord」を削除。 */}
               <h1 className="text-2xl md:text-3xl font-black tracking-tight">設定</h1>
+              {/* 2026-12-17 日次 #5: 未保存の変更があることを常時表示する
+                  (別タブにいても分かるよう見出し下に出す)。 */}
+              {unsaved && <div className="text-xs mt-1" style={{ color: "#d97706" }} role="status">未保存の変更があります</div>}
             </div>
             <Link href="/home" className="settings-back-btn" aria-label="設定を閉じる">
               <span>ESC</span>
@@ -1524,7 +1695,7 @@ export default function SettingsPage() {
                     className={`aspect-square rounded-xl border-2 flex flex-col items-center justify-center gap-1 p-1.5 transition-all press-scale ${avatarDecoration === id ? "border-[var(--accent)]" : "border-app hover:border-muted"}`}
                   >
                     <span className={`avatar-deco-swatch avatar-deco-${id} w-6 h-6`} />
-                    <span className="text-[11px] text-muted truncate w-full text-center">{AVATAR_DECORATION_LABELS[id]}</span>
+                    <span className="text-[10px] text-muted truncate w-full text-center">{AVATAR_DECORATION_LABELS[id]}</span>
                   </button>
                 ))}
               </div>
@@ -1558,7 +1729,10 @@ export default function SettingsPage() {
             <div className="grid gap-2 md:grid-cols-[1fr_auto] md:items-end">
               <div>
                 <input className="input" value={username} onChange={(e) => setUsername(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, "").slice(0, 20))} placeholder="username" />
-                <div className="text-xs text-muted mt-1 inline-flex items-center gap-1"><AtSign size={12} /> 英小文字・数字・_ の3〜20文字</div>
+                <div className="text-xs text-muted mt-1 inline-flex items-center gap-1"><AtSign size={12} /> 英小文字・数字・_ の3〜20文字（大文字は小文字に変換され、使えない文字は取り除かれます）</div>
+                {me?.username && username !== me.username && (
+                  <div className="text-xs mt-1" style={{ color: "#d97706" }} role="status">保存するとユーザー名が @{me.username} から @{username || "（空）"} に変わります</div>
+                )}
               </div>
               <div className="text-xs text-muted">変更時は下の現在のパスワード入力を使用</div>
             </div>
@@ -1628,7 +1802,10 @@ export default function SettingsPage() {
               </div>
             </div>
           </div>
-          <button className="btn" onClick={saveProfile} disabled={savingProfile || uploadingAvatar || uploadingBanner || !me}>保存</button>
+          <div className="flex items-center gap-3 flex-wrap">
+            <button className="btn" onClick={saveProfile} disabled={savingProfile || uploadingAvatar || uploadingBanner || !me}>保存</button>
+            {profileDirty && <span className="text-xs" style={{ color: "#d97706" }} role="status">未保存の変更があります</span>}
+          </div>
           {meError && <div className="text-sm text-red-400">プロフィールの読み込みに失敗しました。ページを再読み込みしてください。</div>}
         </div>
       )}
@@ -1636,15 +1813,12 @@ export default function SettingsPage() {
       {tab === "appearance" && (
         <div className="card space-y-4">
           <div>
-            <div className="appearance-heading"><div><p>APPEARANCE</p><h2>自分らしい空間に。</h2><span>テーマを選ぶとすぐにプレビュー。変更は自動で保存されます。</span></div></div>
-            <div className="appearance-themes">
+            <div className="font-bold mb-2">テーマ</div>
+            <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
               {THEMES.map((t) => (
-                <button type="button" key={t.id} onClick={() => changeTheme(t.id)} aria-pressed={theme === t.id} className={`appearance-theme ${theme === t.id ? "is-selected" : ""}`}>
-                  <span className="appearance-preview" style={{ background: t.color, color: t.ink }} aria-hidden="true">
-                    <span className="appearance-preview-rail" style={{ background: t.surface }}><i /><i /><i /></span>
-                    <span className="appearance-preview-content"><i style={{ background: t.surface }} /><i style={{ background: t.surface }} /><b style={{ background: accentColor }} /></span>
-                  </span>
-                  <span className="appearance-theme-info"><span><strong>{t.name}</strong><small>{t.desc}</small></span><span className="appearance-check">{theme === t.id ? "✓" : ""}</span></span>
+                <button key={t.id} onClick={() => changeTheme(t.id)} aria-pressed={theme === t.id} className={`p-3 rounded-lg border-2 text-left transition-all press-scale ${theme === t.id ? "border-[var(--accent)] ring-2 ring-[var(--accent)] animate-scale-in" : "border-transparent hover:border-app"}`} style={{ background: t.color }}>
+                  <div className="w-full h-16 rounded mb-2" style={{ background: t.color, border: "1px solid rgba(255,255,255,0.1)" }} />
+                  <div className={`text-sm font-medium ${t.id === "light" ? "text-black" : "text-white"}`}>{t.name}{theme === t.id ? " ✓ 選択中" : ""}</div>
                 </button>
               ))}
             </div>
@@ -1738,7 +1912,7 @@ export default function SettingsPage() {
           {UI_MODES.map((m) => {
             const Icon = m.icon;
             return (
-              <button key={m.id} onClick={() => saveUiMode(m.id)} disabled={savingUiMode} aria-pressed={uiMode === m.id} className={`w-full text-left p-4 rounded-lg border-2 flex items-start gap-3 transition-all press-scale ${uiMode === m.id ? "border-[var(--accent)] bg-[var(--accent)]/10 animate-scale-in" : "border-app hover:bg-tertiary"}`}>
+              <button key={m.id} onClick={() => saveUiMode(m.id)} disabled={savingUiMode || uiMode === m.id} aria-pressed={uiMode === m.id} className={`w-full text-left p-4 rounded-lg border-2 flex items-start gap-3 transition-all press-scale ${uiMode === m.id ? "border-[var(--accent)] bg-[var(--accent)]/10 animate-scale-in cursor-default" : "border-app hover:bg-tertiary"}`}>
                 <Icon size={24} className={uiMode === m.id ? "accent" : "text-muted"} />
                 <div>
                   <div className="font-bold">{m.name}{uiMode === m.id ? " ✓ 選択中" : ""}</div>
@@ -1793,6 +1967,17 @@ export default function SettingsPage() {
                 {showNewPassword2 ? <EyeOff size={18} /> : <Eye size={18} />}
               </button>
             </div>
+          </div>
+          {/* 2026-12-17 日次 #20: 要件と副作用を事前に表示する。 */}
+          <div className="text-xs text-muted space-y-1">
+            <div>新しいパスワードは8〜128文字・72バイト以内です（日本語などは1文字で複数バイトになります）。現在のパスワードと同じものは使えません。</div>
+            <div>変更すると、他の端末はログアウトされ、発行済みの復旧コードは失効します。必要なら変更後に復旧コードを再発行してください。</div>
+            {newPassword && (
+              <div role="status">
+                現在 {newPassword.length}文字 / {new TextEncoder().encode(newPassword).length}バイト
+                {newPassword.length < 8 ? "（8文字以上必要です）" : new TextEncoder().encode(newPassword).length > 72 ? "（72バイトを超えています）" : ""}
+              </div>
+            )}
           </div>
           <button className="btn" onClick={changePassword} disabled={changingPassword}>パスワードを変更</button>
         </div>
@@ -1892,7 +2077,10 @@ export default function SettingsPage() {
             </label>
             <div className="text-xs text-muted">{aiPersonaNotes.length}/12000文字</div>
           </div>
-          <button className="btn" onClick={saveAiProfile} disabled={savingAi || !me}>{savingAi ? "保存中..." : "AIデータを保存"}</button>
+          <div className="flex items-center gap-3 flex-wrap">
+            <button className="btn" onClick={saveAiProfile} disabled={savingAi || !me}>{savingAi ? "保存中..." : "AIデータを保存"}</button>
+            {aiDirty && <span className="text-xs" style={{ color: "#d97706" }} role="status">未保存の変更があります</span>}
+          </div>
         </div>
       )}
 
@@ -2007,8 +2195,9 @@ export default function SettingsPage() {
                     <button
                       type="button"
                       onClick={() => (tokenStatus === "valid" ? quickSwitchAccount(account.username) : setSwitchUsername(account.username))}
-                      disabled={isSwitching || quickSwitchUsername !== ""}
-                      className="flex items-center gap-3 min-w-0 flex-1 text-left"
+                      disabled={isCurrent || isSwitching || quickSwitchUsername !== ""}
+                      aria-current={isCurrent ? "true" : undefined}
+                      className={`flex items-center gap-3 min-w-0 flex-1 text-left ${isCurrent ? "cursor-default" : ""}`}
                     >
                       <div className="w-11 h-11 rounded-full accent-bg overflow-hidden flex items-center justify-center text-white font-bold shrink-0">
                         {/* B1以前の任意ホストアバターは描画せずイニシャルに落とす。 */}
@@ -2018,7 +2207,9 @@ export default function SettingsPage() {
                         <div className="font-medium truncate">{account.displayName || account.username}</div>
                         <div className="text-xs text-muted truncate">
                           @{account.username}
-                          {tokenStatus === "valid" ? (
+                          {isCurrent ? (
+                            <span className="ml-1.5 accent">・現在のアカウント</span>
+                          ) : tokenStatus === "valid" ? (
                             <span className="ml-1.5 accent">・{isSwitching ? "切り替え中…" : "タップで切り替え"}</span>
                           ) : tokenStatus === "expired" ? (
                             <span className="ml-1.5">・期限切れ：パスワードが必要</span>

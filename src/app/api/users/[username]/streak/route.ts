@@ -47,7 +47,17 @@ export async function GET(req: Request, context: { params: Promise<{ username: s
     if (!isLiveAdmin) {
       const [f, bb] = await Promise.all([
         prisma.follow.findUnique({ where: { followerId_followingId: { followerId: meId, followingId: user.id } } }),
-        prisma.block.findUnique({ where: { blockerId_blockedId: { blockerId: user.id, blockedId: meId } } }),
+        // 2026-12-17 日次 #20: 自分がブロックした相手の streak も
+        // 返さない (片方向ゲートの解消)。
+        prisma.block.findFirst({
+          where: {
+            OR: [
+              { blockerId: user.id, blockedId: meId },
+              { blockerId: meId, blockedId: user.id },
+            ],
+          },
+          select: { id: true },
+        }),
       ]);
       canView = (!user.isPrivate || !!f) && !bb;
     }

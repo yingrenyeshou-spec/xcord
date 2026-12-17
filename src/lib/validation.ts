@@ -24,13 +24,36 @@ export function normalizeSocialHandle(value: string): string {
     .replace(/\/$/, "");
 }
 export const SOCIAL_HANDLE_RE = /^[A-Za-z0-9_]{1,50}$/;
+// 2026-12-17 日次 #13: Instagram のユーザー名はピリオドを含む
+// (先頭・末尾・連続ピリオドは不可)。X と共通の正規表現では
+// ピリオド入りハンドルが登録できず、プロフィール保存全体が失敗した。
+export const INSTAGRAM_HANDLE_RE = /^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*$/;
 /** 正規化済みハンドルが有効ならその値、空なら null、不正なら undefined。 */
-export function parseSocialHandle(value: string | null | undefined): string | null | undefined {
+export function parseSocialHandle(
+  value: string | null | undefined,
+  kind: "x" | "instagram" = "x"
+): string | null | undefined {
   if (value == null) return null;
   const normalized = normalizeSocialHandle(value);
   if (!normalized) return null;
-  return SOCIAL_HANDLE_RE.test(normalized) ? normalized : undefined;
+  if (normalized.length > 50) return undefined;
+  const re = kind === "instagram" ? INSTAGRAM_HANDLE_RE : SOCIAL_HANDLE_RE;
+  return re.test(normalized) ? normalized : undefined;
 }
+// 2026-12-17 日次 #20: 表示名はゼロ幅文字だけ・改行入りを弾く
+// (無名表示・レイアウト崩れになる。絵文字の ZWJ 結合は壊さない
+// よう、ゼロ幅文字そのものではなく「可視文字が無い」場合だけ弾く)。
+export function isValidDisplayName(value: string): boolean {
+  if (/[\r\n]/.test(value)) return false;
+  return value.replace(/[\s\u00AD\u180E\u200B-\u200D\u2060\uFEFF]/g, "").length > 0;
+}
+export const displayNameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(30)
+  .regex(forbiddenControlChars, "制御文字は使用できません")
+  .refine(isValidDisplayName, "表示名に使用できない文字が含まれています");
 // 2026-12-13 連続スイープ 1541 #29: bcrypt は 72 バイト超を黙って
 // 切り捨てるため、新規パスワード (登録・変更・復旧) は UTF-8 で
 // 72 バイト以内を要求する。ログイン照合 (auth.ts の bcrypt.compare)

@@ -10,6 +10,7 @@ import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { getWebPushPublicKey, isWebPushConfigured } from "@/lib/webPush";
+import { lockAccountCredential } from "@/lib/accountCredentialLock";
 
 // 2026-12-12 連続スイープ 1541 #2: endpoint は既知のプッシュサービス
 // のホストだけを受け付ける。任意の https URL を保存できると、通知の
@@ -139,51 +140,64 @@ export async function POST(req: Request) {
     }
     return null;
   })();
-  let sessionDeviceId: string | null = null;
   const sid = (session.user as any).sid as string | undefined;
-  if (sid) {
-    const row = await prisma.loginSession
-      .findUnique({ where: { id: sid }, select: { deviceId: true } })
-      .catch(() => null);
-    sessionDeviceId = row?.deviceId ?? null;
-  }
-  const deviceId =
-    sessionDeviceId && (!claimedDeviceId || claimedDeviceId === sessionDeviceId)
-      ? sessionDeviceId
-      : null;
-  const sub = await prisma.pushSubscription.upsert({
-    where: { endpoint },
-    // createdAt も更新し、付け替え/再登録した端末を「最新」として扱う
-    // (上限超過時の最古削除で今登録した端末が消えないように)。
-    // deviceId が取れたときだけ上書きし、取れない再登録で既存の
-    // 対応付けを null に戻さない。
-    update: {
-      userId: session.user.id,
-      p256dh,
-      auth,
-      userAgent,
-      createdAt: new Date(),
-      ...(deviceId ? { deviceId } : {}),
-    },
-    create: { userId: session.user.id, endpoint, p256dh, auth, userAgent, deviceId },
+  // 2026-12-17 日次 #3: 登録を認証情報ロック内の Tx で行い、現
+  // セッション行の存在を再確認する。従来はロック無し upsert で、
+  // ログアウト／パスワード変更 (ロック内で購読削除) と競合すると
+  // 失効端末の購読が復活し、DM 本文入り Push が届き続けた。
+  // sid 無し旧 JWT は現セッションを確認できないため登録しない
+  // (アカウント切替トークン発行と同じ扱い。再ログインで紐付く)。
+  const sub = await prisma.$transaction(async (tx) => {
+    await lockAccountCredential(tx, session.user.id);
+    if (!sid) return null;
+    const loginSession = await tx.loginSession.findUnique({
+      where: { id: sid },
+      select: { userId: true, deviceId: true },
+    });
+    if (!loginSession || loginSession.userId !== session.user.id) return null;
+    const sessionDeviceId = loginSession.deviceId ?? null;
+    const deviceId =
+      sessionDeviceId && (!claimedDeviceId || claimedDeviceId === sessionDeviceId)
+        ? sessionDeviceId
+        : null;
+    const created = await tx.pushSubscription.upsert({
+      where: { endpoint },
+      // createdAt も更新し、付け替え/再登録した端末を「最新」として扱う
+      // (上限超過時の最古削除で今登録した端末が消えないように)。
+      // deviceId が取れたときだけ上書きし、取れない再登録で既存の
+      // 対応付けを null に戻さない。
+      update: {
+        userId: session.user.id,
+        p256dh,
+        auth,
+        userAgent,
+        createdAt: new Date(),
+        ...(deviceId ? { deviceId } : {}),
+      },
+      create: { userId: session.user.id, endpoint, p256dh, auth, userAgent, deviceId },
+    });
+    if (oldEndpoint && oldEndpoint !== endpoint && oldEndpoint.length <= 2048) {
+      await tx.pushSubscription.deleteMany({
+        where: { userId: session.user.id, endpoint: oldEndpoint },
+      });
+    }
+    // 2026-12-12 連続スイープ 1541 #2: ユーザーあたり上限を超えたら
+    // 最古の購読から削除する (送信増幅の防止)。
+    const excess = await tx.pushSubscription.findMany({
+      where: { userId: session.user.id },
+      orderBy: { createdAt: "desc" },
+      skip: MAX_PUSH_SUBSCRIPTIONS_PER_USER,
+      select: { id: true },
+    });
+    if (excess.length > 0) {
+      await tx.pushSubscription.deleteMany({
+        where: { id: { in: excess.map((row) => row.id) }, userId: session.user.id },
+      });
+    }
+    return created;
   });
-  if (oldEndpoint && oldEndpoint !== endpoint && oldEndpoint.length <= 2048) {
-    await prisma.pushSubscription
-      .deleteMany({ where: { userId: session.user.id, endpoint: oldEndpoint } })
-      .catch(() => {});
-  }
-  // 2026-12-12 連続スイープ 1541 #2: ユーザーあたり上限を超えたら
-  // 最古の購読から削除する (送信増幅の防止)。
-  const excess = await prisma.pushSubscription.findMany({
-    where: { userId: session.user.id },
-    orderBy: { createdAt: "desc" },
-    skip: MAX_PUSH_SUBSCRIPTIONS_PER_USER,
-    select: { id: true },
-  });
-  if (excess.length > 0) {
-    await prisma.pushSubscription
-      .deleteMany({ where: { id: { in: excess.map((s) => s.id) }, userId: session.user.id } })
-      .catch(() => {});
+  if (!sub) {
+    return NextResponse.json({ error: "セッションが無効です。再ログインしてください" }, { status: 401 });
   }
   return NextResponse.json({ ok: true, id: sub.id });
 }

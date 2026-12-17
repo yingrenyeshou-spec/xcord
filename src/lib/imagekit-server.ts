@@ -121,8 +121,18 @@ export async function isAttachmentUrlReferenced(url: string): Promise<boolean> {
     // 0541 DM #2: 従来の横断確認に無かった 2 モデルも追加する。
     prisma.logClip.findFirst({ where: scalarMatch("mediaUrl"), select: sel }),
     prisma.bdrPost.findFirst({ where: { OR: [scalarMatch("frontUrl"), scalarMatch("backUrl")] }, select: sel }),
+    // 2026-12-17 日次 #12: LiveStream サムネイル・RealMoji・
+    // BdrReaction の写真も参照確認に入れる (従来はアバター差し替え・
+    // アカウント削除で同一 URL が消えてサムネイル等が壊れた)。
+    prisma.liveStream.findFirst({ where: scalarMatch("thumbnailUrl"), select: sel }),
+    prisma.bdrRealmoji.findFirst({ where: scalarMatch("imageUrl"), select: sel }),
+    prisma.bdrReaction.findFirst({ where: scalarMatch("imageUrl"), select: sel }),
     // 2026-12-16 Amazon Music ダウンロード曲の音声 URL。
-    prisma.userTrack.findFirst({ where: scalarMatch("audioUrl"), select: sel }),
+    // #12: ジャケット画像 (coverUrl) も対で確認する。
+    prisma.userTrack.findFirst({
+      where: { OR: [scalarMatch("audioUrl"), scalarMatch("coverUrl")] },
+      select: sel,
+    }),
     ...imageArrayTables.map((table) =>
       prisma
         .$queryRawUnsafe(

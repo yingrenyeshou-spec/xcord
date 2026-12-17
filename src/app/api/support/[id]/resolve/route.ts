@@ -45,6 +45,11 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   if (ticket.kind !== "password") {
     return NextResponse.json({ error: "パスワード復旧チケットではありません" }, { status: 400 });
   }
+  // 2026-12-17 日次 #2: 解決済みチケットで再リセットできないようにする。
+  // ここは早期リターン用で、競合時の最終判定は下の原子的 claim が行う。
+  if (ticket.status !== "open") {
+    return NextResponse.json({ error: "このチケットは既に対応済みです" }, { status: 400 });
+  }
 
   const user = ticket.userId
     ? await prisma.user.findUnique({ where: { id: ticket.userId } })
@@ -61,15 +66,26 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   // ハッシュのみをユーザー行に書き、チケットは解決済みにする。
   // 入力した一時パスワードは管理者の画面にしか存在しないため、管理者が
   // ユーザーへ別経路 (連絡先情報に記載の手段) で伝える。
-  await prisma.$transaction([
-    prisma.user.update({ where: { id: user.id }, data: { passwordHash: hash } }),
-    prisma.loginSession.deleteMany({ where: { userId: user.id } }),
-    prisma.accountSwitchToken.deleteMany({ where: { userId: user.id } }),
-    prisma.supportTicket.update({
-      where: { id: params.id },
-      data: { status: "resolved", resolvedAt: new Date() },
-    }),
-  ]);
+  // 2026-12-17 日次 #2: status="open" の原子的 claim を先に行い、claim に
+  // 勝ったリクエストだけがパスワード変更・セッション失効を実行する
+  // (同時 POST や解決済みチケットへの再 POST で二重リセットしない)。
+  try {
+    await prisma.$transaction(async (tx) => {
+      const claimed = await tx.supportTicket.updateMany({
+        where: { id: params.id, status: "open", kind: "password" },
+        data: { status: "resolved", resolvedAt: new Date() },
+      });
+      if (claimed.count === 0) throw new Error("SUPPORT_TICKET_ALREADY_RESOLVED");
+      await tx.user.update({ where: { id: user.id }, data: { passwordHash: hash } });
+      await tx.loginSession.deleteMany({ where: { userId: user.id } });
+      await tx.accountSwitchToken.deleteMany({ where: { userId: user.id } });
+    });
+  } catch (e: any) {
+    if (e?.message === "SUPPORT_TICKET_ALREADY_RESOLVED") {
+      return NextResponse.json({ error: "このチケットは既に対応済みです" }, { status: 400 });
+    }
+    throw e;
+  }
   // 2026-12-10 日次 #1: サイト管理者の操作を監査ログに残す (serverId は NULL)。
   await logAudit({
     actorId: session.user.id,

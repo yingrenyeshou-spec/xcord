@@ -10,7 +10,7 @@ import { isValidDecorationId, sanitizeBadgeIds } from "@/lib/badges";
 import { isRateLimited } from "@/lib/rateLimit";
 import { isValidProfileImageUrl } from "@/lib/imagekitUrl";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
-import { bioSchema, forbiddenControlChars, isValidAccentColor, isValidThemeId, passwordSchema } from "@/lib/validation";
+import { bioSchema, forbiddenControlChars, INSTAGRAM_HANDLE_RE, isValidAccentColor, isValidDisplayName, isValidThemeId, passwordSchema } from "@/lib/validation";
 import { isReservedUsername } from "@/lib/reserved-paths";
 import { isUsernameReservedForOther, reserveDeletedUsername, reserveOldUsername } from "@/lib/usernameReservation";
 import { deleteImageKitAttachments } from "@/lib/imagekit-server";
@@ -41,6 +41,50 @@ function normalizeSocialHandleServer(value: string): string {
     .replace(/\/$/, "");
 }
 
+// 2026-12-17 日次 #20: GET / PATCH 共通の返却項目。PATCH が全カラム
+// (pinned*Ids・progressMigratedAt 等) を返していたため、必要項目に絞る。
+const ME_SELECT = {
+  id: true,
+  username: true,
+  displayName: true,
+  bio: true,
+  location: true,
+  website: true,
+  birthday: true,
+  avatarUrl: true,
+  bannerUrl: true,
+  xHandle: true,
+  instagramHandle: true,
+  onboardingDone: true,
+  theme: true,
+  accentColor: true,
+  uiMode: true,
+  isPrivate: true,
+  hideOnlineStatus: true,
+  hideActivity: true,
+  status: true,
+  customStatus: true,
+  avatarDecoration: true,
+  badges: true,
+  aiPersonaNotes: true,
+  createdAt: true,
+  isVerified: true,
+  isAdmin: true,
+  notifyLikes: true,
+  notifyReposts: true,
+  notifyReplies: true,
+  notifyMentions: true,
+  notifyFollows: true,
+  notifyGameHosted: true,
+  notifyAnnouncement: true,
+  notifyPosts: true,
+  notifyFollowRequests: true,
+  notifyQuotes: true,
+  notifyGroups: true,
+  notifyBanner: true,
+  sensitiveVisibility: true,
+} as const;
+
 export async function GET() {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
@@ -53,47 +97,7 @@ export async function GET() {
   // 同期はログイン時（auth.ts の jwt コールバック）とフォロー成立時（follow ルート）で行う。
   const user = await prisma.user.findUnique({
     where: { id: session.user.id },
-    select: {
-      id: true,
-      username: true,
-      displayName: true,
-      bio: true,
-      location: true,
-      website: true,
-      birthday: true,
-      avatarUrl: true,
-      bannerUrl: true,
-      xHandle: true,
-      instagramHandle: true,
-      onboardingDone: true,
-      theme: true,
-      accentColor: true,
-      uiMode: true,
-      isPrivate: true,
-      hideOnlineStatus: true,
-      hideActivity: true,
-      status: true,
-      customStatus: true,
-      avatarDecoration: true,
-      badges: true,
-      aiPersonaNotes: true,
-      createdAt: true,
-      isVerified: true,
-      isAdmin: true,
-      notifyLikes: true,
-      notifyReposts: true,
-      notifyReplies: true,
-      notifyMentions: true,
-      notifyFollows: true,
-      notifyGameHosted: true,
-      notifyAnnouncement: true,
-      notifyPosts: true,
-      notifyFollowRequests: true,
-      notifyQuotes: true,
-      notifyGroups: true,
-      notifyBanner: true,
-      sensitiveVisibility: true,
-    },
+    select: ME_SELECT,
   });
   // 2026-12-13 連続スイープ 1541 #57: ユーザー行が無いセッション
   // (削除直後など) で null を 200 で返さず、PATCH と同じ 404 にする。
@@ -168,6 +172,8 @@ export async function PATCH(req: Request) {
     if (v.length === 0) return NextResponse.json({ error: "表示名を入力してください" }, { status: 400 });
     if (v.length > 30) return NextResponse.json({ error: "表示名は30文字までです" }, { status: 400 });
     if (!forbiddenControlChars.test(v)) return NextResponse.json({ error: "表示名に制御文字は使用できません" }, { status: 400 });
+    // 2026-12-17 日次 #20: ゼロ幅文字だけ・改行入りの表示名を弾く。
+    if (!isValidDisplayName(v)) return NextResponse.json({ error: "表示名に使用できない文字が含まれています" }, { status: 400 });
     data.displayName = v;
   }
   if (typeof body.bio === "string") {
@@ -316,7 +322,8 @@ export async function PATCH(req: Request) {
     const raw = body.instagramHandle === null ? "" : normalizeSocialHandleServer(body.instagramHandle);
     if (raw.length > 50) return NextResponse.json({ error: "Instagramハンドルは50文字までです" }, { status: 400 });
     const v = raw || null;
-    if (v !== null && !HANDLE_RE.test(v)) return NextResponse.json({ error: "Instagramハンドルは英数字と _ のみ使用できます" }, { status: 400 });
+    // 2026-12-17 日次 #13: Instagram はピリオド入り可 (専用正規表現)。
+    if (v !== null && !INSTAGRAM_HANDLE_RE.test(v)) return NextResponse.json({ error: "Instagramハンドルは英数字と _ と . のみ使用できます" }, { status: 400 });
     if (v !== null && !forbiddenControlChars.test(v)) return NextResponse.json({ error: "Instagramハンドルに制御文字は使用できません" }, { status: 400 });
     data.instagramHandle = v;
   }
@@ -507,7 +514,7 @@ export async function PATCH(req: Request) {
         const stillThere = await tx.user.findUnique({ where: { id: session.user.id }, select: { id: true } });
         throw new Error(stillThere ? "ME_CONFLICT" : "ME_NOT_FOUND");
       }
-      const user = await tx.user.findUnique({ where: { id: session.user.id } });
+      const user = await tx.user.findUnique({ where: { id: session.user.id }, select: ME_SELECT });
       if (!user) throw new Error("ME_NOT_FOUND");
       const approvedIds: string[] = [];
       // 2026-11-20 07:41 #4: 鍵解除 (公開化) したら、残っている
@@ -721,6 +728,10 @@ export async function PATCH(req: Request) {
         const nextBio = cur.bio.replace(new RegExp(`@${escapeRegExp(oldName)}(?![a-zA-Z0-9_])`, "gi"), `@${newName}`);
         if (nextBio !== cur.bio) {
           await prisma.user.update({ where: { id: session.user.id }, data: { bio: nextBio } });
+          // 2026-12-17 日次 #20: 応答の user.bio にも書き換え後を
+          // 反映する。従来は旧メンション入りの bio が返り、フォームに
+          // 戻って次回保存で旧名が復活した。
+          updated.bio = nextBio;
         }
       }
     } catch {
@@ -775,8 +786,9 @@ export async function PATCH(req: Request) {
   if (typeof data.hideOnlineStatus === "boolean" || typeof data.status === "string") {
     pushPresenceSettings(session.user.id, { hidden: data.hideOnlineStatus, status: data.status });
   }
-  // パスワードハッシュなどの機密項目をレスポンスに含めない
-  const { passwordHash: _ph, ...safeUser } = updated as any;
+  // 2026-12-17 日次 #20: updated は ME_SELECT で取得済み
+  // (パスワードハッシュ等の全カラム返却をやめる)。
+  const safeUser = updated;
   // 2026-11-29 連続スイープ 2341 #13: 改名時のメンション書き換え結果を
   // 返す（失敗があればクライアントに分かるようにする）。
   return NextResponse.json({ ok: true, user: safeUser, ...(mentionRewrite ? { mentionRewrite } : {}), ...(usernameReservationFailed ? { usernameReservationFailed: true } : {}) });
@@ -1126,6 +1138,50 @@ export async function DELETE(req: Request) {
             }),
           (r) => urls.push(r.frontUrl, r.backUrl)
         );
+        // 2026-12-17 日次 #12: LiveStream サムネイル・RealMoji・
+        // BdrReaction 写真・ダウンロード曲 (音声/ジャケット) も収集する。
+        // 行は user.delete のカスケードで消えるため、収集しないと
+        // ImageKit に残り URL を知る者が削除後も到達できた。
+        await collectChunked(
+          (cursor) =>
+            tx.liveStream.findMany({
+              where: { creatorId: myId, thumbnailUrl: { not: null }, ...(cursor ? { id: { gt: cursor } } : {}) },
+              orderBy: { id: "asc" },
+              take: 500,
+              select: { id: true, thumbnailUrl: true },
+            }),
+          (r) => urls.push(r.thumbnailUrl)
+        );
+        await collectChunked(
+          (cursor) =>
+            tx.bdrRealmoji.findMany({
+              where: { userId: myId, ...(cursor ? { id: { gt: cursor } } : {}) },
+              orderBy: { id: "asc" },
+              take: 500,
+              select: { id: true, imageUrl: true },
+            }),
+          (r) => urls.push(r.imageUrl)
+        );
+        await collectChunked(
+          (cursor) =>
+            tx.bdrReaction.findMany({
+              where: { userId: myId, imageUrl: { not: null }, ...(cursor ? { id: { gt: cursor } } : {}) },
+              orderBy: { id: "asc" },
+              take: 500,
+              select: { id: true, imageUrl: true },
+            }),
+          (r) => urls.push(r.imageUrl)
+        );
+        await collectChunked(
+          (cursor) =>
+            tx.userTrack.findMany({
+              where: { userId: myId, ...(cursor ? { id: { gt: cursor } } : {}) },
+              orderBy: { id: "asc" },
+              take: 500,
+              select: { id: true, audioUrl: true, coverUrl: true },
+            }),
+          (r) => urls.push(r.audioUrl, r.coverUrl)
+        );
 
         // ---- グループ作成者の譲渡 ----
         for (const g of createdGroups) {
@@ -1343,6 +1399,10 @@ export async function DELETE(req: Request) {
         candidateRefs,
         logClipRefs,
         bdrRefs,
+        liveStreamRefs,
+        bdrRealmojiRefs,
+        bdrReactionRefs,
+        userTrackRefs,
       ] = await Promise.all([
         prisma.user.findMany({ where: { OR: [{ avatarUrl: inChunk }, { bannerUrl: inChunk }] }, select: { avatarUrl: true, bannerUrl: true } }),
         prisma.post.findMany({
@@ -1379,6 +1439,15 @@ export async function DELETE(req: Request) {
           where: { OR: [{ frontUrl: inChunk }, { backUrl: inChunk }] },
           select: { frontUrl: true, backUrl: true },
         }),
+        // 2026-12-17 日次 #12: 他ユーザーの配信サムネイル・
+        // RealMoji 等が同じ URL を参照している場合は消さない。
+        prisma.liveStream.findMany({ where: { thumbnailUrl: inChunk }, select: { thumbnailUrl: true } }),
+        prisma.bdrRealmoji.findMany({ where: { imageUrl: inChunk }, select: { imageUrl: true } }),
+        prisma.bdrReaction.findMany({ where: { imageUrl: inChunk }, select: { imageUrl: true } }),
+        prisma.userTrack.findMany({
+          where: { OR: [{ audioUrl: inChunk }, { coverUrl: inChunk }] },
+          select: { audioUrl: true, coverUrl: true },
+        }),
       ]);
       markRows(userRefs as never, ["avatarUrl", "bannerUrl"]);
       markRows(postRefs as never, ["imageUrl", "images"]);
@@ -1399,6 +1468,10 @@ export async function DELETE(req: Request) {
       markRows(candidateRefs as never, ["imageUrl"]);
       markRows(logClipRefs as never, ["mediaUrl"]);
       markRows(bdrRefs as never, ["frontUrl", "backUrl"]);
+      markRows(liveStreamRefs as never, ["thumbnailUrl"]);
+      markRows(bdrRealmojiRefs as never, ["imageUrl"]);
+      markRows(bdrReactionRefs as never, ["imageUrl"]);
+      markRows(userTrackRefs as never, ["audioUrl", "coverUrl"]);
     }
     const deletable = urls.filter((u) => !referenced.has(u));
     for (let i = 0; i < deletable.length; i += 10) {

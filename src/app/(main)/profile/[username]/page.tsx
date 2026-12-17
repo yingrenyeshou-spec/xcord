@@ -1,5 +1,4 @@
 "use client";
-import { swrRequestUrl } from "@/lib/swrUrl";
 import { normalizeHandle } from "@/lib/displayName";
 import { SAFE_LINK_ATTRS, safeHref } from "@/lib/safeHref";
 import { useParams, useRouter } from "next/navigation";
@@ -27,12 +26,15 @@ import { getAttachmentKind } from "@/lib/attachments";
 import { findAttachmentMeta } from "@/lib/videoLimits";
 import { getSocket } from "@/lib/socket";
 
-const fetcher = async (key: string | readonly unknown[]) => {
-  const r = await fetch(swrRequestUrl(key));
+const fetcher = async (url: string) => {
+  const r = await fetch(url);
   // 2026-11-20 07:41 #5: !r.ok 時に throw し、SWR の error で失敗を表示する。
   // 従来は { error } を返し、投稿タブが「まだ投稿がありません」と誤表示された。
   if (!r.ok) {
-    const err: any = new Error(`読み込みに失敗しました (${r.status})`);
+    // 2026-12-17 日次 #19: レスポンス本文の error を捨てない。
+    // 従来はステータスだけの汎用文言で、429 の理由等が伝わらなかった。
+    const data: any = await r.json().catch(() => null);
+    const err: any = new Error(data?.error || `読み込みに失敗しました (${r.status})`);
     err.status = r.status;
     throw err;
   }
@@ -72,6 +74,8 @@ export default function ProfilePage() {
   const [followRequested, setFollowRequested] = useState<boolean | null>(null);
   const [postNotifySubscribed, setPostNotifySubscribed] = useState<boolean | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  // 2026-12-17 日次 #20: 「…」メニューの外側クリック/Esc 閉じ用。
+  const menuRef = useRef<HTMLDivElement>(null);
   const [showReport, setShowReport] = useState(false);
   const [pinLoading, setPinLoading] = useState(false);
   const [friendBusy, setFriendBusy] = useState(false);
@@ -96,10 +100,48 @@ export default function ProfilePage() {
     setFollowing(null);
     setFollowRequested(null);
     setPostNotifySubscribed(null);
-    setTab("posts");
+    // 2026-12-17 日次 #20: タブは URL の ?tab= から復元する
+    // (共有・リロード・戻るでタブが残る)。未知値は投稿タブ。
+    const tabParam = new URLSearchParams(window.location.search).get("tab");
+    setTab(tabParam === "replies" || tabParam === "likes" || tabParam === "media" ? tabParam : "posts");
     setMenuOpen(false);
     setShowReport(false);
   }, [username]);
+  // #20: ブラウザの戻る/進むで ?tab= が変わったらタブも合わせる。
+  useEffect(() => {
+    const onPopState = () => {
+      const tabParam = new URLSearchParams(window.location.search).get("tab");
+      const next = tabParam === "replies" || tabParam === "likes" || tabParam === "media" ? tabParam : "posts";
+      loadGenRef.current++;
+      setExtraPosts([]);
+      setExtraMedia([]);
+      setLoadingMore(false);
+      setPostsCursor(null);
+      setMediaCursor(null);
+      setTab(next);
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+    // loadGenRef は下で宣言される ref (同一レンダーで初期化済み)。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // #20: 「…」メニューは外側クリック (pointerdown) と Esc で閉じる。
+  // 従来はボタン再タップか項目選択でしか閉じなかった。
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [menuOpen]);
 
   const canViewPosts = !!user?.canViewPosts;
   const pinnedIds: string[] = canViewPosts ? user?.pinnedPostIds || [] : [];
@@ -128,7 +170,9 @@ export default function ProfilePage() {
     meSensitiveData?.id === meId && ["show", "blur", "hide"].includes(meSensitiveData?.sensitiveVisibility)
       ? meSensitiveData.sensitiveVisibility
       : "blur";
-  const { data: pinnedPosts, mutate: mutatePinned } = useSWR(
+  // 2026-12-17 日次 #7: ピン取得の error も受ける。失敗時に欄が無言で
+  // 消え、本体一覧からの除外だけが効いて投稿がどこにも出なかった。
+  const { data: pinnedPosts, error: pinnedError, mutate: mutatePinned } = useSWR(
     tab === "posts" && canViewPosts && pinnedIds.length > 0 && viewerKey
       ? [`/api/posts?scope=ids&ids=${pinnedIds.join(",")}`, viewerKey]
       : null,
@@ -155,7 +199,12 @@ export default function ProfilePage() {
   // nextCursor/nextCursorId を保持して使う。表示末尾の likedAt から
   // 作ると、隠れた区間（見られない投稿が続く範囲）で同じカーソルを
   // 無限に再要求した。
-  const [likesCursor, setLikesCursor] = useState<{ cursor: string; cursorId: string | null } | null>(null);
+  // 2026-12-17 日次 #8: 投稿/返信タブにも同じサーバーカーソルを保持する。
+  // ミュートワード等で表示0件の区間が続いても「もっと見る」で続きを
+  // 辿れるようにするため (サーバーが nextCursor を返す場合)。
+  const [postsCursor, setPostsCursor] = useState<{ cursor: string; cursorId: string | null } | null>(null);
+  // #8: メディアタブも同じ (表示0件でも続きを辿れる)。
+  const [mediaCursor, setMediaCursor] = useState<{ cursor: string; cursorId: string | null } | null>(null);
   const [hasMoreMedia, setHasMoreMedia] = useState(true);
   // 2026-12-12 連続スイープ 2341 #9: 「もっと見る」の世代トークン
   // (ProfileFollowListPage と同じ方式)。飛行中にタブ／ユーザーが
@@ -168,7 +217,8 @@ export default function ProfilePage() {
     setLoadingMore(false);
     setHasMorePosts(true);
     setHasMoreMedia(true);
-    setLikesCursor(null);
+    setPostsCursor(null);
+    setMediaCursor(null);
   }, [tab, username]);
   // 2026-11-29 連続スイープ 2341 #16: タブ切替はクリック時に extras を
   // setTab の前に消す。useEffect（描画後）での消去だけだと、切替直後の
@@ -178,8 +228,15 @@ export default function ProfilePage() {
     setExtraPosts([]);
     setExtraMedia([]);
     setLoadingMore(false);
-    setLikesCursor(null);
+    setPostsCursor(null);
+    setMediaCursor(null);
     setTab(next);
+    // 2026-12-17 日次 #20: タブを URL の ?tab= に残す (共有・リロードで
+    // 同じタブが開く)。履歴は増やさず replace する (戻るは直前ページへ)。
+    router.replace(
+      next === "posts" ? `/profile/${encodeURIComponent(username)}` : `/profile/${encodeURIComponent(username)}?tab=${next}`,
+      { scroll: false }
+    );
   };
   useEffect(() => {
     // 2026-11-28 0341 #18: 投稿・返信タブも { posts, hasMore } を返すため、
@@ -188,21 +245,26 @@ export default function ProfilePage() {
     if (!posts) return;
     if (!Array.isArray(posts)) {
       setHasMorePosts(!!posts?.hasMore);
-      // #32: 先頭ページのサーバーカーソルを保持する。
-      if (tab === "likes") setLikesCursor(posts?.nextCursor ? { cursor: posts.nextCursor, cursorId: posts.nextCursorId ?? null } : null);
+      // #32/#8: 先頭ページのサーバーカーソルを保持する (全タブ)。
+      setPostsCursor(posts?.nextCursor ? { cursor: posts.nextCursor, cursorId: posts.nextCursorId ?? null } : null);
     } else setHasMorePosts(posts.length >= 50);
   }, [posts, tab]);
   useEffect(() => {
     // 2026-11-22 1541 #17: サーバー返却の hasMore を使う (件数では判定しない)。
-    if (mediaPosts) setHasMoreMedia(!Array.isArray(mediaPosts) ? !!mediaPosts.hasMore : mediaPosts.length >= 50);
+    if (mediaPosts) {
+      setHasMoreMedia(!Array.isArray(mediaPosts) ? !!mediaPosts.hasMore : mediaPosts.length >= 50);
+      // #8: メディアもサーバーカーソルを保持する (表示0件の区間用)。
+      setMediaCursor(!Array.isArray(mediaPosts) && mediaPosts?.nextCursor ? { cursor: mediaPosts.nextCursor, cursorId: mediaPosts.nextCursorId ?? null } : null);
+    }
   }, [mediaPosts]);
 
   // 2026-11-28 0341 #18: 投稿・返信・いいねタブは { posts, hasMore } を返す
   // (サーバー駆動の hasMore)。旧形式の配列のまま返る場合も両対応する。
   // API エラー時 ({ error }) は空配列にし、スプレッドで落ちないようにする。
   const postsList: any[] = Array.isArray(posts) ? posts : (posts?.posts ?? []);
-  // #32: いいねタブは表示0件でもサーバーカーソルがあれば続きを辿れる。
-  const showMorePosts = !!postsList && hasMorePosts && (postsList.length > 0 || (tab === "likes" && !!likesCursor));
+  // #32/#8: 表示0件でもサーバーカーソルがあれば続きを辿れる (全タブ)。
+  // 追加読込分 (extraPosts) がある場合もボタンを残す。
+  const showMorePosts = !!posts && hasMorePosts && (postsList.length > 0 || extraPosts.length > 0 || !!postsCursor);
   // 2026-12-12 連続スイープ 2341 #16: 境界ずれで先頭ページと追加ページが
   // 重なっても描画時に dedup する (リポスト行は repostId 単位)。
   const visiblePosts: any[] = (() => {
@@ -266,9 +328,9 @@ export default function ProfilePage() {
     if (!user || loadingMore || !hasMorePosts) return;
     const all = [...(postsList || []), ...extraPosts];
     const last = all[all.length - 1];
-    // #32: いいねタブはサーバーカーソルを優先する（表示0件の区間も
-    // 前進できる）。無い場合だけ表示末尾から作る。
-    const serverCursor = tab === "likes" ? likesCursor : null;
+    // #32/#8: サーバーカーソルを優先する（表示0件の区間も前進できる。
+    // 全タブ）。無い場合だけ表示末尾から作る。
+    const serverCursor = postsCursor;
     if (!last && !serverCursor) return;
     const cursor = serverCursor?.cursor ?? (tab === "posts" ? last._sortAt || last.createdAt : tab === "likes" ? last.likedAt || last.createdAt : last.createdAt);
     const cursorId = serverCursor ? serverCursor.cursorId : tab === "posts" ? last.repostId || last.id : tab === "likes" ? last.likeReactionId || last.id : last.id;
@@ -286,8 +348,9 @@ export default function ProfilePage() {
       });
       // 2026-11-28 0341 #18: 投稿・返信・いいねタブはサーバー返却の hasMore を使う (件数では判定しない)。
       setHasMorePosts(data && !Array.isArray(data) ? !!data.hasMore : list.length >= 50);
-      // #32: 次ページのサーバーカーソルを保持する。
-      if (tab === "likes") setLikesCursor(data && !Array.isArray(data) && data.nextCursor ? { cursor: data.nextCursor, cursorId: data.nextCursorId ?? null } : null);
+      // #32/#8: 次ページのサーバーカーソルを保持する (全タブ)。
+      // 0件ページでもカーソルが進めば「もっと見る」で更に辿れる。
+      setPostsCursor(data && !Array.isArray(data) && data.nextCursor ? { cursor: data.nextCursor, cursorId: data.nextCursorId ?? null } : null);
     } catch {
       // 2026-11-20 07:41 #5: 追加読み込みの失敗時は hasMore を変えず、
       // 「もっと見る」を残して再試行できるようにする。
@@ -300,11 +363,14 @@ export default function ProfilePage() {
     if (!user || loadingMore || !hasMoreMedia) return;
     const all = [...mediaItems, ...extraMedia];
     const last = all[all.length - 1];
-    if (!last?.createdAt) return;
+    // #8: サーバーカーソルを優先する (表示0件の区間も前進できる)。
+    const cursor = mediaCursor?.cursor ?? last?.createdAt;
+    const cursorId = mediaCursor ? mediaCursor.cursorId : last?.id;
+    if (!cursor) return;
     const gen = loadGenRef.current;
     setLoadingMore(true);
     try {
-      const data = await fetcher(`/api/posts?scope=media&userId=${user.id}&cursor=${encodeURIComponent(last.createdAt)}&cursorId=${encodeURIComponent(last.id)}`);
+      const data = await fetcher(`/api/posts?scope=media&userId=${user.id}&cursor=${encodeURIComponent(cursor)}${cursorId ? `&cursorId=${encodeURIComponent(cursorId)}` : ""}`);
       if (gen !== loadGenRef.current) return;
       const list = Array.isArray(data) ? data : (data?.posts ?? []);
       setExtraMedia((prev) => {
@@ -313,6 +379,8 @@ export default function ProfilePage() {
       });
       // 2026-11-22 1541 #17: メディアタブはサーバー返却の hasMore を使う。
       setHasMoreMedia(data && !Array.isArray(data) ? !!data.hasMore : list.length >= 50);
+      // #8: 次ページのサーバーカーソルを保持する。
+      setMediaCursor(data && !Array.isArray(data) && data.nextCursor ? { cursor: data.nextCursor, cursorId: data.nextCursorId ?? null } : null);
     } catch {
       // 2026-11-20 07:41 #5: loadMorePosts と同じく、失敗時は再試行可能にする。
     } finally {
@@ -341,7 +409,8 @@ export default function ProfilePage() {
     setExtraPosts([]);
     setExtraMedia([]);
     setLoadingMore(false);
-    setLikesCursor(null);
+    setPostsCursor(null);
+    setMediaCursor(null);
     mutate();
     mutatePosts();
     mutateMedia();
@@ -748,10 +817,17 @@ export default function ProfilePage() {
   // 2026-12-10 日次 #20: 失敗画面に再読み込みボタン（mutate）を付ける。
   // 従来は文言だけで再試行がなく、投稿／メディアのエラー分岐にはあった。
   if (userError) {
+    // 2026-12-17 日次 #19: 本文のエラーを表示し、404/403 では再読み込みを
+    // 出さず戻る導線にする (再試行しても変わらないため)。
+    const noRetry = userError?.status === 404 || userError?.status === 403;
     return (
       <div className="flex-1 flex items-center justify-center text-muted">
-        {userError?.status === 404 ? "ユーザーが見つかりませんでした" : "読み込みに失敗しました"}
-        <button className="underline ml-2" onClick={() => mutate()}>再読み込み</button>
+        {userError?.message || (userError?.status === 404 ? "ユーザーが見つかりませんでした" : "読み込みに失敗しました")}
+        {noRetry ? (
+          <Link href="/home" className="underline ml-2">ホームへ戻る</Link>
+        ) : (
+          <button className="underline ml-2" onClick={() => mutate()}>再読み込み</button>
+        )}
       </div>
     );
   }
@@ -759,7 +835,8 @@ export default function ProfilePage() {
   if (user.error) {
     return (
       <div className="flex-1 flex items-center justify-center text-muted">
-        ユーザーが見つかりませんでした
+        {user.error}
+        <Link href="/home" className="underline ml-2">ホームへ戻る</Link>
       </div>
     );
   }
@@ -808,7 +885,9 @@ export default function ProfilePage() {
           従来はヘッダーが無く戻る手段がブラウザ頼みだった。ホームのヘッダーと
           同じ bg-primary/90 + backdrop-blur-xl、高さはX実寸の 53px。 */}
       <header className="sticky top-0 z-10 flex h-[53px] items-center gap-1 border-b border-app bg-primary/90 px-2 backdrop-blur-xl sm:gap-3 sm:px-4">
-        <button onClick={() => router.back()} aria-label="戻る" className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full text-primary transition-colors hover:bg-tertiary/60">
+        {/* 2026-12-17 日次 #20: 直接開いた場合 (履歴が無い) は router.back()
+            が無反応になるため、ホームへ送る。 */}
+        <button onClick={() => { if (window.history.length > 1) router.back(); else router.push("/home"); }} aria-label="戻る" className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full text-primary transition-colors hover:bg-tertiary/60">
           <ArrowLeft size={20} />
         </button>
         <div className="min-w-0 leading-tight">
@@ -842,15 +921,17 @@ export default function ProfilePage() {
                     無効化／グレー表示にする。従来は無条件の Link で、開くと
                     エラー表示だけが出た（ベル・フォローは無効化済み）。 */}
                 {isBlockedRelation ? (
-                  <span className="btn-ghost inline-flex !h-[34px] w-[34px] items-center justify-center border border-app !p-0 opacity-50 cursor-not-allowed" title="ブロック関係のためDMは送れません" aria-disabled="true"><MessageCircle size={16} /></span>
+                  <span className="btn-ghost inline-flex !h-[34px] w-[34px] items-center justify-center border border-app !p-0 opacity-50 cursor-not-allowed" title="ブロック関係のためDMは送れません" aria-disabled="true" aria-label="ブロック関係のためDMは送れません"><MessageCircle size={16} /></span>
                 ) : (
-                  <Link href={`/dm/${user.id}`} className="btn-ghost inline-flex !h-[34px] w-[34px] items-center justify-center border border-app !p-0" title="DM"><MessageCircle size={16} /></Link>
+                  <Link href={`/dm/${user.id}`} className="btn-ghost inline-flex !h-[34px] w-[34px] items-center justify-center border border-app !p-0" title="DM" aria-label={`${user.displayName}にDMを送る`}><MessageCircle size={16} /></Link>
                 )}
                 <button
                   onClick={togglePostNotify}
                   disabled={notifyBusy || bellUnavailable}
                   className={`btn-ghost inline-flex !h-[34px] w-[34px] items-center justify-center border border-app !p-0 ${isPostNotifySubscribed ? "accent" : ""} ${bellUnavailable ? "opacity-50 cursor-not-allowed" : ""}`}
                   title={isBlockedRelation ? "ブロック関係のため投稿通知は購読できません" : user.isPrivate && !isFollowing ? "鍵アカウントの投稿通知はフォロワーのみ購読できます" : isPostNotifySubscribed ? "投稿通知をオフにする" : "新しい投稿を通知で受け取る"}
+                  aria-label={isBlockedRelation ? "ブロック関係のため投稿通知は購読できません" : user.isPrivate && !isFollowing ? "鍵アカウントの投稿通知はフォロワーのみ購読できます" : isPostNotifySubscribed ? "投稿通知をオフにする" : "新しい投稿を通知で受け取る"}
+                  aria-pressed={!!isPostNotifySubscribed}
                 >
                   {isPostNotifySubscribed ? <BellRing size={16} /> : <Bell size={16} />}
                 </button>
@@ -864,10 +945,10 @@ export default function ProfilePage() {
                     </span>
                   )}
                 </div>
-                <div className="relative">
-                  <button onClick={() => setMenuOpen(!menuOpen)} aria-label="その他の操作" className="btn-ghost inline-flex !h-[34px] w-[34px] items-center justify-center border border-app !p-0"><MoreHorizontal size={16} /></button>
+                <div className="relative" ref={menuRef}>
+                  <button onClick={() => setMenuOpen(!menuOpen)} aria-label="その他の操作" aria-haspopup="menu" aria-expanded={menuOpen} className="btn-ghost inline-flex !h-[34px] w-[34px] items-center justify-center border border-app !p-0"><MoreHorizontal size={16} /></button>
                   {menuOpen && (
-                    <div className="absolute right-0 mt-1 bg-secondary border border-app rounded-lg shadow-xl z-20 w-40 overflow-hidden">
+                    <div role="menu" className="absolute right-0 mt-1 bg-secondary border border-app rounded-lg shadow-xl z-20 w-40 overflow-hidden">
                       {renderFriendMenuItem()}
                       <button onClick={toggleMute} disabled={muteBusy} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary disabled:opacity-50">
                         {user.isMuted ? "ミュート解除" : "ミュートする"}
@@ -1056,10 +1137,10 @@ export default function ProfilePage() {
             )}
             {mediaError && (
               <div className="p-8 text-center text-muted">
-                メディアの読み込みに失敗しました<button className="underline ml-2" onClick={() => mutateMedia()}>再読み込み</button>
+                {(mediaError as any)?.message || "メディアの読み込みに失敗しました"}<button className="underline ml-2" onClick={() => mutateMedia()}>再読み込み</button>
               </div>
             )}
-            {!mediaError && mediaPosts !== undefined && mediaItems.length === 0 && (
+            {!mediaError && mediaPosts !== undefined && mediaItems.length === 0 && extraMedia.length === 0 && !(hasMoreMedia && mediaCursor) && (
               <EmptyState
                 art="🖼️"
                 title="画像付きの投稿がまだありません"
@@ -1099,13 +1180,13 @@ export default function ProfilePage() {
                     ? formatDuration(findAttachmentMeta(p.attachmentMeta, src)?.durationSec)
                     : null;
                   return (
-                    <Link key={p.id} href={`/post/${p.id}`} className="relative aspect-square rounded-lg overflow-hidden bg-tertiary/30 block group">
+                    <Link key={p.id} href={`/post/${p.id}`} aria-label={isVideo ? "動画の投稿を開く" : isAudio ? "音声の投稿を開く" : "画像の投稿を開く"} className="relative aspect-square rounded-lg overflow-hidden bg-tertiary/30 block group">
                       {isVideo ? (
                         <video src={src} preload={sensitiveBlurred ? "none" : "metadata"} className={`w-full h-full object-cover ${sensitiveBlurred ? "blur-xl scale-110" : ""}`} />
                       ) : isAudio ? (
                         <span className="w-full h-full flex flex-col items-center justify-center gap-1 text-muted">
                           <Mic size={22} />
-                          <span className="text-[11px]">音声</span>
+                          <span className="text-[10px]">音声</span>
                         </span>
                       ) : (
                         <img src={optimizedImageUrl(src, 600)} loading="lazy" className={`w-full h-full object-cover transition-transform ${sensitiveBlurred ? "blur-xl scale-110" : "group-hover:scale-[1.03]"}`} alt="" />
@@ -1114,19 +1195,20 @@ export default function ProfilePage() {
                         <span className="absolute inset-0 flex items-center justify-center text-white text-[11px] font-bold bg-black/30">センシティブな内容</span>
                       )}
                       {isVideo && (
-                        <span className="absolute bottom-1.5 right-1.5 bg-black/70 text-white text-[11px] px-1.5 py-0.5 rounded tabular-nums">{videoDurationLabel ?? "動画"}</span>
+                        <span className="absolute bottom-1.5 right-1.5 bg-black/70 text-white text-[10px] px-1.5 py-0.5 rounded tabular-nums">{videoDurationLabel ?? "動画"}</span>
                       )}
                       {isAudio && (
-                        <span className="absolute bottom-1.5 right-1.5 bg-black/70 text-white text-[11px] px-1.5 py-0.5 rounded">音声</span>
+                        <span className="absolute bottom-1.5 right-1.5 bg-black/70 text-white text-[10px] px-1.5 py-0.5 rounded">音声</span>
                       )}
                     </Link>
                   );
                 })}
               </div>
             )}
-            {mediaItems.length > 0 && hasMoreMedia && (
+            {/* #8: 表示0件でもサーバーカーソルがあれば続きを辿れる。 */}
+            {hasMoreMedia && (mediaItems.length > 0 || extraMedia.length > 0 || !!mediaCursor) && (
               <button onClick={loadMoreMedia} disabled={loadingMore} className="w-full py-3 text-sm text-muted hover:text-primary disabled:opacity-50">
-                {loadingMore ? "読み込み中…" : "もっと見る"}
+                {loadingMore ? "読み込み中…" : mediaItems.length === 0 && extraMedia.length === 0 ? "続きを読み込む" : "もっと見る"}
               </button>
             )}
           </div>
@@ -1149,7 +1231,13 @@ export default function ProfilePage() {
             )}
             {postsError && (
               <div className="p-8 text-center text-muted">
-                投稿の読み込みに失敗しました<button className="underline ml-2" onClick={() => mutatePosts()}>再読み込み</button>
+                {(postsError as any)?.message || "投稿の読み込みに失敗しました"}<button className="underline ml-2" onClick={() => mutatePosts()}>再読み込み</button>
+              </div>
+            )}
+            {tab === "posts" && pinnedError && pinnedIds.length > 0 && !pinnedPosts?.length && (
+              <div className="p-4 text-center text-sm text-muted border-b border-app">
+                {(pinnedError as any)?.message || "ピン留め投稿の読み込みに失敗しました"}
+                <button className="underline ml-2" onClick={() => mutatePinned()}>再読み込み</button>
               </div>
             )}
             {tab === "posts" && pinnedPosts?.length > 0 && (
@@ -1168,7 +1256,7 @@ export default function ProfilePage() {
                 ))}
               </div>
             )}
-            {!postsError && posts !== undefined && postsList?.length === 0 && !(tab === "likes" && hasMorePosts && likesCursor) && (
+            {!postsError && posts !== undefined && postsList?.length === 0 && extraPosts.length === 0 && !(hasMorePosts && postsCursor) && !(tab === "posts" && (pinnedError || (pinnedPosts?.length ?? 0) > 0)) && (
               <EmptyState
                 art={tab === "likes" ? "💔" : tab === "replies" ? "💬" : "🌱"}
                 title={tab === "likes" ? "まだいいねした投稿がありません" : tab === "replies" ? "まだ返信がありません" : "まだ投稿がありません"}
@@ -1176,7 +1264,9 @@ export default function ProfilePage() {
               />
             )}
             {visiblePosts
-              .filter((p: any) => tab !== "posts" || !pinnedIds.includes(p.id))
+              // #7: ピン取得が成功したときだけ本体から除外する。失敗時は
+              // 本体に残し、投稿がどこにも出ない状態を防ぐ。
+              .filter((p: any) => tab !== "posts" || pinnedPosts === undefined || !pinnedIds.includes(p.id))
               .map((p: any, i: number) => (
                 <PostCard
                   key={p.repostId ? `rp-${p.repostId}` : p.id}
@@ -1202,7 +1292,7 @@ export default function ProfilePage() {
               ))}
             {postsList && showMorePosts && (
               <button onClick={loadMorePosts} disabled={loadingMore} className="w-full py-3 text-sm text-muted hover:text-primary border-t border-app disabled:opacity-50">
-                {loadingMore ? "読み込み中…" : "もっと見る"}
+                {loadingMore ? "読み込み中…" : visiblePosts.length === 0 ? "続きを読み込む" : "もっと見る"}
               </button>
             )}
           </div>
