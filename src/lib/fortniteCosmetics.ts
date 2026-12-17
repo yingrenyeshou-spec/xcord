@@ -539,6 +539,54 @@ export const SKINS: FortniteSkin[] = [
     price: 0,
     passOnly: true,
   },
+  // ---- 2026-12-17 L-51 Winterfest 2026 プレゼント報酬スキン ----
+  // Epic 公式（2026-12-17）：プレゼント4個開封で Snaffle、8個開封で
+  // Tanker 解放。イベント専用（passOnly 流儀＝非売品・ショップに出ない）。
+  // 色は xcord の色ブロック方式（公式アートは未導入）。
+  {
+    id: "snaffle",
+    name: "Snaffle",
+    description: "Winterfest 2026 のプレゼント4個開封で解放。",
+    set: "Winterfest 2026",
+    rarity: "epic",
+    shirtColor: "#c62828",
+    pantsColor: "#2e7d32",
+    skinColor: "#f2c89b",
+    accentColor: "#ffd54f",
+    price: 0,
+    passOnly: true,
+  },
+  {
+    id: "tanker",
+    name: "Tanker",
+    description: "Winterfest 2026 のプレゼント8個開封で解放。",
+    set: "Winterfest 2026",
+    rarity: "epic",
+    shirtColor: "#f48fb1",
+    pantsColor: "#37474f",
+    skinColor: "#f8bbd0",
+    accentColor: "#ffffff",
+    price: 0,
+    passOnly: true,
+  },
+  // ---- 2026-12-17 E-43 Infinite Progression Track 報酬 ----
+  // v44.10 ノート転載：連勝で進むトラックの報酬に Infinite Starbloom
+  // アウトフィット／ツルハシ／バックブリングと Infinite Glitter エモート。
+  // 解放に必要な連勝数は未確認のため、付与条件は確定まで保留
+  // （fortniteInfiniteTrack.ts）。非売品（passOnly 流儀）。
+  {
+    id: "infinite-starbloom",
+    name: "Infinite Starbloom",
+    description: "Infinite Progression Track の報酬アウトフィット。",
+    set: "Infinite Starbloom",
+    rarity: "legendary",
+    shirtColor: "#311b92",
+    pantsColor: "#1a237e",
+    skinColor: "#f2c89b",
+    accentColor: "#ff80ab",
+    price: 0,
+    passOnly: true,
+  },
 ];
 
 // ---- サイドキック（2026-12-04 L-35） ----
@@ -593,6 +641,24 @@ export const SIDEKICKS: SidekickDef[] = [
     accentColor: "#f48fb1",
     price: 1500,
     limitedUntil: ONE_PIECE_SALE_END_MS,
+  },
+  // L-51（2026-12-17）：Winterfest 2026 プレゼント報酬の雪だるま Sprite
+  // 「Snowbud」（Epic 公式）。xcord には Sprite コスメ種別がないため、
+  // 横を歩く相棒としてサイドキック種別で付与する。試合中の Sprite 効果
+  // （滑走速度アップ等）は未実装。非売品（passOnly）。
+  {
+    id: "snowbud",
+    name: "Snowbud",
+    description: "Winterfest 2026 のプレゼント報酬。雪だるまのSprite。",
+    set: "Winterfest 2026",
+    rarity: "epic",
+    icon: "⛄",
+    shirtColor: "#ffffff",
+    pantsColor: "#e1f5fe",
+    skinColor: "#ffffff",
+    accentColor: "#ff7043",
+    price: 0,
+    passOnly: true,
   },
 ];
 
@@ -745,6 +811,19 @@ export const GLIDERS: GliderDef[] = [
     colors: { canopy: "#26a69a", frame: "#ffd54f" },
     passOnly: true,
   },
+  // L-51（2026-12-17）：Winterfest 2026 プレゼント報酬グライダー
+  // 「Holiday Herald」（Epic 公式）。非売品（passOnly）。
+  {
+    id: "glider-holiday-herald",
+    name: "Holiday Herald",
+    description: "Winterfest 2026 のプレゼント報酬グライダー。",
+    set: "Winterfest 2026",
+    rarity: "epic",
+    price: 0,
+    shape: "standard",
+    colors: { canopy: "#c62828", frame: "#2e7d32" },
+    passOnly: true,
+  },
 ];
 
 export const PICKAXES: PickaxeDef[] = [
@@ -832,6 +911,40 @@ export const PICKAXES: PickaxeDef[] = [
     rarity: "epic",
     price: 0,
     colors: { head: "#26a69a", handle: "#37474f" },
+    passOnly: true,
+  },
+  // L-51（2026-12-17）：Winterfest 2026 プレゼント報酬ツルハシ2種
+  // （Epic 公式）。非売品（passOnly）。
+  {
+    id: "pickaxe-snowy-ravers",
+    name: "Snowy Ravers",
+    description: "Winterfest 2026 のプレゼント報酬ツルハシ。",
+    set: "Winterfest 2026",
+    rarity: "epic",
+    price: 0,
+    colors: { head: "#81d4fa", handle: "#37474f" },
+    passOnly: true,
+  },
+  {
+    id: "pickaxe-peppermint-thumper",
+    name: "Peppermint Thumper",
+    description: "Winterfest 2026 のプレゼント報酬ツルハシ。",
+    set: "Winterfest 2026",
+    rarity: "epic",
+    price: 0,
+    colors: { head: "#e53935", handle: "#ffffff" },
+    passOnly: true,
+  },
+  // E-43（2026-12-17）：Infinite Progression Track 報酬ツルハシ。
+  // 解放連勝数は未確認（fortniteInfiniteTrack.ts）。非売品。
+  {
+    id: "pickaxe-infinite-starbloom",
+    name: "Infinite Starbloom",
+    description: "Infinite Progression Track の報酬ツルハシ。",
+    set: "Infinite Starbloom",
+    rarity: "legendary",
+    price: 0,
+    colors: { head: "#ff80ab", handle: "#311b92" },
     passOnly: true,
   },
 ];
@@ -981,6 +1094,19 @@ export const CONTRAILS: ContrailDef[] = [
     price: 0,
     style: "sparkle",
     colors: { primary: "#ffd54f", secondary: "#26a69a" },
+    passOnly: true,
+  },
+  // L-51（2026-12-17）：Winterfest 2026 プレゼント報酬コントレイル
+  // 「Wintry Roadfaller」（Epic 公式）。非売品（passOnly）。
+  {
+    id: "contrail-wintry-roadfaller",
+    name: "Wintry Roadfaller",
+    description: "Winterfest 2026 のプレゼント報酬コントレイル。",
+    set: "Winterfest 2026",
+    rarity: "epic",
+    price: 0,
+    style: "dots",
+    colors: { primary: "#ffffff", secondary: "#81d4fa" },
     passOnly: true,
   },
 ];
@@ -1268,6 +1394,32 @@ export const SPRAYS: SprayDef[] = [
     colors: { primary: "#d4af37", secondary: "#5d4037" },
     passOnly: true,
   },
+  // L-51（2026-12-17）：Winterfest 2026 プレゼント報酬スプレー2種
+  // （Epic 公式）。非売品（passOnly）。
+  {
+    id: "spray-snaffles-walkabout",
+    name: "Snaffle's Walkabout",
+    description: "Winterfest 2026 のプレゼント報酬スプレー。",
+    set: "Winterfest 2026",
+    rarity: "rare",
+    price: 0,
+    glyph: "text",
+    text: "🎄",
+    colors: { primary: "#c62828", secondary: "#2e7d32" },
+    passOnly: true,
+  },
+  {
+    id: "spray-winter-flex",
+    name: "Winter Flex",
+    description: "Winterfest 2026 のプレゼント報酬スプレー。",
+    set: "Winterfest 2026",
+    rarity: "rare",
+    price: 0,
+    glyph: "text",
+    text: "💪",
+    colors: { primary: "#f48fb1", secondary: "#37474f" },
+    passOnly: true,
+  },
 ];
 
 /** スプレーのクールダウン（ms。連打防止）。 */
@@ -1333,6 +1485,9 @@ export const EMOTICONS: EmoticonDef[] = [
   // 本家はバナーアイコンだが xcord に種別がないため、同等の既存種別
   // （エモーティコン）に置き換えた。パス・クエスト専用（passOnly）で非売品。
   { id: "emoticon-treasure-hunt", name: "トレジャーハント", rarity: "rare", price: 0, icon: "🏴‍☠️", description: "宝探しの合図。", passOnly: true },
+  // L-51（2026-12-17）：Winterfest 2026 プレゼント報酬エモーティコン
+  // 「Deerest Holidays」（Epic 公式）。非売品（passOnly）。
+  { id: "emoticon-deerest-holidays", name: "Deerest Holidays", rarity: "rare", price: 0, icon: "🦌", description: "Winterfest 2026 のプレゼント報酬エモーティコン。", passOnly: true },
 ];
 
 // ---- トイ（2026-11-26 2330 #6） ----
@@ -1394,6 +1549,87 @@ export const GADGETS: GadgetDef[] = [
   { id: "gadget-portable-extractor", name: "ポータブルエクストラクター", rarity: "legendary", price: 0, icon: "🧲", description: "装備中のスプライトを、島のどこからでも抽出できるギズモ。1個のスプライトだけ抽出できる（使い切り）。" },
 ];
 
+// ---- バックブリング（2026-12-17 L-51） ----
+// 本家のバックブリングはロッカーの独立コスメ枠。xcord には種別自体が
+// 無く、Winterfest 2026 プレゼント報酬（Winter Kit Bag／Snow Scanner）と
+// Infinite Progression Track 報酬（Infinite Starbloom）の付与先が無かった
+// ため新設した。カタログ＋ロッカー装備＋アーカイブまで。試合中の背中
+// 描画は未実装（サイドキック新設時と同じ段階）。装備は「1個のみ・なし可」。
+
+/** バックブリング（背中に付けるコスメ）。 */
+export interface BackBlingDef {
+  id: string;
+  name: string;
+  description?: string;
+  set?: string;
+  rarity: Rarity;
+  /** ロッカー表示用の絵文字。 */
+  icon: string;
+  colors: { primary: string; secondary: string };
+  /** Vコイン価格。イベント報酬は 0（非売品）。 */
+  price: number;
+  /** パス・イベント専用。日替わりショップ・ロッカー購入の対象外。 */
+  passOnly?: boolean;
+}
+
+export const BACK_BLINGS: BackBlingDef[] = [
+  // L-51：Winterfest 2026 プレゼント報酬2種（Epic 公式）。非売品。
+  {
+    id: "backbling-winter-kit-bag",
+    name: "Winter Kit Bag",
+    description: "Winterfest 2026 のプレゼント報酬バックブリング。",
+    set: "Winterfest 2026",
+    rarity: "epic",
+    icon: "🎒",
+    colors: { primary: "#c62828", secondary: "#2e7d32" },
+    price: 0,
+    passOnly: true,
+  },
+  {
+    id: "backbling-snow-scanner",
+    name: "Snow Scanner",
+    description: "Winterfest 2026 のプレゼント報酬バックブリング。",
+    set: "Winterfest 2026",
+    rarity: "epic",
+    icon: "❄️",
+    colors: { primary: "#81d4fa", secondary: "#37474f" },
+    price: 0,
+    passOnly: true,
+  },
+  // E-43：Infinite Progression Track 報酬。解放連勝数は未確認。非売品。
+  {
+    id: "backbling-infinite-starbloom",
+    name: "Infinite Starbloom",
+    description: "Infinite Progression Track の報酬バックブリング。",
+    set: "Infinite Starbloom",
+    rarity: "legendary",
+    icon: "🌸",
+    colors: { primary: "#ff80ab", secondary: "#311b92" },
+    price: 0,
+    passOnly: true,
+  },
+];
+
+/**
+ * Winterfest 2026 報酬コスメの id 一覧（L-51 ロッカーフィルター用）。
+ * 本家は過去 Winterfest 分も含むフィルターだが、xcord で Winterfest
+ * 報酬として確定しているのはこの一覧のみ。
+ */
+export const WINTERFEST_COSMETIC_IDS: ReadonlySet<string> = new Set([
+  "snaffle",
+  "tanker",
+  "snowbud",
+  "backbling-winter-kit-bag",
+  "backbling-snow-scanner",
+  "pickaxe-snowy-ravers",
+  "pickaxe-peppermint-thumper",
+  "glider-holiday-herald",
+  "contrail-wintry-roadfaller",
+  "spray-snaffles-walkabout",
+  "spray-winter-flex",
+  "emoticon-deerest-holidays",
+]);
+
 interface CosmeticsSave {
   owned: string[];
   equipped: string;
@@ -1423,6 +1659,12 @@ interface CosmeticsSave {
    */
   ownedSidekicks?: string[];
   equippedSidekick?: string | null;
+  /**
+   * バックブリング（2026-12-17 L-51）。旧セーブには無いため optional。
+   * 装備は「1個のみ・なし可」のため equippedBackBling は string | null。
+   */
+  ownedBackBlings?: string[];
+  equippedBackBling?: string | null;
 }
 
 function loadSave(): CosmeticsSave {
@@ -1444,6 +1686,8 @@ function loadSave(): CosmeticsSave {
     ownedGadgets: [],
     ownedSidekicks: [],
     equippedSidekick: null,
+    ownedBackBlings: [],
+    equippedBackBling: null,
   };
   if (typeof localStorage === "undefined") return fallback;
   try {
@@ -1566,6 +1810,18 @@ function loadSave(): CosmeticsSave {
             typeof id === "string" && GADGETS.some((g) => g.id === id),
         )
       : [];
+    // バックブリング（2026-12-17 L-51）：旧セーブには無いので未所持・未装備。
+    const ownedBackBlings = Array.isArray(parsed.ownedBackBlings)
+      ? parsed.ownedBackBlings.filter(
+          (id): id is string =>
+            typeof id === "string" && BACK_BLINGS.some((b) => b.id === id),
+        )
+      : [];
+    const equippedBackBling =
+      typeof parsed.equippedBackBling === "string" &&
+      ownedBackBlings.includes(parsed.equippedBackBling)
+        ? parsed.equippedBackBling
+        : null;
     return {
       owned: ownedSkins.length > 0 ? ownedSkins : [DEFAULT_SKIN_ID],
       equipped,
@@ -1584,6 +1840,8 @@ function loadSave(): CosmeticsSave {
       ownedSidekicks,
       equippedSidekick,
       ownedGadgets,
+      ownedBackBlings,
+      equippedBackBling,
     };
   } catch {
     return fallback;
@@ -2196,6 +2454,86 @@ export function removeSidekick(id: string): boolean {
   return true;
 }
 
+// ---- バックブリング（2026-12-17 L-51） ----
+// サイドキックと同じ流儀。保存先は同じ localStorage
+// "xcord:fortnite:cosmetics"（ownedBackBlings / equippedBackBling）。
+
+export function getBackBlingById(id: string): BackBlingDef | undefined {
+  return BACK_BLINGS.find((b) => b.id === id);
+}
+
+/** バックブリングが今買えるか。パス・イベント専用（passOnly）は買えない。 */
+export function isBackBlingPurchasable(id: string): boolean {
+  const def = getBackBlingById(id);
+  if (!def) return false;
+  return !def.passOnly;
+}
+
+export function getOwnedBackBlingIds(): string[] {
+  return [...(loadSave().ownedBackBlings ?? [])];
+}
+
+export function isBackBlingOwned(id: string): boolean {
+  return getOwnedBackBlingIds().includes(id);
+}
+
+export function getEquippedBackBlingId(): string | null {
+  const save = loadSave();
+  const equipped = save.equippedBackBling ?? null;
+  if (
+    equipped !== null &&
+    (save.ownedBackBlings ?? []).includes(equipped) &&
+    getBackBlingById(equipped)
+  ) {
+    return equipped;
+  }
+  return null;
+}
+
+export function getEquippedBackBling(): BackBlingDef | null {
+  const id = getEquippedBackBlingId();
+  return id === null ? null : (getBackBlingById(id) ?? null);
+}
+
+/** バックブリングを解放する。既に所持・存在しない id は false。 */
+export function unlockBackBling(id: string): boolean {
+  if (!getBackBlingById(id)) return false;
+  const save = loadSave();
+  const owned = save.ownedBackBlings ?? [];
+  if (owned.includes(id)) return false;
+  owned.push(id);
+  save.ownedBackBlings = owned;
+  saveSave(save);
+  return true;
+}
+
+/** バックブリングを装備する／外す（null）。未所持・存在しない id は false。 */
+export function setEquippedBackBlingId(id: string | null): boolean {
+  if (id === null) {
+    const save = loadSave();
+    save.equippedBackBling = null;
+    saveSave(save);
+    return true;
+  }
+  if (!isBackBlingOwned(id) || !getBackBlingById(id)) return false;
+  const save = loadSave();
+  save.equippedBackBling = id;
+  saveSave(save);
+  return true;
+}
+
+/** バックブリングを所持から外す（取り消し・返品用）。 */
+export function removeBackBling(id: string): boolean {
+  if (!getBackBlingById(id)) return false;
+  const save = loadSave();
+  const owned = save.ownedBackBlings ?? [];
+  if (!owned.includes(id)) return false;
+  save.ownedBackBlings = owned.filter((x) => x !== id);
+  if (save.equippedBackBling === id) save.equippedBackBling = null;
+  saveSave(save);
+  return true;
+}
+
 // ---- アーカイブ（2026-11-27 0902 #3） ----
 // 本家 v21.30：ロッカーのコスメはアーカイブでき、アーカイブしたものは
 // 通常のロッカーに表示されなくなる。フィルター「アーカイブ済み」で
@@ -2216,6 +2554,7 @@ export type ArchivableKind =
   | "emoticon"
   | "toy"
   | "sidekick"
+  | "backBling"
   | "emote"
   | "music";
 
@@ -2228,7 +2567,8 @@ export type CosmeticsArchivableKind =
   | "spray"
   | "emoticon"
   | "toy"
-  | "sidekick";
+  | "sidekick"
+  | "backBling";
 
 const ARCHIVED_KEY = "xcord:fortnite:archived";
 
@@ -2388,6 +2728,17 @@ const ARCHIVE_META: Record<CosmeticsArchivableKind, ArchiveKindMeta> = {
     getEquippedId: () => getEquippedSidekickId() ?? "",
     resetEquipped: () => {
       setEquippedSidekickId(null);
+    },
+    defaultId: "",
+  },
+  // バックブリング（2026-12-17 L-51）：サイドキックと同じくデフォルト品なし。
+  backBling: {
+    exists: (id) => getBackBlingById(id) !== undefined,
+    isOwned: isBackBlingOwned,
+    getOwnedIds: getOwnedBackBlingIds,
+    getEquippedId: () => getEquippedBackBlingId() ?? "",
+    resetEquipped: () => {
+      setEquippedBackBlingId(null);
     },
     defaultId: "",
   },

@@ -33,6 +33,10 @@ import {
   type BattlePassReward,
 } from "@/lib/fortniteBattlePass";
 import FortniteSkinFigure from "./FortniteSkinFigure";
+import {
+  INFINITE_TRACK_REWARDS,
+  loadInfiniteStreak,
+} from "@/lib/fortniteInfiniteTrack";
 
 /** 受け取り直後の報酬（「装備する」ボタン用）。 */
 type LastClaimed =
@@ -554,6 +558,60 @@ export default function FortniteBattlePass(): React.JSX.Element {
             })}
           </div>
         ) : null}
+      </div>
+
+      {/* E-43（2026-12-17）：Infinite Progression Track。本家は
+          Season > Infinite Royale。連勝で進む報酬トラックで、報酬は
+          Infinite Starbloom 一式と Infinite Glitter エモート。
+          解放に必要な連勝数は公式未確認のため、条件表示は出さない。 */}
+      <div
+        data-testid="fortnite-infinite-track"
+        style={{
+          marginTop: 20,
+          padding: "12px 14px",
+          background: "#2a3040",
+          borderRadius: 8,
+        }}
+      >
+        <div style={{ fontSize: 16, fontWeight: 800 }}>
+          Infinite Progression Track
+        </div>
+        <div style={{ fontSize: 13, color: "#ffd54f", marginTop: 4 }}>
+          現在 {loadInfiniteStreak().current} 連勝 ／ 自己ベスト{" "}
+          {loadInfiniteStreak().best} 連勝
+        </div>
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))",
+            gap: 10,
+            marginTop: 10,
+          }}
+        >
+          {INFINITE_TRACK_REWARDS.map((r) => (
+            <div
+              key={r.id}
+              data-testid={`fortnite-infinite-track-${r.id}`}
+              style={{
+                padding: "10px 12px",
+                background: "#1b1f2a",
+                borderRadius: 8,
+                fontSize: 13,
+              }}
+            >
+              <div style={{ fontWeight: 700 }}>{r.label}</div>
+              <div style={{ color: "#b9c0d0", marginTop: 2 }}>
+                {r.kind === "skin"
+                  ? "アウトフィット"
+                  : r.kind === "pickaxe"
+                    ? "ツルハシ"
+                    : r.kind === "backBling"
+                      ? "バックブリング"
+                      : "エモート"}
+              </div>
+            </div>
+          ))}
+        </div>
       </div>
     </div>
   );

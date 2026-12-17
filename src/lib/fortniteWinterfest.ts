@@ -5,8 +5,16 @@
 // 日付判定はすべて JST（UTC+9）の暦日で行う。純粋関数が中心で、
 // localStorage への読み書きは末尾の薄いラッパだけ（プローブから直接呼べる）。
 
-import { addVCoins } from "./fortniteCurrency";
-import { unlockSkin } from "./fortniteCosmetics";
+import {
+  unlockBackBling,
+  unlockContrail,
+  unlockEmoticon,
+  unlockGlider,
+  unlockPickaxe,
+  unlockSidekick,
+  unlockSkin,
+  unlockSpray,
+} from "./fortniteCosmetics";
 
 /** Winterfest 開始日（JST 暦日）。 */
 export const WINTERFEST_START = { year: 2026, month: 12, day: 17 } as const;
@@ -63,37 +71,110 @@ export function isDoomsdayAvailable(date: Date = new Date()): boolean {
   return jstDayNumber(date) >= DOOMSDAY_START_DAY;
 }
 
+export type WinterfestPresentKind =
+  | "skin"
+  | "sidekick"
+  | "backBling"
+  | "pickaxe"
+  | "glider"
+  | "contrail"
+  | "spray"
+  | "emoticon"
+  | "jamTrack"
+  | "wrap";
+
 export interface WinterfestPresent {
   /** 1..14 */
   index: number;
-  kind: "vcoins" | "skin";
-  /** vcoins のときの付与量。 */
-  amount?: number;
-  /** skin のときのスキン id（fortniteCosmetics の SKINS）。 */
-  skinId?: string;
+  kind: WinterfestPresentKind;
+  /** 付与先コスメの id（fortniteCosmetics の各カタログ）。保留中は null。 */
+  cosmeticId: string | null;
   label: string;
+  /**
+   * 開封に必要な開封済み個数（スキンのみ。Epic 公式：4個開封で Snaffle、
+   * 8個開封で Tanker なので、それぞれ開封済み3個／7個以上で開けられる）。
+   */
+  requiresOpened?: number;
+  /**
+   * 保留中（開封不可）。jamTrack は公式名「Deck The Wall」確定だが
+   * xcord に Jam Track 種別・実音源が無い（シンセで曲を捏造しない）。
+   * wrap は14個目の中身が公式未発表（名称未確認）。
+   */
+  held?: boolean;
 }
 
 /**
- * プレゼント14個の内訳。7個目と14個目がスキン（開封数で解放される
- * 本家の形）。それ以外は Vコイン（ゲーム内獲得のみ・実課金なし）。
+ * プレゼント14個の内訳（2026-12-17 L-51、Epic 公式で確定）。
+ * Snaffle（4個目）／Tanker（8個目）／Snowbud／Winter Kit Bag／
+ * Snow Scanner／Snowy Ravers／Peppermint Thumper／Holiday Herald／
+ * Wintry Roadfaller／Deck The Wall／Snaffle's Walkabout／Winter Flex／
+ * Deerest Holidays の13種＋名称未確認の1個。
+ * 各プレゼントと中身の対応順は公式未発表のため、スキンの位置（4・8）
+ * 以外の並びは xcord の割り当て。旧仮内訳（Vコイン中心）は廃止。
+ * ボーナス Gizmo（Infinite Anchor 等）の付く条件は未確認のため未実装。
  */
 export const WINTERFEST_PRESENTS: WinterfestPresent[] = [
-  { index: 1, kind: "vcoins", amount: 100, label: "Vコイン ×100" },
-  { index: 2, kind: "vcoins", amount: 50, label: "Vコイン ×50" },
-  { index: 3, kind: "vcoins", amount: 100, label: "Vコイン ×100" },
-  { index: 4, kind: "vcoins", amount: 150, label: "Vコイン ×150" },
-  { index: 5, kind: "vcoins", amount: 50, label: "Vコイン ×50" },
-  { index: 6, kind: "vcoins", amount: 200, label: "Vコイン ×200" },
-  { index: 7, kind: "skin", skinId: "snow", label: "ホワイトスノー" },
-  { index: 8, kind: "vcoins", amount: 100, label: "Vコイン ×100" },
-  { index: 9, kind: "vcoins", amount: 150, label: "Vコイン ×150" },
-  { index: 10, kind: "vcoins", amount: 50, label: "Vコイン ×50" },
-  { index: 11, kind: "vcoins", amount: 200, label: "Vコイン ×200" },
-  { index: 12, kind: "vcoins", amount: 100, label: "Vコイン ×100" },
-  { index: 13, kind: "vcoins", amount: 250, label: "Vコイン ×250" },
-  { index: 14, kind: "skin", skinId: "frost-ranger", label: "フロストレンジャー" },
+  { index: 1, kind: "emoticon", cosmeticId: "emoticon-deerest-holidays", label: "Deerest Holidays" },
+  { index: 2, kind: "spray", cosmeticId: "spray-winter-flex", label: "Winter Flex" },
+  { index: 3, kind: "pickaxe", cosmeticId: "pickaxe-snowy-ravers", label: "Snowy Ravers" },
+  { index: 4, kind: "skin", cosmeticId: "snaffle", label: "Snaffle", requiresOpened: 3 },
+  { index: 5, kind: "backBling", cosmeticId: "backbling-winter-kit-bag", label: "Winter Kit Bag" },
+  { index: 6, kind: "contrail", cosmeticId: "contrail-wintry-roadfaller", label: "Wintry Roadfaller" },
+  { index: 7, kind: "glider", cosmeticId: "glider-holiday-herald", label: "Holiday Herald" },
+  { index: 8, kind: "skin", cosmeticId: "tanker", label: "Tanker", requiresOpened: 7 },
+  { index: 9, kind: "spray", cosmeticId: "spray-snaffles-walkabout", label: "Snaffle's Walkabout" },
+  { index: 10, kind: "pickaxe", cosmeticId: "pickaxe-peppermint-thumper", label: "Peppermint Thumper" },
+  { index: 11, kind: "backBling", cosmeticId: "backbling-snow-scanner", label: "Snow Scanner" },
+  { index: 12, kind: "sidekick", cosmeticId: "snowbud", label: "Snowbud" },
+  { index: 13, kind: "jamTrack", cosmeticId: null, label: "Deck The Wall", held: true },
+  { index: 14, kind: "wrap", cosmeticId: null, label: "？？？", held: true },
 ];
+
+/** プレゼント報酬コスメを付与する（保留中・id 無しは何もしない）。 */
+function grantPresentReward(present: WinterfestPresent): void {
+  if (present.held || !present.cosmeticId) return;
+  const id = present.cosmeticId;
+  switch (present.kind) {
+    case "skin":
+      unlockSkin(id);
+      break;
+    case "sidekick":
+      unlockSidekick(id);
+      break;
+    case "backBling":
+      unlockBackBling(id);
+      break;
+    case "pickaxe":
+      unlockPickaxe(id);
+      break;
+    case "glider":
+      unlockGlider(id);
+      break;
+    case "contrail":
+      unlockContrail(id);
+      break;
+    case "spray":
+      unlockSpray(id);
+      break;
+    case "emoticon":
+      unlockEmoticon(id);
+      break;
+    default:
+      break;
+  }
+}
+
+/**
+ * 開封済みプレゼントの報酬を再付与する（L-51 遡及）。
+ * 旧仮内訳で開封済みのユーザーにも、新内訳の対応コスメを付与する
+ * （旧 Vコインは回収しない）。unlock 系は冪等なので何度呼んでもよい。
+ */
+export function syncWinterfestRewards(): void {
+  for (const index of loadOpenedPresents()) {
+    const present = WINTERFEST_PRESENTS[index - 1];
+    if (present) grantPresentReward(present);
+  }
+}
 
 /**
  * プレゼント index（1..14）が開封可能か。
@@ -108,7 +189,13 @@ export function canOpenPresent(
   if (!Number.isInteger(index) || index < 1 || index > WINTERFEST_PRESENT_COUNT) return false;
   if (winterfestPhase(date) !== "active") return false;
   if (index > winterfestUnlockedCount(date)) return false;
-  return !opened.includes(index);
+  if (opened.includes(index)) return false;
+  const present = WINTERFEST_PRESENTS[index - 1];
+  if (!present || present.held) return false;
+  if (present.requiresOpened !== undefined && opened.length < present.requiresOpened) {
+    return false;
+  }
+  return true;
 }
 
 // ---- 保存（localStorage） ----
@@ -152,8 +239,7 @@ export function openPresent(
   const opened = loadOpenedPresents();
   if (!canOpenPresent(index, opened, date)) return null;
   const present = WINTERFEST_PRESENTS[index - 1];
-  if (present.kind === "vcoins" && present.amount) addVCoins(present.amount);
-  if (present.kind === "skin" && present.skinId) unlockSkin(present.skinId);
+  grantPresentReward(present);
   saveOpenedPresents([...opened, index].sort((a, b) => a - b));
   return present;
 }

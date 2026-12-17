@@ -61,6 +61,11 @@ export interface EmoteDef {
   description: string;
   /** 隠しエモート（裏技 F1。ショップに出さず、ロッカーにも未所持なら表示しない）。 */
   secret?: boolean;
+  /**
+   * イベント・トラック専用報酬（2026-12-17 E-43）。ショップの日替わり枠・
+   * ロッカー購入の対象外。コスメ側の passOnly と同じ流儀。
+   */
+  eventOnly?: boolean;
 }
 
 /** ループしないエモートの自動終了までの秒数。 */
@@ -235,6 +240,22 @@ export const EMOTES: EmoteDef[] = [
     music: "emote-dance",
     description: "ロビーの片隅でだけ踊れる、ひみつのダンス。",
     secret: true,
+  },
+  {
+    // E-43（2026-12-17）：v44.10 Infinite Progression Track の報酬
+    // エモート「Infinite Glitter」。解放に必要な連勝数は未確認のため
+    // 付与条件は確定まで保留（fortniteInfiniteTrack.ts）。
+    // モーションは既存の spin を流用（公式モーションは未確認）。
+    id: "infinite-glitter",
+    name: "Infinite Glitter",
+    rarity: "legendary",
+    price: 0,
+    motion: "spin",
+    loop: true,
+    traversal: false,
+    music: null,
+    description: "Infinite Progression Track の報酬エモート。",
+    eventOnly: true,
   },
 ];
 

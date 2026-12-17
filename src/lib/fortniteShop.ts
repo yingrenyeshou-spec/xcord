@@ -597,7 +597,7 @@ export function getDailyCosmeticShop(date: Date = new Date()): CosmeticShopItem[
     DAILY_COSMETIC_SHOP_PICKAXE_COUNT,
   ).map((p) => ({ kind: "pickaxe" as const, id: p.id, price: p.price }));
   const emotes = pick(
-    EMOTES.filter((e) => e.id !== "wave" && !e.secret),
+    EMOTES.filter((e) => e.id !== "wave" && !e.secret && !e.eventOnly),
     DAILY_COSMETIC_SHOP_EMOTE_COUNT,
   ).map((e) => ({ kind: "emote" as const, id: e.id, price: e.price }));
   // ロビー音楽（1902 #2）：ショップ経路のトラックから2曲。価格は

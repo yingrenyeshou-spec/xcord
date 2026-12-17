@@ -6,6 +6,7 @@
 // 購入は Vコイン（ゲーム内通貨）のみ。課金はなし。
 import { useState } from "react";
 import {
+  BACK_BLINGS,
   CONTRAILS,
   DEFAULT_CONTRAIL_ID,
   DEFAULT_EMOTICON_ID,
@@ -22,6 +23,11 @@ import {
   SKINS,
   SPRAYS,
   TOYS,
+  WINTERFEST_COSMETIC_IDS,
+  getBackBlingById,
+  getContrailById,
+  getEmoticonById,
+  getEquippedBackBlingId,
   getEquippedContrailId,
   getEquippedEmoticonId,
   getEquippedGliderId,
@@ -30,6 +36,7 @@ import {
   getEquippedSkinId,
   getEquippedSprayId,
   getEquippedToyId,
+  getOwnedBackBlingIds,
   getOwnedContrailIds,
   getOwnedEmoticonIds,
   getOwnedGadgetIds,
@@ -39,11 +46,15 @@ import {
   getOwnedSkinIds,
   getOwnedSprayIds,
   getOwnedToyIds,
+  getPickaxeById,
+  getSprayById,
   isArchived,
+  isBackBlingPurchasable,
   isSidekickPurchasable,
   isSkinPurchasable,
   setArchived,
   setArchivedFlag,
+  setEquippedBackBlingId,
   setEquippedContrail,
   setEquippedEmoticon,
   setEquippedGlider,
@@ -52,6 +63,7 @@ import {
   setEquippedSkin,
   setEquippedSpray,
   setEquippedToy,
+  unlockBackBling,
   unlockContrail,
   unlockEmoticon,
   unlockGlider,
@@ -61,6 +73,7 @@ import {
   unlockSpray,
   unlockToy,
   type ArchivableKind,
+  type BackBlingDef,
   type ContrailDef,
   type CosmeticsArchivableKind,
   type EmoticonDef,
@@ -78,6 +91,7 @@ import {
   EMOTE_WHEEL_CUSTOM_COUNT,
   EMOTES,
   getBuiltInEmoteIdForSkin,
+  getEmoteById,
   getEmoteWheelSlots,
   getEquippedBuiltInEmoteId,
   getEquippedEmoteId,
@@ -111,11 +125,12 @@ import { RARITY_COLORS, RARITY_LABELS } from "@/lib/fortniteTypes";
  * どちらも関数宣言のみで、使うのは描画時だけのため問題ない。 */
 import { SkinPreview3D } from "./FortniteLobby";
 
-type LockerTab = "skin" | "sidekick" | "glider" | "pickaxe" | "contrail" | "spray" | "emoticon" | "toy" | "gadget" | "emote" | "music";
+type LockerTab = "skin" | "sidekick" | "backBling" | "glider" | "pickaxe" | "contrail" | "spray" | "emoticon" | "toy" | "gadget" | "emote" | "music";
 
 const TABS: { id: LockerTab; label: string }[] = [
   { id: "skin", label: "スキン" },
   { id: "sidekick", label: "サイドキック" },
+  { id: "backBling", label: "バックブリング" },
   { id: "glider", label: "グライダー" },
   { id: "pickaxe", label: "ツルハシ" },
   { id: "contrail", label: "コントレイル" },
@@ -432,6 +447,9 @@ export default function FortniteLocker() {
   /** 装備中のサイドキック（2026-12-04 L-35。null＝相棒なし）。 */
   const [equippedSidekickId, setEquippedSidekickIdState] = useState<string | null>(() => getEquippedSidekickId());
   const [ownedSidekickIds, setOwnedSidekickIds] = useState<string[]>(() => getOwnedSidekickIds());
+  /** 装備中のバックブリング（2026-12-17 L-51。null＝なし）。 */
+  const [equippedBackBlingId, setEquippedBackBlingIdState] = useState<string | null>(() => getEquippedBackBlingId());
+  const [ownedBackBlingIds, setOwnedBackBlingIds] = useState<string[]>(() => getOwnedBackBlingIds());
   const [equippedGliderId, setEquippedGliderId] = useState<string>(() => getEquippedGliderId());
   const [ownedGliderIds, setOwnedGliderIds] = useState<string[]>(() => getOwnedGliderIds());
   const [equippedPickaxeId, setEquippedPickaxeId] = useState<string>(() => getEquippedPickaxeId());
@@ -465,7 +483,7 @@ export default function FortniteLocker() {
   const [balance, setBalance] = useState<number>(() => getVCoinBalance());
   const [message, setMessage] = useState<string>("");
   /** アーカイブ表示（0902 #3）：通常＝アーカイブ済みを隠す／アーカイブ済み＝それだけ出す。 */
-  const [archiveView, setArchiveView] = useState<"normal" | "archived">("normal");
+  const [archiveView, setArchiveView] = useState<"normal" | "archived" | "winterfest">("normal");
   /** エモートプレビュー（1902 A-2）：試しに踊らせているエモート（null = 未選択）。 */
   const [previewEmote, setPreviewEmote] = useState<EmoteDef | null>(null);
   /** エモートプレビューの再生回数（同じエモートをもう一度押したときの再再生用）。 */
@@ -485,6 +503,7 @@ export default function FortniteLocker() {
   const equippedSkin = SKINS.find((s) => s.id === equippedSkinId) ?? SKINS[0];
   /** 装備中のサイドキック（null＝相棒なし。スキン表示と混同しないよう別変数）。 */
   const equippedSidekick = equippedSidekickId === null ? null : (SIDEKICKS.find((s) => s.id === equippedSidekickId) ?? null);
+  const equippedBackBling = equippedBackBlingId === null ? null : (BACK_BLINGS.find((b) => b.id === equippedBackBlingId) ?? null);
   const equippedGlider = GLIDERS.find((g) => g.id === equippedGliderId) ?? GLIDERS[0];
   const equippedPickaxe = PICKAXES.find((p) => p.id === equippedPickaxeId) ?? PICKAXES[0];
   const equippedContrail = CONTRAILS.find((c) => c.id === equippedContrailId) ?? CONTRAILS[0];
@@ -510,6 +529,7 @@ export default function FortniteLocker() {
   const refreshOwned = () => {
     setEquippedSkinId(getEquippedSkinId());
     setEquippedSidekickIdState(getEquippedSidekickId());
+    setEquippedBackBlingIdState(getEquippedBackBlingId());
     setEquippedGliderId(getEquippedGliderId());
     setEquippedPickaxeId(getEquippedPickaxeId());
     setEquippedContrailId(getEquippedContrailId());
@@ -520,6 +540,7 @@ export default function FortniteLocker() {
     setBgmTrackId(getLobbyBgmTrackId());
     setOwnedSkinIds(getOwnedSkinIds());
     setOwnedSidekickIds(getOwnedSidekickIds());
+    setOwnedBackBlingIds(getOwnedBackBlingIds());
     setOwnedGliderIds(getOwnedGliderIds());
     setOwnedPickaxeIds(getOwnedPickaxeIds());
     setOwnedContrailIds(getOwnedContrailIds());
@@ -536,7 +557,11 @@ export default function FortniteLocker() {
 
   /** アーカイブ表示の絞り込み（通常＝アーカイブ済みを隠す／アーカイブ済み＝それだけ出す）。 */
   const filterArchived = (kind: ArchivableKind, id: string): boolean =>
-    archiveView === "archived" ? isArchived(kind, id) : !isArchived(kind, id);
+    archiveView === "archived"
+      ? isArchived(kind, id)
+      : archiveView === "winterfest"
+        ? WINTERFEST_COSMETIC_IDS.has(id) && !isArchived(kind, id)
+        : !isArchived(kind, id);
 
   /** アーカイブ済みだったら装備と同時に解除する（0902 #3）。
    * 本家で装備時に解除されるかは未確認のため、この挙動は判断事項として
@@ -572,6 +597,7 @@ export default function FortniteLocker() {
       if (ok) {
         setEquippedSkinId(getEquippedSkinId());
         setEquippedSidekickIdState(getEquippedSidekickId());
+        setEquippedBackBlingIdState(getEquippedBackBlingId());
         setEquippedGliderId(getEquippedGliderId());
         setEquippedPickaxeId(getEquippedPickaxeId());
         setEquippedContrailId(getEquippedContrailId());
@@ -638,6 +664,25 @@ export default function FortniteLocker() {
     if (setEquippedSidekickId(null)) {
       setEquippedSidekickIdState(null);
       setMessage("サイドキックを外しました");
+      refreshOwned();
+    }
+  };
+
+  /** バックブリングを装備する（2026-12-17 L-51）。 */
+  const handleEquipBackBling = (id: string) => {
+    unarchiveIfNeeded("backBling", id);
+    if (setEquippedBackBlingId(id)) {
+      setEquippedBackBlingIdState(id);
+      setMessage(`バックブリング「${BACK_BLINGS.find((b) => b.id === id)?.name ?? id}」を装備しました`);
+      refreshOwned();
+    }
+  };
+
+  /** バックブリングを外す。 */
+  const handleUnequipBackBling = () => {
+    if (setEquippedBackBlingId(null)) {
+      setEquippedBackBlingIdState(null);
+      setMessage("バックブリングを外しました");
       refreshOwned();
     }
   };
@@ -774,13 +819,37 @@ export default function FortniteLocker() {
   };
 
   /** 未所持品を Vコインで買う。残高不足・二重購入は拒否する。 */
-  const handleBuy = (kind: "skin" | "sidekick" | "glider" | "pickaxe" | "emote" | "contrail" | "spray" | "emoticon" | "toy", id: string, price: number, name: string) => {
+  const handleBuy = (kind: "skin" | "sidekick" | "backBling" | "glider" | "pickaxe" | "emote" | "contrail" | "spray" | "emoticon" | "toy", id: string, price: number, name: string) => {
     // 期間限定スキン／サイドキックの販売終了チェック（19巡 新-1。Vコインを引く前に弾く）。
     if (kind === "skin" && !isSkinPurchasable(id)) {
       setMessage("販売が終了しています");
       return;
     }
     if (kind === "sidekick" && !isSidekickPurchasable(id)) {
+      setMessage("販売が終了しています");
+      return;
+    }
+    // L-51/E-43：パス・イベント専用報酬（passOnly / eventOnly）は
+    // ロッカーで買えない（価格0の無料購入を防ぐ）。
+    const passOnlyDef =
+      kind === "backBling"
+        ? getBackBlingById(id)
+        : kind === "glider"
+          ? GLIDERS.find((g) => g.id === id)
+          : kind === "pickaxe"
+            ? getPickaxeById(id)
+            : kind === "contrail"
+              ? getContrailById(id)
+              : kind === "spray"
+                ? getSprayById(id)
+                : kind === "emoticon"
+                  ? getEmoticonById(id)
+                  : undefined;
+    if (passOnlyDef?.passOnly || (kind === "emote" && getEmoteById(id)?.eventOnly)) {
+      setMessage("イベント・パス報酬のため購入できません");
+      return;
+    }
+    if (kind === "backBling" && !isBackBlingPurchasable(id)) {
       setMessage("販売が終了しています");
       return;
     }
@@ -820,7 +889,9 @@ export default function FortniteLocker() {
       return;
     }
     const ok =
-      kind === "glider"
+      kind === "backBling"
+        ? unlockBackBling(id)
+        : kind === "glider"
         ? unlockGlider(id)
         : kind === "pickaxe"
           ? unlockPickaxe(id)
@@ -961,6 +1032,25 @@ export default function FortniteLocker() {
           }}
         >
           アーカイブ済み
+        </button>
+        {/* L-51（2026-12-17）：本家の Winterfest ロッカーフィルター。 */}
+        <button
+          type="button"
+          data-testid="fortnite-locker-filter-winterfest"
+          onClick={() => setArchiveView("winterfest")}
+          aria-pressed={archiveView === "winterfest"}
+          style={{
+            padding: "6px 14px",
+            borderRadius: 999,
+            border: archiveView === "winterfest" ? "2px solid #ffd54f" : "1px solid rgba(255,255,255,0.4)",
+            background: archiveView === "winterfest" ? "rgba(255,213,79,0.25)" : "transparent",
+            color: "#fff",
+            fontSize: 13,
+            fontWeight: archiveView === "winterfest" ? 800 : 400,
+            cursor: "pointer",
+          }}
+        >
+          Winterfest
         </button>
         {archiveView === "archived" && (
           <span style={{ fontSize: 12, color: "#9fb0c3" }}>
@@ -1164,6 +1254,105 @@ export default function FortniteLocker() {
                     </button>
                   )}
                   {owned && archiveButton("sidekick", sidekick.id, sidekick.name, false)}
+                </div>
+              );
+            })}
+          </div>
+        </>
+      )}
+
+      {/* ===== バックブリング（2026-12-17 L-51） ===== */}
+      {tab === "backBling" && (
+        <>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 16,
+              padding: 12,
+              marginBottom: 16,
+              background: "#1a2436",
+              borderRadius: 10,
+              border: equippedBackBling
+                ? `2px solid ${RARITY_COLORS[equippedBackBling.rarity]}`
+                : "2px solid #ffd54f55",
+            }}
+          >
+            {equippedBackBling ? (
+              <div>
+                <div style={{ fontSize: 12, color: "#9fb0c3" }}>装備中のバックブリング</div>
+                <div style={{ fontSize: 18, fontWeight: 700 }}>
+                  {equippedBackBling.icon} {equippedBackBling.name}
+                </div>
+                <div style={{ fontSize: 13, color: RARITY_COLORS[equippedBackBling.rarity] }}>
+                  {RARITY_LABELS[equippedBackBling.rarity]}
+                </div>
+                <button
+                  type="button"
+                  data-testid="fortnite-unequip-backbling"
+                  onClick={handleUnequipBackBling}
+                  style={{
+                    marginTop: 8,
+                    padding: "6px 12px",
+                    fontSize: 13,
+                    fontWeight: 700,
+                    borderRadius: 6,
+                    border: "1px solid rgba(255,255,255,0.4)",
+                    background: "transparent",
+                    color: "#fff",
+                    cursor: "pointer",
+                  }}
+                >
+                  外す
+                </button>
+              </div>
+            ) : (
+              <div>
+                <div style={{ fontSize: 12, color: "#9fb0c3" }}>装備中のバックブリング</div>
+                <div style={{ fontSize: 18, fontWeight: 700 }}>なし</div>
+              </div>
+            )}
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))", gap: 12 }}>
+            {BACK_BLINGS.filter((b) => filterArchived("backBling", b.id)).map((b: BackBlingDef) => {
+              const owned = ownedBackBlingIds.includes(b.id);
+              const isEquipped = b.id === equippedBackBlingId;
+              return (
+                <div key={b.id} data-testid={`fortnite-backbling-${b.id}`} style={cardStyle(isEquipped, b.rarity, owned)}>
+                  <div aria-hidden style={{ fontSize: 40, textAlign: "center" }}>{b.icon}</div>
+                  <div style={{ fontSize: 14, fontWeight: 700, textAlign: "center" }}>{b.name}</div>
+                  <div style={{ fontSize: 12, color: RARITY_COLORS[b.rarity] }}>
+                    {RARITY_LABELS[b.rarity]}
+                  </div>
+                  <div style={{ fontSize: 12, color: "#9fb0c3", textAlign: "center" }}>{b.description}</div>
+                  {b.set ? (
+                    <div style={{ fontSize: 12, color: "#9fb0c3", textAlign: "center" }}>{b.set} セット</div>
+                  ) : null}
+                  {owned ? (
+                    <button
+                      type="button"
+                      data-testid={`fortnite-equip-backbling-${b.id}`}
+                      onClick={() => handleEquipBackBling(b.id)}
+                      disabled={isEquipped}
+                      style={{
+                        padding: "6px 12px",
+                        fontSize: 13,
+                        fontWeight: 700,
+                        borderRadius: 6,
+                        border: "none",
+                        cursor: isEquipped ? "default" : "pointer",
+                        background: isEquipped ? RARITY_COLORS[b.rarity] : "#2f6fd0",
+                        color: "#fff",
+                      }}
+                    >
+                      {isEquipped ? "装備中" : "装備する"}
+                    </button>
+                  ) : (
+                    <div style={{ fontSize: 12, color: "#9fb0c3", textAlign: "center" }}>
+                      {b.passOnly ? "イベント・パス報酬" : `${b.price} Vコイン`}
+                    </div>
+                  )}
+                  {owned && archiveButton("backBling", b.id, b.name, false)}
                 </div>
               );
             })}

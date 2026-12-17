@@ -2,13 +2,14 @@
 // Winterfest 2026 のプレゼント画面（L-48）。本家の小屋のプレゼント置き場の
 // 形：説明文は置かず、箱そのものを押して開ける。解禁は1日1個（JST）、
 // 判定・報酬付与は fortniteWinterfest.ts が持つ。
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   WINTERFEST_PRESENTS,
   canOpenPresent,
   daysUntilWinterfest,
   loadOpenedPresents,
   openPresent,
+  syncWinterfestRewards,
   winterfestPhase,
   winterfestUnlockedCount,
   type WinterfestPresent,
@@ -19,6 +20,10 @@ const BOX_COLORS = ["#c62828", "#1565c0", "#2e7d32", "#6a1b9a", "#ef6c00", "#008
 export default function FortniteWinterfest() {
   const [opened, setOpened] = useState<number[]>(() => loadOpenedPresents());
   const [justOpened, setJustOpened] = useState<WinterfestPresent | null>(null);
+  // L-51 遡及：旧仮内訳で開封済みの分にも新内訳のコスメを付与する。
+  useEffect(() => {
+    syncWinterfestRewards();
+  }, []);
   const now = new Date();
   const phase = winterfestPhase(now);
   const unlocked = winterfestUnlockedCount(now);
@@ -114,7 +119,7 @@ export default function FortniteWinterfest() {
         {WINTERFEST_PRESENTS.map((p) => {
           const isOpened = opened.includes(p.index);
           const canOpen = canOpenPresent(p.index, opened, now);
-          const locked = p.index > unlocked;
+          const locked = p.index > unlocked || !!p.held;
           const color = BOX_COLORS[(p.index - 1) % BOX_COLORS.length];
           return (
             <button

@@ -35,6 +35,7 @@ type BattlePassReward,
 import { applyMatchToQuests, getSeasonInfo, type QuestDef } from "./fortniteQuests";
 import { addVCoins } from "./fortniteCurrency";
 import { unlockGlider } from "./fortniteCosmetics";
+import { recordInfiniteMatchResult } from "./fortniteInfiniteTrack";
 // 1902 B-3：宝箱 XP はアコレード値 750 をこのファイルで持つ。
 // fortniteEngine.ts の CHEST_XP（1,000）は旧値のままのため、XP 計算には
 // 使わない（Vコインだけ CHEST_VCOINS を使う。エンジン班へのフォローアップ）。
@@ -299,6 +300,9 @@ const bp = addBattlePassXP(sc.xp);
 addVCoins(vcoins);
 // BP-9：シーズン初勝利なら Crow's Nest Cascade グライダーを付与する。
 const firstWinGliderGranted = grantFirstWinGlider(stats.won);
+// E-43：Infinite Progression Track 用に連勝を記録する
+// （解放条件は公式未確認のため、現状は記録のみで付与なし）。
+recordInfiniteMatchResult(stats.won);
 // 新報酬は beforeTier→最終ティアの範囲で拾う（クエスト XP だけで
 // ティアが上がった分も漏らさない。addBattlePassXP の戻り値は
 // 今回の加算分しか見ないため使わない）。
