@@ -113,6 +113,10 @@ export type TetrisRatingDelta = {
   returnBonus?: number;
   /** 連敗緩和で軽くなった分 (旧サーバーでは未送信)。 */
   lossCushion?: number;
+  /** 直近15試合で2回目以降の切断に対する追加減点。 */
+  disconnectPenalty?: number;
+  /** 反復切断者の相手に加算されたボーナス。 */
+  disconnectBonus?: number;
   /** 認定戦の残り試合数 (0=終了。旧サーバーでは未送信)。 */
   provisionalLeft?: number;
   /** ゲストが絡む試合か / 自分がゲストか (2026-12-15)。 */

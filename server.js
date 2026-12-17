@@ -20,6 +20,12 @@ const { getToken } = require("next-auth/jwt");
 const { PrismaClient } = require("@prisma/client");
 const { startExternalBackupWorker } = require("./src/lib/externalBackupWorker");
 const { startBootRecovery } = require("./src/lib/bootRecovery");
+const {
+  TETRIS_RATING_HISTORY_WINDOW,
+  hasRepeatedTetrisDisconnect,
+  applyTetrisDisconnectPenalty,
+  tetrisRatingHistoryKey,
+} = require("./src/lib/tetrisDisconnectPolicy");
 // フォートナイト Plan B：サーバー権威 1v1 オンライン対戦のシミュレーション
 // （2026-11-25・オンライン神改善ラウンド C班）。純粋 JS・依存なし。
 const fortniteOnline = require("./src/lib/fortniteOnlineServer");
@@ -2430,7 +2436,7 @@ app.prepare().then(() => {
     isTakenByOther: (key, guestId) =>
       guestNameTakenByOther(key, guestId, Date.now()),
   };
-  // オンライン対戦はゲスト含みでも全て ranked (2026-12-15)。
+  // クイックマッチはゲスト含みで ranked。専用部屋は unranked。
   // players は試合プレイヤーでもキューエントリでもよい。
   function tetrisMatchRanked(players) {
     return Array.isArray(players) && players.length >= 2
@@ -35599,8 +35605,8 @@ app.prepare().then(() => {
   //   低いため多くもらえ、格下に負けるほど多く失う (Elo 期待値)。
   // - K は配置戦 48 / 通常 32 / 2100+ は 24 (fighterRatingK)。
   // - 3連勝目から連勝ボーナス +2 ずつ (最大 +8、切断絡みの試合では付かない)。
-  // - 切断・明示退出者は敗北 + 追加減点 8。残った側は凍結 (O-NEW134、本家
-  //   通り)。決着確定後の ragequit だけ勝者にも通常加算する。
+  // - 切断・明示退出者は敗北 + 追加減点 8 (直近15試合で2回目以降は10)。
+  //   2回目以降は勝者にも +5。専用部屋・コード対戦のレートは更新しない。
   // - 開始 8 秒以内の切断・退出・desync 終了は無効試合 (全員凍結)。
   //   desync・両者切断・協力プレイも全員凍結。
   // - 戦闘力は 100〜4000 にクランプ。勝ちは最低 +1、負けは最低 -1。
@@ -38542,8 +38548,8 @@ const TETRIS_FINISHED_TTL_MS = 10 * 60 * 1000; // 終了済み試合の保持 (�
 const TETRIS_WAITING_TTL_MS = 60 * 60 * 1000; // 誰も来ない部屋の保持
 
 // ---- テトリス戦闘力 (2026-12-14、ゲスト対応 2026-12-15) ----
-// オンライン対戦 (クイックマッチ・部屋・招待・リマッチ) が対象で、
-// ゲストが絡んでもフリー対戦にしない。Elo 方式・シーズンなし。
+// クイックマッチとそのリマッチが対象。専用部屋は戦闘力変動なし。
+// ゲストが絡んでもクイックマッチはランク戦。Elo 方式・シーズンなし。
 // 表示定義は src/lib/tetrisRank.ts と揃えること。
 const TETRIS_RATING_INITIAL = 1500;
 const TETRIS_RATING_MIN = 100;
@@ -39005,6 +39011,26 @@ async function tetrisApplyRating(match, winnerUserId, loserUserId, reason) {
       ipHash: loserPlayer && loserPlayer.ipHash,
     }),
   ]);
+  const historyKey = (player) => tetrisRatingHistoryKey(
+    player.userId,
+    player.isGuest === true || isGuestUserId(player.userId),
+    isGuestUserId(player.userId) ? tetrisGuestKeyHash(player.userId) : "",
+  );
+  const readRecentResults = async (player) => {
+    try {
+      return await prisma.tetrisRatingHistory.findMany({
+        where: { ratingUserKey: historyKey(player) },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        take: TETRIS_RATING_HISTORY_WINDOW - 1,
+        select: { reason: true },
+      });
+    } catch (e) {
+      process.stderr.write("[error] tetris rating history read failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
+      return [];
+    }
+  };
+  const loserHistory = await readRecentResults(loserPlayer);
+  const repeatedDisconnect = hasRepeatedTetrisDisconnect(loserHistory, reason);
   const durationMs = Math.max(0, (match.finishedAt || Date.now()) - (match.startedAt || match.finishedAt || Date.now()));
   const guestInvolved = w.isGuest === true || l.isGuest === true;
   const loserGames = l.wins + l.losses;
@@ -39034,6 +39060,7 @@ async function tetrisApplyRating(match, winnerUserId, loserUserId, reason) {
       || tetrisIsIdleActivity(loserPlayer && loserPlayer.activity, durationMs))) {
     d = { voidMatch: true, voidReason: "idle", winnerDelta: 0, loserDelta: 0, streakBonus: 0, upsetBonus: 0, protection: 0, comebackBonus: 0, returnBonus: 0, lossCushion: 0, winnerGainMult };
   }
+  d = applyTetrisDisconnectPenalty(d, repeatedDisconnect);
   if (!d.voidMatch) tetrisPairRecord(winnerUserId, loserUserId, Date.now());
 
   // ゲスト戦の1日ゲイン上限は撤廃済み (2026-12-16)。勝者ゲインは
@@ -39045,6 +39072,7 @@ async function tetrisApplyRating(match, winnerUserId, loserUserId, reason) {
   const wStreak = d.voidMatch ? w.streak : (w.streak > 0 ? w.streak + 1 : 1);
   const lStreak = d.voidMatch ? l.streak : (l.streak < 0 ? l.streak - 1 : -1);
 
+  const ratingOperations = [];
   if (!d.voidMatch) {
     const makeUpsert = (player, row, after, isWinner, streak) => {
       const wins = isWinner ? 1 : 0;
@@ -39106,11 +39134,22 @@ async function tetrisApplyRating(match, winnerUserId, loserUserId, reason) {
         },
       });
     };
-    await prisma.$transaction([
+    ratingOperations.push(
       makeUpsert(winnerPlayer, w, wAfter, true, wStreak),
       makeUpsert(loserPlayer, l, lAfter, false, lStreak),
-    ]);
+    );
   }
+  ratingOperations.push(prisma.tetrisRatingHistory.createMany({
+    data: match.players.map((player) => ({
+      matchId: match.id,
+      ratingUserKey: historyKey(player),
+      reason: reason === "disconnect" && player.userId !== loserUserId
+        ? "opponent-disconnect"
+        : reason,
+    })),
+    skipDuplicates: true,
+  }));
+  await prisma.$transaction(ratingOperations);
 
   const info = (before, after, isWinner, wins, losses, streak, row) => ({
     matchId: match.id,
@@ -39128,6 +39167,8 @@ async function tetrisApplyRating(match, winnerUserId, loserUserId, reason) {
     comebackBonus: isWinner ? d.comebackBonus : 0,
     returnBonus: isWinner ? d.returnBonus : 0,
     lossCushion: isWinner ? 0 : d.lossCushion,
+    disconnectPenalty: isWinner ? 0 : (d.disconnectPenalty || 0),
+    disconnectBonus: isWinner ? (d.disconnectBonus || 0) : 0,
     gainMultiplier: isWinner ? winnerGainMult : 1,
     provisionalLeft: Math.max(0, TETRIS_PROVISIONAL_GAMES - (wins + losses)),
     wins,
@@ -46132,9 +46173,8 @@ setInterval(() => {
           id: code,
           code,
           status: "waiting",
-          // 部屋・招待対戦もオンライン対戦として戦闘力に反映する
-          // (ゲストが絡んでもフリー対戦にしない)。
-          ranked: true,
+          // 専用部屋は練習・対戦用。通常の勝敗で戦闘力は変動しない。
+          ranked: false,
           rematchCount: 0,
           ratingApplied: false,
           players: [tetrisNewPlayer(socket, socketHandshakeIp(socket)), null],
@@ -46150,7 +46190,7 @@ setInterval(() => {
         tetrisMatches.set(code, match);
         socket.data.tetrisMatchId = code;
         await tetrisAttachRating(match.players[0]);
-        return reply({ ok: true, code, matchId: code, ranked: true, rating: match.players[0].rating });
+        return reply({ ok: true, code, matchId: code, ranked: false, rating: match.players[0].rating });
       } catch (e) {
         process.stderr.write("[error] tetris:create-room failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
         reply({ ok: false, error: "failed" });

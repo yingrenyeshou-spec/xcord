@@ -1161,6 +1161,19 @@ model TetrisGuestRating {
   @@index([rating])
 }
 
+// Ranked Tetris result window for repeat-disconnect penalties.
+// Guest identities are stored as hashes in ratingUserKey by server.js.
+model TetrisRatingHistory {
+  id            String   @id @default(cuid())
+  matchId       String
+  ratingUserKey String
+  reason        String
+  createdAt     DateTime @default(now())
+
+  @@unique([matchId, ratingUserKey])
+  @@index([ratingUserKey, createdAt])
+}
+
 // P-D2: スマブラオンライン試合の永続化 (デプロイ・スリープでのサーバー再起動で
 // 対戦中の試合が途中で終わらないようにする)。
 // code: 試合ID (6文字コード)。data: 試合のシリアライズ可能スナップショット

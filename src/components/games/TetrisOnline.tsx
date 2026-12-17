@@ -730,7 +730,7 @@ export default function TetrisOnline({
               {oppInfo?.isGuest && <GuestBadge />}
               {typeof oppInfo?.rating === "number" && <RankChip rating={oppInfo.rating} small />}
               <span className={`rounded-full px-2 py-0.5 font-black ${ranked ? "bg-amber-400/20 text-amber-300" : "bg-white/10 text-white/60"}`}>
-                {ranked ? "⚔️ ランク戦" : "オンライン対戦"}
+                {ranked ? "⚔️ ランク戦" : "専用部屋（戦闘力変動なし）"}
               </span>
             </p>
           )}
@@ -1005,6 +1005,11 @@ export default function TetrisOnline({
                       {(ratingDelta.lossCushion ?? 0) > 0 && (
                         <span className="text-xs font-black text-sky-300">
                           🛟 連敗緩和で減少を{ratingDelta.lossCushion}おさえた
+                        </span>
+                      )}
+                      {(ratingDelta.disconnectBonus ?? 0) > 0 && (
+                        <span className="text-xs font-black text-emerald-300">
+                          相手の繰り返し切断により +{ratingDelta.disconnectBonus}
                         </span>
                       )}
                       {ratingBreakdownText(ratingDelta) && (
