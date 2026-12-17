@@ -7,11 +7,15 @@ import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import useSWR from "swr";
 import {
+  ArrowUp,
   BookOpen,
+  Bookmark,
+  Check,
   Clock,
   Eye,
   Flame,
   History,
+  Link2,
   List,
   Pencil,
   Plus,
@@ -19,7 +23,19 @@ import {
   Shuffle,
   Tag,
   Trophy,
+  Type,
 } from "lucide-react";
+import {
+  WIKI_BOOKMARKS_KEY,
+  WIKI_BOOKMARKS_MAX,
+  WIKI_FONT_KEY,
+  WIKI_RECENT_KEY,
+  WIKI_RECENT_MAX,
+  loadWikiList,
+  pushWikiEntry,
+  saveWikiList,
+  wikiReadMinutes,
+} from "@/lib/wikiLocal";
 import { extractMarkdownHeadings, renderAiMarkdown } from "@/lib/aiMarkdown";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import { useMe } from "@/hooks/useSharedData";
@@ -116,6 +132,69 @@ function WikiArticlePageInner() {
       .catch(() => {});
     return () => ctrl.abort();
   }, [data]);
+
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [bookmarked, setBookmarked] = useState(false);
+  const [largeFont, setLargeFont] = useState(false);
+  const [linkCopied, setLinkCopied] = useState(false);
+  const [readRatio, setReadRatio] = useState(0);
+  const pageSlug = data?.slug;
+  const pageTitle = data?.title;
+
+  useEffect(() => {
+    try {
+      setLargeFont(localStorage.getItem(WIKI_FONT_KEY) === "1");
+    } catch {
+      /* 読めなくても標準の文字サイズ */
+    }
+  }, []);
+
+  // 開いた記事を「最近見た記事」に残し、ブックマーク状態を読む。
+  useEffect(() => {
+    if (!pageSlug || !pageTitle) return;
+    const entry = { slug: pageSlug, title: pageTitle };
+    saveWikiList(WIKI_RECENT_KEY, pushWikiEntry(loadWikiList(WIKI_RECENT_KEY), entry, WIKI_RECENT_MAX));
+    setBookmarked(loadWikiList(WIKI_BOOKMARKS_KEY).some((e) => e.slug === pageSlug));
+    setReadRatio(0);
+    scrollRef.current?.scrollTo({ top: 0 });
+  }, [pageSlug, pageTitle]);
+
+  function toggleBookmark() {
+    if (!pageSlug || !pageTitle) return;
+    const list = loadWikiList(WIKI_BOOKMARKS_KEY);
+    const next = bookmarked
+      ? list.filter((e) => e.slug !== pageSlug)
+      : pushWikiEntry(list, { slug: pageSlug, title: pageTitle }, WIKI_BOOKMARKS_MAX);
+    saveWikiList(WIKI_BOOKMARKS_KEY, next);
+    setBookmarked(!bookmarked);
+  }
+
+  function toggleLargeFont() {
+    setLargeFont(!largeFont);
+    try {
+      localStorage.setItem(WIKI_FONT_KEY, largeFont ? "0" : "1");
+    } catch {
+      /* 保存できなくても切り替えはする */
+    }
+  }
+
+  async function copyLink() {
+    try {
+      await navigator.clipboard.writeText(window.location.origin + window.location.pathname);
+      setLinkCopied(true);
+      window.setTimeout(() => setLinkCopied(false), 2000);
+    } catch {
+      /* クリップボードが使えない環境では何もしない */
+    }
+  }
+
+  function onScroll(e: React.UIEvent<HTMLDivElement>) {
+    const el = e.currentTarget;
+    const max = el.scrollHeight - el.clientHeight;
+    setReadRatio(max > 0 ? Math.min(1, Math.round((el.scrollTop / max) * 100) / 100) : 0);
+  }
+
+  const toolClass = "inline-flex items-center gap-1 rounded-full border border-app px-3 py-1.5 text-xs font-bold hover:bg-tertiary";
 
   const justPublished = searchParams.get("published") === "1";
   const headings = data ? extractMarkdownHeadings(data.content) : [];
@@ -390,7 +469,23 @@ function WikiArticlePageInner() {
     }`;
 
   return (
-    <div className="flex-1 min-h-0 w-full overflow-y-auto"><div className="mx-auto w-full max-w-7xl px-4 py-4 sm:px-6 lg:px-8 lg:py-6">
+    <div ref={scrollRef} onScroll={onScroll} className="flex-1 min-h-0 w-full overflow-y-auto">
+      {/* 読んでいる位置のバー */}
+      <div className="sticky top-0 z-30 h-1" aria-hidden>
+        <div className="h-full bg-[var(--accent)]" style={{ width: `${readRatio * 100}%` }} />
+      </div>
+      {readRatio > 0.2 && (
+        <button
+          type="button"
+          onClick={() => scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" })}
+          className="fixed bottom-24 right-4 z-30 flex h-11 w-11 items-center justify-center rounded-full border border-app bg-secondary shadow-lg"
+          aria-label="ページの上へ戻る"
+          title="ページの上へ戻る"
+        >
+          <ArrowUp size={18} />
+        </button>
+      )}
+      <div className="mx-auto w-full max-w-7xl px-4 py-4 sm:px-6 lg:px-8 lg:py-6">
       {/* 上部バー: Wiki名 + Wiki内検索（Enterで一覧の q 検索へ） */}
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <Link href="/wiki" className="inline-flex items-center gap-2 font-serif text-lg font-bold">
@@ -460,12 +555,27 @@ function WikiArticlePageInner() {
               <Eye size={13} />
               {data.viewCount.toLocaleString("ja-JP")}
             </span>
-            <span>{data.content.length.toLocaleString("ja-JP")}文字</span>
+            <span>{data.content.length.toLocaleString("ja-JP")}文字・約{wikiReadMinutes(data.content.length)}分</span>
             <span>最終更新 {formatWikiDateTime(data.updatedAt)}</span>
             <span>作成 {data.author?.displayName ?? ""}</span>
             {data.lastEditor && data.lastEditor.id !== data.author?.id && (
               <span>最終編集 {data.lastEditor.displayName}</span>
             )}
+          </div>
+
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button type="button" onClick={toggleBookmark} aria-pressed={bookmarked} className={toolClass}>
+              <Bookmark size={14} className={bookmarked ? "fill-current text-[var(--accent)]" : ""} />
+              {bookmarked ? "ブックマーク済み" : "ブックマーク"}
+            </button>
+            <button type="button" onClick={() => void copyLink()} className={toolClass}>
+              {linkCopied ? <Check size={14} /> : <Link2 size={14} />}
+              {linkCopied ? "コピーしました" : "リンクをコピー"}
+            </button>
+            <button type="button" onClick={toggleLargeFont} aria-pressed={largeFont} className={toolClass}>
+              <Type size={14} />
+              {largeFont ? "文字: 大" : "文字: 標準"}
+            </button>
           </div>
 
           {/* タブ風ナビ: 記事（現在）/ 履歴 / 編集 / ランダム / Wiki一覧 */}
@@ -519,7 +629,7 @@ function WikiArticlePageInner() {
                   {renderTocList()}
                 </details>
               )}
-              <div ref={bodyRef} className="flow-root min-w-0 text-[15px] leading-relaxed break-words lg:text-base">
+              <div ref={bodyRef} className={`flow-root min-w-0 break-words ${largeFont ? "text-lg leading-loose" : "text-[15px] leading-relaxed lg:text-base"}`}>
                 {renderAiMarkdown(data.content)}
               </div>
             </div>

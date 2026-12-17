@@ -7,6 +7,7 @@ import useSWR from "swr";
 import { BookOpen, Clock, Eye, Plus, Search, Shuffle, Tag, Trophy, X } from "lucide-react";
 import { useMe } from "@/hooks/useSharedData";
 import WikiAiDraftButton from "@/components/WikiAiDraftButton";
+import { WIKI_BOOKMARKS_KEY, WIKI_RECENT_KEY, loadWikiList, type WikiLocalEntry } from "@/lib/wikiLocal";
 import {
   fetchRandomWikiSlug,
   formatWikiDate,
@@ -55,6 +56,39 @@ function WikiListPageInner() {
   const [loadMoreError, setLoadMoreError] = useState(false);
   const [randomLoading, setRandomLoading] = useState(false);
   const [randomError, setRandomError] = useState(false);
+
+  const [compact, setCompact] = useState(false);
+  const [bookmarks, setBookmarks] = useState<WikiLocalEntry[]>([]);
+  const [viewed, setViewed] = useState<WikiLocalEntry[]>([]);
+  const searchRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    setBookmarks(loadWikiList(WIKI_BOOKMARKS_KEY));
+    setViewed(loadWikiList(WIKI_RECENT_KEY));
+    try {
+      setCompact(localStorage.getItem("xcord:wiki:compact") === "1");
+    } catch {
+      /* 読めなくても既定の表示 */
+    }
+    // 「/」キーで検索欄へ移動する。
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
+      e.preventDefault();
+      searchRef.current?.focus();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  function toggleCompact() {
+    setCompact(!compact);
+    try {
+      localStorage.setItem("xcord:wiki:compact", compact ? "0" : "1");
+    } catch {
+      /* 保存できなくても切り替えはする */
+    }
+  }
 
   // ライブ検索: 入力から300msで反映（Enter不要）。
   useEffect(() => {
@@ -191,9 +225,11 @@ function WikiListPageInner() {
         <div className="flex flex-1 items-center gap-2 rounded-full border border-app bg-secondary px-3">
           <Search size={16} className="shrink-0 text-muted" />
           <input
+            ref={searchRef}
             value={qInput}
             onChange={(e) => setQInput(e.target.value)}
-            placeholder="記事を検索"
+            placeholder="記事を検索 ( / )"
+            aria-label="記事を検索"
             className="w-full min-w-0 bg-transparent py-2.5 text-sm outline-none"
           />
           {qInput && (
@@ -219,7 +255,36 @@ function WikiListPageInner() {
             </option>
           ))}
         </select>
+        <button
+          type="button"
+          onClick={toggleCompact}
+          aria-pressed={compact}
+          className="shrink-0 rounded-full border border-app bg-secondary px-3 py-2.5 text-sm font-bold hover:bg-tertiary"
+        >
+          {compact ? "カード" : "一覧"}
+        </button>
       </div>
+
+      {!filtering &&
+        ([
+          ["ブックマーク", bookmarks],
+          ["最近見た記事", viewed],
+        ] as const).map(([label, list]) =>
+          list.length > 0 ? (
+            <div key={label} className="mt-3 flex items-center gap-1.5 overflow-x-auto pb-1">
+              <span className="shrink-0 text-xs font-bold text-muted">{label}</span>
+              {list.map((e) => (
+                <Link
+                  key={e.slug}
+                  href={`/wiki/${encodeURIComponent(e.slug)}`}
+                  className="max-w-48 shrink-0 truncate rounded-full border border-app px-3 py-1.5 text-xs font-bold hover:bg-tertiary"
+                >
+                  {e.title}
+                </Link>
+              ))}
+            </div>
+          ) : null,
+        )}
 
       {categories.length > 0 && (
         <div className="mt-3 flex flex-wrap gap-1.5">
@@ -358,15 +423,15 @@ function WikiListPageInner() {
         </div>
       ) : (
         <>
-          <ul className={`mt-3 grid gap-3 ${cardGrid}`}>
+          <ul className={compact ? "mt-3 grid gap-1.5" : `mt-3 grid gap-3 ${cardGrid}`}>
             {pages.map((p) => (
               <li
                 key={p.slug}
-                className="flex h-full flex-col rounded-xl border border-app bg-secondary p-4 hover:bg-tertiary transition-colors"
+                className={`flex h-full flex-col rounded-xl border border-app bg-secondary hover:bg-tertiary transition-colors ${compact ? "px-4 py-2" : "p-4"}`}
               >
                 <Link href={`/wiki/${encodeURIComponent(p.slug)}`} className="flex flex-1 flex-col">
                   <span className="block text-[15px] font-bold">{p.title}</span>
-                  {p.summary && (
+                  {!compact && p.summary && (
                     <span className="mt-1 block text-xs text-muted line-clamp-3">{p.summary}</span>
                   )}
                   <span className="mt-auto flex flex-wrap items-center gap-x-3 gap-y-0.5 pt-2.5 text-xs text-muted">
@@ -379,7 +444,7 @@ function WikiListPageInner() {
                     <span>{p.author?.displayName ?? ""}</span>
                   </span>
                 </Link>
-                {p.categories && p.categories.length > 0 && (
+                {!compact && p.categories && p.categories.length > 0 && (
                   <span className="mt-3 flex flex-wrap gap-1.5">
                     {p.categories.map((name) => (
                       <button

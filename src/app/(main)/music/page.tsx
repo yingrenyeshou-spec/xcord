@@ -9,7 +9,7 @@ import {
   Play, Pause, SkipBack, SkipForward, Shuffle, Repeat, Repeat1,
   Volume2, VolumeX, Plus, Trash2, Pencil, Search, Music2,
   ChevronUp, ChevronDown, ChevronLeft, ChevronRight, X, ListMusic, Heart, Sparkles,
-  ScrollText, RotateCcw, Clapperboard, ArrowUpRight, Gamepad2, Copy, Check, Library, ListPlus,
+  ScrollText, RotateCcw, Dices, ListPlus, LayoutGrid, List, MoreHorizontal, Clapperboard, ArrowUpRight, Gamepad2, Copy, Check, Library,
 } from "lucide-react";
 import {
   ALL_MUSIC_SONGS,
@@ -40,6 +40,7 @@ import {
   notifyIllitBgmChanged,
   setIllitBgmEnabled,
   setIllitBgmSong,
+  playIllitNext,
   restartIllitSongFromStart,
   getIllitNextSongId,
   getIllitPlaybackOrder,
@@ -97,6 +98,13 @@ import {
 import { groupSongsByMood } from "@/lib/musicMood";
 import { formatAlbumDuration, getMusicAlbum, getPopularMusicAlbums, type MusicAlbum } from "@/lib/albumLibrary";
 import { loadMusicQueueSnapshot } from "@/lib/musicQueue";
+import {
+  EMPTY_MUSIC_FILTERS,
+  hasMusicFilters,
+  matchesMusicFilters,
+  type MusicFilters,
+  type MusicLengthFilter,
+} from "@/lib/musicFilters";
 import AlbumGrid from "@/components/AlbumGrid";
 import MusicQueuePanel from "@/components/MusicQueuePanel";
 import {
@@ -199,7 +207,14 @@ export default function MusicPage() {
   const [progress, setProgress] = useState(0);
   const [times, setTimes] = useState({ positionSec: 0, durationSec: 0 });
   const [volume, setVolume] = useState(1);
-  const [sort, setSort] = useState<"default" | "title" | "new" | "long">("default");
+  const [sort, setSort] = useState<"default" | "title" | "artist" | "plays" | "new" | "long" | "short">("default");
+  const [filters, setFilters] = useState<MusicFilters>(EMPTY_MUSIC_FILTERS);
+  // 検索・絞り込み結果の見せ方 (ジャケット / リスト)。
+  const [flatView, setFlatView] = useState<"grid" | "list">("grid");
+  // スマホの再生バーで、よく使わないボタンを開いているか。
+  const [dockMore, setDockMore] = useState(false);
+  const [queuedSongId, setQueuedSongId] = useState<string | null>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
   const [playlists, setPlaylists] = useState<IllitPlaylist[]>([]);
   const [selected, setSelected] = useState<string>("all");
   const [artist, setArtist] = useState<MusicArtistId | "all">("all");
@@ -362,6 +377,32 @@ export default function MusicPage() {
       ? player.queue.length
       : queueSnapshotIds.length;
 
+  useEffect(() => {
+    try {
+      if (localStorage.getItem("xcord:music:view") === "list") setFlatView("list");
+    } catch {
+      /* 読めなくても既定の表示 */
+    }
+    // 「/」キーで検索欄へ移動する。
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
+      e.preventDefault();
+      searchRef.current?.focus();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const filtersActive = hasMusicFilters(filters);
+  // 検索か条件で絞り込んでいる間は、おすすめ棚を隠して結果をすぐ見せる。
+  const narrowing = query.trim() !== "" || filtersActive;
+  const songYears = useMemo(
+    () => [...new Set(ALL_MUSIC_SONGS.map((s) => s.year))].filter((y) => y > 0).sort((a, b) => b - a),
+    [],
+  );
+
   const visibleSongs = useMemo(() => {
     const q = query.trim();
     // お気に入り表示・検索中はアーティスト絞り込みを外す (141 曲から探しやすく)。
@@ -376,15 +417,29 @@ export default function MusicPage() {
           : artist === "all"
             ? ALL_MUSIC_SONGS
             : getMusicSongsByArtist(artist);
-    const filtered = !q ? base : base.filter((s) => songMatchesQuery(s, q));
+    const matched = !q ? base : base.filter((s) => songMatchesQuery(s, q));
+    // 条件の絞り込みはプレイリスト表示には掛けない (並べ替え操作がずれるため)。
+    const filtered =
+      selectedPlaylist || !hasMusicFilters(filters)
+        ? matched
+        : matched.filter((s) =>
+            matchesMusicFilters(s, filters, {
+              hasMv,
+              rhythmIds,
+              playCount: (id) => playHistory[id]?.count ?? 0,
+            }),
+          );
     // プレイリスト表示中はユーザーの並びを守り、全曲一覧のときだけ並び替える。
     if (selectedPlaylist || sort === "default") return filtered;
     const sorted = [...filtered];
     if (sort === "title") sorted.sort((a, b) => a.title.localeCompare(b.title, "ja"));
     else if (sort === "new") sorted.sort((a, b) => b.year - a.year);
     else if (sort === "long") sorted.sort((a, b) => (b.durationSec ?? 0) - (a.durationSec ?? 0));
+    else if (sort === "short") sorted.sort((a, b) => (a.durationSec ?? Infinity) - (b.durationSec ?? Infinity));
+    else if (sort === "artist") sorted.sort((a, b) => getMusicArtist(a.artist).name.localeCompare(getMusicArtist(b.artist).name, "ja") || a.title.localeCompare(b.title, "ja"));
+    else if (sort === "plays") sorted.sort((a, b) => (playHistory[b.id]?.count ?? 0) - (playHistory[a.id]?.count ?? 0));
     return sorted;
-  }, [query, selectedPlaylist, artist, sort, favView, favorites]);
+  }, [query, selectedPlaylist, artist, sort, favView, favorites, filters, rhythmIds, playHistory]);
 
   // 「すべて再生」「シャッフル再生」ボタンの disabled 判定用。
   // レンダーごとに filter を走らせない (200 曲超の一覧を 2 回走査していた)。
@@ -515,7 +570,7 @@ export default function MusicPage() {
   // プレイリスト表示中はフラットな曲グリッドのままにする。
   // 1 曲だけのアルバムは「シングル」コーナーにまとめる (P0-1)。
   const albumGroups = useMemo(() => {
-    if (favView || query.trim() || sort !== "default" || selectedPlaylist) return null;
+    if (favView || narrowing || sort !== "default" || selectedPlaylist) return null;
     const groups: { key: string; album: string; artistName: string; year: number; songs: MusicSong[] }[] = [];
     const byKey = new Map<string, (typeof groups)[number]>();
     for (const song of visibleSongs) {
@@ -540,7 +595,7 @@ export default function MusicPage() {
       });
     }
     return multi;
-  }, [visibleSongs, favView, query, sort, selectedPlaylist]);
+  }, [visibleSongs, favView, narrowing, sort, selectedPlaylist]);
 
   const toggleFav = (songId: string) => {
     setFavorites((prev) => {
@@ -601,6 +656,32 @@ export default function MusicPage() {
     if (timeMs > 0 && song.durationSec && song.durationSec > 0) {
       const ratio = Math.min(0.99, timeMs / 1000 / song.durationSec);
       window.setTimeout(() => seekIllitBgmToRatio(ratio), 600);
+    }
+  };
+
+  /** 今の曲の次に再生する (キューに差し込む)。 */
+  const queueNext = (songId: string) => {
+    if (!playIllitNext(songId)) return;
+    setNextSongId(getIllitNextSongId());
+    setQueuedSongId(songId);
+    window.setTimeout(() => setQueuedSongId((prev) => (prev === songId ? null : prev)), 2000);
+  };
+
+  /** 今の一覧から1曲おまかせで選び、そのまま一覧を続けて再生する。 */
+  const playRandomPick = () => {
+    const playable = visibleSongs.filter(isMusicSongPlayable);
+    const others = playable.filter((s) => s.id !== player.songId);
+    const pool = others.length > 0 ? others : playable;
+    if (pool.length === 0) return;
+    playSongs(playable, pool[Math.floor(Math.random() * pool.length)].id);
+  };
+
+  const changeFlatView = (view: "grid" | "list") => {
+    setFlatView(view);
+    try {
+      localStorage.setItem("xcord:music:view", view);
+    } catch {
+      /* 保存できなくても切り替えはする */
     }
   };
 
@@ -807,6 +888,121 @@ export default function MusicPage() {
     });
   };
 
+  /** 曲の1行 (アルバム表示とリスト表示で共用)。queue は押したときの再生キュー。 */
+  const renderSongRow = (song: MusicSong, i: number, queue: MusicSong[]) => {
+                            const isCurrent = player.songId === song.id && player.playing;
+                            const playable = isMusicSongPlayable(song);
+                            const fav = favorites.includes(song.id);
+                            const playCount = playHistory[song.id]?.count ?? 0;
+                            const bestDiff = rhythmBest[song.id];
+                            return (
+                              <div key={song.id} className={`flex items-center gap-2 px-2 py-2 rounded-lg ${isCurrent ? "bg-[var(--accent)]/10" : ""}`}>
+                                {isCurrent ? (
+                                  <span className="w-5 text-center shrink-0 text-[var(--accent)]"><Pause size={13} className="inline" /></span>
+                                ) : (
+                                  <span className="text-xs text-muted w-5 text-center shrink-0">{i + 1}</span>
+                                )}
+                                <button
+                                  onClick={() => playSongs(queue, song.id)}
+                                  disabled={!playable}
+                                  className={`music-jacket w-10 h-10 rounded-lg shrink-0 relative overflow-hidden flex items-center justify-center text-white font-bold text-sm disabled:opacity-50${isCurrent ? " music-now-playing" : ""}`}
+                                  style={jacketStyle(song.id)}
+                                  title={playable ? "再生" : "原曲音源のダウンロード待ちです"}
+                                >
+                                  {song.cover && <CoverImage src={song.cover} alt={song.title} className="absolute inset-0 w-full h-full object-cover" />}
+                                  {song.title[0]}
+                                </button>
+                                <button
+                                  onClick={() => playSongs(queue, song.id)}
+                                  disabled={!playable}
+                                  className="flex-1 min-w-0 text-left disabled:opacity-50"
+                                  title={playable ? "再生" : "原曲音源のダウンロード待ちです"}
+                                >
+                                  <div className={`text-sm truncate ${isCurrent ? "font-bold text-[var(--accent)]" : "font-medium"}`}>
+                                    {song.title}
+                                    {hasMv(song.id) && (
+                                      <span className="ml-2 inline-flex items-center gap-0.5 align-middle text-[11px] font-bold bg-[var(--accent)]/15 text-[var(--accent)] px-1.5 py-0.5 rounded-full">
+                                        <Clapperboard size={10} /> MV
+                                      </span>
+                                    )}
+                                  </div>
+                                  {!albumGroups && (
+                                    <div className="text-xs text-muted truncate">{getMusicArtist(song.artist).name}・{song.album}</div>
+                                  )}
+                                  {(playCount > 0 || bestDiff) && (
+                                    <div className="text-[11px] text-muted truncate">{playCount > 0 ? `${playCount} 回再生` : ""}{playCount > 0 && bestDiff ? "・" : ""}{bestDiff ? `リズム ${bestDiff.toUpperCase()}` : ""}</div>
+                                  )}
+                                </button>
+                                <span className="text-xs text-muted tabular-nums shrink-0">{formatDuration(song.durationSec)}</span>
+                                {rhythmIds.has(song.id) && (
+                                  <Link
+                                    href={`/games#rhythm/${song.id}`}
+                                    className="btn !px-2 !py-1 shrink-0"
+                                    title="この曲でリズムゲーム"
+                                    aria-label="この曲でリズムゲーム"
+                                  >
+                                    <Gamepad2 size={14} />
+                                  </Link>
+                                )}
+                                {hasMv(song.id) && (
+                                  <button
+                                    onClick={() => setMvSong(song)}
+                                    className="btn !px-2 !py-1 shrink-0"
+                                    title="MVを観る"
+                                    aria-label="MVを観る"
+                                  >
+                                    <Clapperboard size={14} /> <span className="hidden sm:inline text-xs">MV</span>
+                                  </button>
+                                )}
+                                <button
+                                  onClick={() => setAsBgm(song)}
+                                  className="btn !px-1.5 !py-1 shrink-0 hidden sm:inline-flex"
+                                  title="この曲をサイト全体の BGM にする"
+                                  aria-label="この曲をサイト全体の BGM にする"
+                                >
+                                  <Music2 size={14} />
+                                </button>
+                                <span className="hidden shrink-0 sm:inline-flex"><RadioSongButton songId={song.id} disabled={!playable} onStart={startRadioFromSong} /></span>
+                                <button
+                                  onClick={() => queueNext(song.id)}
+                                  disabled={!playable}
+                                  className="shrink-0 disabled:opacity-40"
+                                  title={queuedSongId === song.id ? "次に再生します" : "次に再生"}
+                                  aria-label="次に再生"
+                                >
+                                  {queuedSongId === song.id ? <Check size={16} className="text-emerald-500" /> : <ListPlus size={16} className="text-muted" />}
+                                </button>
+                                <button
+                                  onClick={() => toggleFav(song.id)}
+                                  className="shrink-0"
+                                  title={fav ? "お気に入りから外す" : "お気に入りに追加"}
+                                  aria-label={fav ? "お気に入りから外す" : "お気に入りに追加"}
+                                >
+                                  <Heart size={15} className={fav ? "fill-pink-500 text-pink-500" : "text-muted"} />
+                                </button>
+                                <button
+                                  onClick={() => void copySongLink(song)}
+                                  className="shrink-0 hidden sm:block"
+                                  title={copiedSongId === song.id ? "コピーしました" : "曲のリンクをコピー"}
+                                  aria-label="曲のリンクをコピー"
+                                >
+                                  {copiedSongId === song.id ? <Check size={15} className="text-emerald-500" /> : <Copy size={15} className="text-muted" />}
+                                </button>
+                                <select
+                                  value=""
+                                  onChange={(e) => { addToPlaylist(song.id, e.target.value); e.target.value = ""; }}
+                                  className="input !w-auto !py-1 text-xs shrink-0 hidden sm:block"
+                                  aria-label="プレイリストに追加"
+                                >
+                                  <option value="">＋追加</option>
+                                  {playlists.map((pl) => (
+                                    <option key={pl.id} value={pl.id}>{pl.name}</option>
+                                  ))}
+                                </select>
+                              </div>
+                            );
+  };
+
   const repeatLabel =
     player.repeat === "all" ? "すべて繰り返し" : player.repeat === "one" ? "1曲繰り返し" : "繰り返しなし";
 
@@ -828,12 +1024,13 @@ export default function MusicPage() {
             <div className="relative w-full sm:w-auto sm:ml-auto">
               <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
               <input
+                ref={searchRef}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 onKeyDown={(e) => { if (e.key === "Enter") commitSearch(query); }}
-                placeholder="曲・アルバム・アーティストで検索"
+                placeholder="曲・アルバム・アーティストで検索 ( / )"
                 aria-label="曲・アルバム・アーティストで検索"
-                className="input pl-9 pr-8 w-full sm:w-64 lg:w-80"
+                className="input !pl-9 !pr-8 w-full sm:w-64 lg:w-80"
               />
               {query && (
                 <button
@@ -849,7 +1046,7 @@ export default function MusicPage() {
           </div>
 
         {/* 最近の検索 (最大 8 件。タップで検索、×で 1 件削除)。検索中は出さない。 */}
-        {recentSearches.length > 0 && !query.trim() && (
+        {recentSearches.length > 0 && !narrowing && (
           <div className="flex flex-wrap items-center gap-1.5 mt-3">
             <span className="text-xs text-muted">最近の検索:</span>
             {recentSearches.map((term) => (
@@ -875,8 +1072,69 @@ export default function MusicPage() {
         )}
         </div>
 
+        {/* 条件で曲を選ぶ。押すとすぐ下の一覧が絞り込まれる。 */}
+        {!selectedPlaylist && (
+          <div className="flex flex-wrap items-center gap-2 mb-4" role="group" aria-label="曲の絞り込み">
+            {!favView && (
+              <select
+                value={artist}
+                onChange={(e) => setArtist(e.target.value as MusicArtistId | "all")}
+                className="input !w-auto !py-1 text-xs"
+                aria-label="アーティスト"
+              >
+                <option value="all">歌手: すべて</option>
+                {MUSIC_ARTISTS.map((a) => (
+                  <option key={a.id} value={a.id}>{a.name}</option>
+                ))}
+              </select>
+            )}
+            <select
+              value={filters.length}
+              onChange={(e) => setFilters((f) => ({ ...f, length: e.target.value as MusicLengthFilter }))}
+              className="input !w-auto !py-1 text-xs"
+              aria-label="曲の長さ"
+            >
+              <option value="all">長さ: すべて</option>
+              <option value="short">3分未満</option>
+              <option value="mid">3〜4分</option>
+              <option value="long">4分より長い</option>
+            </select>
+            <select
+              value={filters.year}
+              onChange={(e) => setFilters((f) => ({ ...f, year: Number(e.target.value) }))}
+              className="input !w-auto !py-1 text-xs"
+              aria-label="発売年"
+            >
+              <option value={0}>年: すべて</option>
+              {songYears.map((y) => (
+                <option key={y} value={y}>{y}年</option>
+              ))}
+            </select>
+            {([
+              ["mv", "MVあり"],
+              ["rhythm", "リズムゲーム対応"],
+              ["unplayed", "まだ聴いていない"],
+            ] as const).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setFilters((f) => ({ ...f, [key]: !f[key] }))}
+                aria-pressed={filters[key]}
+                className={`rounded-full px-3 py-1.5 text-xs font-bold ${filters[key] ? "btn-accent" : "border border-app hover:bg-tertiary"}`}
+              >
+                {label}
+              </button>
+            ))}
+            {filtersActive && (
+              <button type="button" onClick={() => setFilters(EMPTY_MUSIC_FILTERS)} className="text-xs font-bold underline text-muted">
+                条件をリセット
+              </button>
+            )}
+          </div>
+        )}
+
         {/* 聴取記録ストリップ (連続日数 🔥・累計・曲数。既存の再生履歴から計算) */}
-        {!favView && !selectedPlaylist && !query.trim() && (
+        {!favView && !selectedPlaylist && !narrowing && (
           <MusicHero
             songs={ALL_MUSIC_SONGS}
             onPlay={(song) => playSongs(ALL_MUSIC_SONGS, song.id)}
@@ -1148,7 +1406,7 @@ export default function MusicPage() {
                 ) : (
                   <>
                     {/* 最近再生した曲 (lastPlayedAt 順 10 件。データは既にある履歴から) */}
-                    {recentPlayed.length > 0 && (
+                    {recentPlayed.length > 0 && !narrowing && (
                       <div className="card p-3 mb-4">
                         <div className="flex flex-wrap items-center gap-2 mb-2">
                           <Music2 size={16} className="text-sky-500" />
@@ -1191,17 +1449,17 @@ export default function MusicPage() {
                       </div>
                     )}
                     {/* 最近再生がまだ空のときの面白い表示 (検索中は出さない) */}
-                    {recentPlayed.length === 0 && !query.trim() && (
+                    {recentPlayed.length === 0 && !narrowing && (
                       <div className="mb-4">
                         <MusicEmptyState variant="history" />
                       </div>
                     )}
                     {/* 現在のラジオステーション (おすすめシェルフの近く) */}
-                    {radioStation && (
+                    {radioStation && !narrowing && (
                       <MusicRadioStation station={radioStation} onStop={stopRadioStation} />
                     )}
                     {/* おすすめ (プレイ傾向・お気に入り・リズムゲームから。理由つき) */}
-                    {recommendations.length > 0 && (
+                    {recommendations.length > 0 && !narrowing && (
                       <div className="card p-3 mb-4">
                         <div className="flex flex-wrap items-center gap-2 mb-2">
                           <Sparkles size={16} className="text-pink-500" />
@@ -1252,13 +1510,13 @@ export default function MusicPage() {
                   </>
                 )}
                 {/* ミックス (今週の発見・お気に入りミックス)。お気に入り・プレイリスト・検索中は出さない。 */}
-                {!favView && !selectedPlaylist && !query.trim() && (
+                {!favView && !selectedPlaylist && !narrowing && (
                   <div className="card p-3 mb-4">
                     <MusicMixes />
                   </div>
                 )}
                 {/* 人気の曲 (P1-5)。お気に入り・プレイリスト・検索中は出さない。 */}
-                {!favView && !selectedPlaylist && !query.trim() && popularSongs.length > 0 && (
+                {!favView && !selectedPlaylist && !narrowing && popularSongs.length > 0 && (
                   <div className="card p-3 mb-4">
                     <div className="flex flex-wrap items-center gap-2 mb-2">
                       <Sparkles size={16} className="text-amber-500" />
@@ -1302,7 +1560,7 @@ export default function MusicPage() {
                 )}
                 {/* 気分で選ぶ (BPM・キーだけから分けたグループ。タップでその一覧をキュー再生)。
                     お気に入り・プレイリスト・検索中は出さない。 */}
-                {!favView && !selectedPlaylist && !query.trim() && moodGroups.length > 0 && (
+                {!favView && !selectedPlaylist && !narrowing && moodGroups.length > 0 && (
                   <div className="card p-3 mb-4">
                     <div className="flex flex-wrap items-center gap-2 mb-2">
                       <Sparkles size={16} className="text-accent" />
@@ -1330,7 +1588,7 @@ export default function MusicPage() {
                 )}
                 {/* 最近 30 日でよく聴いた曲 (再生回数上位 10 曲。履歴が空なら出さない)。
                     お気に入り・プレイリスト・検索中は出さない。 */}
-                {!favView && !selectedPlaylist && !query.trim() && top30d.length > 0 && (
+                {!favView && !selectedPlaylist && !narrowing && top30d.length > 0 && (
                   <div className="card p-3 mb-4">
                     <div className="flex flex-wrap items-center gap-2 mb-2">
                       <Music2 size={16} className="text-emerald-500" />
@@ -1373,7 +1631,7 @@ export default function MusicPage() {
                 )}
                 {/* EASY の曲 (リズム譜面のノーツ数が少ない順に上位 20 曲。開いたときだけ読む)。
                     お気に入り・プレイリスト・検索中は出さない。 */}
-                {!favView && !selectedPlaylist && !query.trim() && (
+                {!favView && !selectedPlaylist && !narrowing && (
                   <div className="card p-3 mb-4">
                     <div className="flex flex-wrap items-center gap-2 mb-2">
                       <Gamepad2 size={16} className="text-sky-500" />
@@ -1442,7 +1700,7 @@ export default function MusicPage() {
                     )}
                   </div>
                 )}
-                {!favView && (
+                {!favView && !filtersActive && (
                   <>
                         {/* アーティスト (ブラウズ用の索引。最近・おすすめ・人気の下に置く) */}
                     <div className="flex flex-wrap items-center gap-2 mb-2">
@@ -1528,14 +1786,14 @@ export default function MusicPage() {
                   </>
                 )}
                 {/* アルバム (P1-1)。よく聴くアルバム順。お気に入り・プレイリスト・検索中は出さない。 */}
-                {!favView && !selectedPlaylist && !query.trim() && (
+                {!favView && !selectedPlaylist && !narrowing && (
                   <AlbumGrid albums={popularAlbums} title="アルバム" />
                 )}
                 {/* MVのある曲シェルフ (MV最大化ラウンド 2026-11-22)。お気に入り・検索中でも表示される位置。 */}
-                <MvShelf />
-                {query.trim() && (
+                {!filtersActive && <MvShelf />}
+                {narrowing && (
                   <p className="text-sm font-bold mb-3">
-                    「{query.trim()}」に合う曲 {visibleSongs.length} 曲
+                    {query.trim() ? `「${query.trim()}」に合う曲` : "条件に合う曲"} {visibleSongs.length} 曲
                     {searchSections && searchSections.artists.length > 0 && `・アーティスト ${searchSections.artists.length}`}
                     {searchSections && searchSections.albums.length > 0 && `・アルバム ${searchSections.albums.length}`}
                   </p>
@@ -1576,7 +1834,7 @@ export default function MusicPage() {
                     title="アルバム"
                   />
                 )}
-                {!favView && !query.trim() && (
+                {!favView && !narrowing && (
                   <h2 className="text-lg font-bold mb-2">
                     {artist === "all" ? "全曲" : getMusicArtist(artist).name} ({visibleSongs.length} 曲)
                   </h2>
@@ -1588,6 +1846,9 @@ export default function MusicPage() {
                   <button onClick={() => playSongs(visibleSongs, undefined, true)} className="btn music-btn-pop">
                     <Shuffle size={16} /> シャッフル再生
                   </button>
+                  <button onClick={playRandomPick} className="btn music-btn-pop" title="この一覧から1曲おまかせで再生">
+                    <Dices size={16} /> おまかせ1曲
+                  </button>
                   <select
                     value={sort}
                     onChange={(e) => setSort(e.target.value as typeof sort)}
@@ -1596,9 +1857,23 @@ export default function MusicPage() {
                   >
                     <option value="default">並び順: 既定</option>
                     <option value="title">タイトル順</option>
+                    <option value="artist">アーティスト順</option>
+                    <option value="plays">よく聴く順</option>
                     <option value="new">新しい順</option>
                     <option value="long">長い順</option>
+                    <option value="short">短い順</option>
                   </select>
+                  {!albumGroups && (
+                    <button
+                      type="button"
+                      onClick={() => changeFlatView(flatView === "grid" ? "list" : "grid")}
+                      className="btn !px-2 !py-1"
+                      title={flatView === "grid" ? "リスト表示にする" : "ジャケット表示にする"}
+                      aria-label={flatView === "grid" ? "リスト表示にする" : "ジャケット表示にする"}
+                    >
+                      {flatView === "grid" ? <List size={16} /> : <LayoutGrid size={16} />}
+                    </button>
+                  )}
                 </div>
                 {visibleSongs.length === 0 && (
                   favView ? (
@@ -1632,111 +1907,15 @@ export default function MusicPage() {
                           </button>
                         </div>
                         <div className="card divide-y divide-[var(--border)] overflow-hidden">
-                          {g.songs.map((song, i) => {
-                            const isCurrent = player.songId === song.id && player.playing;
-                            const playable = isMusicSongPlayable(song);
-                            const fav = favorites.includes(song.id);
-                            const playCount = playHistory[song.id]?.count ?? 0;
-                            const bestDiff = rhythmBest[song.id];
-                            return (
-                              <div key={song.id} className={`flex items-center gap-2 px-2 py-2 rounded-lg ${isCurrent ? "bg-[var(--accent)]/10" : ""}`}>
-                                {isCurrent ? (
-                                  <span className="w-5 text-center shrink-0 text-[var(--accent)]"><Pause size={13} className="inline" /></span>
-                                ) : (
-                                  <span className="text-xs text-muted w-5 text-center shrink-0">{i + 1}</span>
-                                )}
-                                <button
-                                  onClick={() => playSongs(g.songs, song.id)}
-                                  disabled={!playable}
-                                  className={`music-jacket w-10 h-10 rounded-lg shrink-0 relative overflow-hidden flex items-center justify-center text-white font-bold text-sm disabled:opacity-50${isCurrent ? " music-now-playing" : ""}`}
-                                  style={jacketStyle(song.id)}
-                                  title={playable ? "再生" : "原曲音源のダウンロード待ちです"}
-                                >
-                                  {song.cover && <CoverImage src={song.cover} alt={song.title} className="absolute inset-0 w-full h-full object-cover" />}
-                                  {song.title[0]}
-                                </button>
-                                <button
-                                  onClick={() => playSongs(g.songs, song.id)}
-                                  disabled={!playable}
-                                  className="flex-1 min-w-0 text-left disabled:opacity-50"
-                                  title={playable ? "再生" : "原曲音源のダウンロード待ちです"}
-                                >
-                                  <div className={`text-sm truncate ${isCurrent ? "font-bold text-[var(--accent)]" : "font-medium"}`}>
-                                    {song.title}
-                                    {hasMv(song.id) && (
-                                      <span className="ml-2 inline-flex items-center gap-0.5 align-middle text-[11px] font-bold bg-[var(--accent)]/15 text-[var(--accent)] px-1.5 py-0.5 rounded-full">
-                                        <Clapperboard size={10} /> MV
-                                      </span>
-                                    )}
-                                  </div>
-                                  {(playCount > 0 || bestDiff) && (
-                                    <div className="text-[11px] text-muted truncate opacity-70">{playCount > 0 ? `${playCount} 回再生` : ""}{playCount > 0 && bestDiff ? "・" : ""}{bestDiff ? `リズム ${bestDiff.toUpperCase()}` : ""}</div>
-                                  )}
-                                </button>
-                                <span className="text-xs text-muted tabular-nums shrink-0">{formatDuration(song.durationSec)}</span>
-                                {rhythmIds.has(song.id) && (
-                                  <Link
-                                    href={`/games#rhythm/${song.id}`}
-                                    className="btn !px-2 !py-1 shrink-0"
-                                    title="この曲でリズムゲーム"
-                                    aria-label="この曲でリズムゲーム"
-                                  >
-                                    <Gamepad2 size={14} />
-                                  </Link>
-                                )}
-                                {hasMv(song.id) && (
-                                  <button
-                                    onClick={() => setMvSong(song)}
-                                    className="btn !px-2 !py-1 shrink-0"
-                                    title="MVを観る"
-                                    aria-label="MVを観る"
-                                  >
-                                    <Clapperboard size={14} /> <span className="hidden sm:inline text-xs">MV</span>
-                                  </button>
-                                )}
-                                <button
-                                  onClick={() => setAsBgm(song)}
-                                  className="btn !px-1.5 !py-1 shrink-0 hidden sm:inline-flex"
-                                  title="この曲をサイト全体の BGM にする"
-                                  aria-label="この曲をサイト全体の BGM にする"
-                                >
-                                  <Music2 size={14} />
-                                </button>
-                                <span className="hidden shrink-0 sm:inline-flex"><RadioSongButton songId={song.id} disabled={!playable} onStart={startRadioFromSong} /></span>
-                                <button
-                                  onClick={() => toggleFav(song.id)}
-                                  className="shrink-0"
-                                  title={fav ? "お気に入りから外す" : "お気に入りに追加"}
-                                  aria-label={fav ? "お気に入りから外す" : "お気に入りに追加"}
-                                >
-                                  <Heart size={15} className={fav ? "fill-pink-500 text-pink-500" : "text-muted"} />
-                                </button>
-                                <button
-                                  onClick={() => void copySongLink(song)}
-                                  className="shrink-0 hidden sm:block"
-                                  title={copiedSongId === song.id ? "コピーしました" : "曲のリンクをコピー"}
-                                  aria-label="曲のリンクをコピー"
-                                >
-                                  {copiedSongId === song.id ? <Check size={15} className="text-emerald-500" /> : <Copy size={15} className="text-muted" />}
-                                </button>
-                                <select
-                                  value=""
-                                  onChange={(e) => { addToPlaylist(song.id, e.target.value); e.target.value = ""; }}
-                                  className="input !w-auto !py-1 text-xs shrink-0 hidden sm:block"
-                                  aria-label="プレイリストに追加"
-                                >
-                                  <option value="">＋追加</option>
-                                  {playlists.map((pl) => (
-                                    <option key={pl.id} value={pl.id}>{pl.name}</option>
-                                  ))}
-                                </select>
-                              </div>
-                            );
-                          })}
+                          {g.songs.map((song, i) => renderSongRow(song, i, g.songs))}
                         </div>
                       </section>
                     ))}
                   </div>
+                ) : flatView === "list" ? (
+                <div className="card divide-y divide-[var(--border)] overflow-hidden">
+                  {visibleSongs.map((song, i) => renderSongRow(song, i, visibleSongs))}
+                </div>
                 ) : (
                 /* 曲グリッド (検索中・お気に入り表示・並び替え中はフラット表示) */
                 <div className="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-3">
@@ -1769,8 +1948,8 @@ export default function MusicPage() {
                             <span className="absolute top-2 left-2 text-[11px] font-bold bg-black/60 text-white px-2 py-0.5 rounded-full">ダウンロード待ち</span>
                           )}
                         </button>
-                        <div className="flex items-start gap-1 mt-2">
-                          <div className="font-bold text-sm truncate flex-1" title={song.title}>{song.title}</div>
+                        <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                          <div className="font-bold text-sm truncate w-full" title={song.title}>{song.title}</div>
                           {rhythmIds.has(song.id) && (
                             <Link href={`/games#rhythm/${song.id}`} className="shrink-0 mt-0.5 flex items-center gap-0.5 bg-[var(--accent)]/15 text-[var(--accent)] font-bold text-[11px] px-1.5 py-0.5 rounded-full" title="この曲でリズムゲーム" aria-label="この曲でリズムゲーム">
                               <Gamepad2 size={12} />
@@ -1781,6 +1960,9 @@ export default function MusicPage() {
                               <Clapperboard size={12} /> MV
                             </button>
                           )}
+                          <button onClick={() => queueNext(song.id)} disabled={!playable} className="shrink-0 mt-0.5 disabled:opacity-40" title={queuedSongId === song.id ? "次に再生します" : "次に再生"} aria-label="次に再生">
+                            {queuedSongId === song.id ? <Check size={15} className="text-emerald-500" /> : <ListPlus size={15} className="text-muted" />}
+                          </button>
                           <button onClick={() => toggleFav(song.id)} className="shrink-0 mt-0.5" title={favorites.includes(song.id) ? "お気に入りから外す" : "お気に入りに追加"} aria-label={favorites.includes(song.id) ? "お気に入りから外す" : "お気に入りに追加"}>
                             <Heart size={15} className={favorites.includes(song.id) ? "fill-pink-500 text-pink-500" : "text-muted"} />
                           </button>
@@ -1875,7 +2057,7 @@ export default function MusicPage() {
                 )}
               </PlayerBarSongInfo>
             </div>
-            <div className="flex items-center gap-1 shrink-0">
+            <div className="flex flex-wrap items-center justify-center gap-1 sm:shrink-0 sm:flex-nowrap">
               <button onClick={() => setIllitShuffle(!player.shuffle)} className={`btn !px-2 !py-1 ${player.shuffle ? "bg-[var(--accent)]/15 font-bold" : ""}`} title="シャッフル">
                 <Shuffle size={16} />
               </button>
@@ -1901,6 +2083,16 @@ export default function MusicPage() {
                 <ListMusic size={16} />
                 <span className="hidden sm:inline text-xs">キュー</span>
               </button>
+              <button
+                type="button"
+                onClick={() => setDockMore((v) => !v)}
+                className={`btn !px-2 !py-1 sm:hidden ${dockMore ? "bg-[var(--accent)]/15 font-bold" : ""}`}
+                aria-label="その他の操作"
+                aria-expanded={dockMore}
+              >
+                <MoreHorizontal size={16} />
+              </button>
+              <div className={dockMore ? "contents" : "hidden sm:contents"}>
               <button
                 onClick={() => setAsBgm()}
                 disabled={!currentSong}
@@ -1950,8 +2142,9 @@ export default function MusicPage() {
                 <RotateCcw size={16} />
                 <span className="hidden sm:inline text-xs">最初から</span>
               </button>
+              </div>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className={`items-center gap-2 shrink-0 ${dockMore ? "flex" : "hidden sm:flex"}`}>
               <div
                 className="hidden sm:block w-32 h-1.5 bg-tertiary rounded-full overflow-hidden cursor-pointer"
                 onClick={seekFromBarClick}
