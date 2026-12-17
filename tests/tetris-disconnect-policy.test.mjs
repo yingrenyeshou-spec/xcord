@@ -7,6 +7,7 @@ const {
   TETRIS_RATING_HISTORY_WINDOW,
   hasRepeatedTetrisDisconnect,
   applyTetrisDisconnectPenalty,
+  tetrisHistoryReason,
   tetrisRatingHistoryKey,
 } = require("../src/lib/tetrisDisconnectPolicy");
 
@@ -48,4 +49,16 @@ test("a repeated short-match disconnect still applies the fixed rating adjustmen
 test("guest match history uses the hashed guest key", () => {
   assert.equal(tetrisRatingHistoryKey("guest:secret", true, "hashed"), "guest:hashed");
   assert.equal(tetrisRatingHistoryKey("user-id", false, ""), "user:user-id");
+});
+
+test("the winner of a disconnect match does not get a disconnect history row", () => {
+  // 相手に切断された人が、自分の最初の切断で反復切断扱いにならない。
+  const winnerRow = { reason: tetrisHistoryReason("disconnect", true) };
+  const loserRow = { reason: tetrisHistoryReason("disconnect", false) };
+  assert.equal(winnerRow.reason, "opponent-disconnect");
+  assert.equal(loserRow.reason, "disconnect");
+  assert.equal(hasRepeatedTetrisDisconnect([winnerRow], "disconnect"), false);
+  assert.equal(hasRepeatedTetrisDisconnect([loserRow], "disconnect"), true);
+  assert.equal(tetrisHistoryReason("ko", true), "ko");
+  assert.equal(tetrisHistoryReason("ko", false), "ko");
 });

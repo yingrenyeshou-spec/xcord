@@ -110,7 +110,7 @@ export type TetrisVersusHooks = {
 
 export type TetrisGameProps = {
   /** モード選択の初期値 (未指定ならモード選択画面)。 */
-  initialMode?: "solo" | "online";
+  initialMode?: "solo" | "online" | "cpu";
   /** 招待リンク (?tetrisRoom=CODE) のコード。指定時はオンラインから始める。 */
   initialRoomCode?: string | null;
   /** オンライン対戦の埋め込み (TetrisOnline が渡す)。 */
@@ -120,6 +120,14 @@ export type TetrisGameProps = {
 // オンライン対戦画面は動的読み込み (TetrisOnline が TetrisGame を import
 // するため、静的 import だと循環になる)。
 const TetrisOnline = dynamic(() => import("./TetrisOnline"), {
+  ssr: false,
+  loading: () => (
+    <div className="py-16 text-center text-sm font-bold text-white/70">読み込み中…</div>
+  ),
+});
+
+// CPU 対戦画面も動的読み込み (TetrisCpu も TetrisGame を import するため循環回避)。
+const TetrisCpu = dynamic(() => import("./TetrisCpu"), {
   ssr: false,
   loading: () => (
     <div className="py-16 text-center text-sm font-bold text-white/70">読み込み中…</div>
@@ -344,7 +352,7 @@ export default function TetrisGame({ initialRoomCode, initialMode, versus }: Tet
 const initialRoomCodeRef = useRef<string | null>(initialRoomCode ?? null);
 if (initialRoomCode && initialRoomCodeRef.current !== initialRoomCode) initialRoomCodeRef.current = initialRoomCode;
 // モード選択 (versus 埋め込み時はモード選択を出さず盤面だけを出す)。
-const [mode, setMode] = useState<"select" | "solo" | "online">(() =>
+const [mode, setMode] = useState<"select" | "solo" | "online" | "cpu">(() =>
   versus ? "solo" : initialRoomCode ? "online" : (initialMode ?? "select"),
 );
 const versusRef = useRef(versus);
@@ -393,6 +401,10 @@ const [bgmVolume, setBgmVolumeState] = useState<number>(() => getTetrisBgmVolume
 // 設定パネル・ヘルプの開閉。開いている間はゲーム操作を受け付けない。
 const [settingsOpen, setSettingsOpen] = useState(false);
 const [helpOpen, setHelpOpen] = useState(false);
+const settingsOpenRef = useRef(false);
+settingsOpenRef.current = settingsOpen;
+const helpOpenRef = useRef(false);
+helpOpenRef.current = helpOpen;
 // キー設定のキャプチャ中 (どのアクションに割り当てようとしているか)。
 const [capturing, setCapturing] = useState<TetrisAction | null>(null);
 // 重複キーの警告 (置き換えるかキャンセルするか選ぶ)。
@@ -805,7 +817,7 @@ useEffect(() => {
 const onKeyDown = (e: KeyboardEvent) => {
 // モード選択・オンライン画面 (外側のインスタンス) ではゲーム操作を受け付けない。
 // 対戦中の盤面は versus 埋め込みの別インスタンスが受け持つ。
-if (!versusRef.current && modeRef.current !== "solo") return;
+if (!versusRef.current && modeRef.current !== "solo" && !(modeRef.current === "select" && (settingsOpenRef.current || helpOpenRef.current))) return;
 const target = e.target as HTMLElement | null;
 if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT")) return;
 // キー設定のキャプチャ中: 押したキーをそのアクションに割り当てる。
@@ -958,6 +970,174 @@ useEffect(() => () => {
 
 const isNewBestLive = hud.score > 0 && hud.score > best;
 
+const settingsPanel = (
+<>
+{settingsOpen && (
+<div className="absolute inset-0 z-20 flex flex-col items-center justify-start gap-4 overflow-y-auto overscroll-contain rounded-2xl bg-black/85 p-4">
+<div className="flex w-full items-center justify-between">
+<h3 className="text-base font-black">⚙ 設定</h3>
+<button
+type="button"
+onClick={() => setSettingsOpen(false)}
+className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white/80 hover:bg-white/20"
+>
+✕ 閉じる
+</button>
+</div>
+{/* BGM の音量 (効果音と別) */}
+<div className="w-full rounded-xl bg-white/5 p-3">
+<div className="flex items-center justify-between text-sm font-bold">
+<span>🎵 BGMの音量</span>
+<span className="tabular-nums">{Math.round(bgmVolume * 100)}%</span>
+</div>
+<input
+type="range"
+min={0}
+max={100}
+value={Math.round(bgmVolume * 100)}
+onChange={(e) => changeBgmVolume(Number(e.target.value) / 100)}
+className="mt-2 w-full"
+aria-label="BGMの音量"
+/>
+<p className="mt-1 text-[11px] leading-relaxed text-white/60">
+0% で BGM オフ。🔊ボタンで効果音と一緒に消せます。
+</p>
+</div>
+{/* ハンドリング設定 (DAS / ARR / ソフトドロップ速度) */}
+<div className="w-full rounded-xl bg-white/5 p-3">
+<div className="flex items-center justify-between">
+<span className="text-sm font-bold">🎚️ 操作感 (DAS / ARR)</span>
+<button
+type="button"
+onClick={() => updateHandling({ ...DEFAULT_TETRIS_HANDLING })}
+className="rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-bold text-white/80 hover:bg-white/20"
+>
+デフォルトに戻す
+</button>
+</div>
+{([
+["dasMs", "DAS (長押しで動き出すまで)", "小さいほど長押しが早く効く"],
+["arrMs", "ARR (動き続ける間隔)", "0ms で壁まで一気に移動"],
+["softDropMs", "ソフトドロップ (1マスの間隔)", "0ms で押した瞬間に接地まで落下"],
+] as const).map(([key, label, hint]) => (
+<div key={key} className="mt-3">
+<div className="flex items-center justify-between text-xs font-bold">
+<span>{label}</span>
+<span className="tabular-nums">
+{handling[key] === 0 && key !== "dasMs" ? "即時 (0ms)" : `${handling[key]}ms`}
+</span>
+</div>
+<input
+type="range"
+min={TETRIS_HANDLING_RANGES[key].min}
+max={TETRIS_HANDLING_RANGES[key].max}
+step={key === "dasMs" ? 5 : 1}
+value={handling[key]}
+onChange={(e) => updateHandling({ [key]: Number(e.target.value) })}
+className="mt-1 w-full"
+aria-label={label}
+/>
+<p className="text-[11px] leading-relaxed text-white/60">{hint}</p>
+</div>
+))}
+<p className="mt-2 text-[11px] leading-relaxed text-white/60">
+デフォルトは DAS 150ms / ARR 33ms / ソフトドロップ 33ms。設定はこの端末に保存されます。
+</p>
+</div>
+{/* キー設定 */}
+<div className="w-full rounded-xl bg-white/5 p-3">
+<div className="flex items-center justify-between">
+<span className="text-sm font-bold">⌨️ キー設定</span>
+<button
+type="button"
+onClick={resetBindings}
+className="rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-bold text-white/80 hover:bg-white/20"
+>
+デフォルトに戻す
+</button>
+</div>
+{TETRIS_ACTION_ORDER.map((a) => (
+<div key={a} className="mt-2.5 flex items-center justify-between gap-2">
+<span className="shrink-0 text-xs">{TETRIS_ACTION_LABELS[a]}</span>
+<div className="flex flex-wrap items-center justify-end gap-1">
+{bindings[a].map((code) => (
+<span
+key={code}
+className="flex items-center gap-1 rounded-md bg-white/10 px-2 py-1 text-xs font-bold"
+>
+{keyLabel(code)}
+{bindings[a].length > 1 && (
+<button
+type="button"
+onClick={() => removeKey(a, code)}
+aria-label={`${TETRIS_ACTION_LABELS[a]}の${keyLabel(code)}を外す`}
+className="text-white/50 hover:text-white"
+>
+×
+</button>
+)}
+</span>
+))}
+<button
+type="button"
+onClick={() => {
+setConflict(null);
+setCapturing(capturing === a ? null : a);
+}}
+className="rounded-md bg-cyan-500/20 px-2 py-1 text-xs font-bold text-cyan-300 hover:bg-cyan-500/30"
+>
+{capturing === a ? "キーを押してね… (Escでやめる)" : "＋ 追加"}
+</button>
+</div>
+</div>
+))}
+{conflict && (
+<div className="mt-3 rounded-lg bg-amber-500/20 p-2.5 text-xs leading-relaxed">
+<p>
+「{keyLabel(conflict.code)}」はすでに「{TETRIS_ACTION_LABELS[conflict.from]}」に割り当てられています。
+</p>
+{bindings[conflict.from].length > 1 ? (
+<div className="mt-2 flex gap-2">
+<button
+type="button"
+onClick={resolveConflictReplace}
+className="rounded-full bg-amber-400 px-3 py-1 text-xs font-black text-amber-950"
+>
+置き換える
+</button>
+<button
+type="button"
+onClick={() => setConflict(null)}
+className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold"
+>
+キャンセル
+</button>
+</div>
+) : (
+<div className="mt-2 flex items-center gap-2">
+<p className="text-white/75">
+「{TETRIS_ACTION_LABELS[conflict.from]}」の唯一のキーなので置き換えられません。
+</p>
+<button
+type="button"
+onClick={() => setConflict(null)}
+className="shrink-0 rounded-full bg-white/10 px-3 py-1 text-xs font-bold"
+>
+キャンセル
+</button>
+</div>
+)}
+</div>
+)}
+<p className="mt-2 text-[11px] leading-relaxed text-white/60">
+設定は保存され、次回もそのまま使えます。追加は「＋ 追加」を押してからキーを押してください。
+</p>
+</div>
+</div>
+)}
+</>
+);
+
 // モード選択画面 (ソロ / オンライン対戦)。
 // 入口の見た目だけ: 大きなタイトル + ミノ色の帯 + 大きめの主ボタン
 // (他ゲームの入口と共通の言語。CSS のみで操作感には触らない)。
@@ -998,9 +1178,61 @@ className="min-h-[56px] w-full max-w-[340px] rounded-2xl border border-white/15 
 >
 ⚔️ オンライン対戦
 </button>
+<button
+type="button"
+onClick={() => setMode("cpu")}
+className="min-h-[56px] w-full max-w-[340px] rounded-2xl border border-white/15 bg-white/10 px-6 text-base font-black text-white transition hover:bg-white/20 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-white/40 active:scale-[0.98] motion-safe:hover:-translate-y-0.5"
+>
+🤖 CPU対戦
+</button>
+<div className="flex w-full max-w-[340px] items-center justify-center gap-2">
+<button
+type="button"
+onClick={() => {
+  setHelpOpen(false);
+  setCapturing(null);
+  setConflict(null);
+  setSettingsOpen(true);
+}}
+className="min-h-[44px] flex-1 rounded-xl border border-white/10 bg-white/5 px-4 text-sm font-bold text-white/85 transition hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 active:scale-[0.98]"
+>
+⚙ 設定
+</button>
+<button
+type="button"
+onClick={() => {
+  setSettingsOpen(false);
+  setHelpOpen(true);
+}}
+className="min-h-[44px] flex-1 rounded-xl border border-white/10 bg-white/5 px-4 text-sm font-bold text-white/85 transition hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 active:scale-[0.98]"
+>
+？ 操作方法
+</button>
 </div>
+</div>
+{settingsPanel}
+{helpOpen && (
+<div className="absolute inset-0 z-20 flex flex-col items-center justify-start gap-4 overflow-y-auto overscroll-contain rounded-3xl bg-black/85 p-4 text-left">
+<div className="flex w-full items-center justify-between">
+<h3 className="text-base font-black">？ 操作方法</h3>
+<button
+type="button"
+onClick={() => setHelpOpen(false)}
+className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white/80 hover:bg-white/20"
+>
+✕ 閉じる
+</button>
+</div>
+<ControlsTable bindings={bindings} />
+</div>
+)}
 </div>
 );
+}
+
+// CPU 対戦画面。
+if (!versus && mode === "cpu") {
+return <TetrisCpu onExit={() => setMode("select")} />;
 }
 
 // オンライン対戦画面 (モード選択から / 招待リンクから)。
@@ -1361,169 +1593,7 @@ className="rounded-full bg-cyan-500 px-5 py-2 text-sm font-black text-white hove
 )}
 
 {/* 設定パネル */}
-{settingsOpen && (
-<div className="absolute inset-0 z-20 flex flex-col items-center justify-start gap-4 overflow-y-auto overscroll-contain rounded-2xl bg-black/85 p-4">
-<div className="flex w-full items-center justify-between">
-<h3 className="text-base font-black">⚙ 設定</h3>
-<button
-type="button"
-onClick={() => setSettingsOpen(false)}
-className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white/80 hover:bg-white/20"
->
-✕ 閉じる
-</button>
-</div>
-{/* BGM の音量 (効果音と別) */}
-<div className="w-full rounded-xl bg-white/5 p-3">
-<div className="flex items-center justify-between text-sm font-bold">
-<span>🎵 BGMの音量</span>
-<span className="tabular-nums">{Math.round(bgmVolume * 100)}%</span>
-</div>
-<input
-type="range"
-min={0}
-max={100}
-value={Math.round(bgmVolume * 100)}
-onChange={(e) => changeBgmVolume(Number(e.target.value) / 100)}
-className="mt-2 w-full"
-aria-label="BGMの音量"
-/>
-<p className="mt-1 text-[11px] leading-relaxed text-white/60">
-0% で BGM オフ。🔊ボタンで効果音と一緒に消せます。
-</p>
-</div>
-{/* ハンドリング設定 (DAS / ARR / ソフトドロップ速度) */}
-<div className="w-full rounded-xl bg-white/5 p-3">
-<div className="flex items-center justify-between">
-<span className="text-sm font-bold">🎚️ 操作感 (DAS / ARR)</span>
-<button
-type="button"
-onClick={() => updateHandling({ ...DEFAULT_TETRIS_HANDLING })}
-className="rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-bold text-white/80 hover:bg-white/20"
->
-デフォルトに戻す
-</button>
-</div>
-{([
-["dasMs", "DAS (長押しで動き出すまで)", "小さいほど長押しが早く効く"],
-["arrMs", "ARR (動き続ける間隔)", "0ms で壁まで一気に移動"],
-["softDropMs", "ソフトドロップ (1マスの間隔)", "0ms で押した瞬間に接地まで落下"],
-] as const).map(([key, label, hint]) => (
-<div key={key} className="mt-3">
-<div className="flex items-center justify-between text-xs font-bold">
-<span>{label}</span>
-<span className="tabular-nums">
-{handling[key] === 0 && key !== "dasMs" ? "即時 (0ms)" : `${handling[key]}ms`}
-</span>
-</div>
-<input
-type="range"
-min={TETRIS_HANDLING_RANGES[key].min}
-max={TETRIS_HANDLING_RANGES[key].max}
-step={key === "dasMs" ? 5 : 1}
-value={handling[key]}
-onChange={(e) => updateHandling({ [key]: Number(e.target.value) })}
-className="mt-1 w-full"
-aria-label={label}
-/>
-<p className="text-[11px] leading-relaxed text-white/60">{hint}</p>
-</div>
-))}
-<p className="mt-2 text-[11px] leading-relaxed text-white/60">
-デフォルトは DAS 150ms / ARR 33ms / ソフトドロップ 33ms。設定はこの端末に保存されます。
-</p>
-</div>
-{/* キー設定 */}
-<div className="w-full rounded-xl bg-white/5 p-3">
-<div className="flex items-center justify-between">
-<span className="text-sm font-bold">⌨️ キー設定</span>
-<button
-type="button"
-onClick={resetBindings}
-className="rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-bold text-white/80 hover:bg-white/20"
->
-デフォルトに戻す
-</button>
-</div>
-{TETRIS_ACTION_ORDER.map((a) => (
-<div key={a} className="mt-2.5 flex items-center justify-between gap-2">
-<span className="shrink-0 text-xs">{TETRIS_ACTION_LABELS[a]}</span>
-<div className="flex flex-wrap items-center justify-end gap-1">
-{bindings[a].map((code) => (
-<span
-key={code}
-className="flex items-center gap-1 rounded-md bg-white/10 px-2 py-1 text-xs font-bold"
->
-{keyLabel(code)}
-{bindings[a].length > 1 && (
-<button
-type="button"
-onClick={() => removeKey(a, code)}
-aria-label={`${TETRIS_ACTION_LABELS[a]}の${keyLabel(code)}を外す`}
-className="text-white/50 hover:text-white"
->
-×
-</button>
-)}
-</span>
-))}
-<button
-type="button"
-onClick={() => {
-setConflict(null);
-setCapturing(capturing === a ? null : a);
-}}
-className="rounded-md bg-cyan-500/20 px-2 py-1 text-xs font-bold text-cyan-300 hover:bg-cyan-500/30"
->
-{capturing === a ? "キーを押してね… (Escでやめる)" : "＋ 追加"}
-</button>
-</div>
-</div>
-))}
-{conflict && (
-<div className="mt-3 rounded-lg bg-amber-500/20 p-2.5 text-xs leading-relaxed">
-<p>
-「{keyLabel(conflict.code)}」はすでに「{TETRIS_ACTION_LABELS[conflict.from]}」に割り当てられています。
-</p>
-{bindings[conflict.from].length > 1 ? (
-<div className="mt-2 flex gap-2">
-<button
-type="button"
-onClick={resolveConflictReplace}
-className="rounded-full bg-amber-400 px-3 py-1 text-xs font-black text-amber-950"
->
-置き換える
-</button>
-<button
-type="button"
-onClick={() => setConflict(null)}
-className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold"
->
-キャンセル
-</button>
-</div>
-) : (
-<div className="mt-2 flex items-center gap-2">
-<p className="text-white/75">
-「{TETRIS_ACTION_LABELS[conflict.from]}」の唯一のキーなので置き換えられません。
-</p>
-<button
-type="button"
-onClick={() => setConflict(null)}
-className="shrink-0 rounded-full bg-white/10 px-3 py-1 text-xs font-bold"
->
-キャンセル
-</button>
-</div>
-)}
-</div>
-)}
-<p className="mt-2 text-[11px] leading-relaxed text-white/60">
-設定は保存され、次回もそのまま使えます。追加は「＋ 追加」を押してからキーを押してください。
-</p>
-</div>
-</div>
-)}
+{settingsPanel}
 
 {/* ヘルプ (操作方法) */}
 {helpOpen && (

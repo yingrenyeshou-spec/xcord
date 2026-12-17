@@ -20,6 +20,13 @@ function applyTetrisDisconnectPenalty(deltas, repeated) {
   };
 }
 
+// 履歴に残す reason。切断した側 (敗者) の行だけ "disconnect" を残し、勝者の行は
+// "opponent-disconnect" にする。勝者の行も "disconnect" だと、相手に切断された人が
+// 自分の最初の切断で「反復切断」と誤判定される。
+function tetrisHistoryReason(reason, isWinner) {
+  return reason === "disconnect" && isWinner ? "opponent-disconnect" : reason;
+}
+
 function tetrisRatingHistoryKey(userId, isGuest, guestKeyHash) {
   return isGuest ? `guest:${guestKeyHash}` : `user:${userId}`;
 }
@@ -28,5 +35,6 @@ module.exports = {
   TETRIS_RATING_HISTORY_WINDOW,
   hasRepeatedTetrisDisconnect,
   applyTetrisDisconnectPenalty,
+  tetrisHistoryReason,
   tetrisRatingHistoryKey,
 };

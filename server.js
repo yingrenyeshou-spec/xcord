@@ -30,6 +30,7 @@ const { tetrisRatingK, capTetrisLoss } = require("./src/lib/tetrisRatingMath");
 const {
   TETRIS_RATING_HISTORY_WINDOW,
   hasRepeatedTetrisDisconnect,
+  tetrisHistoryReason,
   applyTetrisDisconnectPenalty,
   tetrisRatingHistoryKey,
 } = require("./src/lib/tetrisDisconnectPolicy");
@@ -10373,7 +10374,8 @@ app.prepare().then(() => {
 const TETRIS_PROTOCOL_VERSION = 1;
 const TETRIS_CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // fighter と同じ (0/O・1/I 除外)
 const TETRIS_GARBAGE_DELAY_MS = 600; // ガベージ到着までの遅延 (契約 §4)
-const TETRIS_DISCONNECT_GRACE_MS = 3000; // 切断時の再接続猶予 (契約 §8)
+const TETRIS_DISCONNECT_GRACE_MS = 8000; // 切断時の再接続猶予 (契約 §8 の 3 秒から延長: モバイル回線・Wi-Fi の瞬断で負けにしない)
+const TETRIS_STALL_MS = 25 * 1000; // 接続中なのにスナップショットが止まった側を負けにするまでの時間 (放置・故意の停止対策)
 const TETRIS_STATE_MIN_INTERVAL_MS = 100; // スナップショット中継は 10Hz 上限
 const TETRIS_GARBAGE_MIN_INTERVAL_MS = 120; // ガベージ受理の最小間隔
 const TETRIS_MAX_SCORE = 100_000_000; // /api/games/results の tetris 上限と同じ (2026-12-09: 旧 10_000_000 では正規のマラソン記録が弾かれていたため引き上げ)
@@ -10830,7 +10832,34 @@ function tetrisFinishMatch(match, winnerUserId, loserUserId, reason) {
 
 // オンライン対戦の結果を戦闘力へ反映し、両者へ tetris:rating を送る。
 // ゲストもログイン済みもサーバー側で確定し、クライアント申告では動かせない。
+// 同一ユーザーの試合が同時に終わると、読み→計算→書きが重なって古い before 基準で
+// 上書きし合う (2タブ・連続試合)。ユーザー単位で直列化する (単一プロセス前提)。
+const tetrisRatingLocks = new Map(); // userId -> Promise (直列化チェーン)
 async function tetrisApplyRating(match, winnerUserId, loserUserId, reason) {
+  // 直列化の待ち中に再戦が始まると match.startedAt/finishedAt が書き換わるため、
+  // 終了時点の値をここで確保して計算に使う。
+  const timing = { startedAt: match && match.startedAt, finishedAt: match && match.finishedAt };
+  const userIds = [...new Set([winnerUserId, loserUserId].filter(Boolean))].sort();
+  const releases = [];
+  try {
+    for (const uid of userIds) {
+      const prev = tetrisRatingLocks.get(uid) || Promise.resolve();
+      let release;
+      const cur = new Promise((resolve) => { release = resolve; });
+      const chain = prev.then(() => cur);
+      tetrisRatingLocks.set(uid, chain);
+      await prev;
+      releases.push(() => {
+        release();
+        if (tetrisRatingLocks.get(uid) === chain) tetrisRatingLocks.delete(uid);
+      });
+    }
+    return await tetrisApplyRatingInner(match, winnerUserId, loserUserId, reason, timing);
+  } finally {
+    for (const r of releases.reverse()) r();
+  }
+}
+async function tetrisApplyRatingInner(match, winnerUserId, loserUserId, reason, timing) {
   if (!match || match.ranked !== true || !tetrisMatchRanked(match.players)) return;
   const winnerPlayer = match.players.find((p) => p && p.userId === winnerUserId);
   const loserPlayer = match.players.find((p) => p && p.userId === loserUserId);
@@ -10846,7 +10875,7 @@ async function tetrisApplyRating(match, winnerUserId, loserUserId, reason) {
       ipHash: loserPlayer && loserPlayer.ipHash,
     }),
   ]);
-  const durationMs = Math.max(0, (match.finishedAt || Date.now()) - (match.startedAt || match.finishedAt || Date.now()));
+  const durationMs = Math.max(0, ((timing && timing.finishedAt) || Date.now()) - ((timing && timing.startedAt) || (timing && timing.finishedAt) || Date.now()));
   const guestInvolved = w.isGuest === true || l.isGuest === true;
   // サブ垢対策: 同じ相手との連戦はリマッチでなくても減衰させる
   // (ゲスト/登録・単独版/xcord版で共通。減衰率は tetrisComputeDeltas)。
@@ -10877,6 +10906,10 @@ async function tetrisApplyRating(match, winnerUserId, loserUserId, reason) {
     loserUserId, l.isGuest === true,
     l.isGuest === true ? tetrisGuestKeyHash(loserUserId) : "",
   );
+  // 切断の履歴は切断した側 (敗者) の行にだけ "disconnect" を残す。勝者の行に
+  // 同じ reason を入れると、相手に切断された人が自分の最初の切断で
+  // 「反復切断」と誤判定されて -10 を受けていた (2026-12-17 修正)。
+  const winnerHistoryReason = tetrisHistoryReason(reason, true);
   if (reason === "disconnect") {
     const previous = await prisma.tetrisRatingHistory.findMany({
       where: { ratingUserKey: loserHistoryKey },
@@ -10963,7 +10996,7 @@ async function tetrisApplyRating(match, winnerUserId, loserUserId, reason) {
       makeUpsert(loserPlayer, l, lAfter, false, lStreak),
       prisma.tetrisRatingHistory.createMany({
         data: [
-          { matchId: match.id, ratingUserKey: winnerHistoryKey, reason },
+          { matchId: match.id, ratingUserKey: winnerHistoryKey, reason: winnerHistoryReason },
           { matchId: match.id, ratingUserKey: loserHistoryKey, reason },
         ],
         skipDuplicates: true,
@@ -10973,7 +11006,7 @@ async function tetrisApplyRating(match, winnerUserId, loserUserId, reason) {
     // 無効試合でも切断履歴は残す (反復切断判定のため)。
     await prisma.tetrisRatingHistory.createMany({
       data: [
-        { matchId: match.id, ratingUserKey: winnerHistoryKey, reason },
+        { matchId: match.id, ratingUserKey: winnerHistoryKey, reason: winnerHistoryReason },
         { matchId: match.id, ratingUserKey: loserHistoryKey, reason },
       ],
       skipDuplicates: true,
@@ -11168,6 +11201,39 @@ setInterval(() => {
     }
   } catch { /* noop */ }
 }, 60 * 1000).unref();
+
+// 停止監視 (5 秒ごと)。接続したままスナップショットを送らなくなった側 (放置・故意の
+// 停止) は、相手が送り続けている限り TETRIS_STALL_MS で負けにする。従来は
+// 自己申告 (self-topout) か相手の alive:false が無いと試合が終わらず、負けそうな側が
+// 止めるだけで勝者が投了 (=敗北) するしかなかった。両者とも止まって 5 分たった試合は
+// 無効として破棄する (戦闘力は動かさない)。
+setInterval(() => {
+  try {
+    const now = Date.now();
+    for (const m of [...tetrisMatches.values()]) {
+      if (m.status !== "playing" || !m.startedAt) continue;
+      const a = m.players[0];
+      const b = m.players[1];
+      if (!a || !b) continue;
+      const aLast = a.lastStateAt || m.startedAt;
+      const bLast = b.lastStateAt || m.startedAt;
+      const aStale = now - aLast >= TETRIS_STALL_MS;
+      const bStale = now - bLast >= TETRIS_STALL_MS;
+      if (aStale && bStale) {
+        if (now - Math.max(aLast, bLast) >= 5 * 60 * 1000) tetrisDeleteMatch(m);
+        continue;
+      }
+      if (!aStale && !bStale) continue;
+      const stalled = aStale ? a : b;
+      const other = aStale ? b : a;
+      // 切断の猶予中は切断処理に任せる (二重に確定させない)。
+      if (m.disconnectTimers && m.disconnectTimers[stalled.userId]) continue;
+      tetrisFinishMatch(m, other.userId, stalled.userId, "disconnect");
+    }
+  } catch (e) {
+    process.stderr.write("[error] tetris stall watchdog failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
+  }
+}, 5 * 1000).unref();
 
   io.on("connection", (socket) => {
     process.stdout.write(`[info] socket connected ${socket.id}\n`);
@@ -18264,8 +18330,10 @@ setInterval(() => {
           const aY = rawActive.y;
           if (typeof aKind !== "string" || !/^[IOTSZJL]$/.test(aKind)) return invalidState();
           if (!Number.isInteger(aRot) || aRot < 0 || aRot > 3) return invalidState();
-          if (!Number.isInteger(aX) || aX < 0 || aX > 9) return invalidState();
-          if (!Number.isInteger(aY) || aY < 0 || aY > 21) return invalidState();
+          // ミノの 4x4 枠の左上座標。壁際では枠が盤面の外 (x=-2〜) にはみ出すし、
+          // キックで y=-1 になることもあるため、負値も正規として受ける。
+          if (!Number.isInteger(aX) || aX < -3 || aX > 10) return invalidState();
+          if (!Number.isInteger(aY) || aY < -3 || aY > 21) return invalidState();
           active = { kind: aKind, rot: aRot, x: aX, y: aY };
         }
         p.lastStateSeq = seq;
@@ -18436,6 +18504,13 @@ setInterval(() => {
         const other = tetrisOtherPlayer(match, userId);
         if (!other) return reply({ ok: false, error: "not-playing" });
         const accept = payload?.accept;
+        // 相手のソケットが切れているのに再戦を始めると、誰もいない試合が
+        // 動き続けてしまう。切断済みなら試合を片付けて知らせる。
+        if (accept !== false && !(io.sockets.sockets && io.sockets.sockets.get(other.socketId))) {
+          tetrisDeleteMatch(match);
+          socket.data.tetrisMatchId = null;
+          return reply({ ok: false, error: "opponent-left" });
+        }
         if (accept === true) {
           if (match.rematchFrom !== other.userId) return reply({ ok: false, error: "no-request" });
           match.seed = tetrisMakeSeed();
