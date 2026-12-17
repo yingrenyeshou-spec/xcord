@@ -106,11 +106,13 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
 
         {/* ナビゲーション */}
         <nav aria-label="メインナビゲーション" className={`flex-1 overflow-y-auto ${isX ? "px-2 py-2" : "px-3 py-2"} space-y-0.5`}>
+          {/* 2026-12-17 並び替え最適化: 毎日使うもの・気づいてほしいものを上へ。
+              ホーム→通知→メッセージ→ライブ（配信中は赤LIVEバッジ）→ゲーム→
+              ミュージック→今ログ→フレンド→話題→検索 の順。頻度の低いものは
+              区切り線の下へ。話題（/explore）と検索（クイック切替）の重複感を
+              なくすため「話題を検索」は「話題」に短縮（機能は不変）。 */}
           {!isDiscord && (
             <NavItem href="/home" icon={<Home size={22} />} label="ホーム" active={pathname === "/home"} compact={isX} />
-          )}
-          {!isDiscord && (
-            <NavItem href="/explore" icon={<Compass size={22} />} label="話題を検索" active={pathname?.startsWith("/explore")} compact={isX} />
           )}
           <NavItem
             href="/notifications"
@@ -128,8 +130,29 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
             badge={msgUnread.messageTotal}
             compact={isX}
           />
-          {/* O-1/I-1: クイック切替 (Ctrl+K) の画面上の入口。QuickSwitcher.tsx の
-              コメントにも「サイドバーの検索ボタンで開く」とあるがボタン自体が無かった。 */}
+          {/* ライブは全モードで上位に置く。配信中は赤いLIVEバッジ＋点滅ドットで
+              一目で気づけるようにする（件数は既存の軽量API 60秒間隔のまま）。 */}
+          <NavItem
+            href="/live"
+            icon={<Radio size={22} className={liveCount > 0 ? "text-red-500" : undefined} />}
+            label="ライブ"
+            active={pathname?.startsWith("/live")}
+            badge={liveCount}
+            live
+            compact={isX}
+          />
+          {!isDiscord && (
+            <>
+              <NavItem href="/games" icon={<Gamepad2 size={22} />} label="ゲーム" active={pathname?.startsWith("/games")} compact={isX} />
+              <NavItem href="/music" icon={<Music size={22} />} label="ミュージック" active={pathname?.startsWith("/music")} compact={isX} />
+              <NavItem href="/log" icon={<Camera size={22} />} label="今ログ" active={pathname?.startsWith("/log")} compact={isX} />
+            </>
+          )}
+          <NavItem href="/friends" icon={<Users size={22} />} label="フレンド" active={pathname?.startsWith("/friends")} compact={isX} />
+          {!isDiscord && (
+            <NavItem href="/explore" icon={<Compass size={22} />} label="話題" active={pathname?.startsWith("/explore")} compact={isX} />
+          )}
+          {/* O-1/I-1: クイック切替 (Ctrl+K) の画面上の入口。 */}
           <NavItem
             onClick={() => window.dispatchEvent(new CustomEvent("app:quickswitcher-open"))}
             icon={<Search size={22} />}
@@ -142,20 +165,16 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
           )}
           {!isDiscord && (
             <>
-              <NavItem href="/bookmarks" icon={<Bookmark size={22} />} label="ブックマーク" active={pathname?.startsWith("/bookmarks")} compact={isX} />
-              <NavItem href="/scheduled" icon={<CalendarClock size={22} />} label="予約投稿" active={pathname?.startsWith("/scheduled")} compact={isX} />
-              <NavItem href="/lists" icon={<List size={22} />} label="リスト" active={pathname?.startsWith("/lists")} compact={isX} />
-              <NavItem href="/games" icon={<Gamepad2 size={22} />} label="ゲーム" active={pathname?.startsWith("/games")} compact={isX} />
+              <div className="my-2 border-t border-app" aria-hidden="true" />
               <NavItem href="/tournaments" icon={<Trophy size={22} />} label="トーナメント" active={pathname?.startsWith("/tournaments")} compact={isX} />
-              <NavItem href="/music" icon={<Music size={22} />} label="ミュージック" active={pathname?.startsWith("/music")} compact={isX} />
+              <NavItem href="/bookmarks" icon={<Bookmark size={22} />} label="ブックマーク" active={pathname?.startsWith("/bookmarks")} compact={isX} />
+              <NavItem href="/lists" icon={<List size={22} />} label="リスト" active={pathname?.startsWith("/lists")} compact={isX} />
+              <NavItem href="/scheduled" icon={<CalendarClock size={22} />} label="予約投稿" active={pathname?.startsWith("/scheduled")} compact={isX} />
               <NavItem href="/download" icon={<Download size={22} />} label="ダウンロード" active={pathname?.startsWith("/download")} compact={isX} />
-              <NavItem href="/live" icon={<Radio size={22} className={liveCount > 0 ? "text-red-500" : undefined} />} label="ライブ" active={pathname?.startsWith("/live")} badge={liveCount} compact={isX} />
               <NavItem href="/wiki" icon={<BookOpen size={22} />} label="Wiki" active={pathname?.startsWith("/wiki")} compact={isX} />
-              <NavItem href="/log" icon={<Camera size={22} />} label="今ログ" active={pathname?.startsWith("/log")} compact={isX} />
             </>
           )}
           <NavItem href="/studio" icon={<Sparkles size={22} />} label="AI Studio" active={pathname?.startsWith("/studio")} compact={isX} />
-          <NavItem href="/friends" icon={<Users size={22} />} label="フレンド" active={pathname?.startsWith("/friends")} compact={isX} />
           <NavItem href={profileHref} icon={<User size={22} />} label="プロフィール" active={pathname?.startsWith("/profile")} compact={isX} />
           <NavItem href="/settings" icon={<Settings size={22} />} label="設定" active={pathname?.startsWith("/settings")} compact={isX} />
           {session?.user?.isAdmin && (
@@ -188,6 +207,7 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
         pathname={pathname || ""}
         notificationCount={totalNotifCount}
         messageCount={msgUnread.messageTotal}
+        liveCount={liveCount}
       />
     </>
   );
@@ -201,14 +221,18 @@ type NavItemProps = {
   label: string;
   active: boolean;
   badge?: number;
+  // ライブ専用: badgeは未読数ではなく配信中件数。赤LIVEバッジで表示する。
+  live?: boolean;
   compact?: boolean;
   // 2026-12-08 日次 #24: 行き先が未確定の間はリンクを無効化する。
   disabled?: boolean;
 };
 
-function NavItem({ href, onClick, icon, label, active, badge = 0, compact = false, disabled = false }: NavItemProps) {
+function NavItem({ href, onClick, icon, label, active, badge = 0, live = false, compact = false, disabled = false }: NavItemProps) {
   const accessibleLabel = badge > 0
-    ? `${label}、未読 ${badge > 99 ? "99件以上" : `${badge}件`}`
+    ? live
+      ? `${label}、配信中 ${badge}件`
+      : `${label}、未読 ${badge > 99 ? "99件以上" : `${badge}件`}`
     : label;
 
   const inner = (
@@ -219,14 +243,20 @@ function NavItem({ href, onClick, icon, label, active, badge = 0, compact = fals
       )}
       <span className={`transition-transform ${active ? "scale-105" : ""}`} aria-hidden="true">{icon}</span>
       <span className={`sidebar-nav-label flex-1 ${compact ? "hidden xl:inline" : ""}`}>{label}</span>
-      {badge > 0 && (
+      {badge > 0 && live && (
+        <span aria-hidden="true" className={`sidebar-nav-count inline-flex items-center gap-1 bg-red-600 text-white text-[11px] font-extrabold tracking-wide px-1.5 py-0.5 rounded ${compact ? "hidden xl:inline-flex" : ""}`}>
+          <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+          LIVE{badge > 1 ? ` ${badge}` : ""}
+        </span>
+      )}
+      {badge > 0 && !live && (
         <span aria-hidden="true" className={`sidebar-nav-count bg-red-500 text-white text-[11px] font-bold px-1.5 py-0.5 rounded-full min-w-[18px] text-center ${compact ? "hidden xl:inline-block" : ""}`}>
           {badge > 99 ? "99+" : badge}
         </span>
       )}
       {/* コンパクト時のバッジは右上小丸 */}
       {badge > 0 && compact && (
-        <span className="xl:hidden absolute top-1 right-1 w-2 h-2 rounded-full bg-red-500" aria-hidden="true" />
+        <span className={`xl:hidden absolute top-1 right-1 w-2 h-2 rounded-full bg-red-500 ${live ? "animate-pulse" : ""}`} aria-hidden="true" />
       )}
     </>
   );
@@ -235,7 +265,9 @@ function NavItem({ href, onClick, icon, label, active, badge = 0, compact = fals
         ${compact ? "justify-center xl:justify-start" : ""}
         ${active
           ? "bg-accent/10 text-primary font-bold"
-          : "text-muted font-normal hover:bg-tertiary hover:text-primary"
+          : live && badge > 0
+            ? "text-primary font-semibold hover:bg-red-500/10"
+            : "text-muted font-normal hover:bg-tertiary hover:text-primary"
         }${disabled ? " opacity-50 cursor-wait" : ""}`;
 
   if (disabled) {
@@ -277,23 +309,27 @@ function NavItem({ href, onClick, icon, label, active, badge = 0, compact = fals
 // 下部ナビは 6 項目のまま (U-01 の 6 列と衝突させないため増やさない)。
 // Wiki は下部ナビのタブからここへ移設する。
 const MORE_MENU_LINKS = [
-  { href: "/download", label: "ダウンロード", icon: <Download size={18} /> },
-  { href: "/live", label: "ライブ", icon: <Radio size={18} /> },
   { href: "/games", label: "ゲーム", icon: <Gamepad2 size={18} /> },
   { href: "/music", label: "ミュージック", icon: <Music size={18} /> },
+  { href: "/log", label: "今ログ", icon: <Camera size={18} /> },
+  { href: "/friends", label: "フレンド", icon: <Users size={18} /> },
+  { href: "/explore", label: "話題", icon: <Compass size={18} /> },
   { href: "/tournaments", label: "トーナメント", icon: <Trophy size={18} /> },
   { href: "/bookmarks", label: "ブックマーク", icon: <Bookmark size={18} /> },
+  { href: "/lists", label: "リスト", icon: <List size={18} /> },
   { href: "/scheduled", label: "予約投稿", icon: <CalendarClock size={18} /> },
+  { href: "/download", label: "ダウンロード", icon: <Download size={18} /> },
   { href: "/wiki", label: "Wiki", icon: <BookOpen size={18} /> },
-  { href: "/log", label: "今ログ", icon: <Camera size={18} /> },
+  { href: "/studio", label: "AI Studio", icon: <Sparkles size={18} /> },
 ];
 
-function MobileNav({ pathname, profileHref, serverHref, notificationCount, messageCount = 0 }: {
+function MobileNav({ pathname, profileHref, serverHref, notificationCount, messageCount = 0, liveCount = 0 }: {
   pathname: string;
   profileHref: string;
   serverHref: string;
   notificationCount: number;
   messageCount?: number;
+  liveCount?: number;
 }) {
   // U-02/O-1: X の「もっと見る」に相当するモバイル用メニュー。
   const [moreOpen, setMoreOpen] = useState(false);
@@ -331,7 +367,7 @@ function MobileNav({ pathname, profileHref, serverHref, notificationCount, messa
       </button>
       <nav className="mobile-nav md:hidden" aria-label="モバイルナビゲーション">
         <MobileNavItem href="/home" active={pathname === "/home"} icon={<Home size={23} />} label="ホーム" />
-        <MobileNavItem href="/explore" active={pathname.startsWith("/explore")} icon={<Compass size={23} />} label="検索" />
+        <MobileNavItem href="/live" active={pathname.startsWith("/live")} icon={<Radio size={23} className={liveCount > 0 ? "text-red-500" : undefined} />} label="ライブ" badge={liveCount} live />
         <MobileNavItem href="/notifications" active={pathname.startsWith("/notifications")} icon={<Bell size={23} />} label="通知" badge={notificationCount} />
         <MobileNavItem href="/dm" active={pathname.startsWith("/dm") || pathname.startsWith("/groups")} icon={<Mail size={23} />} label="DM" badge={messageCount} />
         <MobileNavButton
@@ -404,11 +440,14 @@ type MobileNavItemProps = {
   label: string;
   active: boolean;
   badge?: number;
+  live?: boolean;
 };
 
-function MobileNavItem({ href, icon, label, active, badge = 0 }: MobileNavItemProps) {
+function MobileNavItem({ href, icon, label, active, badge = 0, live = false }: MobileNavItemProps) {
   const accessibleLabel = badge > 0
-    ? `${label}、未読 ${badge > 99 ? "99件以上" : `${badge}件`}`
+    ? live
+      ? `${label}、配信中 ${badge}件`
+      : `${label}、未読 ${badge > 99 ? "99件以上" : `${badge}件`}`
     : label;
 
   return (
@@ -421,7 +460,11 @@ function MobileNavItem({ href, icon, label, active, badge = 0 }: MobileNavItemPr
       <span className="mobile-nav-item-pill" aria-hidden="true" />
       <span className="relative inline-flex" aria-hidden="true">
         {icon}
-        {badge > 0 && <span className="mobile-nav-badge">{badge > 99 ? "99+" : badge}</span>}
+        {badge > 0 && (
+          <span className={`mobile-nav-badge ${live ? "animate-pulse" : ""}`} style={live ? { fontSize: 9, letterSpacing: "0.04em", padding: "0 5px" } : undefined}>
+            {live ? "LIVE" : badge > 99 ? "99+" : badge}
+          </span>
+        )}
       </span>
       <span className="text-[11px] leading-none font-medium">{label}</span>
     </Link>
