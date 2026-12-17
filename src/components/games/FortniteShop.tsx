@@ -36,6 +36,7 @@ import {
 } from "@/lib/fortniteAudio";
 import { getVCoinBalance } from "@/lib/fortniteCurrency";
 import {
+  DUNE_WAVE2_KIND_LABELS,
   HOLD_TO_BUY_MS,
   SHOP_KIND_FILTERS,
   SHOP_KIND_LABELS,
@@ -50,6 +51,7 @@ import {
   getDailyBundles,
   getDailyCosmeticShop,
   getDailyShop,
+  getDuneWave2Shop,
   getFreeShopItems,
   getLongStayShop,
   getPurchaseHistory,
@@ -66,6 +68,7 @@ import {
   returnPurchaseWithTicket,
   toggleWishlist,
   type CosmeticShopItem,
+  type DuneWave2ShopItem,
   type FreeShopItem,
   type ShopKindFilter,
   type ShopBundle,
@@ -200,6 +203,7 @@ const RETURN_TICKET_INITIAL_FALLBACK = 3;
 export default function FortniteShop(): React.JSX.Element {
   const [balance, setBalance] = useState(0);
   const [shop, setShop] = useState<ShopItem[]>([]);
+  const [duneItems, setDuneItems] = useState<DuneWave2ShopItem[]>([]);
   const [owned, setOwned] = useState<Record<string, boolean>>({});
   const [cosmeticShop, setCosmeticShop] = useState<CosmeticShopItem[]>([]);
   const [cosmeticOwned, setCosmeticOwned] = useState<Record<string, boolean>>({});
@@ -375,6 +379,7 @@ export default function FortniteShop(): React.JSX.Element {
   const refresh = useCallback(() => {
     const items = getDailyShop();
     setShop(items);
+    setDuneItems(getDuneWave2Shop());
     setBalance(getVCoinBalance());
     const nextOwned: Record<string, boolean> = {};
     for (const item of items) nextOwned[item.skinId] = isSkinOwned(item.skinId);
@@ -537,6 +542,14 @@ export default function FortniteShop(): React.JSX.Element {
     shopKindMatchesFilter(item.kind, kindFilter),
   );
   const showBundles = kindFilter === "all" || kindFilter === "bundle";
+  // Dune Wave 2 欄（L-50）：種類フィルターでは対応種別（スキン／ツルハシ／
+  // エモート）の枠だけ残す。バックブリング／ラップは「すべて」のときのみ。
+  const visibleDuneItems = duneItems.filter(
+    (item) =>
+      kindFilter === "all" ||
+      ((item.kind === "skin" || item.kind === "pickaxe" || item.kind === "emote") &&
+        shopKindMatchesFilter(item.kind, kindFilter)),
+  );
   const showFree = kindFilter === "all" || kindFilter === "free";
 
   return (
@@ -753,6 +766,68 @@ export default function FortniteShop(): React.JSX.Element {
                 </div>
               );
             })}
+          </div>
+        </div>
+      ) : null}
+
+{/* Dune: Part Three コラボ Wave 2（2026-12-17 L-50）。
+          公式確定はエンペラー・アトレイデスの名前だけ。価格・他7点の
+          名前は未発表のため「未発表／近日登場」で出し、購入はできない。
+          公式確定後は fortniteShop.ts の表を差し替えるだけで販売になる。 */}
+      {visibleDuneItems.length > 0 ? (
+        <div style={{ marginBottom: 20 }}>
+          <h3 style={{ margin: "0 0 8px", fontSize: 16 }}>Dune: Part Three</h3>
+          <p style={{ margin: "0 0 12px", color: "#b9c0d0", fontSize: 13 }}>
+            コラボ Wave 2。価格が発表された品から買えるようになります。
+          </p>
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))",
+              gap: 12,
+            }}
+          >
+            {visibleDuneItems.map((item) => (
+              <div
+                key={item.slotId}
+                data-testid={`fortnite-shop-dune-${item.slotId}`}
+                style={{
+                  border: "2px solid #c8a165",
+                  borderRadius: 10,
+                  padding: 12,
+                  background: "#2a2419",
+                }}
+              >
+                <div style={{ fontWeight: "bold", fontSize: 15 }}>
+                  {item.name ?? "未発表"}
+                </div>
+                <div style={{ color: "#c8a165", fontSize: 13, margin: "2px 0 6px" }}>
+                  {DUNE_WAVE2_KIND_LABELS[item.kind]}
+                </div>
+                <div style={{ fontSize: 14, marginBottom: 8 }}>
+                  {item.price !== null
+                    ? `🪙 ${item.price.toLocaleString()} Vコイン`
+                    : "価格未発表"}
+                </div>
+                <button
+                  type="button"
+                  data-testid={`fortnite-shop-dune-buy-${item.slotId}`}
+                  disabled
+                  style={{
+                    width: "100%",
+                    padding: "8px 0",
+                    borderRadius: 8,
+                    border: "none",
+                    background: "#555",
+                    color: "#fff",
+                    fontWeight: "bold",
+                    cursor: "not-allowed",
+                  }}
+                >
+                  近日登場
+                </button>
+              </div>
+            ))}
           </div>
         </div>
       ) : null}

@@ -347,6 +347,111 @@ export function buyOnePieceShopItem(
   );
 }
 
+// ---- Dune: Part Three コラボ Wave 2 欄（2026-12-17 L-50） ----
+// Epic 公式ティーザー「Emperor. Atreides.」（2026-12-16）で
+// エンペラー・アトレイデス（ポール）のスキンだけが公式確定している。
+// 報道・リークではスキン2・バックブリング2・ツルハシ2・エモート1・
+// ラップ1の計8点とされるが、2体目のスキン名・各価格・投入時刻は
+// Epic 公式未発表（未確認）。推測で名前・価格を埋めないため、
+// 未確定の枠は name / price / catalogId を null にして「未発表」表示に
+// し、購入もできない。公式確定後はこの表の null を差し替えるだけで
+// 販売に切り替えられる（スキン／ツルハシ／エモートは既存カタログへ
+// catalogId を入れる。バックブリング／ラップは xcord に種別自体が
+// 無いため、種別追加までは購入不可のまま）。
+// 購入は Vコイン（ゲーム内獲得のみ）。課金はなし。
+
+/** Dune Wave 2 の枠の種別（バックブリング／ラップは xcord 未対応種別）。 */
+export type DuneWave2Kind = "skin" | "backBling" | "pickaxe" | "emote" | "wrap";
+
+/** Dune Wave 2 の種別の日本語名（表示用）。 */
+export const DUNE_WAVE2_KIND_LABELS: Record<DuneWave2Kind, string> = {
+  skin: "スキン",
+  backBling: "バックブリング",
+  pickaxe: "ツルハシ",
+  emote: "エモート",
+  wrap: "ラップ",
+};
+
+/** Dune Wave 2 ショップ枠の1件（未確定項目は null）。 */
+export interface DuneWave2ShopItem {
+  /** 枠の id（公式確定後も変えない安定キー）。 */
+  slotId: string;
+  kind: DuneWave2Kind;
+  /** 公式確定した名前。未発表は null（推測で埋めない）。 */
+  name: string | null;
+  /** 公式確定した Vコイン価格。未発表は null。 */
+  price: number | null;
+  /** 既存カタログ（SKINS / PICKAXES / EMOTES）の id。未登録は null。 */
+  catalogId: string | null;
+}
+
+/**
+ * Dune Wave 2 の全8枠（報道構成：スキン2・バックブリング2・
+ * ツルハシ2・エモート1・ラップ1）。
+ * 名前が入っているのは公式ティーザーで確定した1点だけ。
+ */
+export const DUNE_WAVE2_SHOP_ITEMS: readonly DuneWave2ShopItem[] = [
+  { slotId: "dune-emperor-atreides", kind: "skin", name: "エンペラー・アトレイデス", price: null, catalogId: null },
+  { slotId: "dune-skin-2", kind: "skin", name: null, price: null, catalogId: null },
+  { slotId: "dune-back-bling-1", kind: "backBling", name: null, price: null, catalogId: null },
+  { slotId: "dune-back-bling-2", kind: "backBling", name: null, price: null, catalogId: null },
+  { slotId: "dune-pickaxe-1", kind: "pickaxe", name: null, price: null, catalogId: null },
+  { slotId: "dune-pickaxe-2", kind: "pickaxe", name: null, price: null, catalogId: null },
+  { slotId: "dune-emote-1", kind: "emote", name: null, price: null, catalogId: null },
+  { slotId: "dune-wrap-1", kind: "wrap", name: null, price: null, catalogId: null },
+];
+
+/** Dune Wave 2 欄の品揃え（全8枠のコピー）。 */
+export function getDuneWave2Shop(): DuneWave2ShopItem[] {
+  return DUNE_WAVE2_SHOP_ITEMS.map((item) => ({ ...item }));
+}
+
+/**
+ * その枠が今買えるか。名前・価格・カタログ登録が揃い、かつ
+ * xcord に対応種別がある場合のみ true（現時点では全枠 false）。
+ */
+export function isDuneWave2Purchasable(item: DuneWave2ShopItem): boolean {
+  return (
+    item.name !== null &&
+    item.price !== null &&
+    item.catalogId !== null &&
+    (item.kind === "skin" || item.kind === "pickaxe" || item.kind === "emote")
+  );
+}
+
+/**
+ * Dune Wave 2 欄で買う。未確定枠は購入できず理由を返す。
+ * 公式確定後に表へ名前・価格・catalogId を入れれば、既存カタログ品
+ * として Vコインで購入できる（購入履歴にも記録する）。
+ * nowMs はテスト用の購入時刻（省略時は Date.now()）。
+ */
+export function buyDuneWave2ShopItem(
+  slotId: string,
+  nowMs: number = Date.now(),
+): { ok: boolean; reason?: string; purchaseId?: string } {
+  const item = DUNE_WAVE2_SHOP_ITEMS.find((i) => i.slotId === slotId);
+  if (!item) return { ok: false, reason: "ショップにありません" };
+  if (!isDuneWave2Purchasable(item) || item.price === null || item.catalogId === null) {
+    return { ok: false, reason: "まだ販売されていません" };
+  }
+  const kind = item.kind as ShopPurchaseKind;
+  if (isShopItemOwned(kind, item.catalogId)) {
+    return { ok: false, reason: "すでに持っています" };
+  }
+  if (getVCoinBalance() < item.price) {
+    return { ok: false, reason: "Vコインが足りません" };
+  }
+  if (!spendVCoins(item.price)) {
+    return { ok: false, reason: "Vコインが足りません" };
+  }
+  if (!unlockShopItem(kind, item.catalogId)) {
+    addVCoins(item.price);
+    return { ok: false, reason: "購入できませんでした（すでに持っています）" };
+  }
+  const purchaseId = recordPurchase(kind, item.catalogId, item.price, nowMs);
+  return { ok: true, purchaseId };
+}
+
 /**
  * ショップでスキンを買う。成功時は Vコインを引いてスキンを解放し、
  * 購入履歴に記録する（0902 #4）。
@@ -1594,6 +1699,7 @@ export function claimFreeShopItem(
 
 /** ショップのセクション id。 */
 export type ShopSectionId =
+  | "dune"
   | "featured"
   | "daily"
   | "bundles"
@@ -1615,6 +1721,7 @@ export const SHOP_SECTION_DEFS: {
   label: string;
   description: string;
 }[] = [
+  { id: "dune", label: "Dune: Part Three", description: "コラボ Wave 2（公式発表済みの枠。価格未発表の品は近日登場）" },
   { id: "featured", label: "注目アイテム", description: "48時間滞在の目玉スキン（2日ごとに入れ替わり）" },
   { id: "daily", label: "デイリーコスメ", description: "コントレイル・スプレー・グライダー・ツルハシ・エモート・ロビー音楽（日替わり）" },
   { id: "bundles", label: "期間限定バンドル", description: "セット割引（日替わり3セット。割引率はセットごとに違う）" },
@@ -1625,6 +1732,7 @@ export const SHOP_SECTION_DEFS: {
 /** その日のショップのセクション一覧（offers 数付き）。 */
 export function getShopSections(date: Date = new Date()): ShopSectionSummary[] {
   const counts: Record<ShopSectionId, number> = {
+    dune: DUNE_WAVE2_SHOP_ITEMS.length,
     featured: getDailyShop(date).length,
     daily: getDailyCosmeticShop(date).length,
     bundles: getDailyBundles(date).length,
