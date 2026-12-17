@@ -68,7 +68,7 @@ export function tetrisUpsetBonusPreview(
 ): number {
   const diff = oppRating - myRating;
   if (diff <= 0) return 0;
-  const k = myGames < TETRIS_PROVISIONAL_GAMES ? 48 : myRating >= 2100 ? 24 : 32;
+  const k = myGames < TETRIS_PROVISIONAL_GAMES ? 28 : myRating >= 2100 ? 18 : 24;
   return Math.round(Math.min(2, diff * 0.01) * (k / 32));
 }
 

@@ -26,6 +26,10 @@ const {
   applyTetrisDisconnectPenalty,
   tetrisRatingHistoryKey,
 } = require("./src/lib/tetrisDisconnectPolicy");
+const {
+  tetrisRatingK,
+  capTetrisLoss,
+} = require("./src/lib/tetrisRatingMath");
 // フォートナイト Plan B：サーバー権威 1v1 オンライン対戦のシミュレーション
 // （2026-11-25・オンライン神改善ラウンド C班）。純粋 JS・依存なし。
 const fortniteOnline = require("./src/lib/fortniteOnlineServer");
@@ -38570,10 +38574,6 @@ function tetrisRankName(rating) {
 function tetrisEloExpected(ra, rb) {
   return 1 / (1 + Math.pow(10, (rb - ra) / 400));
 }
-function tetrisRatingK(games, rating) {
-  if (games < TETRIS_PROVISIONAL_GAMES) return 48;
-  return rating >= 2100 ? 24 : 32;
-}
 // 勝敗の増減を計算する純関数。winner/loser は { rating, wins, losses, streak }。
 // - 開始8秒未満 (カウントダウン3秒込み) の決着は理由を問わず無効試合。
 //   KO でも実プレイ5秒未満のトップアウトは意図的な自滅でしか起きない
@@ -38587,9 +38587,8 @@ function tetrisRatingK(games, rating) {
 //   (Kが違う場合は各自のKで換算)。退出・切断勝ちには付かない (稼ぎ防止)。
 // - 格上相手の敗北保護: KOで格上に負けたとき、減少が
 //   戦闘力差の1% (K=32換算で最大2) だけ軽くなる。退出・切断負けには付かない。
-//   ただし KO 負けは最低でも K=32換算-5 下がる。
-//   例 (K=32・初戦): 同格 +16/-16、100差格上撃破 +21、200差 +26、400差 +31。
-//   逆に100差格上に負けたら -11、200差 -6、400差 -5。
+//   KO負けの減少は最大-20。認定戦を含めK値を引き下げて急変を抑える。
+//   認定戦 K=28、通常 K=24、2100以上 K=18。敗者の通常減少は最大-20。
 // extraMult は同一IP疑い等の追加減衰 (既定1)。winnerGainMult は
 // ゲスト量産対策で勝者の増加だけを抑える倍率 (敗者の減少には掛けない。
 // 新規ゲスト本人は通常どおり上下し、相手が新規ゲストから得る分だけ減る)。
@@ -38652,7 +38651,7 @@ function tetrisComputeDeltas(winner, loser, reason, durationMs, rematchCount, ex
     winnerDelta: rawWinnerDelta > 0
       ? Math.max(1, Math.round(rawWinnerDelta * gainMult))
       : 0,
-    loserDelta: -loserMagnitude,
+    loserDelta: -capTetrisLoss(loserMagnitude),
     streakBonus: Math.round(streakBonus * gainMult),
     upsetBonus: Math.round(upsetBonus * gainMult),
     protection,
