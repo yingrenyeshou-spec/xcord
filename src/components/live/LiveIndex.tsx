@@ -73,13 +73,18 @@ export default function LiveIndex() {
   const refresh = useCallback(async () => {
     if (refreshInFlightRef.current) return;
     refreshInFlightRef.current = true;
+    // 応答が返らない通信で「更新中」のまま固まり、以後の更新が全部無視されるのを防ぐ
+    const controller = new AbortController();
+    const abortTimer = window.setTimeout(() => controller.abort(), 15_000);
     try {
-      const response = await fetch("/api/live/rooms", { cache: "no-store" });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "配信一覧を取得できませんでした");
+      const response = await fetch("/api/live/rooms", { cache: "no-store", signal: controller.signal });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || "配信一覧を取得できませんでした。しばらくしてからもう一度お試しください");
       setStreams(data.streams || []); setMissingEnv(data.missingEnv || []); setError("");
-    } catch (e) { setError(e instanceof Error ? e.message : "通信に失敗しました"); }
-    finally {
+    } catch (e) {
+      setError(controller.signal.aborted ? "配信一覧の取得に時間がかかっています。もう一度更新してください" : e instanceof Error ? e.message : "通信に失敗しました");
+    } finally {
+      window.clearTimeout(abortTimer);
       refreshInFlightRef.current = false;
       setLoading(false);
     }
@@ -90,7 +95,16 @@ export default function LiveIndex() {
     const timer = window.setInterval(() => {
       if (!document.hidden) void refresh();
     }, 30000);
-    return () => window.clearInterval(timer);
+    // タブに戻った・回線が復帰したときは、次のポーリングを待たずにすぐ最新化する
+    const onVisible = () => { if (!document.hidden) void refresh(); };
+    const onOnline = () => { void refresh(); };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("online", onOnline);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("online", onOnline);
+    };
   }, [refresh]);
 
   // 「配信中」は開始済みのものだけ数える (status が starting のものは自分の開始前ルーム)。

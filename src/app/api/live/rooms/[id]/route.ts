@@ -10,7 +10,7 @@ import { isLiveCoHost, normalizeCoHostIds } from "@/lib/liveCoHosts";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import { isRateLimited } from "@/lib/rateLimit";
 import { ensureLiveArchiveStarted, stopLiveArchiveForStream } from "@/lib/liveArchive";
-import { countLiveViewers, liveSharePath, shouldEndHostAbsentStream, shouldPromoteObsStream } from "@/lib/liveStreamState";
+import { countLiveViewers, liveSharePath, shouldEndHostAbsentStream, shouldPromoteLiveStream, withTimeout } from "@/lib/liveStreamState";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -44,11 +44,11 @@ export async function GET(_req: Request, context: Ctx) {
   const service = liveKitRoomService();
   if (service && stream.status !== "ended") {
     try {
-      const participants = await service.listParticipants(stream.roomName);
+      const participants = await withTimeout(service.listParticipants(stream.roomName), 4000);
       const identities = participants.map((p) => p.identity);
       viewerCount = countLiveViewers(identities, stream.creatorId, stream.coHostIds);
-      // OBS映像が届いているのに webhook 未着で starting のままなら昇格させる
-      if (shouldPromoteObsStream(stream.status, identities, stream.creatorId)) {
+      // 映像が届いているのに starting のまま (webhook 未着・開始PATCH失敗) なら昇格させる
+      if (shouldPromoteLiveStream(stream.status, participants, stream.creatorId)) {
         stream.status = "live";
         stream.startedAt = stream.startedAt ?? new Date();
         await prisma.liveStream.updateMany({

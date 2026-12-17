@@ -45,6 +45,32 @@ export function shouldPromoteObsStream(
   return status === "starting" && identities.includes(obsIdentity(creatorId));
 }
 
+/**
+ * 開始前 (starting) のままでも、実際に映像が届いているなら live へ昇格すべきか。
+ * - OBS 入力が参加している (webhook 未着対策)
+ * - ブラウザ配信者が映像/音声を公開している (開始 PATCH が通信失敗した場合の対策)
+ * 配信者が入室しただけで何も公開していない場合は昇格しない。
+ */
+export function shouldPromoteLiveStream(
+  status: string,
+  participants: ReadonlyArray<{ identity: string; tracks?: ReadonlyArray<unknown> | null }>,
+  creatorId: string,
+): boolean {
+  if (status !== "starting") return false;
+  return participants.some(
+    (p) => p.identity === obsIdentity(creatorId) || (p.identity === creatorId && (p.tracks?.length ?? 0) > 0),
+  );
+}
+
+/** LiveKit への問い合わせなど、固まる可能性のある処理に上限時間を付ける */
+export function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`timeout after ${ms}ms`)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
 /** 開始前のまま放置された配信か */
 export function isStaleStartingStream(
   status: string,
@@ -59,6 +85,15 @@ export function isStaleStartingStream(
 // ホスト不在の開始時刻（プロセス内メモリ。単一インスタンス前提で、
 // 再起動したら猶予がリセットされるだけなので安全側に倒れる）。
 const hostAbsentSince = new Map<string, number>();
+// 不在を最後に観測した時刻。観測と観測の間が空きすぎていたら、その間に配信者が
+// 戻っていた可能性があるので「連続した不在」とみなさず数え直す。
+export const LIVE_HOST_ABSENT_MAX_GAP_MS = 60_000;
+const lastObservedByMap = new WeakMap<Map<string, number>, Map<string, number>>();
+function lastObservedFor(absentSince: Map<string, number>): Map<string, number> {
+  let m = lastObservedByMap.get(absentSince);
+  if (!m) { m = new Map(); lastObservedByMap.set(absentSince, m); }
+  return m;
+}
 
 /**
  * live 中の配信について、参加者一覧から終了扱いにすべきか判定する。
@@ -75,17 +110,22 @@ export function shouldEndHostAbsentStream(
   absentSince: Map<string, number> = hostAbsentSince,
 ): boolean {
   if (status !== "live" || identities === null) return false;
+  const lastObserved = lastObservedFor(absentSince);
   if (hasHostParticipant(identities, creatorId)) {
     absentSince.delete(streamId);
+    lastObserved.delete(streamId);
     return false;
   }
+  const prevObserved = lastObserved.get(streamId);
+  lastObserved.set(streamId, now);
   const since = absentSince.get(streamId);
-  if (since === undefined) {
+  if (since === undefined || (prevObserved !== undefined && now - prevObserved > LIVE_HOST_ABSENT_MAX_GAP_MS)) {
     absentSince.set(streamId, now);
     return false;
   }
   if (now - since >= LIVE_HOST_ABSENT_GRACE_MS) {
     absentSince.delete(streamId);
+    lastObserved.delete(streamId);
     return true;
   }
   return false;

@@ -880,16 +880,27 @@ else if (b.right.includes(e.code)) releaseDir(1);
 else if (b.softDrop.includes(e.code)) releaseDown();
 };
 // ウィンドウからフォーカスが外れたら一時停止する (誤って進まないように)。
+// 併せて長押し状態 (DAS/ARR・ソフトドロップ) を必ず解除する: 押したまま別ウィンドウへ
+// 切り替えると keyup が届かず、戻ったときにミノが勝手に走り続けてしまうため。
 const onBlur = () => {
+heldRef.current = { left: null, right: null, down: null, lastDir: null };
 if (phaseRef.current === "playing") togglePause();
+};
+// タブ切り替え・アプリ切り替え・画面ロックでは blur が来ない環境 (スマホなど) があるので、
+// 非表示になった時点でも同じ処理をする。戻ったときに時間が飛んで、操作中のミノが
+// 一気に床まで落ちたり勝手に固定されたりするのを防ぐ。
+const onVisibility = () => {
+if (document.hidden) onBlur();
 };
 window.addEventListener("keydown", onKeyDown);
 window.addEventListener("keyup", onKeyUp);
 window.addEventListener("blur", onBlur);
+document.addEventListener("visibilitychange", onVisibility);
 return () => {
 window.removeEventListener("keydown", onKeyDown);
 window.removeEventListener("keyup", onKeyUp);
 window.removeEventListener("blur", onBlur);
+document.removeEventListener("visibilitychange", onVisibility);
 };
 }, [pressDir, releaseDir, pressDown, releaseDown, doRotate, doRotate180, doHardDrop, doHold, togglePause, startGame, restart, capturing, settingsOpen, helpOpen, updateBindings]);
 

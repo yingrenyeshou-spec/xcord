@@ -707,21 +707,27 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
 
   useEffect(() => {
     let alive = true;
-    void (async () => { try { const s = await load(); if (alive && s.status === "live") await loadChat(); } catch (e) { if (alive) setError(e instanceof Error ? e.message : "読み込みに失敗しました"); } })();
+    // 開始前 (starting) のあいだは短い間隔で確認し、配信が始まったらすぐ「視聴する」を出す。
+    let seenStatus = "";
+    let lastRun = Date.now();
+    void (async () => { try { const s = await load(); seenStatus = s.status; if (alive && s.status === "live") await loadChat(); } catch (e) { if (alive) setError(e instanceof Error ? e.message : "読み込みに失敗しました"); } })();
     // 状態（開始前→配信中→終了）・視聴者数・関連配信を定期的に合わせる。
     // 開いたまま放置しても「表示されない/終了後も残る」にならないようにする。
     const poll = window.setInterval(() => {
       if (document.hidden) return;
+      if (Date.now() - lastRun < (seenStatus === "starting" ? 8_000 : 30_000)) return;
+      lastRun = Date.now();
       void (async () => {
         try {
           const s = await load();
+          seenStatus = s.status;
           if (alive && s.status === "live") await loadChat();
         } catch {
           // 終了済み配信は視聴者には404になる。画面も終了表示に合わせる。
           if (alive) setStream(prev => prev && prev.status !== "ended" ? { ...prev, status: "ended" } : prev);
         }
       })();
-    }, 30000);
+    }, 4000);
     return () => { alive = false; window.clearInterval(poll); clearCaptionSnapshot(); speakerTextRef.current.clear(); speakerSeqRef.current.clear(); captionControllerRef.current?.stop(); captionControllerRef.current = null; captionWorkerRef.current?.terminate(); captionWorkerRef.current = null; if (captionHeartbeatRef.current) window.clearInterval(captionHeartbeatRef.current); if (interimFlushTimerRef.current) window.clearTimeout(interimFlushTimerRef.current); if (rejoinTimerRef.current) { window.clearTimeout(rejoinTimerRef.current); rejoinTimerRef.current = null; } closeRoom(intentionalRef.current, roomRef.current); roomRef.current = null; };
   }, [load, loadChat]);
 
@@ -1076,9 +1082,20 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
         } catch { notes.push("マイクを使えませんでした"); }
         setCameraOn(cam); setMicOn(mic);
         if (notes.length) setError(`${notes.join("・")}。画面共有やOBS配信はそのまま使えます。カメラ/マイクの許可を確認してください。`);
-        const statusResponse = await fetch(`/api/live/rooms/${streamId}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status: "live" }) });
-        const statusData = await statusResponse.json().catch(() => ({}));
-        if (!statusResponse.ok) throw new Error(statusData.error || "配信を開始できませんでした");
+        // 通信の一瞬の失敗・混雑 (429/5xx) で starting のまま取り残され「他の人に見えない」配信に
+        // ならないよう、一時的な失敗は間隔を空けて数回やり直す。4xx の明確な拒否は即エラー。
+        let statusResponse: Response | null = null;
+        let statusData: { error?: string } = {};
+        for (let attempt = 0; attempt < 4; attempt++) {
+          try {
+            statusResponse = await fetch(`/api/live/rooms/${streamId}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status: "live" }) });
+            statusData = await statusResponse.json().catch(() => ({}));
+            const retryable = statusResponse.status === 429 || statusResponse.status >= 500;
+            if (statusResponse.ok || !retryable) break;
+          } catch { statusResponse = null; }
+          await new Promise((resolve) => window.setTimeout(resolve, 800 * (attempt + 1)));
+        }
+        if (!statusResponse || !statusResponse.ok) throw new Error(statusData.error || "配信を開始できませんでした。通信状況を確認してもう一度お試しください");
         setStream(s => s ? { ...s, status: "live" } : s);
       }
       if (isCoHost && !isHost) {

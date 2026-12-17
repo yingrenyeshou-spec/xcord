@@ -8,7 +8,7 @@ import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { getLiveKitConfig, liveKitMissingEnv, liveKitRoomService } from "@/lib/liveKitServer";
 import { parseLiveSettings } from "@/lib/liveSettings";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
-import { countLiveViewers, LIVE_STARTING_TTL_MS, shouldEndHostAbsentStream, shouldPromoteObsStream } from "@/lib/liveStreamState";
+import { countLiveViewers, LIVE_STARTING_TTL_MS, shouldEndHostAbsentStream, shouldPromoteLiveStream, withTimeout } from "@/lib/liveStreamState";
 import { ensureLiveArchiveStarted, stopLiveArchiveForStream } from "@/lib/liveArchive";
 
 const creatorSelect = { id: true, username: true, displayName: true, avatarUrl: true, isVerified: true, isPrivate: true } as const;
@@ -17,7 +17,7 @@ export async function GET() {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const viewerId = session.user.id;
-  if (isRateLimited(`live-list:${viewerId}`, 20, 60_000)) {
+  if (isRateLimited(`live-list:${viewerId}`, 60, 60_000)) {
     return NextResponse.json({ error: "配信一覧の取得回数が多すぎます" }, { status: 429 });
   }
   // 開始前のまま放置された配信は期限切れにして、新規作成を塞がないようにする
@@ -31,13 +31,16 @@ export async function GET() {
     data: { status: "ended", endedAt: new Date() },
   }).catch(() => undefined);
   const rows = await prisma.liveStream.findMany({
-    // 自分の開始前配信も出す（作成後に一覧へ戻っても迷子にならない）
+    // 自分の開始前配信も出す（作成後に一覧へ戻っても迷子にならない）。
+    // 他人の開始前配信も「照合のために」取得する: webhook が届かず starting のまま
+    // 固まった配信を、閲覧者の一覧取得で live へ昇格できるようにする（表示は昇格後のみ）。
     where: { OR: [
-      { status: "live" }, { status: "starting", creatorId: viewerId },
+      { status: "live" }, { status: "starting" },
       { status: "scheduled", scheduledAt: { gt: new Date(Date.now() - 24 * 60 * 60_000) } },
     ] },
     orderBy: [{ startedAt: { sort: "desc", nulls: "last" } }, { scheduledAt: "asc" }],
-    take: 40,
+    // 非公開・ブロック等で除外される行に枠を取られないよう多めに取り、表示は後で40件に絞る
+    take: 120,
     include: { creator: { select: creatorSelect }, _count: { select: { messages: true } } },
   });
   const ownerIds = [...new Set(rows.map((s) => s.creatorId).filter((id) => id !== viewerId))];
@@ -65,11 +68,12 @@ export async function GET() {
     let startedAt = s.startedAt;
     if (service && s.status !== "scheduled") {
       try {
-        const participants = await service.listParticipants(s.roomName);
+        // LiveKit が固まっても一覧全体を巻き込まないよう上限時間を付ける
+        const participants = await withTimeout(service.listParticipants(s.roomName), 4000);
         const identities = participants.map((p) => p.identity);
         viewerCount = countLiveViewers(identities, s.creatorId, s.coHostIds);
-        // OBS映像が届いているのに webhook 未着で starting のままなら昇格させる
-        if (shouldPromoteObsStream(status, identities, s.creatorId)) {
+        // 映像が届いているのに starting のまま (webhook 未着・開始PATCH失敗) なら昇格させる
+        if (shouldPromoteLiveStream(status, participants, s.creatorId)) {
           status = "live"; startedAt = startedAt ?? new Date();
           await prisma.liveStream.updateMany({
             where: { id: s.id, status: "starting" },
@@ -97,7 +101,10 @@ export async function GET() {
       viewerCount, messageCount: s._count.messages,
     };
   }));
-  const streams = reconciled.filter((s) => s !== null);
+  // 開始前 (starting) の他人の配信は、昇格できなかった限り一覧に出さない
+  const streams = reconciled
+    .filter((s) => s !== null && (s.status !== "starting" || s.isMine))
+    .slice(0, 40);
   return NextResponse.json({ streams, configured: !!getLiveKitConfig(), missingEnv: liveKitMissingEnv() }, { headers: { "Cache-Control": "no-store" } });
 }
 
