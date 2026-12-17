@@ -4236,10 +4236,15 @@ app.prepare().then(() => {
     const t = fighterSanitizeArenaType(v);
     return FIGHTER_ARENA_TYPE_COLORS[t] || FIGHTER_ARENA_TYPE_COLORS.open;
   }
-  // N-0706-NEW8: ランダムリプレイ観戦の予想・プレディクションポイント
-  // (サーバー内メモリのみ。DB 永続化はしない。再起動で消える)。
-  // 予想: `${userId}\n${replayId}` -> { winner, at }。
+  // N-0706-NEW8: ランダムリプレイ観戦の予想・プレディクションポイント。
+  // 予想: `${userId}\n${replayId}` -> { winner, at } (メモリのみ・TTL掃除)。
   // ポイント: userId -> { points, streak }。
+  // O-NEW204: 閲覧済み履歴とポイントは DB (FighterSpecSeen /
+  // FighterSpecPoints) に永続化する。再起動・デプロイ・スリープ復帰で
+  // 結果既知のリプレイが再抽選されたりポイント・連勝が消えたりしない
+  // ようにする。メモリ Map はキャッシュとして残し、初回アクセス時に
+  // DB から復元 (fighterSpecEnsureLoaded)、更新時に DB へ書く。
+  // DB 書き込み失敗は握り潰す (メモリ側で処理は継続する)。
   const fighterSpecPredictions = new Map();
   const fighterSpecPoints = new Map();
   // O-NEW129: spec-random で発行した (userId, replayId) の登録。発行されて
@@ -4250,13 +4255,17 @@ app.prepare().then(() => {
   // spec-random の抽選・replay-get・予想・終了のいずれかで内容を見た
   // リプレイは再抽選しない (結果を知った状態で再予想してポイントを
   // 稼ぐ経路を閉じる)。メモリ上限: 1ユーザー直近500件・全体5000
-  // ユーザー (どちらも古い順に落とす LRU)。上限を超えて落ちた分は
-  // 再抽選されうるが、直近500件の再抽選は起きない。
+  // ユーザー (どちらも古い順に落とす LRU)。O-NEW204: DB には全件残り、
+  // spec-random の除外は DB 全件とメモリの和集合で行うため、LRU から
+  // 落ちた分も再抽選されない。
   const FIGHTER_SPEC_SEEN_PER_USER_MAX = 500;
   const FIGHTER_SPEC_SEEN_USERS_MAX = 5000;
   const fighterSpecSeen = new Map();
+  const fighterSpecLoadedUsers = new Set(); // O-NEW204: DB 復元済み userId
+  const fighterSpecLoading = new Map(); // O-NEW204: userId -> Promise (復元の重複防止)
+  const fighterSpecLoadFailedAt = new Map(); // O-NEW204: userId -> 失敗時刻 (再試行間隔)
   function fighterSpecMarkSeen(userId, replayId) {
-    if (!userId || typeof replayId !== "string" || !replayId || replayId.length > 64) return;
+    if (!userId || typeof replayId !== "string" || !replayId || replayId.length > 64) return Promise.resolve();
     let seen = fighterSpecSeen.get(userId);
     if (seen) fighterSpecSeen.delete(userId); // LRU: 直近利用を末尾へ
     else seen = new Map();
@@ -4265,11 +4274,89 @@ app.prepare().then(() => {
     while (seen.size > FIGHTER_SPEC_SEEN_PER_USER_MAX) seen.delete(seen.keys().next().value);
     fighterSpecSeen.set(userId, seen);
     while (fighterSpecSeen.size > FIGHTER_SPEC_SEEN_USERS_MAX) fighterSpecSeen.delete(fighterSpecSeen.keys().next().value);
+    // O-NEW204: DB へも書く。await する呼び出し側は永続化完了を待てる。
+    // 失敗はここで握り潰す (await しない側でも未処理拒否にならない)。
+    const model = prisma.fighterSpecSeen;
+    if (!model) return Promise.resolve();
+    return model.upsert({
+      where: { userId_replayId: { userId, replayId } },
+      create: { userId, replayId },
+      update: { seenAt: new Date() },
+    }).then(() => {}, () => {});
   }
   function fighterSpecSeenIds(userId) {
     const seen = fighterSpecSeen.get(userId);
     return seen ? [...seen.keys()] : [];
   }
+  // O-NEW204: 閲覧済み (直近500件) とポイントを DB からメモリへ復元する。
+  // 復元済みなら即 return。失敗時は復元済みにせず、60秒空けて再試行する
+  // (マイグレーション未適用の間も処理自体はメモリのみで継続する)。
+  function fighterSpecEnsureLoaded(userId) {
+    if (!userId || fighterSpecLoadedUsers.has(userId)) return Promise.resolve();
+    const loading = fighterSpecLoading.get(userId);
+    if (loading) return loading;
+    if (Date.now() - (fighterSpecLoadFailedAt.get(userId) || 0) < 60 * 1000) return Promise.resolve();
+    const p = (async () => {
+      try {
+        const [seenRows, pointsRow] = await Promise.all([
+          prisma.fighterSpecSeen.findMany({ where: { userId }, orderBy: { seenAt: "desc" }, take: FIGHTER_SPEC_SEEN_PER_USER_MAX, select: { replayId: true, seenAt: true } }),
+          prisma.fighterSpecPoints.findUnique({ where: { userId }, select: { points: true, streak: true } }),
+        ]);
+        // 復元前にメモリへ記録された分 (replay-get 等) は新しいので優先し、
+        // DB 分は古い順に足して LRU の並び (古い→新しい) を保つ。
+        const mem = fighterSpecSeen.get(userId);
+        const merged = new Map();
+        for (let i = seenRows.length - 1; i >= 0; i--) {
+          const r = seenRows[i];
+          if (r && typeof r.replayId === "string" && r.replayId) merged.set(r.replayId, r.seenAt instanceof Date ? r.seenAt.getTime() : Date.now());
+        }
+        if (mem) for (const [id, at] of mem) { merged.delete(id); merged.set(id, at); }
+        while (merged.size > FIGHTER_SPEC_SEEN_PER_USER_MAX) merged.delete(merged.keys().next().value);
+        if (merged.size) {
+          fighterSpecSeen.delete(userId);
+          fighterSpecSeen.set(userId, merged);
+          while (fighterSpecSeen.size > FIGHTER_SPEC_SEEN_USERS_MAX) fighterSpecSeen.delete(fighterSpecSeen.keys().next().value);
+        }
+        if (pointsRow && !fighterSpecPoints.has(userId)) {
+          fighterSpecPoints.set(userId, { points: pointsRow.points ?? 0, streak: pointsRow.streak ?? 0 });
+        }
+        fighterSpecLoadedUsers.add(userId);
+        while (fighterSpecLoadedUsers.size > 10000) fighterSpecLoadedUsers.delete(fighterSpecLoadedUsers.values().next().value);
+        fighterSpecLoadFailedAt.delete(userId);
+      } catch {
+        fighterSpecLoadFailedAt.set(userId, Date.now());
+      } finally {
+        fighterSpecLoading.delete(userId);
+      }
+    })();
+    fighterSpecLoading.set(userId, p);
+    return p;
+  }
+  // O-NEW204: ポイント・連勝を DB へ書く (失敗しても落とさない)。
+  function fighterSpecSavePoints(userId) {
+    const cur = fighterSpecPoints.get(userId);
+    const model = prisma.fighterSpecPoints;
+    if (!userId || !cur || !model) return Promise.resolve();
+    return model.upsert({
+      where: { userId },
+      create: { userId, points: cur.points, streak: cur.streak },
+      update: { points: cur.points, streak: cur.streak },
+    }).then(() => {}, () => {});
+  }
+  // O-NEW206: ユーザー単位の直列化ロック (count→create 等の非原子区間を
+  // 同一ユーザーで直列にする。単一プロセス前提)。
+  function fighterWithUserLock(locks, userId, fn) {
+    const prev = locks.get(userId) || Promise.resolve();
+    let release;
+    const cur = new Promise((resolve) => { release = resolve; });
+    const chain = prev.then(() => cur);
+    locks.set(userId, chain);
+    return prev.then(fn).finally(() => {
+      release();
+      if (locks.get(userId) === chain) locks.delete(userId);
+    });
+  }
+  const fighterReplayUploadLocks = new Map(); // O-NEW206
   // O-NEW129: リプレイ data から結果系フィールドを除去して返す (浅いコピー。
   // 元の row.data は書き換えない)。結果系フィールドを data に足したら
   // ここにも足すこと。
@@ -12784,21 +12871,24 @@ setInterval(() => {
         if (gameRateLimited("fighter:ratings:" + socket.data.userId, 10, 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
         const rows = await prisma.fighterRating.findMany({ where: { userId: socket.data.userId }, select: { charId: true, rating: true, wins: true, losses: true, peak: true, streak: true, bestStreak: true } });
         // O-RGSP: 総合戦闘力 = ロースターGSP (全キャラの平均。未プレイは 1500)。
-        const rosterGsp = await fighterGetRosterGsp(socket.data.userId);
-        const rosterRank = fighterRankOf(rosterGsp);
         // NEW-5: 各行に GSP カウント表示用の gsp / gspTotal を載せる。
         // ランク情報 (rank / nextRankAt / peak / streak) も各行に載せる。
-        const ratings = [];
-        for (const r of rows) {
-          let gsp = null, gspTotal = null;
-          try {
-            gspTotal = await prisma.fighterRating.count({ where: { charId: r.charId } });
-            const below = await prisma.fighterRating.count({ where: { charId: r.charId, rating: { lt: r.rating } } });
-            gsp = below + 1;
-          } catch { /* カウント失敗時は null のまま */ }
-          const rk = fighterRankOf(r.rating);
-          ratings.push({ ...r, elite: fighterIsElite(r.charId, r.rating, r.wins, r.losses), gsp, gspTotal, rank: rk.rank, nextRankAt: rk.nextRankAt });
-        }
+        // O-NEW209: ロースターGSP取得とキャラ別カウントを並列化する
+        // (従来はキャラごとに count×2 を直列 await していた。結果は同じ)。
+        const [rosterGsp, ratings] = await Promise.all([
+          fighterGetRosterGsp(socket.data.userId),
+          Promise.all(rows.map(async (r) => {
+            let gsp = null, gspTotal = null;
+            try {
+              gspTotal = await prisma.fighterRating.count({ where: { charId: r.charId } });
+              const below = await prisma.fighterRating.count({ where: { charId: r.charId, rating: { lt: r.rating } } });
+              gsp = below + 1;
+            } catch { /* カウント失敗時は null のまま */ }
+            const rk = fighterRankOf(r.rating);
+            return { ...r, elite: fighterIsElite(r.charId, r.rating, r.wins, r.losses), gsp, gspTotal, rank: rk.rank, nextRankAt: rk.nextRankAt };
+          })),
+        ]);
+        const rosterRank = fighterRankOf(rosterGsp);
         // 最高キャラ (戦闘力が一番高いキャラ。未プレイなら null)。
         const best = ratings.reduce((m, r) => (!m || r.rating > m.rating ? r : m), null);
         const bestChar = best ? {
@@ -12997,6 +13087,9 @@ setInterval(() => {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
         const match = fighterMatchOf(socket);
         if (!match || match.status !== "fighting") return reply({ ok: false, error: "no-match" });
+        // O-NEW208: payload.matchId と現在の試合が一致しない操作は弾く
+        // (古い画面のボタンが移行後の試合に効かないようにする)。
+        if (!payload || payload.matchId !== match.id) return reply({ ok: false, error: "match-mismatch" });
         const slot = match.players.findIndex((p) => p && p.userId === socket.data.userId);
         if (slot < 0) return reply({ ok: false, error: "not-in-match" });
         const ok = fighterShareStock(match.state, match.state.fighters[slot].id);
@@ -13274,13 +13367,21 @@ setInterval(() => {
           for (const k of Object.keys(data)) delete data[k];
           Object.assign(data, clean);
         }
-        const row = await prisma.fighterReplay.create({ data: {
-          userId: socket.data.userId,
-          title: typeof data.title === "string" ? data.title.slice(0, 100) : null,
-          stageId: data.stageId,
-          playerCount: data.players.length,
-          data,
-        } });
+        // O-NEW206: 上限20件の最終確認と作成をユーザー単位で直列化する
+        // (上の count は早期棄却用。同時アップロードで全員が count=19 を
+        // 見て通過し上限を超える競合をここで閉じる)。
+        const row = await fighterWithUserLock(fighterReplayUploadLocks, socket.data.userId, async () => {
+          const c = await prisma.fighterReplay.count({ where: { userId: socket.data.userId } });
+          if (c >= 20) return null;
+          return prisma.fighterReplay.create({ data: {
+            userId: socket.data.userId,
+            title: typeof data.title === "string" ? data.title.slice(0, 100) : null,
+            stageId: data.stageId,
+            playerCount: data.players.length,
+            data,
+          } });
+        });
+        if (!row) return reply({ ok: false, error: "limit" });
         return reply({ ok: true, id: row.id });
       } catch { return reply({ ok: false, error: "failed" }); }
     });
@@ -13382,7 +13483,8 @@ setInterval(() => {
         if (!row) return reply({ ok: false, error: "not-found" });
         // O-NEW199: 全編を見られる経路なので閲覧済みに記録する (見た後に
         // spec-random で再抽選されて結果既知で予想できる経路を閉じる)。
-        fighterSpecMarkSeen(socket.data.userId, row.id);
+        // O-NEW204: DB 永続化の完了まで待つ (失敗しても応答は止めない)。
+        await fighterSpecMarkSeen(socket.data.userId, row.id);
         // O-NEW129: 勝者・2位は返さない (spec-random の答え除去の双子漏れ防止。
         // 再生に結果フィールドは不要)。
         return reply({ ok: true, data: fighterStripReplayResult(row.data) });
@@ -13428,9 +13530,15 @@ setInterval(() => {
           });
           if (existing) {
             await tx.fighterReplayYeah.delete({ where: { id: existing.id } });
-            const cnt = Math.max(0, (row.yeahCount ?? 0) - 1);
-            await tx.fighterReplay.update({ where: { id: payload.id }, data: { yeahCount: cnt } });
-            return { yeahed: false, yeahCount: cnt };
+            // O-NEW205: 絶対値書き戻しだと同時操作で increment/decrement 分を
+            // 上書きしてずれる。yeahCount > 0 の行だけを原子的に decrement
+            // し (下限0を担保)、更新後の値を読み直して返す。
+            await tx.fighterReplay.updateMany({
+              where: { id: payload.id, yeahCount: { gt: 0 } },
+              data: { yeahCount: { decrement: 1 } },
+            });
+            const after = await tx.fighterReplay.findUnique({ where: { id: payload.id }, select: { yeahCount: true } });
+            return { yeahed: false, yeahCount: Math.max(0, after?.yeahCount ?? 0) };
           }
           await tx.fighterReplayYeah.create({ data: { replayId: payload.id, userId } });
           const updated = await tx.fighterReplay.update({
@@ -13461,9 +13569,18 @@ setInterval(() => {
         // (結果既知で予想してポイントを稼げる形にしない)。
         // 同時発行で同じ未閲覧リプレイを掴んだ場合は、発行直前の閲覧済み
         // 再確認で弾いて引き直す (最大3回)。
+        // O-NEW204: 初回アクセス時に DB から復元し、除外は DB 全件と
+        // メモリ LRU の和集合で行う (再起動・500件超でも再抽選しない)。
+        // DB が読めなければメモリ分だけで継続する。
+        await fighterSpecEnsureLoaded(socket.data.userId);
+        let dbSeenIds = [];
+        try {
+          const dbSeen = await prisma.fighterSpecSeen.findMany({ where: { userId: socket.data.userId }, select: { replayId: true } });
+          dbSeenIds = dbSeen.map((r) => r.replayId);
+        } catch { dbSeenIds = []; }
         let row = null;
         for (let attempt = 0; attempt < 3 && !row; attempt++) {
-          const seenIds = fighterSpecSeenIds(socket.data.userId);
+          const seenIds = [...new Set([...dbSeenIds, ...fighterSpecSeenIds(socket.data.userId)])];
           const specWhere = { userId: { not: socket.data.userId }, ...(seenIds.length ? { id: { notIn: seenIds } } : {}) };
           const count = await prisma.fighterReplay.count({ where: specWhere });
           if (!count) return reply({ ok: false, error: "no-replay" });
@@ -13471,13 +13588,14 @@ setInterval(() => {
           const rows = await prisma.fighterReplay.findMany({ where: specWhere, orderBy: { createdAt: "desc" }, skip, take: 1 });
           const cand = rows[0];
           if (!cand) return reply({ ok: false, error: "no-replay" });
-          if (fighterSpecSeenIds(socket.data.userId).includes(cand.id)) continue;
+          if (seenIds.includes(cand.id) || fighterSpecSeenIds(socket.data.userId).includes(cand.id)) continue;
           row = cand;
         }
         if (!row) return reply({ ok: false, error: "no-replay" });
         // O-NEW199: 発行した時点で閲覧済みに記録する (終了処理をせずに
         // 最後まで見て再抽選する経路も閉じる)。
-        fighterSpecMarkSeen(socket.data.userId, row.id);
+        // O-NEW204: DB 永続化の完了まで待つ (失敗しても応答は止めない)。
+        await fighterSpecMarkSeen(socket.data.userId, row.id);
         // O-NEW129: 発行登録 (この発行に対してだけ予想を受け付ける) と
         // 答え除去 (勝者・2位フィールドを返さない)。
         // O-NEW179: 予想期限を再生進行に結び付ける。全編を見てからの初回
@@ -13561,8 +13679,9 @@ setInterval(() => {
     // (2) DB の FighterMatchSnapshot.data.endInfo (同じく約180秒)。
     // 実際の勝者が分からない場合 (リプレイ行なし・winner 未記録・試合記録が
     // 期限切れ等) はポイントを付けず "unverifiable" を返す (安全側に倒す)。
-    // ポイントと連勝数はサーバー内メモリの Map (userId キー) に保持する
-    // (DB 永続化はしない)。予想は照合後に消す (同じリプレイでの二重取り防止)。
+    // ポイントと連勝数はメモリ Map (userId キー) をキャッシュとし、
+    // O-NEW204 で DB (FighterSpecPoints) にも永続化する。
+    // 予想は照合後に消す (同じリプレイでの二重取り防止)。
     socket.on("fighter:spec-finish", async (payload, acknowledge) => {
       const reply = typeof acknowledge === "function" ? acknowledge : () => {};
       try {
@@ -13577,7 +13696,10 @@ setInterval(() => {
         // 申告が無い側は記録済みの予想をそのまま使う。
         if ((typeof winner !== "number" && typeof winner !== "string") && (typeof payload?.secondPlace !== "number" && typeof payload?.secondPlace !== "string")) return reply({ ok: false, error: "failed" });
         const key = socket.data.userId + "\n" + replayId;
-        fighterSpecMarkSeen(socket.data.userId, replayId); // O-NEW199: 照合結果によらず閲覧済み
+        // O-NEW204: ポイント加算前に DB から復元する (再起動直後の初回
+        // 終了処理で保存済みポイントを 0 起点で上書きしない)。
+        await fighterSpecEnsureLoaded(socket.data.userId);
+        await fighterSpecMarkSeen(socket.data.userId, replayId); // O-NEW199: 照合結果によらず閲覧済み
         const pred = fighterSpecPredictions.get(key);
         // O-NEW129: 照合の成否によらず発行登録は消す (終了後に予想を
         // 付け直す経路を閉じる)。
@@ -13704,6 +13826,7 @@ setInterval(() => {
           cur.streak = 0;
         }
         fighterSpecPoints.set(socket.data.userId, cur);
+        await fighterSpecSavePoints(socket.data.userId); // O-NEW204: DB 永続化 (失敗しても応答は止めない)
         return reply({ ok: true, replayId, correct, gained, points: cur.points, streak: cur.streak, verified: true, winnerCorrect, secondCorrect, secondGained, secondStatus });
       } catch { return reply({ ok: false, error: "failed" }); }
     });
@@ -14991,6 +15114,10 @@ setInterval(() => {
         if (socket.data && socket.data.fighterSpectateId) return reply({ ok: false, error: "not-in-match" });
         const match = fighterMatchOf(socket);
         if (!match) return reply({ ok: false, error: "not-in-match" });
+        // O-NEW208: payload.matchId と現在の試合が一致しない操作は弾く
+        // (古い結果画面の申込・承諾・辞退が移行後の試合に効かないように
+        // する。3〜4人経路 fighterRematchFfa もこの照合を通る)。
+        if (!payload || payload.matchId !== match.id) return reply({ ok: false, error: "match-mismatch" });
         const slot = match.players.findIndex((p) => p && p.userId === socket.data.userId);
         if (slot < 0) return reply({ ok: false, error: "not-in-match" });
         // O-NEW186: 現在の socket がそのスロットの socket でなければ

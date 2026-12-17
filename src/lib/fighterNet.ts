@@ -1194,6 +1194,20 @@ let matchQuickplay = false;
 // 再接続時にキューから外れている (サーバーが古い socketId の項目を掃除する)
 // ため、connect 時に同じ条件で入り直す。
 let qpQueued = false;
+// O-NEW207: 参加操作 (joinQuickplay / createMatch / joinMatch /
+// createArena / joinArenaByCode) の世代カウンタ。操作開始で世代を進めて
+// その世代を捕捉し、cancelQuickplay / leaveMatch でも世代を進める。
+// ack 到着時に世代が一致する場合だけ所属状態 (qpQueued / matchId /
+// mySlot / 入力ループ) を設定する。送信中にキャンセル・退出・別の参加
+// 操作が挟まると古い ack は無効になり、所属が復活しない。
+// pendingJoinGeneration は送信中の参加操作の世代 (fighter:start が
+// ack より先に届く即マッチ・開始済み参加を正規の開始として受けるため)。
+let joinGeneration = 0;
+let pendingJoinGeneration: number | null = null;
+// O-NEW207: 即マッチの ack (matched) が fighter:start より先に届いた
+// 場合に、その開始だけを受けるための旗 (開始受信・キャンセル・退出・
+// 次の参加操作で消える)。
+let qpAwaitingStart = false;
 let qpLastOpts: { charId?: CharacterId; stocks?: number; timeLimit?: number; qpMode?: "stock" | "time"; stageWishes?: string[]; ruleAny?: boolean; staminaHp?: number; stageForm?: FighterStageForm; playerCount?: number; fsMeterOn?: boolean; itemsOn?: boolean; teamMode?: boolean; coopCharId?: CharacterId } = {};
 let latestState: MatchState | null = null;
 let inputTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1292,6 +1306,41 @@ let arenaLeftRingCb: ((info: FighterArenaLeftRingInfo) => void) | null = null;
 // 位置を画面へ通知する。従来は再接続で順番だけ消え表示が残っていた。
 let arenaQueuePayload: Record<string, unknown> | null = null;
 let arenaQueuePositionCb: ((position: number | null) => void) | null = null;
+
+// O-NEW207: 参加操作を開始し、その世代を返す (前の未完了操作は無効化)。
+function beginJoinOperation(): number {
+  joinGeneration += 1;
+  qpAwaitingStart = false;
+  pendingJoinGeneration = joinGeneration;
+  return joinGeneration;
+}
+// O-NEW207: キャンセル・退出で送信中の参加操作を無効化する。
+function invalidateJoinOperations(): void {
+  joinGeneration += 1;
+  qpAwaitingStart = false;
+  pendingJoinGeneration = null;
+}
+// O-NEW207: ack 到着時に呼ぶ。世代が現行なら true (状態を設定してよい)。
+function finishJoinOperation(gen: number): boolean {
+  if (pendingJoinGeneration === gen) pendingJoinGeneration = null;
+  return gen === joinGeneration;
+}
+// O-NEW207: 世代不一致の ack は状態を設定せず cancelled として返す
+// (呼び出し側の画面も古い成功で復活させない)。サーバー側では参加が
+// 成立してしまっている場合があるため、新しい所属・送信中操作が何も
+// 無いときだけ後片付け (キュー取消・退出) を送る。新しい所属がある
+// ときは送らない (fighter:leave は現在の所属を抜けてしまうため)。
+function discardStaleJoinAck(res: FighterAck, kind: "quickplay" | "match"): FighterAck {
+  if (res.ok && pendingJoinGeneration === null && !qpQueued && !matchId && !spectating && !arenaQueuePayload) {
+    const socket = getSocket();
+    if (socket.connected) {
+      if (kind === "quickplay" && res.queued) socket.emit("fighter:quickplay-cancel", {});
+      else if (kind === "quickplay" && res.matched) socket.emit("fighter:leave", {});
+      else if (kind === "match" && res.matchId) socket.emit("fighter:leave", { matchId: res.matchId });
+    }
+  }
+  return { ok: false, error: "cancelled" };
+}
 let listenersBound = false;
 // オンライン軽量化: 補間用スナップショットバッファ (fighterPredict.ts)。
 // fighter:state 受信時に積み、描画側が sampleOnlineDisplay で引く。
@@ -2031,6 +2080,12 @@ function bindListeners() {
     // 届くため、matchId が未設定ならここで採用する。設定済みで違う
     // matchId のものは古い試合のものとして無視する (従来通り)。
     if (!info || (matchId && info.matchId !== matchId)) return;
+    // O-NEW207: matchId 未設定で届く開始は、キュー待機中・参加操作の
+    // 送信中・アリーナ待機列在籍中のいずれかでのみ受ける。キャンセル・
+    // 退出後に遅れて届いた開始で所属・入力ループを復活させない
+    // (即マッチ時は fighter:start が ack より先に届くため送信中を含む)。
+    if (!matchId && !qpQueued && !qpAwaitingStart && pendingJoinGeneration === null && !arenaQueuePayload) return;
+    qpAwaitingStart = false;
     matchId = info.matchId;
     // O-TAUNT2: quickplay が載っている場合のみ更新（リマッチ時の start には
     // 載らないため、載っていない場合は今の値を保持する）。
@@ -2278,6 +2333,9 @@ function bindListeners() {
   });
   // 切断から復帰したら同じ対戦に自動で戻る (サーバー側が同一ユーザーとして復帰させる)。
   socket.on("connect", () => {
+    // O-NEW207: 再接続時の自動復帰 ack も世代で照合する (復帰送信中に
+    // キャンセル・退出・別の参加操作が挟まったら古い ack を捨てる)。
+    const gen = joinGeneration;
     // O-NEW172: 待機列在籍中なら再送して順番を継続する。サーバーは
     // 切断猶予 (30秒) 中なら同じ順番、猶予切れなら最後尾で受け付け、
     // どちらでも位置を返すため表示と実態が食い違わない。失敗したら
@@ -2286,6 +2344,7 @@ function bindListeners() {
       if (!arenaQueuePayload) return;
       const payload = arenaQueuePayload;
       socket.emit("fighter:arena-join-queue", payload, (res: FighterAck & { action?: string; position?: number }) => {
+        if (gen !== joinGeneration) return;
         if (res && res.ok && (res.action === "queued" || res.action === "already-queued")) {
           safeCall(arenaQueuePositionCb, typeof res.position === "number" ? res.position : null);
         } else if (res && res.ok && res.action === "join-ring") {
@@ -2301,6 +2360,7 @@ function bindListeners() {
     // 戻し、spec-state が再開する。対戦者用の fighter:join は送らない)。
     if (spectating && spectateCode) {
       socket.emit("fighter:spectate", { code: spectateCode, ...(spectatePassword ? { password: spectatePassword } : {}) }, (res: FighterAck) => {
+        if (gen !== joinGeneration) return;
         if (res && res.ok && res.matchId) {
           spectateMatchId = res.matchId;
           if (typeof res.spectatorCount === "number") spectatorCount = res.spectatorCount;
@@ -2328,6 +2388,8 @@ function bindListeners() {
       // (サーバー側が古い socketId の項目を掃除するため)。
       if (qpQueued) {
         socket.emit("fighter:quickplay", qpLastOpts, (res: FighterAck) => {
+          // O-NEW207: 古い再キュー ack は捨て、必要なら後片付けだけ送る。
+          if (gen !== joinGeneration) { if (res) discardStaleJoinAck(res, "quickplay"); return; }
           if (!res || !res.ok) {
             qpQueued = false;
             stopQuickplayPingLoop();
@@ -2341,7 +2403,10 @@ function bindListeners() {
       }
       return;
     }
+    const reconnectMatchId = matchId;
     socket.emit("fighter:join", { matchId, protocolVersion: FIGHTER_PROTOCOL_VERSION }, (res: FighterAck) => {
+      // O-NEW207: 古い再参加 ack は捨て、必要なら後片付けだけ送る。
+      if (gen !== joinGeneration) { if (res) discardStaleJoinAck({ ok: res.ok, matchId: reconnectMatchId }, "match"); return; }
       if (res && res.ok) {
         if (typeof res.you === "number") mySlot = res.you;
         if (res.over) {
@@ -2422,7 +2487,9 @@ export async function createMatch(stageId?: string, charId?: CharacterId, stocks
   // S-2911-NEW154: タイム戦 (true のときだけ送る。サーバー既定はストック戦)。
   if (opts?.timeBattle === true) payload.timeBattle = true;
   payload.protocolVersion = FIGHTER_PROTOCOL_VERSION;
+  const gen = beginJoinOperation(); // O-NEW207
   const res = await emitWithAck("fighter:create", payload);
+  if (!finishJoinOperation(gen)) return discardStaleJoinAck(res, "match"); // O-NEW207
   if (res.ok && res.matchId) {
     matchId = res.matchId;
     mySlot = 1;
@@ -2458,7 +2525,9 @@ export async function joinMatch(code: string, charId?: CharacterId, stageWishes?
   // O-COOP-2: 協力プレイ (同じ端末の2人目) のキャラ。4人チーム戦のときだけ送る。
   // サーバーが未対応なら無視される。
   if (coopCharId) payload.coopCharId = coopCharId;
+  const gen = beginJoinOperation(); // O-NEW207
   const res = await emitWithAck("fighter:join", payload);
+  if (!finishJoinOperation(gen)) return discardStaleJoinAck(res, "match"); // O-NEW207
   if (res.ok && res.matchId) {
     matchId = res.matchId;
     mySlot = typeof res.you === "number" ? res.you : null;
@@ -2554,7 +2623,9 @@ export async function joinQuickplay(charId?: CharacterId, stocks?: number, timeL
     if (typeof tz === "string" && tz) payload.timeZone = tz;
   } catch { /* タイムゾーンが取れなくてもキュー入れは止めない */ }
   payload.protocolVersion = FIGHTER_PROTOCOL_VERSION;
+  const gen = beginJoinOperation(); // O-NEW207
   const res = await emitWithAck("fighter:quickplay", payload);
+  if (!finishJoinOperation(gen)) return discardStaleJoinAck(res, "quickplay"); // O-NEW207
   if (!res.ok) reportAckError(res);
   if (res.ok && res.queued) {
     // P1-1: 再接続時の入り直し用に待機中と希望条件を覚えておく。
@@ -2565,6 +2636,8 @@ export async function joinQuickplay(charId?: CharacterId, stocks?: number, timeL
   } else if (res.ok && res.matched) {
     qpQueued = false;
     stopQuickplayPingLoop();
+    // O-NEW207: fighter:start がまだなら、その開始だけを受ける。
+    if (!matchId) qpAwaitingStart = true;
   }
   return res;
 }
@@ -2572,12 +2645,29 @@ export async function joinQuickplay(charId?: CharacterId, stocks?: number, timeL
 /** P1-1: クイックプレイのキューから抜ける。 */
 export async function cancelQuickplay(): Promise<FighterAck> {
   bindListeners();
+  // O-NEW207: 送信中の joinQuickplay ack を先に無効化し、待機状態も
+  // ack を待たずに消す (後から届いた ack でキュー所属が復活しない)。
+  const wasAwaitingStart = qpAwaitingStart;
+  invalidateJoinOperations();
+  const gen = joinGeneration;
+  qpQueued = false;
+  stopQuickplayPingLoop();
+  // O-NEW207: 即マッチ済みで fighter:start 待ちのキャンセルは、成立した
+  // 試合からも抜ける (キュー取消だけでは試合が残るため)。
+  if (wasAwaitingStart) {
+    const socket = getSocket();
+    if (socket.connected) socket.emit("fighter:leave", {});
+  }
   const res = await emitWithAck("fighter:quickplay-cancel", {});
   // LOAD-C: ack の成否によらずローカルの待機状態は消す。従来は ack が
   // タイムアウトすると qpQueued が残り、再接続時にキャンセルしたはずの
   // キューへ自動で入り直していた。
-  qpQueued = false;
-  stopQuickplayPingLoop();
+  // O-NEW207: キャンセル後に新しい参加操作が始まっていたら、その
+  // 待機状態は消さない。
+  if (gen === joinGeneration) {
+    qpQueued = false;
+    stopQuickplayPingLoop();
+  }
   return res;
 }
 
@@ -2593,12 +2683,16 @@ export async function fetchMyRatings(): Promise<{ ratings: FighterRatingEntry[];
 
 /** 対戦から抜ける (途中なら不戦敗になる)。 */
 export function leaveMatch() {
+  // O-NEW207: 送信中の参加操作 ack を無効化する (退出後に届いた ack で
+  // matchId / mySlot / 入力ループが復活しない)。
+  const wasAwaitingStart = qpAwaitingStart;
+  invalidateJoinOperations();
   arenaQueuePayload = null; // O-NEW172: ロビーへ戻るので再接続で入り直さない
   // N-0706-NEW7: アリーナのボイスに入っていたら必ず抜ける (ピア切断・マイク停止)。
   leaveArenaVoice();
-  if (matchId) {
+  if (matchId || wasAwaitingStart) {
     const socket = getSocket();
-    if (socket.connected) socket.emit("fighter:leave", { matchId });
+    if (socket.connected) socket.emit("fighter:leave", matchId ? { matchId } : {});
   }
   // N-ARENA: 観戦中だった場合も観戦状態を捨てる (観戦解除の送信は
   // leaveSpectate が行う。ここはモジュール状態の掃除だけ)。
@@ -2962,7 +3056,9 @@ export async function createArena(
   if (opts?.team === 0 || opts?.team === 1) payload.team = opts.team;
   // O-NEW109: アリーナ作成者自身の操作設定も送る。
   applyCtlToPayload(payload, opts?.ctl);
+  const gen = beginJoinOperation(); // O-NEW207
   const res = await emitWithAck("fighter:create", payload);
+  if (!finishJoinOperation(gen)) return discardStaleJoinAck(res, "match"); // O-NEW207
   if (res.ok && res.matchId) {
     matchId = res.matchId;
     mySlot = 1;
@@ -2998,7 +3094,9 @@ export async function joinArenaByCode(
   if (opts?.team === 0 || opts?.team === 1) payload.team = opts.team;
   // O-NEW109: 自分の操作設定を送る。
   applyCtlToPayload(payload, opts?.ctl);
+  const gen = beginJoinOperation(); // O-NEW207
   const res = await emitWithAck("fighter:join", payload);
+  if (!finishJoinOperation(gen)) return discardStaleJoinAck(res, "match"); // O-NEW207
   if (res.ok && res.matchId) {
     matchId = res.matchId;
     mySlot = typeof res.you === "number" ? res.you : null;

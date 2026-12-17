@@ -1233,6 +1233,30 @@ model FighterReplayYeah {
   @@index([createdAt])
 }
 
+// O-NEW204: ランダムリプレイ観戦の閲覧済み履歴 (spec-random の再抽選除外用)。
+// メモリ LRU (直近500件) の永続化先。再起動・デプロイ・スリープ復帰や
+// 500件超でも結果既知のリプレイを再抽選しない。記録は server.js の
+// fighterSpecMarkSeen が upsert し、spec-random は DB 全件を除外に使う。
+model FighterSpecSeen {
+  id       String   @id @default(cuid())
+  userId   String
+  replayId String
+  seenAt   DateTime @default(now())
+
+  @@unique([userId, replayId])
+  @@index([userId, seenAt])
+}
+
+// O-NEW204: ランダムリプレイ観戦の予想ポイント・連勝 (1ユーザー1行)。
+// 更新は server.js の fighter:spec-finish 経由のみ (メモリ Map が
+// キャッシュ、こちらが正本)。上限 999,999pt はサーバー側でクランプする。
+model FighterSpecPoints {
+  userId    String   @id
+  points    Int      @default(0)
+  streak    Int      @default(0)
+  updatedAt DateTime @updatedAt
+}
+
 model GamePlayer {
   id       String    @id @default(cuid())
   gameId   String
