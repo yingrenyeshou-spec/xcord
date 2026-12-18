@@ -4,6 +4,7 @@ import useSWR from "swr";
 import { useRef, useState } from "react";
 import Link from "next/link";
 import { CalendarClock, Pencil, Trash2, X } from "lucide-react";
+import ExperiencePageHeader from "@/components/ExperiencePageHeader";
 
 // 2026-11-23 0341 #16: !r.ok 時に throw し、SWR の error でエラー表示を出す
 // (従来は { error } が data になり「予約中の投稿はありません」と誤表示された)。
@@ -123,11 +124,18 @@ export default function ScheduledPage() {
 
   return (
     <div className="flex-1 overflow-y-auto">
-      <div className="sticky top-0 z-10 bg-primary/80 backdrop-blur border-b border-app px-4 py-3 flex items-center gap-2">
-        <CalendarClock size={18} />
-        <h1 className="font-bold text-lg">予約投稿</h1>
-      </div>
       <div className="p-4 sm:p-6 space-y-3 w-full max-w-4xl mx-auto">
+        <ExperiencePageHeader
+          eyebrow="PUBLISH PLANNER"
+          title="予約投稿"
+          description="投稿する日時を決めて、あとから自動で公開。"
+          icon={<CalendarClock size={21} />}
+        >
+          <div className="xc-experience-hero__stat">
+            <span>予約中</span>
+            <strong>{scheduledError ? "—" : posts.length}</strong>
+          </div>
+        </ExperiencePageHeader>
         <p className="text-sm text-muted">予約は30日先まで{!scheduledError && `、${posts.length}件予約中です`}</p>
         {scheduledError && (
           <div className="p-8 text-center text-muted animate-fade-in">

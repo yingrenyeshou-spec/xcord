@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 import { Bookmark, FolderPlus, Search } from "lucide-react";
+import ExperiencePageHeader from "@/components/ExperiencePageHeader";
 import PostCard from "@/components/PostCard";
 import { useScrollMemory } from "@/hooks/useScrollMemory";
 import { getSocket } from "@/lib/socket";
@@ -234,8 +235,14 @@ export default function BookmarksPage() {
   return (
     <div className="flex-1 overflow-hidden flex justify-center bg-primary min-w-0">
       <div ref={scrollRef} className="timeline-shell flex-1 overflow-y-auto min-w-0">
+        <ExperiencePageHeader
+          compact
+          eyebrow="SAVED FOR LATER"
+          title="ブックマーク"
+          description="あとで読みたい投稿をまとめて整理。"
+          icon={<Bookmark size={19} />}
+        />
         <header className="sticky top-0 bg-primary/85 backdrop-blur border-b border-app z-10 px-4 py-3">
-          <div className="font-bold text-xl">ブックマーク</div>
           <div className="mt-2 flex items-center gap-2 rounded-full bg-tertiary px-3 py-1.5">
             <Search size={15} className="text-muted shrink-0" />
             <input

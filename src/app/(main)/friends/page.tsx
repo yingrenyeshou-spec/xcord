@@ -1,7 +1,8 @@
 "use client";
 import useSWR from "swr";
 import Link from "next/link";
-import { Check, Clock, UserPlus, X } from "lucide-react";
+import { Check, Clock, UserPlus, X, Users } from "lucide-react";
+import ExperiencePageHeader from "@/components/ExperiencePageHeader";
 import Avatar from "@/components/Avatar";
 import UserBadge from "@/components/UserBadge";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -153,9 +154,21 @@ export default function FriendsPage() {
 
   return (
     <div className="flex-1 overflow-y-auto p-6 max-w-5xl mx-auto w-full space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold">フレンド</h1>
-      </div>
+      <ExperiencePageHeader
+        eyebrow="YOUR COMMUNITY"
+        title="フレンド"
+        description="オンラインの仲間やフレンド申請をここから管理。"
+        icon={<Users size={21} />}
+      >
+        <div className="xc-experience-hero__stat">
+          <span>オンライン</span>
+          <strong>{onlineCount}</strong>
+        </div>
+        <div className="xc-experience-hero__stat">
+          <span>フレンド</span>
+          <strong>{sortedFriends.length}</strong>
+        </div>
+      </ExperiencePageHeader>
 
       <section className="card">
         <div className="font-bold mb-3">フレンド — オンライン {onlineCount} / {sortedFriends.length}</div>

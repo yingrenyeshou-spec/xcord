@@ -7,9 +7,13 @@ import { useSession } from "next-auth/react";
 import useSWR, { useSWRConfig } from "swr";
 import { formatClockTime, formatCount } from "@/lib/utils";
 import LiveTimeAgo from "@/components/LiveTimeAgo";
-import ReportModal from "@/components/ReportModal";
-import EditHistoryModal from "@/components/EditHistoryModal";
-import PostAnalyticsModal from "@/components/PostAnalyticsModal";
+import dynamic from "next/dynamic";
+
+// 投稿カードの初期表示では使わない操作モーダルを分割する。
+// 通報・編集履歴・分析はユーザーが該当操作を開いた時だけチャンクを取得する。
+const ReportModal = dynamic(() => import("@/components/ReportModal"), { ssr: false });
+const EditHistoryModal = dynamic(() => import("@/components/EditHistoryModal"), { ssr: false });
+const PostAnalyticsModal = dynamic(() => import("@/components/PostAnalyticsModal"), { ssr: false });
 import { getSocket } from "@/lib/socket";
 import MentionText from "./MentionText";
 import { toReactionItems, ReactionItem } from "./ReactionBar";
@@ -25,7 +29,7 @@ import { getAttachmentKind } from "@/lib/attachments";
 import CharCountRing from "./CharCountRing";
 import VisibilityPicker, { type Visibility } from "./VisibilityPicker";
 import PollDisplay from "./PollDisplay";
-import SendPostModal from "./SendPostModal";
+const SendPostModal = dynamic(() => import("./SendPostModal"), { ssr: false });
 import PostAiTools from "./PostAiTools";
 import PostTranslation from "./PostTranslation";
 import PostEngagementDetails from "./PostEngagementDetails";
