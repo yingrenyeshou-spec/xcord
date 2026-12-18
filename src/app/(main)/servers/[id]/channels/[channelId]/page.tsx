@@ -4536,9 +4536,9 @@ function VoiceChatSidebar({
   // D4: messages が未取得の間はスケルトンを出す。通信失敗時は
   // SWR の error を見てスケルトンを出しっぱなしにしない。
   const { data: messages, error: messagesLoadError, isValidating: messagesValidating, mutate } = useSWR(`/api/channels/${channelId}/messages`, fetcher, {
-    // Socket.IOを即時更新の主経路にし、HTTPはアクティブなタブだけ
-    // 10秒間隔で補完する。GETの30回/分制限に十分な余裕を残す。
-    refreshInterval: () => (typeof document !== "undefined" && document.visibilityState === "visible" && document.hasFocus() ? 10000 : 0),
+    // Socket.IOを即時更新の主経路にし、HTTPは表示中だけ10秒間隔で補完する。
+    // GETの30回/分制限に十分な余裕を残し、非表示タブでは再検証しない。
+    refreshInterval: 10000,
     refreshWhenHidden: false,
     refreshWhenOffline: false,
     revalidateOnFocus: true,
