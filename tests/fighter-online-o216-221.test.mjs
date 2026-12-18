@@ -45,7 +45,7 @@ test("O-NEW219: 連勝ボーナスに連戦減衰が掛かる", () => {
   assert.equal(R.ratingStreakBonus(6), 8);
   assert.equal(R.ratingStreakBonus(6, 0.7), 6);
   assert.equal(R.ratingStreakBonus(6, 0.5), 4);
-  assert.match(server, /streakBonus = Math\.round\(Math\.min\(8, \(winStreakAfter - 2\) \* 2\) \* streakDecay\)/);
+  assert.match(server, /streakBonus = streakDecay <= 0\.5 \? 0 : Math\.round\(Math\.min\(8, \(winStreakAfter - 2\) \* 2\) \* streakDecay\)/);
   // FFA/チーム戦も対戦相手ペアを記録して次回の減衰に使う
   assert.match(server, /O-NEW219: FFA\/チーム戦も対戦相手ペアを記録し/);
 });
