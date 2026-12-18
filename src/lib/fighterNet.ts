@@ -1563,8 +1563,10 @@ export type FighterSharedReplayListParams = {
   stageId?: string;
   playerCount?: number;
   hot?: boolean;
-  cursor?: { createdAt: number; id: string };
+  // O-NEW223: 並べ替え順ごとのキー (サーバーの nextCursor をそのまま返す)。
+  cursor?: { createdAt: number; id: string; yeahCount?: number; recentYeah?: number };
 };
+export type FighterSharedReplayCursor = NonNullable<FighterSharedReplayListParams["cursor"]>;
 /** N-REPLAY-ONL2-2: 入力リプレイ JSON をサーバーへアップロードして共有する
  * (共有リプレイとして保存。自分のアップロードは一覧から再生・削除できる)。
  * data は download 済みの v2 JSON (version/config/frames を含むもの)。
@@ -1580,13 +1582,15 @@ export async function uploadFighterReplay(data: unknown, title?: string): Promis
 }
 /** N-REPLAY-ONL2-2: 共有リプレイの一覧を取る (自分が上げたもの + 最近のもの)。
  * O-NEW102: 検索・並べ替え・Hot! の任意パラメータ付き (無引数は従来通り)。 */
-export async function fetchSharedReplayList(params?: FighterSharedReplayListParams): Promise<{ ok: boolean; entries?: FighterSharedReplayEntry[]; error?: string }> {
+export async function fetchSharedReplayList(params?: FighterSharedReplayListParams): Promise<{ ok: boolean; entries?: FighterSharedReplayEntry[]; nextCursor?: FighterSharedReplayCursor | null; error?: string }> {
   bindListeners();
   const res = await emitWithAck("fighter:replay-list", params ?? {}, 10000);
   if (!res.ok) return { ok: false, error: res.error };
-  const raw = res as unknown as { entries?: unknown };
+  const raw = res as unknown as { entries?: unknown; nextCursor?: unknown };
   if (!Array.isArray(raw.entries)) return { ok: false, error: "failed" };
-  return { ok: true, entries: raw.entries as FighterSharedReplayEntry[] };
+  const nc = raw.nextCursor && typeof raw.nextCursor === "object"
+    ? raw.nextCursor as FighterSharedReplayCursor : null;
+  return { ok: true, entries: raw.entries as FighterSharedReplayEntry[], nextCursor: nc };
 }
 /** N-REPLAY-ONL2-2: 共有リプレイを ID で取る (再生用の JSON 全体が返る)。 */
 export async function fetchSharedReplayById(id: string): Promise<{ ok: boolean; data?: unknown; error?: string }> {
@@ -1625,8 +1629,42 @@ export async function deleteSharedReplay(id: string): Promise<{ ok: boolean; err
   return { ok: true };
 }
 
+// O-NEW227: 部屋作成・キュー入り・リマッチ申込は操作IDを付け、ack
+// タイムアウト後の同じ内容の再試行では同じIDを使い回す。サーバーは
+// 同じIDの再送に前回の結果を返すため、幽霊の部屋・キューが二重化
+// しない。ack が返った (成功・失敗とも) 操作はIDを捨て、次は新規。
+const FIGHTER_OP_ID_EVENTS = new Set(["fighter:create", "fighter:quickplay", "fighter:rematch"]);
+const fighterOpIdCache = new Map<string, { opId: string; at: number; timedOut: boolean }>();
+function fighterPayloadWithOpId(event: string, payload: unknown): { payload: unknown; settle: (timedOut: boolean) => void } {
+  if (!FIGHTER_OP_ID_EVENTS.has(event) || !payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return { payload, settle: () => {} };
+  }
+  let key = event;
+  try { key = event + "\n" + JSON.stringify(payload); } catch { return { payload, settle: () => {} }; }
+  const now = Date.now();
+  const prev = fighterOpIdCache.get(key);
+  const opId = prev && prev.timedOut && now - prev.at < 60000
+    ? prev.opId
+    : Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+  fighterOpIdCache.set(key, { opId, at: now, timedOut: false });
+  return {
+    payload: { ...(payload as Record<string, unknown>), __opId: opId },
+    settle: (timedOut: boolean) => {
+      if (timedOut) {
+        const cur = fighterOpIdCache.get(key);
+        if (cur && cur.opId === opId) fighterOpIdCache.set(key, { opId, at: Date.now(), timedOut: true });
+      } else {
+        const cur = fighterOpIdCache.get(key);
+        if (cur && cur.opId === opId) fighterOpIdCache.delete(key);
+      }
+    },
+  };
+}
+
 function emitWithAck(event: string, payload: unknown, timeoutMs = 8000): Promise<FighterAck> {
   const socket = getSocket();
+  const op = fighterPayloadWithOpId(event, payload);
+  payload = op.payload;
   return new Promise((resolve) => {
     let done = false;
     // LOAD-C (2026-12-14): 未接続のまま socket.emit すると socket.io が
@@ -1640,6 +1678,7 @@ function emitWithAck(event: string, payload: unknown, timeoutMs = 8000): Promise
     const finish = (res: FighterAck) => {
       if (done) return;
       done = true;
+      op.settle(res.error === "timeout"); // O-NEW227
       if (timer) clearTimeout(timer);
       socket.off("connect", onConnect);
       resolve(res);

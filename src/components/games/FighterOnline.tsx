@@ -31,7 +31,7 @@ import {
   currentOnlineTourneyKind, ONLINE_TOURNEY_RULES, ONLINE_TOURNEY_EVENT_RULES,
   type FighterAck, type FighterArenaInfo, type FighterArenaJoinedRingInfo, type FighterArenaLeftRingInfo, type FighterArenaListEntry, type FighterArenaLogEntry, type FighterArenaMessageInfo, type FighterArenaQueueBlockedInfo, type FighterArenaQueueEntry, type FighterArenaRotation, type FighterArenaRotationInfo, type FighterArenaRules, type FighterArenaRulesChangedInfo, type FighterArenaType, type FighterArenaUpdate, type FighterArenaVoicePeer, type FighterCpuTakeoverInfo, type FighterDelayInfo, type FighterEndInfo, type FighterLobbyInfo, type FighterNetStats,
   type FighterPauseInfo, type FighterPauseRejectedInfo, type FighterQuickplayStatus, type FighterRatingEntry, type FighterRematchOptions, type FighterResumeInfo, type FighterRoomClosedInfo, type FighterSpectatorEntry, type FighterSpectatorFighter, type FighterSpectatorSnapshot, type FighterStageForm, type FighterStageMode, type FighterStartInfo, type FighterSyncStallInfo,
-  type FighterReadyWaitInfo, type FighterReplayConfig, type FighterTauntMessageInfo, type FighterTauntPhase, type FighterTauntSettings, type FighterReportReason, type FighterSharedReplayEntry, type FighterReplayReportReason,
+  type FighterReadyWaitInfo, type FighterReplayConfig, type FighterTauntMessageInfo, type FighterTauntPhase, type FighterTauntSettings, type FighterReportReason, type FighterSharedReplayEntry, type FighterSharedReplayCursor, type FighterReplayReportReason,
   loadFighterRulesets,
   type FighterRuleset,
 } from "@/lib/fighterNet";
@@ -13946,6 +13946,9 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
   const replayCamRef = useRef<ReplayCamera>(createReplayCamera());
   // N-REPLAY-ONL2-2: 共有リプレイの一覧・アップロード状態。
   const [sharedReplays, setSharedReplays] = useState<FighterSharedReplayEntry[] | null>(null);
+  // O-NEW223: 共有リプレイの続き読み込みカーソル (null=次ページなし)。
+  const [sharedReplayCursor, setSharedReplayCursor] = useState<FighterSharedReplayCursor | null>(null);
+  const [sharedReplayLoadingMore, setSharedReplayLoadingMore] = useState(false);
   const [sharedReplayOpenId, setSharedReplayOpenId] = useState("");
   // O-NEW102: 共有リプレイの検索・並べ替え・Hot!・通報の状態。
   const [sharedReplayQuery, setSharedReplayQuery] = useState("");
@@ -17299,20 +17302,37 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
   // O-NEW102: 検索・並べ替え・Hot!・詳細検索 (ステージ/人数) 付き。
   const loadSharedReplays = async (overrides?: {
     q?: string; sort?: "date" | "popular" | "recommended"; hot?: boolean; stageId?: string; playerCount?: string;
-  }) => {
+  }, append = false) => {
     const q = overrides?.q ?? sharedReplayQuery;
     const sort = overrides?.sort ?? sharedReplaySort;
     const hot = overrides?.hot ?? sharedReplayHot;
     const stageId = overrides?.stageId ?? sharedReplayStageId;
     const pc = overrides?.playerCount ?? sharedReplayPlayerCount;
-    const res = await fetchSharedReplayList({
-      q: q.trim() ? q.trim() : undefined,
-      sort,
-      hot: hot || undefined,
-      stageId: stageId || undefined,
-      playerCount: pc ? Number(pc) : undefined,
-    });
-    if (res.ok && res.entries) setSharedReplays(res.entries);
+    if (append) setSharedReplayLoadingMore(true);
+    try {
+      const res = await fetchSharedReplayList({
+        q: q.trim() ? q.trim() : undefined,
+        sort,
+        hot: hot || undefined,
+        stageId: stageId || undefined,
+        playerCount: pc ? Number(pc) : undefined,
+        // O-NEW223: 続き読み込みのときだけカーソルを送る (条件変更時は先頭から)。
+        cursor: append && sharedReplayCursor ? sharedReplayCursor : undefined,
+      });
+      if (res.ok && res.entries) {
+        setSharedReplayCursor(res.nextCursor ?? null);
+        if (append) {
+          setSharedReplays((prev) => {
+            const seen = new Set((prev ?? []).map((e) => e.id));
+            return [...(prev ?? []), ...res.entries!.filter((e) => !seen.has(e.id))];
+          });
+        } else {
+          setSharedReplays(res.entries);
+        }
+      }
+    } finally {
+      if (append) setSharedReplayLoadingMore(false);
+    }
   };
   // O-NEW102: Yeah! の付け外し。ack の値で当該行だけ更新する (再取得不要)。
   const toggleSharedReplayYeahUi = async (id: string) => {
@@ -19933,6 +19953,17 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                     )}
                   </div>
                 ))}
+                {/* O-NEW223: 51件目以降も辿れる続き読み込み */}
+                {sharedReplayCursor && (
+                  <button
+                    type="button"
+                    disabled={sharedReplayLoadingMore}
+                    onClick={() => { void loadSharedReplays(undefined, true); }}
+                    className="mt-1 w-full rounded-full bg-white/10 px-2 py-1 text-[11px] font-bold text-white hover:bg-white/20 active:scale-95 disabled:opacity-40"
+                  >
+                    {sharedReplayLoadingMore ? "読み込み中…" : "もっと見る"}
+                  </button>
+                )}
               </div>
             )}
             <div className="mt-2 flex flex-wrap items-center gap-2">
