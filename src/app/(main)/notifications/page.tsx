@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState, Fragment } from "react";
+import { useEffect, useMemo, useRef, useState, Fragment } from "react";
 import useSWR from "swr";
 import Link from "next/link";
 import { Heart, Repeat2, UserPlus, MessageCircle, Mail, AtSign, Smile, Hash, Megaphone, Bell, Gamepad2, Shield, Users, Crown, Flag, ChevronDown, Phone, BadgeCheck, KeyRound, Trash2 } from "lucide-react";
@@ -213,26 +213,32 @@ export default function NotificationsPage() {
       ? `${rowKey(n)}:${n.createdAt ?? ""}:${n.count ?? ""}:${n.read ? 1 : 0}`
       : rowKey(n);
   const [deletingKeys, setDeletingKeys] = useState<Set<string>>(new Set());
-  const list = (tab === "unread"
-    ? dedupList([...baseItems, ...extraItems]).filter((n: any) => !n.read && unreadKeys?.has(rowKey(n)))
-    : dedupList([...baseItems, ...extraItems])
-  ).filter((n: any) => !hiddenKeys.has(hiddenKey(n)));
-  // 追加読み込みで順番が前後するので、API と同じ基準で新しい順にそろえる。
+  // 通知データが変わらない状態更新（メニュー開閉・ボタン処理など）では、
+  // 重複除去と並び替えをやり直さない。更新対象の入力が変わった場合だけ再計算する。
   const timeOf = (n: any) => new Date(n.lastSeenAt || n.createdAt).getTime();
-  list.sort((a: any, b: any) => timeOf(b) - timeOf(a));
+  const list = useMemo(() => {
+    const deduped = dedupList([...baseItems, ...extraItems]);
+    const visible = (tab === "unread"
+      ? deduped.filter((n: any) => !n.read && unreadKeys?.has(rowKey(n)))
+      : deduped
+    ).filter((n: any) => !hiddenKeys.has(hiddenKey(n)));
+    return visible.sort((a: any, b: any) => timeOf(b) - timeOf(a));
+  }, [tab, baseItems, extraItems, unreadKeys, hiddenKeys]);
 
   // 追加ページの読み込み。窓の境界で割れたいいね/リアクショングループは
   // 同じキー (type:entityId) で束ね直す。重複行は rowKey で弾く。
-  // 日付の見出し。並びが前後しても同じ見出しは二度出さない。
-  const today = new Date().setHours(0, 0, 0, 0);
-  let lastBucket = -1;
-  const dateHeadings = list.map((n: any) => {
-    const t = timeOf(n);
-    const bucket = t >= today ? 0 : t >= today - 86400000 ? 1 : t >= today - 6 * 86400000 ? 2 : 3;
-    if (bucket <= lastBucket) return null;
-    lastBucket = bucket;
-    return ["今日", "昨日", "過去7日間", "それ以前"][bucket];
-  });
+  // 日付の見出しも、並びが変わったときだけ作り直す。
+  const dateHeadings = useMemo(() => {
+    const today = new Date().setHours(0, 0, 0, 0);
+    let lastBucket = -1;
+    return list.map((n: any) => {
+      const t = timeOf(n);
+      const bucket = t >= today ? 0 : t >= today - 86400000 ? 1 : t >= today - 6 * 86400000 ? 2 : 3;
+      if (bucket <= lastBucket) return null;
+      lastBucket = bucket;
+      return ["今日", "昨日", "過去7日間", "それ以前"][bucket];
+    });
+  }, [list]);
   const loadMore = async () => {
     if (loadingMore || !hasMore) return;
     // 2026-12-10 連続スイープ 1541 #8: 開始時の swrKey を捕捉し、取得中に
@@ -585,8 +591,8 @@ export default function NotificationsPage() {
             // 2026-12-18: 自動既読化 (上の autoReadAtRef の effect) で n.read が true になっても、
             // この画面を開いた時点で未読だった行 (unreadKeys) は青表示を残す。
             // 画面を離れる／「すべて既読」で消える。
-            className={`notif-row post-enter ${!n.read || unreadKeys?.has(rowKey(n)) ? "is-unread" : ""}`}
-            style={{ "--enter-delay": `${Math.min(i, 8) * 30}ms` } as React.CSSProperties}
+            className={`notif-row ${i < 9 ? "post-enter" : ""} ${!n.read || unreadKeys?.has(rowKey(n)) ? "is-unread" : ""}`}
+            style={i < 9 ? ({ "--enter-delay": `${i * 30}ms` } as React.CSSProperties) : undefined}
           >
             <div className={`notif-icon-chip ${n.type}`} aria-hidden>{icon(n.type)}</div>
             <div className="flex-1 min-w-0">
