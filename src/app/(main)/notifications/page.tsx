@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useRef, useState, Fragment } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, Fragment } from "react";
 import useSWR from "swr";
 import Link from "next/link";
 import { Heart, Repeat2, UserPlus, MessageCircle, Mail, AtSign, Smile, Hash, Megaphone, Bell, Gamepad2, Shield, Users, Crown, Flag, ChevronDown, Phone, BadgeCheck, KeyRound, Trash2 } from "lucide-react";
@@ -161,8 +161,8 @@ export default function NotificationsPage() {
   // extraItems に、新 ID の行が baseItems に残って同じ投稿が2行になる。
   // いいね／リアクションは type:entityId で束ね（id が変わっても同じ
   // グループとみなす）、他は rowKey で弾く。先勝ち（baseItems 優先）。
-  const dedupKey = (n: any) =>
-    (n.type === "like" || n.type === "reaction") && n.entityId ? `${n.type}:${n.entityId}` : rowKey(n);
+  const dedupKey = useCallback((n: any) =>
+    (n.type === "like" || n.type === "reaction") && n.entityId ? `${n.type}:${n.entityId}` : rowKey(n), []);
   // 2026-12-13 日次 低優先d: 重複するいいね／リアクショングループは
   // 捨てずに束ね直す。従来は先勝ちで後半を捨てていたため、ページ
   // 境界で割れたグループ (先頭ページ末尾＋次ページ先頭) の後半の
@@ -171,7 +171,7 @@ export default function NotificationsPage() {
   // なかった)。actors は id で重複除去して和集合にし、再取得で
   // 同じグループが重なった場合も二重に数えない。count は重なった
   // actor 分を差し引いて合算する。
-  const dedupList = (items: any[]) => {
+  const dedupList = useCallback((items: any[]) => {
     const out: any[] = [];
     const indexByKey = new Map<string, number>();
     for (const n of items) {
@@ -198,7 +198,7 @@ export default function NotificationsPage() {
       };
     }
     return out;
-  };
+  }, [dedupKey]);
   // 2026-11-21 B2 (daily #6): 「未読のみ」は unreadKeys だけでなく
   // n.read も見る。別タブで既読になった通知が残り続けないようにする。
   // 2026-12-13 連続スイープ 0741 #27: 個別削除した行を楽観的に隠す。
@@ -208,14 +208,14 @@ export default function NotificationsPage() {
   // 新しい返信が来ても同じキーで隠れ続け、一覧に表示されなかった。
   // 隠すキーは削除した時点のグループ (最終返信時刻・件数・既読) に
   // 限定し、新しい返信で作り直されたグループは表示する。
-  const hiddenKey = (n: any) =>
+  const hiddenKey = useCallback((n: any) =>
     n._kind === "reply-group"
       ? `${rowKey(n)}:${n.createdAt ?? ""}:${n.count ?? ""}:${n.read ? 1 : 0}`
-      : rowKey(n);
+      : rowKey(n), []);
   const [deletingKeys, setDeletingKeys] = useState<Set<string>>(new Set());
   // 通知データが変わらない状態更新（メニュー開閉・ボタン処理など）では、
   // 重複除去と並び替えをやり直さない。更新対象の入力が変わった場合だけ再計算する。
-  const timeOf = (n: any) => new Date(n.lastSeenAt || n.createdAt).getTime();
+  const timeOf = useCallback((n: any) => new Date(n.lastSeenAt || n.createdAt).getTime(), []);
   const list = useMemo(() => {
     const deduped = dedupList([...baseItems, ...extraItems]);
     const visible = (tab === "unread"
@@ -223,7 +223,7 @@ export default function NotificationsPage() {
       : deduped
     ).filter((n: any) => !hiddenKeys.has(hiddenKey(n)));
     return visible.sort((a: any, b: any) => timeOf(b) - timeOf(a));
-  }, [tab, baseItems, extraItems, unreadKeys, hiddenKeys]);
+  }, [tab, baseItems, extraItems, unreadKeys, hiddenKeys, dedupList, hiddenKey, timeOf]);
 
   // 追加ページの読み込み。窓の境界で割れたいいね/リアクショングループは
   // 同じキー (type:entityId) で束ね直す。重複行は rowKey で弾く。
@@ -238,7 +238,7 @@ export default function NotificationsPage() {
       lastBucket = bucket;
       return ["今日", "昨日", "過去7日間", "それ以前"][bucket];
     });
-  }, [list]);
+  }, [list, timeOf]);
   const loadMore = async () => {
     if (loadingMore || !hasMore) return;
     // 2026-12-10 連続スイープ 1541 #8: 開始時の swrKey を捕捉し、取得中に
