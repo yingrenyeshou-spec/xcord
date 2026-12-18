@@ -655,7 +655,10 @@ export default function DMListPage() {
         <NotesBar />
 
         <div className="px-2 py-2">
-          <Link href="/friends" className="discord-dm-home-item">
+          <Link prefetch={false} href="/friends"
+            onMouseEnter={() => router.prefetch("/friends")}
+            onFocus={() => router.prefetch("/friends")}
+            className="discord-dm-home-item">
             <div className="discord-dm-home-icon"><MessageSquareText size={18} /></div>
             <div className="min-w-0 flex-1">
               <div className="font-semibold truncate">フレンド</div>
@@ -671,7 +674,10 @@ export default function DMListPage() {
                 <Avatar src={r.fromUser.avatarUrl} name={r.fromUser.displayName} size={40} className="shrink-0" />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center justify-between gap-2">
-                    <Link prefetch={false} href={`/dm/${r.fromUser.id}`} className="font-semibold truncate hover:underline">{r.fromUser.displayName}</Link>
+                    <Link prefetch={false} href={`/dm/${r.fromUser.id}`}
+                      onMouseEnter={() => router.prefetch(`/dm/${r.fromUser.id}`)}
+                      onFocus={() => router.prefetch(`/dm/${r.fromUser.id}`)}
+                      className="font-semibold truncate hover:underline">{r.fromUser.displayName}</Link>
                     <span className="text-xs text-muted shrink-0">@{r.fromUser.username}</span>
                   </div>
                   <div className="text-sm truncate text-muted">{r.preview || "メッセージ申請"}</div>
@@ -702,7 +708,10 @@ export default function DMListPage() {
                 const groupName = groupDisplayName(g, meId);
                 const preview = g.messages?.[0] ? previewText(g.messages[0]) : "グループDM";
                 return (
-                  <Link prefetch={false} key={item.key} href={`/groups/${g.id}`} className="discord-dm-item group/dmitem relative"
+                  <Link prefetch={false} key={item.key} href={`/groups/${g.id}`}
+                    onMouseEnter={() => router.prefetch(`/groups/${g.id}`)}
+                    onFocus={() => router.prefetch(`/groups/${g.id}`)}
+                    className="discord-dm-item group/dmitem relative"
                     onContextMenu={(e) => { e.preventDefault(); openMenu(e.clientX, e.clientY, item); }}
                     onTouchStart={(e) => startLongPress(e, item)}
                     onTouchMove={cancelLongPress}
@@ -759,7 +768,10 @@ export default function DMListPage() {
               // サブ行にアクティビティを出し、無い時だけ最終メッセージを出す。
               const dmActivity = dmActivities[c.partner.id]?.[0] ?? null;
               return (
-                <Link prefetch={false} key={item.key} href={`/dm/${c.partner.id}`} className="discord-dm-item group/dmitem relative"
+                <Link prefetch={false} key={item.key} href={`/dm/${c.partner.id}`}
+                  onMouseEnter={() => router.prefetch(`/dm/${c.partner.id}`)}
+                  onFocus={() => router.prefetch(`/dm/${c.partner.id}`)}
+                  className="discord-dm-item group/dmitem relative"
                   onContextMenu={(e) => { e.preventDefault(); openMenu(e.clientX, e.clientY, item); }}
                   onTouchStart={(e) => startLongPress(e, item)}
                   onTouchMove={cancelLongPress}
@@ -926,7 +938,10 @@ function NewDmModal({ onClose }: { onClose: () => void }) {
         {debouncedQ && (
           <div className="space-y-1 max-h-64 overflow-y-auto mt-2">
             {usersList.map((u: any) => (
-              <Link prefetch={false} key={u.id} href={`/dm/${u.id}`} className="flex items-center gap-2 p-2 rounded hover:bg-tertiary">
+              <Link prefetch={false} key={u.id} href={`/dm/${u.id}`}
+                onMouseEnter={() => router.prefetch(`/dm/${u.id}`)}
+                onFocus={() => router.prefetch(`/dm/${u.id}`)}
+                className="flex items-center gap-2 p-2 rounded hover:bg-tertiary">
                 <Avatar src={u.avatarUrl} name={u.displayName} size={34} />
                 <div className="min-w-0">
                   <div className="font-semibold truncate">{u.displayName}</div>
