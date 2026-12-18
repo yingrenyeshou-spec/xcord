@@ -368,6 +368,7 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
               hover/focus 時 prefetch で十分)。従来は prefetch 指定で全サーバー
               分の RSC を初期表示時に取得していた。hover/focus 時の先読みは残す。 */}
           <Link
+            prefetch={false}
             href={href}
             onMouseEnter={() => { try { router.prefetch(href); } catch {} }}
             onFocus={() => { try { router.prefetch(href); } catch {} }}
@@ -617,7 +618,7 @@ function RailButton({ href, icon, title, active, badge = 0 }: any) {
     <div className={`server-rail-item relative ${active ? "is-active" : ""} ${badge > 0 && !active ? "is-unread" : ""}`}>
       <span className="server-rail-pill" />
       <Tooltip label={badge > 0 ? `${title}(未読 ${badge}件)` : title} side="right">
-        <Link href={href} aria-label={badge > 0 ? `${title} 未読${badge}件` : title}
+        <Link prefetch={false} href={href} aria-label={badge > 0 ? `${title} 未読${badge}件` : title}
           className={`relative w-11 h-11 md:w-12 md:h-12 rounded-full flex items-center justify-center transition-all rail-btn-icon
             ${active ? "accent-bg text-white rounded-2xl" : "bg-secondary text-muted hover:accent-bg hover:text-white hover:rounded-2xl"}`}>
           {icon}
