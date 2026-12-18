@@ -1,24 +1,46 @@
 "use client";
-// LIGHT-2 (2026-11-24 初期ロード削減): GlobalMusicMiniPlayer の遅延読み込み用ラッパー。
-// ミニプレイヤーはルートレイアウトに常駐し、musicLibrary (全28アーティストの
-// *Bgm メタデータ)・mvLibrary・MvPlayer / MvShelf・MusicQueuePanel・
-// LyricsFloat / LyricsView・musicDiscovery 等を静的 import しているため、
-// 全ページの初期バンドル (共有チャンク) に入っていた。next/dynamic (ssr: false)
-// で別チャンクに分け、ハイドレーション直後に読む。
-// 再生開始の体感は遅くならない: 音声エンジン (illitBgm) は IllitBgmPlayer 経由で
-// 引き続き静的に読み込まれ、再生・一時停止・キューはエンジン側のシングルトンが
-// 持つ。ミニプレイヤーは購読・操作 UI・Media Session 登録だけを担い、
-// マウント時の処理 (localStorage 読み・購読開始・履歴記録) は遅れて実行されても
-// 再生そのものには影響しない。遅れるのは丸いボタンの表示とロック画面操作の
-// 登録がチャンク1回分 (~20-30KB gzip 相当) だけ後になることのみ。
-// GlobalMusicMiniPlayer.tsx 本体は音楽ボタン班が編集中のため触らず、
-// ここでは読み込み方だけを変える (default export の参照のみ)。
+// LIGHT-2: ミニプレイヤーの操作 UI は初回描画の直後に急いで読む必要がない。
+// 音声エンジンと自動 BGM 同期は IllitBgmPlayer が従来どおり担当し、
+// ここではブラウザが一段落してから UI チャンクを読み込む。
+import { useEffect, useState } from "react";
 import dynamic from "next/dynamic";
 
 const GlobalMusicMiniPlayer = dynamic(() => import("./GlobalMusicMiniPlayer"), {
   ssr: false,
 });
 
+type IdleWindow = Window & {
+  requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number;
+  cancelIdleCallback?: (handle: number) => void;
+};
+
 export default function GlobalMusicMiniPlayerLazy() {
-  return <GlobalMusicMiniPlayer />;
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    const idleWindow = window as IdleWindow;
+    let cancelled = false;
+    let idleHandle: number | null = null;
+    let fallbackHandle: number | null = null;
+
+    const mount = () => {
+      if (!cancelled) setReady(true);
+    };
+
+    if (typeof idleWindow.requestIdleCallback === "function") {
+      // 最大 1.5 秒で必ず開始し、アイドル時間が来ない状況でも UI を出す。
+      idleHandle = idleWindow.requestIdleCallback(mount, { timeout: 1500 });
+    } else {
+      // requestIdleCallback 非対応ブラウザ用の軽いフォールバック。
+      fallbackHandle = window.setTimeout(mount, 300);
+    }
+
+    return () => {
+      cancelled = true;
+      if (idleHandle !== null) idleWindow.cancelIdleCallback?.(idleHandle);
+      if (fallbackHandle !== null) window.clearTimeout(fallbackHandle);
+    };
+  }, []);
+
+  return ready ? <GlobalMusicMiniPlayer /> : null;
 }
