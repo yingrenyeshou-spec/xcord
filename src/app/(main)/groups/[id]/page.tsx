@@ -186,8 +186,8 @@ function GroupChatPageInner() {
 
   const { data: group, mutate: mutateGroup } = useSWR(groupId ? `/api/groups/${groupId}` : null, fetcher);
   const { data: messages, error: messagesLoadError, mutate, isValidating } = useSWR(groupId ? `/api/groups/${groupId}/messages` : null, fetcher, {
-    // グループの新着はSocket.IOで即時反映。HTTPは表示中のみ10秒間隔で補完。
-    refreshInterval: () => (typeof document !== "undefined" && document.visibilityState === "visible" && document.hasFocus() ? 10000 : 0),
+    // グループの新着はSocket.IOで即時反映。HTTPは表示中だけ10秒間隔で補完。
+    refreshInterval: 10000,
     refreshWhenHidden: false,
     refreshWhenOffline: false,
     revalidateOnFocus: true,
