@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { cancelledHiddenPartnerIds, declinedHiddenPartnerIds, incomingDmHiddenBefore, pendingRequestSenderIds } from "@/lib/dmRequests";
+import { hiddenDmPartnerIdSets, incomingDmHiddenBefore, pendingRequestSenderIds } from "@/lib/dmRequests";
 import { decryptMessage, notExpiredWhere } from "@/lib/dmPrivacy";
 import { isRateLimited } from "@/lib/rateLimit";
 
@@ -137,20 +137,16 @@ export async function GET(req: Request) {
   const partnerIds = Array.from(
     new Set([...sentPartners.map((g) => g.receiverId), ...receivedPartners.map((g) => g.senderId)])
   );
-  // メッセージ申請中（自分宛て・未承認）の相手は一覧に出さない。
-  const pendingSenders = await pendingRequestSenderIds(uid);
-  // 2026-12-06 日次スイープ #2: 却下済みの会話も一覧に出さない（再申請・
-  // 承認済み・却下した側からの再開がある相手は declinedHiddenPartnerIds
-  // が除外するため、ここでは却下だけが残っている相手だけが弾かれる）。
-  const declinedHidden = await declinedHiddenPartnerIds(uid);
-  const declinedHiddenSet = new Set(declinedHidden);
-  // 2026-12-13 1341 #3: 取り消された側はフォロー中でも一覧に出さない
-  // (却下のフォロー例外を取消には適用しない)。取り消した送信者本人は
-  // ここに入らないため自分の会話として残る。
-  const cancelledHiddenSet = new Set(await cancelledHiddenPartnerIds(uid));
-  // 2026-12-13 1341 #3: 再申請・承認後も取消・却下前の相手の分は
-  // プレビュー・未読数に出さない。
-  const hiddenBeforeByPartner = await incomingDmHiddenBefore(uid);
+  // 申請状態・非表示境界は互いに独立した取得なので並列化する。
+  // declined/cancelled は同じ DMRequest 行を別関数で2回読んでいたため、
+  // 1回の読取結果から両方の集合を組み立てる。
+  const [pendingSenders, hiddenPartnerIds, hiddenBeforeByPartner] = await Promise.all([
+    pendingRequestSenderIds(uid),
+    hiddenDmPartnerIdSets(uid),
+    incomingDmHiddenBefore(uid),
+  ]);
+  const declinedHiddenSet = new Set(hiddenPartnerIds.declinedHidden);
+  const cancelledHiddenSet = new Set(hiddenPartnerIds.cancelledHidden);
   const followedPartnerIds = new Set((follows as any[]).map((f: any) => f.followingId));
   const allVisiblePartnerIds = partnerIds.filter(
     (id) => !blockedPartnerIds.has(id) && !cancelledHiddenSet.has(id) && (followedPartnerIds.has(id) || (!pendingSenders.includes(id) && !declinedHiddenSet.has(id)))
@@ -395,11 +391,25 @@ export async function GET(req: Request) {
 
   // 通話ログは新しい順に並んでいるので、各相手について最初に出てきたものだけが
   // 「その相手との最新の通話」になる。それがテキストメッセージより新しければ上書きする。
-  const partnerCache = new Map<string, any>();
-  // 2026-11-22 1341 #7: 通話ログループにも申請中フィルタ（＋ブロック）を適用する。
-  // visiblePartnerSet はメッセージ相手だけの集合のため、通話のみの相手まで
-  // 弾いてしまう。ここでは未承認の送信者（pendingSenders）だけを弾く。
+  // 通話ログだけで一覧に現れる相手のプロフィールを一括取得する。
+  // 以前は for ループ内で相手ごとに findUnique を await しており、
+  // 通話相手が複数いるほどDB往復が直列に増えていた。
   const pendingSenderSet = new Set(pendingSenders);
+  const callOnlyPartnerIds = Array.from(new Set(calls
+    .map((c) => c.fromId === uid ? c.toId : c.fromId)
+    .filter((partnerId) => {
+      if (map.has(partnerId)) return false;
+      if (cancelledHiddenSet.has(partnerId) || blockedPartnerIds.has(partnerId)) return false;
+      if (!followedPartnerIds.has(partnerId) && (pendingSenderSet.has(partnerId) || declinedHiddenSet.has(partnerId))) return false;
+      return true;
+    })));
+  const callOnlyUsers = callOnlyPartnerIds.length > 0
+    ? await prisma.user.findMany({
+        where: { id: { in: callOnlyPartnerIds } },
+        select: { id: true, username: true, displayName: true, avatarUrl: true },
+      })
+    : [];
+  const partnerCache = new Map<string, any>(callOnlyUsers.map((user) => [user.id, user]));
   for (const c of calls) {
     const partnerId = c.fromId === uid ? c.toId : c.fromId;
     // フォロー外フレンドからの不在着信だけで、未承認・ブロック中の相手が
@@ -419,20 +429,8 @@ export async function GET(req: Request) {
     if (existing && new Date(existing.lastMessage.createdAt) >= new Date(activityAt)) continue;
     if (existing?.__callSeen) continue; // この相手について、より新しい通話ログを既に採用済み
 
-    let partner = existing?.partner;
-    if (!partner) {
-      if (!partnerCache.has(partnerId)) {
-        partnerCache.set(
-          partnerId,
-          await prisma.user.findUnique({
-            where: { id: partnerId },
-            select: { id: true, username: true, displayName: true, avatarUrl: true },
-          })
-        );
-      }
-      partner = partnerCache.get(partnerId);
-      if (!partner) continue; // 相手ユーザーが削除済みなど
-    }
+    const partner = existing?.partner || partnerCache.get(partnerId);
+    if (!partner) continue; // 相手ユーザーが削除済みなど
 
     map.set(partnerId, {
       partner,
