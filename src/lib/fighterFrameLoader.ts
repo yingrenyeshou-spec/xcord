@@ -215,7 +215,7 @@ export type FighterFrameManifestSeed = {
   move: string;
   canvas?: number;
   cycle?: number;
-  frames: Array<{ f: number; file: string; feet_offset_y: number; bbox: [number, number, number, number] }>;
+  frames: Array<{ f: number; file: string; feet_offset_y: number; anchor_x?: number; bbox: [number, number, number, number] }>;
 };
 export type FighterFrameManifestSink = (charId: string, move: string, man: FighterFrameManifestSeed) => void;
 let manifestSink: FighterFrameManifestSink | null = null;

@@ -48,6 +48,9 @@ import { shouldHandleFighterFullscreenKey } from "@/lib/useFullscreen";
 import { Dices, Keyboard, X } from "lucide-react";
 import { ControlsLegend, DamageDigits, FullscreenButton, MoveList, PadConfigSection, useFullscreen } from "./fighter/shared/ui";
 import { FRAME_MATERIAL_EXCLUDED, FRAME_MOVE_NAME, FRAME_STATE_NAME } from "./fighter/shared/frameTables";
+import { drawCannonballShotFx, drawKroolCannonFx, kroolCannonRecoilPx } from "./fighter/shared/kroolCannonFx";
+import { ensureSpriteAnchors, spriteAnchorOffsetX, spriteAnchorX } from "./fighter/shared/spriteAnchors";
+import { DISPLAY_STEP_SECONDS, applyLocalDisplayInterp, captureFighterPoses, captureProjectilePoses, type DisplayPose } from "@/lib/fighterInterp";
 import { RENDER_CACHE, RENDER_FAILED, getCachedFighterRender, getFighterRender, loadFighterRender, subscribeFighterRender } from "./fighter/shared/renderLoader";
 import { applyCStickInput, loadCtlSettings, saveCtlSettings, loadCustomBalance, saveCustomBalance, ControlSettingsSection, type CtlSettings, type CustomBalanceMap } from "./FighterControlSettings";
 import { steveHudData, wingHudData, robHudData, macHudData, jokerHudData, SteveHudRow, WingHudRow, RobHudRow, MacHudRow, JokerHudRow } from "./FighterHudRows";
@@ -3206,9 +3209,9 @@ function drawStateOverlay(
 // 絵がない技は manifest が 404 になり、1枚レンダーにフォールバックする。
 type FighterFrameManifest = {
   char: string; move: string; canvas?: number; scale?: number; cycle?: number;
-  frames: Array<{ f: number; file: string; feet_offset_y: number; bbox: [number, number, number, number] }>;
+  frames: Array<{ f: number; file: string; feet_offset_y: number; anchor_x?: number; bbox: [number, number, number, number] }>;
 };
-type FighterFrameImage = { img: HTMLImageElement; feetOffsetY: number; canvas: number | undefined };
+type FighterFrameImage = { img: HTMLImageElement; feetOffsetY: number; anchorX: number; canvas: number | undefined };
 
 
 
@@ -3522,13 +3525,18 @@ function getFighterFrameImage(charId: CharacterId, move: string, manifest: Fight
   // (4) decode() が完了したコマだけ描画対象にする。decode 未対応の環境では
   // promise が無いため complete 判定だけで通す。complete ガードは残す。
   if (!FRAME_IMG_DECODED.has(fk) && FRAME_IMG_DECODE.has(fk)) return null;
+  // 重心アンカー (2026-12-18試行): manifest の anchor_x を優先し、無ければ
+  // キャラ別マップ (krool/sephiroth のみ遅延読み込み) から引く。対象外は0。
+  ensureSpriteAnchors(charId);
+  const anchorX = entry.anchor_x ?? spriteAnchorX(charId, move, entry.file);
   let out = FRAME_ENTRY_RESULT.get(entry);
   if (!out) {
-    out = { img, feetOffsetY: entry.feet_offset_y, canvas: manifest.canvas };
+    out = { img, feetOffsetY: entry.feet_offset_y, anchorX, canvas: manifest.canvas };
     FRAME_ENTRY_RESULT.set(entry, out);
   } else {
     out.img = img;
     out.feetOffsetY = entry.feet_offset_y;
+    out.anchorX = anchorX;
     out.canvas = manifest.canvas;
   }
   return out;
@@ -4771,14 +4779,14 @@ let shadowSpriteNextId = 1;
 /** 現在のフレーム絵の影付きスプライトを返す。未キャッシュなら影付きで
     オフスクリーンに描いて登録する。document が無い環境では null を返し、
     呼び出し側が従来通り shadowBlur で直接描く。 */
-function shadowSpriteFor(img: HTMLImageElement, dw: number, dh: number, topY: number, u: number, filter = ""): ShadowSpriteEntry | null {
+function shadowSpriteFor(img: HTMLImageElement, dw: number, dh: number, topY: number, u: number, filter = "", offsetX = 0): ShadowSpriteEntry | null {
   if (typeof document === "undefined") return null;
   let id = shadowSpriteImgIds.get(img);
   if (id == null) {
     id = shadowSpriteNextId++;
     shadowSpriteImgIds.set(img, id);
   }
-  const key = id + "|" + Math.round(dw * 100) + "|" + Math.round(dh * 100) + "|" + Math.round(topY * 100) + "|" + Math.round(u * 10000) + "|" + filter;
+  const key = id + "|" + Math.round(dw * 100) + "|" + Math.round(dh * 100) + "|" + Math.round(topY * 100) + "|" + Math.round(u * 10000) + "|" + filter + "|" + Math.round(offsetX * 100);
   const hit = shadowSpriteCache.get(key);
   if (hit) {
     // LRU: 使ったものを末尾へ。
@@ -4787,13 +4795,15 @@ function shadowSpriteFor(img: HTMLImageElement, dw: number, dh: number, topY: nu
     return hit;
   }
   const canvas = document.createElement("canvas");
-  const w = Math.max(1, Math.ceil((dw + SHADOW_SPRITE_PAD * 2) * u));
+  // 重心アンカーの横ずれ分だけ横パッドを広げる (影の切れ防止)。
+  const padX = SHADOW_SPRITE_PAD + Math.ceil(Math.abs(offsetX));
+  const w = Math.max(1, Math.ceil((dw + padX * 2) * u));
   const h = Math.max(1, Math.ceil((dh + SHADOW_SPRITE_PAD * 2) * u));
   canvas.width = w;
   canvas.height = h;
   const bctx = canvas.getContext("2d");
   if (!bctx) return null;
-  const x0 = -dw / 2 - SHADOW_SPRITE_PAD;
+  const x0 = -dw / 2 + offsetX - padX;
   const y0 = topY - SHADOW_SPRITE_PAD;
   bctx.scale(u, u);
   bctx.translate(-x0, -y0);
@@ -4805,9 +4815,9 @@ function shadowSpriteFor(img: HTMLImageElement, dw: number, dh: number, topY: nu
   // Chromium の filtered drawImage 低速パスに落ちていた。影も含めて同じ
   // filter 下で描くため画素は従来と同一 (brightness は合成と可換)。
   if (filter) bctx.filter = filter;
-  bctx.drawImage(img, -dw / 2, topY, dw, dh);
+  bctx.drawImage(img, -dw / 2 + offsetX, topY, dw, dh);
   if (filter) bctx.filter = "none";
-  const entry: ShadowSpriteEntry = { canvas, w: dw + SHADOW_SPRITE_PAD * 2, h: dh + SHADOW_SPRITE_PAD * 2, x0, y0 };
+  const entry: ShadowSpriteEntry = { canvas, w: dw + padX * 2, h: dh + SHADOW_SPRITE_PAD * 2, x0, y0 };
   shadowSpriteCache.set(key, entry);
   // 有界化: 上限を超えたら最も古いものから捨てる。
   while (shadowSpriteCache.size > SHADOW_SPRITE_MAX) {
@@ -4997,7 +5007,9 @@ function drawCharacter(
       }
       frameTopY = 33 - (ih / 2 + frameImg0.feetOffsetY) * s0 * (frameDh / 66);
     }
-    const spr = shadowSpriteFor(frameImg0.img, frameDw, frameDh, frameTopY, u, extra?.colorFilter ?? "");
+    // 重心アンカー補正 (2026-12-18試行): トレース形式のみ。旧canvas形式は中心固定のため0。
+    const anchorOffX = frameImg0.canvas > 0 ? 0 : spriteAnchorOffsetX(frameImg0.anchorX, frameDh);
+    const spr = shadowSpriteFor(frameImg0.img, frameDw, frameDh, frameTopY, u, extra?.colorFilter ?? "", anchorOffX);
     if (spr) {
       ctx.shadowBlur = 0;
       // PERF (重さ対策 2026-12-07): filter はスプライトに焼き込み済みのため
@@ -5010,7 +5022,7 @@ function drawCharacter(
       ctx.shadowColor = "rgba(0,0,0,0.65)";
       ctx.shadowBlur = 4;
       ctx.shadowOffsetY = 2;
-      ctx.drawImage(frameImg0.img, -frameDw / 2, frameTopY, frameDw, frameDh);
+      ctx.drawImage(frameImg0.img, -frameDw / 2 + anchorOffX, frameTopY, frameDw, frameDh);
     }
     // パリィの目の黄色発光 (§48E V-P1。本家: パリィ成立で目が黄色く光る)。
     // レイジの赤い目 (drawFighter のオーバーレイ) と同じ局所座標
@@ -9496,14 +9508,9 @@ function drawProjectiles(ctx: Ctx, m: MatchState) {
       // 王冠 (本家クラウナーラン): 回転しながら飛ぶ。頭・落とし物と同じ描画。
       drawCrown(ctx, p.x, p.y, 15, m.time * 14);
     } else if (p.kind === "cannonball") {
-      // 砲弾 (本家ブランダーバス): 鉄球。発射直後は砲口の白い煙が少しだけ出る
-      // (寿命 2.0 秒のため life > 1.9 で発射直後 0.1 秒。旧 2.3 は寿命より長く煙が出なかった。K6)。
-      if (p.life > 1.9) {
-        ctx.fillStyle = "rgba(255,255,255,0.28)";
-        circle(ctx, p.x - p.vx * 0.03, p.y - 4, 7);
-        ctx.fillStyle = "rgba(255,255,255,0.18)";
-        circle(ctx, p.x - p.vx * 0.05, p.y + 2, 10);
-      }
+      // 砲弾 (本家ブランダーバス): 鉄球。KR3 で発射直後の白煙を濃くし、飛行中は
+      // 残像と速度線を足した (共有演出 kroolCannonFx。描画のみ・判定不変。K6)。
+      drawCannonballShotFx(ctx, p);
       drawCannonball(ctx, p.x, p.y, p.radius);
     } else if (p.kind === "bomb") {
       // C-2906-NEW422: リンクのリモートボム (blastRadius あり) は自動爆発
@@ -10919,7 +10926,8 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
 
   // ヒットストップの揺れ (桜井動画 B-2: 受ける側を大きく・与える側を小さく揺らす。
   // エンジンが f.hitShake に入れる (被弾側 ~1.0、攻撃側 ~0.35)。影や地面の土には付けず、体だけ揺らす)。
-  const hitShx = f.hitShake > 0 ? Math.sin(t * 90) * f.hitShake * 6 : 0;
+  // KR3: ブランダーバス発射の反動 (描画のみ。撃った方向と逆へ数 px 下がる)。
+  const hitShx = (f.hitShake > 0 ? Math.sin(t * 90) * f.hitShake * 6 : 0) + kroolCannonRecoilPx(f);
   const hitShy = f.hitShake > 0 ? Math.cos(t * 90) * f.hitShake * 3 : 0;
   // 埋まっている (DK ヘッドバット): 地面に沈める量と、もがきの横揺れ
   const buried = f.buried > 0;
@@ -11209,6 +11217,8 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
   drawAttackOverlay(ctx, f, anim, cx + hitShx, cy + hitShy, drawFacing, t);
   // 状態別オーバーレイ: 攻撃以外の状態でも手・足を見せる (FEEL_COMPLAINTS §2)。
   drawStateOverlay(ctx, f, anim, cx + hitShx, cy + hitShy, drawFacing, t);
+  // KR3: ブランダーバスの砲口演出 (口径・発射炎・煙・火花)。neutralB 発射後だけ出る。
+  drawKroolCannonFx(ctx, f, t, cx + hitShx);
   // 埋まった土の盛り上がり (地面のラインに茶色の土。専用絵には土盛り込み)
   if (buried && !buriedFrame) {
     ctx.save();
@@ -12742,6 +12752,10 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
   const flashRef = useRef(0);
   // パリィ直後の短いスロー (0.25 秒間だけ時間を 0.35 倍にする。描画のみ)。
   const slowmoRef = useRef(0);
+  // DISP-INTERP (2本目): ローカル描画の alpha 補間。stepMatch の前に前ティックの
+  // 位置を控え、描画時だけ前ティックと現ティックの間を描く (判定・物理は不変)。
+  const fighterPosePrevRef = useRef<DisplayPose[]>([]);
+  const projPosePrevRef = useRef<DisplayPose[]>([]);
   // カメラ演出用の状態 (CAMERA §33: Special/Finish ズームの立ち上がり検出・復活カメラ)。
   const prevSpecialRef = useRef(false);
   const prevFinishRef = useRef(false);
@@ -15308,6 +15322,10 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
       slowmoRef.current = Math.max(0, slowmoRef.current - rawDt / 1000);
       tRef.current += dt / 1000;
       const m = matchRef.current;
+      // DISP-INTERP: このフレームで進める前の位置を控える (補間の始点)。
+      // stepMatch を呼ぶ前に必ず控えること。進めた後に控えると補間が効かない。
+      captureFighterPoses(m, fighterPosePrevRef.current);
+      captureProjectilePoses(m, projPosePrevRef.current);
       // コントローラーの Start (ポーズ): 押した瞬間だけポーズ切替 (エッジ検出)。
       // DRAWP-T1: ゲームパッドは1フレーム1回だけ読む (旧はポーズ判定と readInputs で2回 getGamepads() していた)。
       const padNow = readPadInput(padMappingRef.current);
@@ -15596,7 +15614,17 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
       if (koSplashRef.current.length > 8) koSplashRef.current.splice(0, koSplashRef.current.length - 8);
       // カメラの平滑・減衰は実時間 dt ベース (CAMERA §33 / C6)。rawDt を渡す
       // (エンジン用の dt はスロー調整済みの別物なので混ぜない)。
-      render(rawDt);
+      // DISP-INTERP: 前ティックと現ティックの間を描く (alpha = 端数 / STEP)。
+      // 120Hz 画面: 1 ティックを 1 フレームで描くので二重にならない。
+      // 60Hz 画面: 2 ティックを 1 フレームで描くが、間の位置を描くので段にならない。
+      // 復活・ワープ (300px 超) は補間しない (fighterInterp 側で除外)。
+      const dispAlpha = (m.stepRemainder ?? 0) / DISPLAY_STEP_SECONDS;
+      const restoreDisp = applyLocalDisplayInterp(m, fighterPosePrevRef.current, projPosePrevRef.current, dispAlpha);
+      try {
+        render(rawDt);
+      } finally {
+        restoreDisp();
+      }
       // HUD は 10fps 程度で十分 (React 再描画を抑える)
       if (tRef.current - lastHudRef.current > 0.1) {
         lastHudRef.current = tRef.current;
