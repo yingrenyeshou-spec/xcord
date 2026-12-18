@@ -5694,39 +5694,87 @@ function drawSteveMatIcon(ctx: Ctx, mat: string, cx: number, cy: number, s: numb
   ctx.restore();
 }
 
+
+// V-2911-NEW346/347: いろいろ乱闘の装備・状態を体に重ねて描く (本家: 耳・
+// しっぽ・背中シールド等が付いて見え、カレーは口から炎、反射はバリア)。
+// エンジンの効果は S-2911-NEW309 で実装済みだが描画が customSmash の
+// head/body/status を読んでいなかった。clear は本体を後から半透明化できない
+// ため、淡い輪郭+内部の光で「透明」状態を示す。
+function drawCustomSmashOverlay(ctx: Ctx, m: MatchState): void {
+  const cs = m.customSmash;
+  if (!cs || (cs.head === "off" && cs.body === "off" && cs.status === "off")) return;
+  for (const f of m.fighters) {
+    if (f.eliminated || f.respawn > 0) continue;
+    const cx = f.x + f.w / 2, top = f.y, cy = f.y + f.h / 2, bot = f.y + f.h;
+    const dir = f.facing;
+    ctx.save();
+    if (cs.body === "clear") {
+      ctx.strokeStyle = "rgba(190,230,255,0.85)"; ctx.fillStyle = "rgba(190,230,255,0.18)"; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.ellipse(cx, cy, f.w * 0.62, f.h * 0.52, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    } else if (cs.body === "metal") {
+      ctx.strokeStyle = "rgba(220,228,238,0.75)"; ctx.lineWidth = 3;
+      for (let i = -1; i <= 1; i++) { ctx.beginPath(); ctx.moveTo(cx - f.w * 0.4, cy + i * f.h * 0.22); ctx.lineTo(cx + f.w * 0.4, cy + i * f.h * 0.22 - 8); ctx.stroke(); }
+    } else if (cs.body === "tail") {
+      ctx.strokeStyle = "#f5c542"; ctx.lineWidth = 7; ctx.lineCap = "round";
+      ctx.beginPath(); ctx.moveTo(cx - dir * f.w * 0.35, bot - f.h * 0.25);
+      ctx.quadraticCurveTo(cx - dir * (f.w * 0.9), bot - f.h * 0.45, cx - dir * f.w * 0.75, bot - f.h * 0.05); ctx.stroke();
+    } else if (cs.body === "rocket") {
+      const fl = 18 + Math.sin(m.time * 30 + f.id) * 6;
+      ctx.fillStyle = "#ff8c1a"; ctx.beginPath();
+      ctx.moveTo(cx - 9, bot); ctx.lineTo(cx + 9, bot); ctx.lineTo(cx, bot + fl); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = "#ffd60a"; ctx.beginPath();
+      ctx.moveTo(cx - 5, bot); ctx.lineTo(cx + 5, bot); ctx.lineTo(cx, bot + fl * 0.6); ctx.closePath(); ctx.fill();
+    } else if (cs.body === "screw") {
+      const a = m.time * 25;
+      ctx.strokeStyle = "#c8d2dc"; ctx.lineWidth = 4; ctx.lineCap = "round";
+      for (let i = 0; i < 2; i++) { const aa = a + i * Math.PI; ctx.beginPath(); ctx.moveTo(cx - Math.cos(aa) * 26, top - 14 - Math.sin(aa) * 5); ctx.lineTo(cx + Math.cos(aa) * 26, top - 14 + Math.sin(aa) * 5); ctx.stroke(); }
+      ctx.fillStyle = "#8a94a0"; circle(ctx, cx, top - 14, 5);
+    } else if (cs.body === "backShield") {
+      ctx.fillStyle = "rgba(90,140,220,0.9)"; ctx.strokeStyle = "#dbeafe"; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.ellipse(cx - dir * f.w * 0.62, cy, 11, f.h * 0.34, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    }
+    if (cs.head === "bunny") {
+      for (const s of [-1, 1]) {
+        ctx.fillStyle = "#f7c8d8"; ctx.strokeStyle = "#d97ba6"; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.ellipse(cx + s * 11, top - 24, 7, 24, s * 0.18, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = "#fff0f5"; ctx.beginPath(); ctx.ellipse(cx + s * 11, top - 22, 3.5, 15, s * 0.18, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+    if (cs.status === "curry") {
+      const fl = 26 + Math.sin(m.time * 24 + f.id * 2) * 8;
+      ctx.fillStyle = "#ff6a00"; ctx.beginPath();
+      ctx.moveTo(cx + dir * f.w * 0.3, top + f.h * 0.22);
+      ctx.quadraticCurveTo(cx + dir * (f.w * 0.3 + fl), top + f.h * 0.16, cx + dir * (f.w * 0.3 + fl * 1.3), top + f.h * 0.26);
+      ctx.quadraticCurveTo(cx + dir * (f.w * 0.3 + fl * 0.5), top + f.h * 0.34, cx + dir * f.w * 0.3, top + f.h * 0.32);
+      ctx.closePath(); ctx.fill();
+    } else if (cs.status === "reflect") {
+      ctx.strokeStyle = "rgba(120,200,255,0.9)"; ctx.fillStyle = "rgba(120,200,255,0.14)"; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.ellipse(cx, cy, f.w * 0.78, f.h * 0.58, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    }
+    ctx.restore();
+  }
+}
+
 // スティーブの採掘ポップ (138): エンジンが MatchState.steveMinePops に入れた
 // { mat, at } を読んで、スティーブの頭上に素材チップをふわりと出す。
 // at はエンジン時間 (m.time, 秒)。エンジン未対応なら何も描かない。
 // 素材アイコン + 素材名のチップ (本家の素材の絵)。
-const STEVE_MAT_LABEL: Record<string, string> = { dirt: "土", wood: "木", stone: "石", iron: "鉄", gold: "金", diamond: "ダイヤ", redstone: "赤" };
-const STEVE_MAT_COLOR: Record<string, string> = { dirt: "#c89b6a", wood: "#d8b58a", stone: "#d5dae0", iron: "#ffffff", gold: "#ffd60a", diamond: "#5cf2e0", redstone: "#ff6a5e" };
 function drawSteveMinePops(ctx: Ctx, m: MatchState): void {
-  const pops = (m as unknown as { steveMinePops?: Array<{ mat: string; at: number }> }).steveMinePops;
+  // V-2911-NEW348: 所有者 (owner=fighters の id) の頭上に出し、素材名チップは出さない。
+  const pops = (m as unknown as { steveMinePops?: Array<{ mat: string; at: number; owner?: number }> }).steveMinePops;
   if (!pops || pops.length === 0) return;
-  const steve = m.fighters.find((f) => f.charId === "steve");
-  if (!steve) return;
-  const cx = steve.x + steve.w / 2;
-  const headY = steve.y - 10;
   for (const p of pops) {
-    const age = (m.frame - p.at) / 120; // at はエンジンの frame (120Hz)。m.time は秒なので使わない。
+    const steve = (p.owner != null ? m.fighters.find((f) => f.id === p.owner) : undefined) ?? m.fighters.find((f) => f.charId === "steve");
+    if (!steve) continue;
+    const age = (m.frame - p.at) / 120;
     if (age < 0 || age > 0.5) continue;
-    const rise = age * 100; // 0.5秒で約50px上に流れる
-    const alpha = 1 - age / 0.5;
-    const label = STEVE_MAT_LABEL[p.mat] ?? p.mat;
-    const color = STEVE_MAT_COLOR[p.mat] ?? "#ffffff";
+    const cx = steve.x + steve.w / 2;
+    const y = steve.y - 10 - age * 100;
     ctx.save();
-    ctx.globalAlpha = alpha;
-    ctx.font = "900 22px system-ui, sans-serif";
-    const iconS = 18;
-    const w = ctx.measureText(label).width + iconS + 30;
-    const x = cx - w / 2;
-    const y = headY - rise;
-    ctx.fillStyle = "rgba(15, 23, 42, 0.85)";
-    rr(ctx, x, y - 26, w, 30, 8);
-    drawSteveMatIcon(ctx, p.mat, x + 12 + iconS / 2, y - 11, iconS);
-    ctx.fillStyle = color;
-    ctx.textAlign = "left";
-    ctx.fillText(label, x + 12 + iconS + 6, y - 4);
+    ctx.globalAlpha = 1 - age / 0.5;
+    ctx.fillStyle = "rgba(15, 23, 42, 0.75)";
+    circle(ctx, cx, y - 11, 15);
+    drawSteveMatIcon(ctx, p.mat, cx, y - 11, 20);
     ctx.restore();
   }
 }
@@ -9607,7 +9655,14 @@ function drawProjectiles(ctx: Ctx, m: MatchState) {
     } else if (p.kind === "bomb") {
       // C-2906-NEW422: リンクのリモートボム (blastRadius あり) は自動爆発
       // 45F 前から点滅 (本家。周期 6F は暫定値)。サムスのボムは対象外。
-      const blinkOn = p.blastRadius != null && (p.fuse ?? 99) <= 45 / 60 && Math.floor(m.time * 60 / 6) % 2 === 0;
+      // V-2911-NEW351: サムスのボム (blastRadius なし) はエネルギー球として描き分ける。
+      if (p.blastRadius == null) {
+        const pulse = 1 + Math.sin(m.time * 18) * 0.12;
+        ctx.fillStyle = "rgba(80,220,255,0.35)"; circle(ctx, p.x, p.y, p.radius * 1.5 * pulse);
+        ctx.fillStyle = "#35c8f0"; circle(ctx, p.x, p.y, p.radius * pulse);
+        ctx.fillStyle = "#ffffff"; circle(ctx, p.x, p.y, p.radius * 0.45);
+      } else {
+      const blinkOn = (p.fuse ?? 99) <= 45 / 60 && Math.floor(m.time * 60 / 6) % 2 === 0;
       ctx.fillStyle = blinkOn ? "#e52521" : "#141226";
       circle(ctx, p.x, p.y, p.radius);
       ctx.fillStyle = "#ffd60a";
@@ -9618,6 +9673,7 @@ function drawProjectiles(ctx: Ctx, m: MatchState) {
       ctx.moveTo(p.x, p.y - p.radius);
       ctx.lineTo(p.x + 8, p.y - p.radius - 4);
       ctx.stroke();
+      }
     } else if (p.kind === "thunderJolt") {
       ctx.fillStyle = "#ffd60a";
       circle(ctx, p.x, p.y, p.radius);
@@ -12645,6 +12701,18 @@ function lerpOnlineState(prev: MatchState, curr: MatchState, alpha: number): Mat
       if (pp.x + dx * alpha !== pr.x || pp.y + dy * alpha !== pr.y) { need = true; break; }
     }
   }
+  if (!need) {
+    // V-2911-NEW350: アイテム類だけが動いている場合も補間対象にする。
+    const arrs: Array<[Array<{x:number;y:number}>|undefined, Array<{x:number;y:number}>|undefined]> = [
+      [prev.crownItems,curr.crownItems],[prev.gyroItems,curr.gyroItems],[prev.bombItems,curr.bombItems],
+      [prev.arrowItems,curr.arrowItems],[prev.steveBlocks,curr.steveBlocks],[prev.steveTnts,curr.steveTnts],
+      [prev.steveCarts,curr.steveCarts],[prev.balloons,curr.balloons]];
+    outer: for (const [pa,ca] of arrs) {
+      if (!pa||!ca||pa.length!==ca.length) continue;
+      for (let i=0;i<ca.length;i++){ if(pa[i]!.x!==ca[i]!.x||pa[i]!.y!==ca[i]!.y){need=true;break outer;} }
+    }
+    if (!need && prev.bobOmb && curr.bobOmb && (prev.bobOmb.x!==curr.bobOmb.x||prev.bobOmb.y!==curr.bobOmb.y)) need=true;
+  }
   if (!need) return curr;
   const lerpPos = (px: number, py: number, cx: number, cy: number): [number, number] => {
     if (Math.abs(cx - px) > 300 || Math.abs(cy - py) > 300) return [cx, cy];
@@ -12663,7 +12731,30 @@ function lerpOnlineState(prev: MatchState, curr: MatchState, alpha: number): Mat
     const [x, y] = lerpPos(pp.x, pp.y, pr.x, pr.y);
     return x === pr.x && y === pr.y ? pr : { ...pr, x, y };
   });
-  return { ...curr, fighters, projectiles };
+  // V-2911-NEW350: アイテム・設置物・風船・ボブ-omb も補間する (添字対応。
+  // 数が変わった配列は対応付けできないため現在値のまま)。
+  const lerpArr = <T extends { x: number; y: number }>(prevArr: T[] | undefined, currArr: T[] | undefined): T[] | undefined => {
+    if (!currArr || !prevArr || prevArr.length !== currArr.length) return currArr;
+    return currArr.map((it, i) => {
+      const q = prevArr[i]; if (!q) return it;
+      const [x, y] = lerpPos(q.x, q.y, it.x, it.y);
+      return x === it.x && y === it.y ? it : { ...it, x, y };
+    });
+  };
+  const bobOmb = curr.bobOmb && prev.bobOmb
+    ? (() => { const [x, y] = lerpPos(prev.bobOmb.x, prev.bobOmb.y, curr.bobOmb.x, curr.bobOmb.y); return x === curr.bobOmb.x && y === curr.bobOmb.y ? curr.bobOmb : { ...curr.bobOmb, x, y }; })()
+    : curr.bobOmb;
+  return {
+    ...curr, fighters, projectiles, bobOmb,
+    crownItems: lerpArr(prev.crownItems, curr.crownItems) ?? curr.crownItems,
+    gyroItems: lerpArr(prev.gyroItems, curr.gyroItems) ?? curr.gyroItems,
+    bombItems: lerpArr(prev.bombItems, curr.bombItems) ?? curr.bombItems,
+    arrowItems: lerpArr(prev.arrowItems, curr.arrowItems) ?? curr.arrowItems,
+    steveBlocks: lerpArr(prev.steveBlocks, curr.steveBlocks) ?? curr.steveBlocks,
+    steveTnts: lerpArr(prev.steveTnts, curr.steveTnts) ?? curr.steveTnts,
+    steveCarts: lerpArr(prev.steveCarts, curr.steveCarts) ?? curr.steveCarts,
+    balloons: lerpArr(prev.balloons, curr.balloons) ?? curr.balloons,
+  };
 }
 
 // キャラ選択グリッド用のレンダーサムネイル。画像が無い (404) 間は色ドットを表示する。
@@ -13810,6 +13901,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
   const sharedReplaySearchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [uploadingReplay, setUploadingReplay] = useState(false);
   const [uploadedReplayId, setUploadedReplayId] = useState<string | null>(null);
+  const [replayUploadTitle, setReplayUploadTitle] = useState(""); // O-NEW212
   // N-BGM2-2: アリーナ式レディアップの待機表示 (コード対戦のみ)。
   const [readyWait, setReadyWait] = useState<FighterReadyWaitInfo | null>(null);
   const [readyWaitNow, setReadyWaitNow] = useState(0);
@@ -14954,8 +15046,14 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
     });
     // N-0706-NEW7: アリーナボイスの参加者一覧・音声ストリームを受け取る
     // (参加者一覧は名前＋ミュート状態、ストリームは相手のマイク音声)。
-    onArenaVoicePeers((peers) => {
+    onArenaVoicePeers((peers, dissolved) => {
       setArenaVoicePeers(peers);
+      // O-NEW211/215: 解散・再接続拒否では参加表示も落とす。
+      if (dissolved) {
+        setArenaVoiceJoined(false);
+        setArenaVoiceStreams([]);
+        setArenaVoiceMutedState(false);
+      }
     });
     onArenaVoiceStream(({ socketId, stream }) => {
       setArenaVoiceStreams((prev) => {
@@ -15172,8 +15270,11 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
       setPauseMenuTab("main");
       setPauseQuitArmed(false);
       setPauseRemainSec(null);
+      // O-NEW216: 実際に再開したときは再接続バナーも消す (切断ポーズ
+      // 解消で resumed が来る経路。stillPaused のときは残す)。
+      if (!info.stillPaused) setOpponentReconnecting(false);
       playOnlineSfx("go");
-      showOnlineToast(info.auto ? "ポーズ時間が上限に達したため自動で再開しました" : "対戦を再開しました");
+      if (!info.stillPaused) showOnlineToast(info.auto ? "ポーズ時間が上限に達したため自動で再開しました" : "対戦を再開しました");
     });
     onPauseRejected((info: FighterPauseRejectedInfo) => {
       if (pauseTimeoutRef.current) { clearTimeout(pauseTimeoutRef.current); pauseTimeoutRef.current = null; }
@@ -16080,6 +16181,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
         drawFighterConditionFront(ctx, f, f.x + f.w / 2, f.y + f.h / 2, m.time, f.facing, false);
       });
       if (m.bobOmb) drawBobOmb(ctx, m.bobOmb, m.time);
+      drawCustomSmashOverlay(ctx, m); // V-2911-NEW346/347
       // 着地の土ぼこり (メテオ着地 / タンブル着地。ワールド座標)。
       updateLandingDust(dustRef.current, landPrevRef.current, meteorRef.current, m.fighters, m.time, COLORS, m.finishZoomVictimId);
       drawDust(ctx, dustRef.current);
@@ -17127,7 +17229,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
         setError("入力が多すぎるため共有リプレイにアップロードできません（後半のみの記録になります）。");
         return;
       }
-      const res = await uploadFighterReplay(data);
+      const res = await uploadFighterReplay(data, replayUploadTitle); // O-NEW212
       if (!res.ok || !res.id) { setError("共有へのアップロードに失敗しました。"); return; }
       setUploadedReplayId(res.id);
       showOnlineToast("共有リプレイにアップロードしました");
@@ -18011,6 +18113,9 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
     const res = await finishSpecReplay(replayId, specPredictedRef.current, specPredictedSecondRef.current);
     if (res.ok) {
       setSpecResult({ points: res.points, streak: res.streak, correct: res.correct, winnerCorrect: res.winnerCorrect, secondCorrect: res.secondCorrect, secondGained: res.secondGained, secondStatus: res.secondStatus });
+    } else {
+      // O-NEW213: 照合失敗を無言にしない。
+      setError(res.error === "no-prediction" ? "予想の有効期限が切れたため、ポイントは付きませんでした。" : "予想の照合に失敗しました。");
     }
   };
 
@@ -21979,6 +22084,15 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                   </button>
                   {/* N-REPLAY-ONL2-2: 共有リプレイへアップロード (ID で共有できる)。
                       自分のアップロードはロビーの一覧から再生・削除できる。 */}
+                  {/* O-NEW212: 共有リプレイのタイトル (検索対象)。空でも可。 */}
+                  <input
+                    type="text"
+                    value={replayUploadTitle}
+                    onChange={(e) => setReplayUploadTitle(e.target.value)}
+                    placeholder="共有リプレイのタイトル（任意）"
+                    maxLength={100}
+                    className="mt-2 block w-full max-w-xs rounded-full bg-white/10 px-3 py-1.5 text-xs font-bold text-white placeholder:text-white/70 outline-none"
+                  />
                   <button
                     type="button"
                     disabled={uploadingReplay}

@@ -65,6 +65,8 @@ export type FighterResumeInfo = {
   /** 再開を要求したスロット (自動再開のときは undefined) */
   by?: number;
   auto?: boolean;
+  /** O-NEW216: ユーザーポーズは解けたが切断ポーズで試合は止まったまま */
+  stillPaused?: boolean;
 };
 
 /** V-2417-NEW1: サーバーからのポーズ拒否通知。 */
@@ -1567,9 +1569,10 @@ export type FighterSharedReplayListParams = {
  * (共有リプレイとして保存。自分のアップロードは一覧から再生・削除できる)。
  * data は download 済みの v2 JSON (version/config/frames を含むもの)。
  * サイズはサーバー側で 2MB まで。 */
-export async function uploadFighterReplay(data: unknown): Promise<{ ok: boolean; id?: string; error?: string }> {
+export async function uploadFighterReplay(data: unknown, title?: string): Promise<{ ok: boolean; id?: string; error?: string }> {
   bindListeners();
-  const res = await emitWithAck("fighter:replay-upload", { data }, 20000);
+  // O-NEW212: タイトルは data 外で送る (data はホワイトリストで title が落ちる)。
+  const res = await emitWithAck("fighter:replay-upload", { data, ...(title && title.trim() ? { title: title.trim().slice(0, 100) } : {}) }, 20000);
   if (!res.ok) return { ok: false, error: res.error };
   const raw = res as unknown as { id?: string };
   if (typeof raw.id !== "string" || !raw.id) return { ok: false, error: "failed" };
@@ -2302,10 +2305,10 @@ function bindListeners() {
   // SDP/ICE の中継 (送信は {arenaId, to, data}、受信は {from, data})。
   // fighter:arena-voice-state はミュート状態の配信 (送信は {arenaId, muted}、
   // 受信は {socketId, muted} / {from, muted} のどちらも受ける)。
-  socket.on("fighter:arena-voice-peers", (info: { arenaId?: string; peers?: FighterArenaVoicePeer[] }) => {
+  socket.on("fighter:arena-voice-peers", (info: { arenaId?: string; peers?: FighterArenaVoicePeer[]; dissolved?: boolean }) => {
     if (!info || !Array.isArray(info.peers)) return;
     if (typeof info.arenaId === "string" && voiceArenaId && info.arenaId !== voiceArenaId) return;
-    void handleArenaVoicePeers(info.peers);
+    void handleArenaVoicePeers(info.peers, info.dissolved === true);
   });
   socket.on("fighter:arena-voice-signal", (info: { from?: string; fromSocketId?: string; data?: FighterArenaVoiceSignalData }) => {
     if (!info || !info.data) return;
@@ -2333,6 +2336,8 @@ function bindListeners() {
   });
   // 切断から復帰したら同じ対戦に自動で戻る (サーバー側が同一ユーザーとして復帰させる)。
   socket.on("connect", () => {
+    // O-NEW215: 再接続時はボイスへ入り直す (サーバーは切断時に在籍を外す)。
+    void rejoinArenaVoiceAfterReconnect();
     // O-NEW207: 再接続時の自動復帰 ack も世代で照合する (復帰送信中に
     // キャンセル・退出・別の参加操作が挟まったら古い ack を捨てる)。
     const gen = joinGeneration;
@@ -3460,7 +3465,7 @@ let voiceMuted = false;
 let voicePcs = new Map<string, RTCPeerConnection>();
 let voicePendingCandidates = new Map<string, RTCIceCandidateInit[]>();
 let voicePeers: FighterArenaVoicePeer[] = [];
-let voicePeersCb: ((peers: FighterArenaVoicePeer[]) => void) | null = null;
+let voicePeersCb: ((peers: FighterArenaVoicePeer[], dissolved?: boolean) => void) | null = null;
 // LOAD-C: joinArenaVoice の競合ガード (連打・取得中の leave でマイクが残るのを防ぐ)。
 let voiceJoinGen = 0;
 let voiceStreamCb: ((info: { socketId: string; stream: MediaStream | null }) => void) | null = null;
@@ -3508,7 +3513,24 @@ function voiceDropPeer(peerSocketId: string) {
   safeCall(voiceStreamCb, { socketId: peerSocketId, stream: null });
 }
 
-async function handleArenaVoicePeers(peers: FighterArenaVoicePeer[]) {
+// O-NEW211: ボイス解散/退出時のローカル後片付け (ピア切断・マイク停止・UI通知)。
+function cleanupArenaVoiceLocal(dissolved: boolean) {
+  voiceJoinGen += 1;
+  voicePcs.forEach((pc) => { try { pc.close(); } catch { /* 無視 */ } });
+  voicePcs.clear();
+  voicePendingCandidates.clear();
+  voiceLocalStream?.getTracks().forEach((t) => { try { t.stop(); } catch { /* 無視 */ } });
+  voiceLocalStream = null;
+  voiceArenaId = null;
+  voiceMuted = false;
+  voicePeers = [];
+  try { voicePeersCb?.([], dissolved); } catch { /* 無視 */ }
+}
+
+async function handleArenaVoicePeers(peers: FighterArenaVoicePeer[], dissolved = false) {
+  // O-NEW211: ホストがボイスOFF等で解散したらP2Pも止める (peers空だけでは
+  // 1人参加と区別できないため dissolved フラグで判定する)。
+  if (dissolved) { cleanupArenaVoiceLocal(true); return; }
   const myId = voiceMySocketId();
   voicePeers = peers.filter((p) => p && typeof p.socketId === "string" && p.socketId !== myId);
   // LOAD-C: 一覧から消えたピアの接続を閉じる (従来は相手が抜けても
@@ -3615,34 +3637,52 @@ export async function joinArenaVoice(arenaId: string): Promise<FighterArenaVoice
   voiceArenaId = arenaId;
   voiceMuted = false;
   voiceLocalStream.getAudioTracks().forEach((t) => { t.enabled = true; });
-  const socket = getSocket();
-  // ack に peers が載るサーバーにも、peers イベントだけのサーバーにも
-  // 対応する (ack が返らなくてもコールバックは発火しないだけ)。
-  socket.emit("fighter:arena-voice-join", { arenaId }, (res?: { peers?: FighterArenaVoicePeer[] }) => {
-    if (res && Array.isArray(res.peers)) void handleArenaVoicePeers(res.peers);
-  });
+  // O-NEW210: サーバー拒否 ack を待って確認する。拒否/タイムアウト時は
+  // マイクを止めて状態を戻し、エラーを返す (参加中表示のままにしない)。
+  const res = await emitWithAck("fighter:arena-voice-join", { arenaId }, 5000) as FighterAck & { peers?: FighterArenaVoicePeer[] };
+  if (gen !== voiceJoinGen) return { ok: false, error: "failed" };
+  if (!res || !res.ok) {
+    cleanupArenaVoiceLocal(false);
+    return { ok: false, error: (res && res.error) || "failed" };
+  }
+  if (Array.isArray(res.peers)) void handleArenaVoicePeers(res.peers);
   return { ok: true };
 }
 
 /** N-0706-NEW7: アリーナのボイスチャットから抜ける。leave を送り、
  * 全ピア接続を切ってマイクを止める。参加していなければ何もしない。 */
 export function leaveArenaVoice() {
-  // LOAD-C: 取得中の join があっても無効化する (下の早期 return より前)。
-  voiceJoinGen += 1;
-  if (!voiceArenaId && !voiceLocalStream && voicePcs.size === 0) return;
+  if (!voiceArenaId && !voiceLocalStream && voicePcs.size === 0) { voiceJoinGen += 1; return; }
   const socket = getSocket();
   try {
     if (socket.connected && voiceArenaId) socket.emit("fighter:arena-voice-leave", { arenaId: voiceArenaId });
   } catch { /* 送信失敗は無視 */ }
+  cleanupArenaVoiceLocal(false);
+}
+
+// O-NEW215: 再接続後にボイスへ入り直す。既存ピア接続は相手側 socketId が
+// 変わるため張り直しになるので一旦閉じ、peers を受け直して再交渉する。
+// 拒否されたら参加状態を落として UI へ知らせる (マイクONのまま死なせない)。
+async function rejoinArenaVoiceAfterReconnect() {
+  if (!voiceArenaId || !voiceLocalStream) return;
+  const arenaId = voiceArenaId;
+  const muted = voiceMuted;
   voicePcs.forEach((pc) => { try { pc.close(); } catch { /* 無視 */ } });
   voicePcs.clear();
   voicePendingCandidates.clear();
-  voiceLocalStream?.getTracks().forEach((t) => { try { t.stop(); } catch { /* 無視 */ } });
-  voiceLocalStream = null;
-  voiceArenaId = null;
-  voiceMuted = false;
-  voicePeers = [];
-  safeCall(voicePeersCb, []);
+  // 観戦・待機列の復帰が先に済むまで not-in-arena になることがあるため少し待って再試行する。
+  let res: (FighterAck & { peers?: FighterArenaVoicePeer[] }) | null = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    res = await emitWithAck("fighter:arena-voice-join", { arenaId }, 5000) as FighterAck & { peers?: FighterArenaVoicePeer[] };
+    if (voiceArenaId !== arenaId) return;
+    if (res && res.ok) break;
+    if (!res || (res.error !== "not-in-arena" && res.error !== "not-found")) break;
+    await new Promise((r) => setTimeout(r, 1000));
+    if (voiceArenaId !== arenaId) return;
+  }
+  if (!res || !res.ok) { cleanupArenaVoiceLocal(true); return; }
+  if (Array.isArray(res.peers)) void handleArenaVoicePeers(res.peers);
+  if (muted) setArenaVoiceMuted(true);
 }
 
 /** N-0706-NEW7: アリーナのボイスに参加中かどうか。 */
@@ -3670,7 +3710,7 @@ export function isArenaVoiceMuted(): boolean {
 }
 
 /** N-0706-NEW7: ボイス参加者一覧 (名前＋ミュート状態) の更新を受け取る。 */
-export function onArenaVoicePeers(cb: (peers: FighterArenaVoicePeer[]) => void) { voicePeersCb = cb; }
+export function onArenaVoicePeers(cb: (peers: FighterArenaVoicePeer[], dissolved?: boolean) => void) { voicePeersCb = cb; }
 /** N-0706-NEW7: 他の参加者の音声ストリームを受け取る (stream が null なら切断)。 */
 export function onArenaVoiceStream(cb: (info: { socketId: string; stream: MediaStream | null }) => void) { voiceStreamCb = cb; }
 

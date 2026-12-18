@@ -14,7 +14,8 @@
 //   負けて -1 で「下がらな過ぎ」と指摘されたため下限を入れた)。
 //   例: 100差格上に負け -11 / 200差 -6 / 400差 -5。
 //   逆に格下に負けると Elo 期待値どおり大きく下がる (200差格下に負け -26（格上撃破分の上乗せ込み）)。
-// - 連勝ボーナス: 3連勝目から +2 ずつ最大+8 (既存)。
+// - 連勝ボーナス: 3連勝目から +2 ずつ最大+8。連戦減衰を掛ける
+//   (O-NEW219。同じ相手から毎試合稼ぎ続けられないように)。
 // - 連敗の緩和: 3連敗目から減少を 2/4/6 ずつ軽くする (最大6、最低-1は残る)。
 //   連敗が続くほど「次は下がりにくい」ので挑戦を続けやすい。
 // - 復活ボーナス: 3連敗以上からの勝利に +4 (連敗の谷からの跳ね返り)。
@@ -53,9 +54,9 @@ export function ratingProtection(diff: number, k: number, mult = 1): number {
 }
 
 /** 連勝ボーナス (streakAfter = この勝利で何連勝目か)。 */
-export function ratingStreakBonus(streakAfter: number): number {
+export function ratingStreakBonus(streakAfter: number, mult = 1): number {
   if (streakAfter < 3) return 0;
-  return Math.min(RATING_STREAK_BONUS_MAX, (streakAfter - 2) * 2);
+  return Math.round(Math.min(RATING_STREAK_BONUS_MAX, (streakAfter - 2) * 2) * mult);
 }
 
 /** 連敗の緩和 (lossStreakAfter = この敗北で何連敗目か、正の数)。 */
