@@ -11,6 +11,32 @@ import { secretsEqual } from "@/lib/internalAuth";
 let diagCache: { at: number; data: Record<string, unknown> } | null = null;
 const DIAG_TTL_MS = 5 * 60 * 1000;
 
+// DB監視がヘッダーなしで読む最小項目。投稿の総件数 (集計値のみ) と
+// 復旧マーカーの有無 (真偽値のみ) で、投稿内容・利用者・内部状態は含まない。
+// 通常ポーリングでも毎回 COUNT(*) しないよう、診断と同じ5分キャッシュにする。
+type PublicDiagnostics = { restoreMarker: boolean | null; postCount: number | null };
+let publicDiagCache: { at: number; data: PublicDiagnostics } | null = null;
+
+async function getPublicDiagnostics(): Promise<PublicDiagnostics> {
+  if (publicDiagCache && Date.now() - publicDiagCache.at < DIAG_TTL_MS) {
+    return publicDiagCache.data;
+  }
+  const [posts, marker] = await Promise.allSettled([
+    prisma.$queryRawUnsafe(`SELECT COUNT(*)::int AS "count" FROM "Post"`),
+    prisma.$queryRawUnsafe(
+      `SELECT 1 FROM "XcordRestoreRun" WHERE "id" = 'b2-logical-restore-v1' LIMIT 1`,
+    ),
+  ]);
+  const postRow = posts.status === "fulfilled" ? (posts.value as any)?.[0] : null;
+  const data: PublicDiagnostics = {
+    restoreMarker:
+      marker.status === "fulfilled" ? Array.isArray(marker.value) && marker.value.length > 0 : null,
+    postCount: typeof postRow?.count === "number" ? postRow.count : null,
+  };
+  publicDiagCache = { at: Date.now(), data };
+  return data;
+}
+
 async function getDiagnostics(): Promise<Record<string, unknown>> {
   if (diagCache && Date.now() - diagCache.at < DIAG_TTL_MS) return diagCache.data;
   const data: Record<string, unknown> = {};
@@ -64,15 +90,22 @@ export async function GET(req: Request) {
     await prisma.$queryRaw`SELECT 1`;
   } catch {
     return NextResponse.json(
-      { status: "error", db: "unreachable", time: new Date().toISOString() },
+      {
+        status: "error",
+        db: "unreachable",
+        time: new Date().toISOString(),
+        restoreMarker: null,
+        postCount: null,
+      },
       { status: 503 },
     );
   }
-  // 診断情報 (投稿数・最古/最新投稿・バックアップ滞留・復旧状況) は公開しない。
+  // 詳細診断 (最古/最新投稿・バックアップ滞留・復旧進捗など) は公開しない。
   // 内部シークレット付き、または管理者が ?detail=1 付きで開いたときだけ返す。
+  // ただし DB監視に必要な restoreMarker / postCount だけは通常応答にも含める
+  // (監視はヘッダーを付けないため、detail 限定だと復旧完了を検知できない)。
   // 通常のポーリング (DbDownBanner・Render ヘルスチェック・監視) は管理者判定
-  // (DB 参照) を走らせない。診断を読む監視は x-internal-secret ヘッダー
-  // (INTERNAL_API_SECRET と同じ値) を付けること。
+  // (DB 参照) を走らせない。
   const url = new URL(req.url);
   let showDetail = secretsEqual(req.headers.get("x-internal-secret"), process.env.INTERNAL_API_SECRET);
   if (!showDetail && url.searchParams.get("detail") === "1") {
@@ -84,17 +117,18 @@ export async function GET(req: Request) {
       showDetail = !!me?.isAdmin;
     }
   }
-  const base = { status: "ok", db: "ok", time: new Date().toISOString() };
+  const publicDiagnostics = await getPublicDiagnostics();
+  const base = {
+    status: "ok",
+    db: "ok",
+    time: new Date().toISOString(),
+    ...publicDiagnostics,
+  };
   if (!showDetail) return NextResponse.json(base);
   // 復旧の状態を外部から確認できるようにする（2026-11-18 の復旧不完全を受けて）。
   // 失敗してもヘルス自体は ok のまま（診断情報だけ欠ける）。
-  let restoreMarker: boolean | null = null;
   let postMaxCreatedAt: string | null = null;
   try {
-    const marker = await prisma.$queryRawUnsafe(
-      `SELECT 1 FROM "XcordRestoreRun" WHERE "id" = 'b2-logical-restore-v1' LIMIT 1`,
-    );
-    restoreMarker = Array.isArray(marker) && marker.length > 0;
     const newest = await prisma.$queryRawUnsafe(
       `SELECT MAX("createdAt") AS "max" FROM "Post"`,
     );
@@ -105,8 +139,9 @@ export async function GET(req: Request) {
   }
   return NextResponse.json({
     ...base,
-    restoreMarker,
     postMaxCreatedAt,
     ...(await getDiagnostics()),
+    // 監視が読む2項目は通常応答と同じ値に揃える (キャッシュ時点のずれ防止)。
+    ...publicDiagnostics,
   });
 }
