@@ -95,8 +95,9 @@ export default function DMChatPage() {
 
   const { data: messages, error: messagesLoadError, mutate, isValidating } = useSWR(otherId ? `/api/dm/${otherId}` : null, fetcher, {
     // Socket.IOを即時更新の主経路にし、HTTPは取りこぼし対策として
-    // アクティブなタブだけ10秒間隔で同期する。30回/分のAPI制限に余裕を残す。
-    refreshInterval: () => (typeof document !== "undefined" && document.visibilityState === "visible" && document.hasFocus() ? 10000 : 0),
+    // 表示中だけ10秒間隔で補完する。非表示タブではSWR自体が再検証しない。
+    // 30回/分のAPI制限に余裕を残し、Socket.IOの即時反映を邪魔しない。
+    refreshInterval: 10000,
     refreshWhenHidden: false,
     refreshWhenOffline: false,
     revalidateOnFocus: true,
