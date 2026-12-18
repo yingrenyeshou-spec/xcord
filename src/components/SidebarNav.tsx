@@ -35,6 +35,9 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
   // 配信中件数は軽量カウントAPIを60秒間隔で取得しバッジ表示する。
   const { data: liveCountData } = useSWR(session?.user ? "/api/live/count" : null, fetcher, { refreshInterval: 60000 });
   const liveCount = typeof liveCountData?.count === "number" ? liveCountData.count : 0;
+  // 実行中の大会があれば、トーナメント入口にも開催中状態を表示する。
+  const { data: tournamentStatusData } = useSWR(session?.user ? "/api/tournaments?status=running&limit=1" : null, fetcher, { refreshInterval: 60000 });
+  const hasRunningTournaments = typeof tournamentStatusData?.total === "number" && tournamentStatusData.total > 0;
   // C-U1: 最後に開いたサーバーを覚えておき、「サーバー」リンクの行き先にする。
   // Team A がチャンネル画面で書き込むキー (xcord:lastServerId) を読む。
   // SSR では localStorage を読まないよう、クライアント側で読んで state に入れる。
@@ -166,7 +169,7 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
           {!isDiscord && (
             <>
               <div className="my-2 border-t border-app" aria-hidden="true" />
-              <NavItem href="/tournaments" icon={<Trophy size={22} />} label="トーナメント" active={pathname?.startsWith("/tournaments")} compact={isX} />
+              <NavItem href="/tournaments" icon={<Trophy size={22} />} label="トーナメント" active={pathname?.startsWith("/tournaments")} compact={isX} statusBadge={hasRunningTournaments ? "開催中" : undefined} />
               <NavItem href="/bookmarks" icon={<Bookmark size={22} />} label="ブックマーク" active={pathname?.startsWith("/bookmarks")} compact={isX} />
               <NavItem href="/lists" icon={<List size={22} />} label="リスト" active={pathname?.startsWith("/lists")} compact={isX} />
               <NavItem href="/scheduled" icon={<CalendarClock size={22} />} label="予約投稿" active={pathname?.startsWith("/scheduled")} compact={isX} />
@@ -210,6 +213,7 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
         notificationCount={totalNotifCount}
         messageCount={msgUnread.messageTotal}
         liveCount={liveCount}
+        hasRunningTournaments={hasRunningTournaments}
       />
     </>
   );
@@ -223,6 +227,7 @@ type NavItemProps = {
   label: string;
   active: boolean;
   badge?: number;
+  statusBadge?: string;
   // ライブ専用: badgeは未読数ではなく配信中件数。赤LIVEバッジで表示する。
   live?: boolean;
   compact?: boolean;
@@ -230,10 +235,12 @@ type NavItemProps = {
   disabled?: boolean;
 };
 
-function NavItem({ href, onClick, icon, label, active, badge = 0, live = false, compact = false, disabled = false }: NavItemProps) {
+function NavItem({ href, onClick, icon, label, active, badge = 0, statusBadge, live = false, compact = false, disabled = false }: NavItemProps) {
   const router = useRouter();
   const prefetchTarget = () => { if (href) { try { router.prefetch(href); } catch { /* navigation remains available */ } } };
-  const accessibleLabel = badge > 0
+  const accessibleLabel = statusBadge
+    ? `${label}、${statusBadge}`
+    : badge > 0
     ? live
       ? `${label}、配信中 ${badge}件`
       : `${label}、未読 ${badge > 99 ? "99件以上" : `${badge}件`}`
@@ -247,6 +254,11 @@ function NavItem({ href, onClick, icon, label, active, badge = 0, live = false, 
       )}
       <span className={`transition-transform ${active ? "scale-105" : ""}`} aria-hidden="true">{icon}</span>
       <span className={`sidebar-nav-label flex-1 ${compact ? "hidden xl:inline" : ""}`}>{label}</span>
+      {statusBadge && (
+        <span aria-hidden="true" className={`sidebar-nav-count inline-flex items-center rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-bold text-emerald-500 ${compact ? "hidden xl:inline-flex" : ""}`}>
+          {statusBadge}
+        </span>
+      )}
       {badge > 0 && live && (
         <span aria-hidden="true" className={`sidebar-nav-count inline-flex items-center gap-1 bg-red-600 text-white text-[11px] font-extrabold tracking-wide px-1.5 py-0.5 rounded ${compact ? "hidden xl:inline-flex" : ""}`}>
           <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
@@ -261,6 +273,9 @@ function NavItem({ href, onClick, icon, label, active, badge = 0, live = false, 
       {/* コンパクト時のバッジは右上小丸 */}
       {badge > 0 && compact && (
         <span className={`xl:hidden absolute top-1 right-1 w-2 h-2 rounded-full bg-red-500 ${live ? "animate-pulse" : ""}`} aria-hidden="true" />
+      )}
+      {statusBadge && compact && (
+        <span className="xl:hidden absolute top-1 right-1 w-2 h-2 rounded-full bg-emerald-500" aria-hidden="true" />
       )}
     </>
   );
@@ -331,7 +346,7 @@ const MORE_MENU_LINKS = [
   { href: "/studio", label: "AI Studio", icon: <Sparkles size={18} /> },
 ];
 
-function MobileNav({ me, session, pathname, profileHref, serverHref, notificationCount, messageCount = 0, liveCount = 0 }: {
+function MobileNav({ me, session, pathname, profileHref, serverHref, notificationCount, messageCount = 0, liveCount = 0, hasRunningTournaments = false }: {
   me: any;
   session: any;
   pathname: string;
@@ -340,6 +355,7 @@ function MobileNav({ me, session, pathname, profileHref, serverHref, notificatio
   notificationCount: number;
   messageCount?: number;
   liveCount?: number;
+  hasRunningTournaments?: boolean;
 }) {
   const router = useRouter();
   const prefetchTarget = (href: string) => { try { router.prefetch(href); } catch { /* navigation remains available */ } };
@@ -441,16 +457,21 @@ function MobileNav({ me, session, pathname, profileHref, serverHref, notificatio
               <span>検索</span>
               <kbd className="ml-auto text-[11px] text-muted border border-app rounded px-1.5 py-0.5">Ctrl K</kbd>
             </button>
-            {MORE_MENU_LINKS.map((item) => (
-              <Link prefetch={false} key={item.href} href={item.href}
-                onMouseEnter={() => prefetchTarget(item.href)}
-                onFocus={() => prefetchTarget(item.href)}
-                onTouchStart={() => prefetchTarget(item.href)}
-                onClick={() => setMoreOpen(false)}>
-                {item.icon}
-                <span>{item.label}</span>
-              </Link>
-            ))}
+            {MORE_MENU_LINKS.map((item) => {
+              const tournamentActive = item.href === "/tournaments" && hasRunningTournaments;
+              return (
+                <Link prefetch={false} key={item.href} href={item.href}
+                  onMouseEnter={() => prefetchTarget(item.href)}
+                  onFocus={() => prefetchTarget(item.href)}
+                  onTouchStart={() => prefetchTarget(item.href)}
+                  onClick={() => setMoreOpen(false)}
+                  aria-label={tournamentActive ? `${item.label}、開催中` : undefined}>
+                  {item.icon}
+                  <span>{item.label}</span>
+                  {tournamentActive && <span aria-hidden="true" className="ml-auto rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-bold text-emerald-500">開催中</span>}
+                </Link>
+              );
+            })}
           </div>
         </div>
       )}
