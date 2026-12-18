@@ -3019,7 +3019,26 @@ function TextChannelPanel({
       }
       if (scrollSaveTimer.current) clearTimeout(scrollSaveTimer.current);
       scrollSaveTimer.current = setTimeout(() => {
-        try { localStorage.setItem(`xcord:channel-scroll:${channelId}`, String(viewport.scrollTop)); } catch {}
+        try {
+          // 絶対 scrollTop だけを保存すると、新着でメッセージが増減したときに
+          // 全然違う場所へ復元されて「変なところから始まる」ため、
+          // 表示中最も上のメッセージIDとオフセットも一緒に保存する（DM と同じ方式）。
+          const viewportRect = viewport.getBoundingClientRect();
+          let anchorId: string | null = null;
+          let anchorOffset = 0;
+          for (const node of Array.from(viewport.querySelectorAll("[data-message-id]"))) {
+            const rect = (node as HTMLElement).getBoundingClientRect();
+            if (rect.bottom > viewportRect.top) {
+              anchorId = (node as HTMLElement).dataset.messageId || null;
+              anchorOffset = rect.top - viewportRect.top;
+              break;
+            }
+          }
+          localStorage.setItem(
+            `xcord:channel-scroll:${channelId}`,
+            JSON.stringify({ top: viewport.scrollTop, bottomDistance: distance, anchorId, anchorOffset })
+          );
+        } catch {}
       }, 180);
     };
     update();
@@ -3041,8 +3060,29 @@ function TextChannelPanel({
       if (!viewport) return;
       if (restoredScrollKeyRef.current === channelId) return;
       restoredScrollKeyRef.current = channelId;
-      let saved: number | null = null;
-      try { const raw = localStorage.getItem(`xcord:channel-scroll:${channelId}`); if (raw !== null) saved = Number(raw); } catch {}
+      let savedTop: number | null = null;
+      let savedAnchorId: string | null = null;
+      let savedAnchorOffset = 0;
+      let savedBottomDistance: number | null = null;
+      try {
+        const raw = localStorage.getItem(`xcord:channel-scroll:${channelId}`);
+        if (raw !== null) {
+          try {
+            const parsed = JSON.parse(raw);
+            if (parsed && typeof parsed === "object") {
+              savedTop = Number.isFinite(Number(parsed.top)) ? Number(parsed.top) : null;
+              savedAnchorId = typeof parsed.anchorId === "string" ? parsed.anchorId : null;
+              savedAnchorOffset = Number(parsed.anchorOffset) || 0;
+              savedBottomDistance = Number.isFinite(Number(parsed.bottomDistance)) ? Number(parsed.bottomDistance) : null;
+            } else if (Number.isFinite(Number(raw))) {
+              savedTop = Number(raw);
+            }
+          } catch {
+            // 旧形式（数値だけの文字列）
+            if (Number.isFinite(Number(raw))) savedTop = Number(raw);
+          }
+        }
+      } catch {}
       const hasUnread = !!initialReadAtRef.current && messages.some((m: any) => new Date(m.createdAt).getTime() > new Date(initialReadAtRef.current as string).getTime());
       // D3: Discordと同じく未読先頭を最優先にする。保存済みスクロール位置は
       // 未読が無い場合のみ使う（未読があるのに会話の途中に着地するのを防ぐ）。
@@ -3050,8 +3090,21 @@ function TextChannelPanel({
         const firstUnread = messages.find((m: any) => new Date(m.createdAt).getTime() > new Date(initialReadAtRef.current as string).getTime());
         const target = firstUnread ? viewport.querySelector(`[data-message-id="${firstUnread.id}"]`) as HTMLElement | null : null;
         target?.scrollIntoView({ block: "start" });
-      } else if (saved !== null && Number.isFinite(saved)) {
-        viewport.scrollTop = Math.max(0, Math.min(saved, viewport.scrollHeight - viewport.clientHeight));
+      } else if (savedAnchorId) {
+        const anchor = viewport.querySelector(`[data-message-id="${savedAnchorId}"]`) as HTMLElement | null;
+        if (anchor) {
+          // 前回の位置にあったメッセージへ合わせる（新着が増えても同じ場所から読める）
+          viewport.scrollTop += anchor.getBoundingClientRect().top - viewport.getBoundingClientRect().top - savedAnchorOffset;
+        } else {
+          // 前回の位置にあったメッセージが読み込み範囲（最新50件）の外へ押し出された。
+          // 絶対位置で復元すると全然違う場所に着地するため、最新へ戻す。
+          bottomRef.current?.scrollIntoView({ behavior: "auto", block: "end" });
+        }
+      } else if (savedBottomDistance !== null && savedBottomDistance < 96) {
+        bottomRef.current?.scrollIntoView({ behavior: "auto", block: "end" });
+      } else if (savedTop !== null && savedTop > 0) {
+        // 旧形式（数値のみ）の保存値。従来通り絶対位置で復元する。
+        viewport.scrollTop = Math.max(0, Math.min(savedTop, viewport.scrollHeight - viewport.clientHeight));
       } else {
         bottomRef.current?.scrollIntoView({ behavior: "auto", block: "end" });
       }

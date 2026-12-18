@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { optimizedImageUrl, isAllowedAiSessionImageUrl } from "@/lib/imagekitUrl";
 import { clearClientRequestId, resolveClientRequestId, type ClientRequestIdSlot } from "@/lib/clientRequestId";
 import { safeHref } from "@/lib/safeHref";
+import { AI_PERSONAS, type AiPersonaId } from "@/lib/aiPersona";
 import {
   Loader2,
   Send,
@@ -60,11 +61,12 @@ const MODEL_OPTIONS = [
   // requiresKey のモデルは、サーバーにキーが設定されている場合だけ表示する
   // (/api/ai/models が表示可能なidだけを返す。未設定なら選択肢に出さない)。
   { id: "ext-horde-qwen4-35b", label: "Qwen4 35B-A3B（検閲なし）", hint: "35B級・検閲なし。混雑時は遅くなることがあります", agent: false, external: true, requiresKey: false },
-  { id: "ext-horde-qwen35-35b", label: "Qwen3.5 35B-A3B（検閲なし）", hint: "35B級・検閲なし。混雑時は遅くなることがあります", agent: false, external: true, requiresKey: false },
+  { id: "ext-horde-qwen35-35b", label: "Qwen3.8 Flash Next（AI Horde）", hint: "長コンテキスト対応。混雑時は遅くなることがあります", agent: false, external: true, requiresKey: false },
   { id: "ext-inferway-qwen4-35b", label: "Qwen4 35B-A3B（検閲なし・Inferway）", hint: "35B級・検閲なし", agent: false, external: true, requiresKey: true },
   { id: "ext-kitani-qwen4-35b", label: "Qwen4 35B-A3B（検閲なし・Kitani）", hint: "35B級・検閲なし", agent: false, external: true, requiresKey: true },
 ];
 const MODEL_PREF_KEY = "xcord-ai-studio-model";
+const PERSONA_PREF_KEY = "xcord-ai-studio-persona";
 
 const TOOL_META: Record<string, { label: string; icon: typeof Search }> = {
   web_search: { label: "Web検索", icon: Search },
@@ -684,6 +686,8 @@ export default function AiStudioChat() {
   // サーバーが表示可能と返したモデルid。null=未取得(キー必須モデルは出さない)。
   const [availableModelIds, setAvailableModelIds] = useState<string[] | null>(null);
   const [grokTools, setGrokTools] = useState({ webSearch: false });
+  // AIの性格（話し方）プリセット。会話ごとではなく端末の設定として保持する。
+  const [persona, setPersona] = useState<AiPersonaId>("default");
   // 会話タイトルのインライン変更中セッション(編集中はサイドバー行が入力欄になる)。
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState("");
@@ -732,6 +736,13 @@ export default function AiStudioChat() {
       }
     })();
     return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    try {
+      const savedPersona = window.localStorage.getItem(PERSONA_PREF_KEY);
+      if (savedPersona && AI_PERSONAS.some((p) => p.id === savedPersona)) setPersona(savedPersona as AiPersonaId);
+    } catch {}
   }, []);
 
   // 選択済みモデルが表示不可(キー未設定など)なら既定モデルへ戻す。
@@ -988,6 +999,7 @@ export default function AiStudioChat() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           model: baseSession.model,
+          persona,
           messages: baseSession.messages
             .filter((m) => m.kind === "text")
             .map((m) => ({ role: m.role, content: m.content })),
@@ -1430,6 +1442,23 @@ export default function AiStudioChat() {
                   ))}
                 </optgroup>
               )}
+            </select>
+            <select
+              value={persona}
+              onChange={(e) => {
+                const next = e.target.value as AiPersonaId;
+                setPersona(next);
+                try { window.localStorage.setItem(PERSONA_PREF_KEY, next); } catch {}
+              }}
+              className="input w-auto max-w-full text-sm py-1.5 pr-7"
+              aria-label="AIの性格"
+              title={AI_PERSONAS.find((p) => p.id === persona)?.hint || ""}
+            >
+              {AI_PERSONAS.map((p) => (
+                <option key={p.id} value={p.id}>
+                  AIの性格: {p.label}
+                </option>
+              ))}
             </select>
             {isExternalModel && (
               <span className="text-xs text-amber-600 dark:text-amber-400">

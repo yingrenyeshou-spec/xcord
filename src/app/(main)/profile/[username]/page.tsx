@@ -14,6 +14,7 @@ import ProfileBadgeShelf from "@/components/ProfileBadgeShelf";
 import MentionText from "@/components/MentionText";
 import { usePresence } from "@/hooks/usePresence";
 import { useActivity } from "@/hooks/useActivity";
+import { useMeCached } from "@/hooks/useSharedData";
 import { activityText } from "@/lib/activity";
 import LoadingScreen from "@/components/LoadingScreen";
 import ProfileSocialLinks from "@/components/ProfileSocialLinks";
@@ -49,10 +50,42 @@ function formatDuration(sec: number | null | undefined): string | null {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
-export default function ProfilePage() {
-  const params = useParams();
+// URL のユーザー名を正規化する。@付き・大文字・前後空白・URLエンコードのまま
+// API に渡すと 404「見つかりません」になるため、保存している username の形（小文字・@なし）に揃える。
+function normalizeProfileParam(value: string): string {
+  let decoded = value || "";
+  try {
+    decoded = decodeURIComponent(decoded);
+  } catch {
+    // 壊れた % エンコードはそのまま扱う
+  }
+  return decoded.trim().replace(/^@+/, "").toLowerCase();
+}
+
+function isPlaceholderProfileName(username: string): boolean {
+  return !username || username === "undefined" || username === "null" || username === "nan";
+}
+
+// /profile/undefined のように名前が欠けたまま遷移してきた場合は、
+// 見つかりません画面で止めず /profile（自分のプロフィールへ転送）に戻す。
+function ProfilePlaceholderRedirect() {
   const router = useRouter();
-  const username = params?.username as string;
+  useEffect(() => {
+    router.replace("/profile");
+  }, [router]);
+  return <LoadingScreen />;
+}
+
+export default function ProfilePageRoute() {
+  const params = useParams();
+  const rawUsername = (params?.username as string) ?? "";
+  const username = normalizeProfileParam(rawUsername);
+  if (isPlaceholderProfileName(username)) return <ProfilePlaceholderRedirect />;
+  return <ProfilePageInner username={username} />;
+}
+
+function ProfilePageInner({ username }: { username: string }) {
+  const router = useRouter();
   const { data: session, status: sessionStatus } = useSession();
   const meId = (session?.user as any)?.id;
   // 2026-12-13 連続スイープ 2341 #1: 閲覧者依存データの SWR キーに
@@ -64,10 +97,25 @@ export default function ProfilePage() {
   // 2026-12-08 連続スイープ 0741 #2: 429 時に無限リトライしないよう
   // shouldRetryOnError: false を付ける（探索・リスト画面と同じ方式）。
   const { data: user, error: userError, mutate } = useSWR(
-    viewerKey ? [`/api/users/${username}`, viewerKey] : null,
+    viewerKey ? [`/api/users/${encodeURIComponent(username)}`, viewerKey] : null,
     fetcher,
     { shouldRetryOnError: false, dedupingInterval: 0 }
   );
+  // ユーザー名変更直後など、セッションの name が古い名前のまま残ることがある。
+  // 404 でも自分の旧名なら、DB 上の現在の username へ転送して「見つかりません」を防ぐ。
+  const { data: meProfile } = useMeCached();
+  const currentUsername = typeof meProfile?.username === "string" ? meProfile.username.toLowerCase() : "";
+  // 404 でも「URL が自分のセッション名（改名直後の古い名前）」かつ「現在の名前が別にある」ときだけ
+  // 自分のプロフィールへ戻す。他人の削除済みプロフィールの 404 はそのままエラー表示にする。
+  const staleOwnUsername =
+    userError?.status === 404 &&
+    !!currentUsername &&
+    currentUsername !== username &&
+    !!meName &&
+    meName.toLowerCase() === username;
+  useEffect(() => {
+    if (staleOwnUsername) router.replace(`/profile/${encodeURIComponent(currentUsername)}`);
+  }, [staleOwnUsername, currentUsername, router]);
   const [tab, setTab] = useState<"posts" | "replies" | "likes" | "media">("posts");
   const [following, setFollowing] = useState<boolean | null>(null);
   // B5: 鍵アカウントへのフォロー申請中かどうか
@@ -184,7 +232,7 @@ export default function ProfilePage() {
   // streak が1日になった。投稿タブのときだけ取り、失敗時は StreakBadge
   // が従来の posts 計算にフォールバックする。
   const { data: streakData } = useSWR(
-    user && canViewPosts && tab === "posts" && viewerKey ? [`/api/users/${username}/streak`, viewerKey] : null,
+    user && canViewPosts && tab === "posts" && viewerKey ? [`/api/users/${encodeURIComponent(username)}/streak`, viewerKey] : null,
     fetcher,
     { shouldRetryOnError: false, dedupingInterval: 0 }
   );
@@ -388,7 +436,7 @@ export default function ProfilePage() {
     }
   };
   const { data: friendStatus, mutate: mutateFriend } = useSWR(
-    user && meId && meId !== user.id ? [`/api/friends/status/${username}`, meId] : null, fetcher,
+    user && meId && meId !== user.id ? [`/api/friends/status/${encodeURIComponent(username)}`, meId] : null, fetcher,
     { shouldRetryOnError: false }
   );
   // 2026-12-13 連続スイープ 1541 #22: 別タブでアカウント切替され
@@ -636,7 +684,7 @@ export default function ProfilePage() {
     try {
       // 2026-12-13 連続スイープ 2341 #5: 表示状態から desired-state
       // を送る (古い画面のトグル再送で反転しない)。
-      const res = await fetch(`/api/users/${targetUsername}/follow`, {
+      const res = await fetch(`/api/users/${encodeURIComponent(targetUsername)}/follow`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: isFollowing || isFollowRequested ? "unfollow" : "follow" }),
@@ -675,7 +723,7 @@ export default function ProfilePage() {
     try {
       // 2026-12-13 連続スイープ 0741 #15: 現在表示中の状態から
       // desired-state を送る (古い画面のトグル再送で反転しない)。
-      const res = await fetch(`/api/users/${targetUsername}/notify-posts`, {
+      const res = await fetch(`/api/users/${encodeURIComponent(targetUsername)}/notify-posts`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: isPostNotifySubscribed ? "unsubscribe" : "subscribe" }),
@@ -700,7 +748,7 @@ export default function ProfilePage() {
     const targetUsername = username;
     setFriendBusy(true);
     try {
-      const res = await fetch(`/api/friends/request/${targetUsername}`, {
+      const res = await fetch(`/api/friends/request/${encodeURIComponent(targetUsername)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ message: "" }),
@@ -747,7 +795,7 @@ export default function ProfilePage() {
     try {
       // 2026-12-13 連続スイープ 0741 #3: desired-state で送る
       // (失敗後の再送が解除に反転しない)。
-      const res = await fetch(`/api/users/${targetUsername}/block`, {
+      const res = await fetch(`/api/users/${encodeURIComponent(targetUsername)}/block`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: user?.isBlocked ? "unblock" : "block" }),
@@ -787,7 +835,7 @@ export default function ProfilePage() {
     setMuteBusy(true);
     try {
       // 2026-12-13 連続スイープ 2341 #5: desired-state で送る。
-      const res = await fetch(`/api/users/${targetUsername}/mute`, {
+      const res = await fetch(`/api/users/${encodeURIComponent(targetUsername)}/mute`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: user?.isMuted ? "unmute" : "mute" }),
@@ -817,6 +865,9 @@ export default function ProfilePage() {
   // 2026-12-10 日次 #20: 失敗画面に再読み込みボタン（mutate）を付ける。
   // 従来は文言だけで再試行がなく、投稿／メディアのエラー分岐にはあった。
   if (userError) {
+    // 自分の旧ユーザー名で 404 になった場合は、現在の名前へ転送中なので
+    // エラー画面を一瞬も出さない。
+    if (staleOwnUsername) return <LoadingScreen />;
     // 2026-12-17 日次 #19: 本文のエラーを表示し、404/403 では再読み込みを
     // 出さず戻る導線にする (再試行しても変わらないため)。
     const noRetry = userError?.status === 404 || userError?.status === 403;

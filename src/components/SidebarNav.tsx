@@ -79,7 +79,11 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
   const spec = getUiModeSpec(uiMode);
   const isX = !spec.sidebarWide;           // X モード: 細いサイドバー
   const isDiscord = spec.hideTimelineNav;   // Discord モード: タイムラインナビ非表示
-  const profileHref = `/profile/${me?.username || session?.user?.name || ""}`;
+  // セッションの name はユーザー名変更後も古い名前のまま残ることがあるため、
+  // プロフィールへのリンクはユーザー名なしの /profile に統一する。
+  // /profile はサーバー側でログイン中のユーザーの username を DB から引いて
+  // /profile/<username> へ転送する（名前が空・古くても「見つかりません」にならない）。
+  const profileHref = "/profile";
   // C-U1: 最後に開いたサーバーが一覧に含まれていればそこへ飛ぶ。
   // 含まれない（抜けた・削除された等）場合は先頭サーバー、サーバーが無ければ発見ページ。
   const serverIds = new Set((servers ?? []).map((s: any) => s.id));
