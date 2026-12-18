@@ -3902,7 +3902,10 @@ function drawStageBackdrop(ctx: CanvasRenderingContext2D, stageId: string, t: nu
         ctx.fillRect(bx0, 546, 260, 14);
         ctx.fillStyle = "rgba(255,220,80,0.95)";
         for (let a = 0; a < 4; a++) {
-          const ax = bx0 + (((t * 60 + a * 65) % 260) + 260) % 260;
+          // V-2911-NEW358: 左コンベアは外向き (左) に流れるので矢印位置も左へ
+          // 移動させる (旧は向きだけ左で位置は右へ流れていた)。
+          const flow = (((t * 60 + a * 65) % 260) + 260) % 260;
+          const ax = side === 0 ? bx0 + 260 - flow : bx0 + flow;
           ctx.beginPath();
           if (side === 0) {
             ctx.moveTo(ax, 549);
@@ -5431,7 +5434,7 @@ function drawArrowItems(ctx: Ctx, m: MatchState) {
 // (クラッシュさせない)。座標はすべてステージ座標 (ファイターの x/y と同じ)。
 // ブロックは左上座標 + 幅・高さ、トロッコ・TNT・作業台は中心座標とする。
 type SteveBlockEnt = { x: number; y: number; w: number; h: number; hp: number; material: string };
-type SteveTntEnt = { x: number; y: number; fuseT: number; owner: number };
+type SteveTntEnt = { x: number; y: number; fuseT: number; owner: number; plate?: boolean; armed?: boolean };
 type SteveCartEnt = { x: number; y: number; vx: number; hp: number; rider: number | null; poweredT?: number; railTrail?: number[]; grounded?: boolean };
 type SteveBenchEnt = { x: number; y: number; hp: number };
 
@@ -5575,6 +5578,19 @@ function drawSteveWorld(ctx: Ctx, m: MatchState) {
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText("TNT", tn.x, tn.y);
+    // V-2911-NEW357: 感圧板 (地上設置のみ。空中設置と見分けられるよう上面に
+    // 薄い板を描く)。作動可能 (armed) は明るく浮き、作動前・踏まれた後は
+    // 暗く沈んで見える。本家の正確な形状・色は未確認のため板として読める形に留める。
+    if (tn.plate) {
+      const py = tn.y - 20 - (tn.armed ? 5 : 2);
+      ctx.fillStyle = tn.armed ? "#d8c49a" : "#8a7a5c";
+      ctx.fillRect(tn.x - 23, py, 46, 5);
+      ctx.fillStyle = tn.armed ? "#b09a6e" : "#6e604a";
+      ctx.fillRect(tn.x - 23, py + 3, 46, 2);
+      ctx.strokeStyle = "rgba(0,0,0,0.45)";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(tn.x - 23, py, 46, 5);
+    }
     // 信管 (導火線 + 火花。信管が短いほど速く点滅する)。
     ctx.strokeStyle = "#8d5524";
     ctx.lineWidth = 2;
@@ -11363,7 +11379,9 @@ function drawFighter(
     ctx.strokeStyle = "#ffffff";
     ctx.lineWidth = 4;
     ctx.beginPath();
-    ctx.arc(cx + drawFacing * 55, cy - 10, 18 + wp * 22, -0.9, 0.9);
+    // V-2911-NEW361: 左向きでは弧も左へ膨らむよう角度を反転する。
+    if (drawFacing >= 0) ctx.arc(cx + drawFacing * 55, cy - 10, 18 + wp * 22, -0.9, 0.9);
+    else ctx.arc(cx + drawFacing * 55, cy - 10, 18 + wp * 22, Math.PI - 0.9, Math.PI + 0.9);
     ctx.stroke();
     ctx.restore();
   }

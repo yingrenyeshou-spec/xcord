@@ -61,8 +61,10 @@ export type FighterVsPlayer = {
 };
 
 // 本家と同じポート色 (FighterOnline.tsx の COLORS と同じ値。
-// SmashWiki「8-Player Smash」: P1 赤・P2 青・P3 黄・P4 緑)。
-export const FIGHTER_VS_SLOT_COLORS = ["#ff2222", "#2266ff", "#ffd60a", "#2ecc40"];
+// SmashWiki「8-Player Smash」: P1 赤・P2 青・P3 黄・P4 緑・P5 橙・
+// P6 水色・P7 ピンク・P8 紫。V-2911-NEW360: 旧は4色のみで P5〜P8 が
+// P1〜P4 色を再利用し、試合中表示と食い違っていた)。
+export const FIGHTER_VS_SLOT_COLORS = ["#ff2222", "#2266ff", "#ffd60a", "#2ecc40", "#ff7f00", "#33ccff", "#ff6eb4", "#a020f0"];
 
 export function fighterVsSlotColor(slot: number): string {
   return FIGHTER_VS_SLOT_COLORS[(slot - 1) % FIGHTER_VS_SLOT_COLORS.length] ?? "#ff2222";

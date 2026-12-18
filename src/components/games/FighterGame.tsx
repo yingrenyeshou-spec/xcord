@@ -2135,7 +2135,7 @@ function drawArrowItems(ctx: Ctx, m: MatchState) {
 // (クラッシュさせない)。座標はすべてステージ座標 (ファイターの x/y と同じ)。
 // ブロックは左上座標 + 幅・高さ、トロッコ・TNT・作業台は中心座標とする。
 type SteveBlockEnt = { x: number; y: number; w: number; h: number; hp: number; material: string };
-type SteveTntEnt = { x: number; y: number; fuseT: number; owner: number };
+type SteveTntEnt = { x: number; y: number; fuseT: number; owner: number; plate?: boolean; armed?: boolean };
 type SteveCartEnt = { x: number; y: number; vx: number; hp: number; rider: number | null; poweredT?: number; railTrail?: number[]; grounded?: boolean };
 type SteveBenchEnt = { x: number; y: number; hp: number };
 
@@ -2279,6 +2279,19 @@ function drawSteveWorld(ctx: Ctx, m: MatchState) {
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText("TNT", tn.x, tn.y);
+    // V-2911-NEW357: 感圧板 (地上設置のみ。空中設置と見分けられるよう上面に
+    // 薄い板を描く)。作動可能 (armed) は明るく浮き、作動前・踏まれた後は
+    // 暗く沈んで見える。本家の正確な形状・色は未確認のため板として読める形に留める。
+    if (tn.plate) {
+      const py = tn.y - 20 - (tn.armed ? 5 : 2);
+      ctx.fillStyle = tn.armed ? "#d8c49a" : "#8a7a5c";
+      ctx.fillRect(tn.x - 23, py, 46, 5);
+      ctx.fillStyle = tn.armed ? "#b09a6e" : "#6e604a";
+      ctx.fillRect(tn.x - 23, py + 3, 46, 2);
+      ctx.strokeStyle = "rgba(0,0,0,0.45)";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(tn.x - 23, py, 46, 5);
+    }
     // 信管 (導火線 + 火花。信管が短いほど速く点滅する)。
     ctx.strokeStyle = "#8d5524";
     ctx.lineWidth = 2;
@@ -8179,7 +8192,10 @@ function drawStageBackdrop(ctx: CanvasRenderingContext2D, stageId: string, t: nu
         ctx.fillRect(bx0, 546, 260, 14);
         ctx.fillStyle = "rgba(255,220,80,0.95)";
         for (let a = 0; a < 4; a++) {
-          const ax = bx0 + (((t * 60 + a * 65) % 260) + 260) % 260;
+          // V-2911-NEW358: 左コンベアは外向き (左) に流れるので矢印位置も左へ
+          // 移動させる (旧は向きだけ左で位置は右へ流れていた)。
+          const flow = (((t * 60 + a * 65) % 260) + 260) % 260;
+          const ax = side === 0 ? bx0 + 260 - flow : bx0 + flow;
           ctx.beginPath();
           if (side === 0) {
             ctx.moveTo(ax, 549);
@@ -11278,7 +11294,9 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
     ctx.strokeStyle = "#ffffff";
     ctx.lineWidth = 4;
     ctx.beginPath();
-    ctx.arc(cx + drawFacing * 55, cy - 10, 18 + wp * 22, -0.9, 0.9);
+    // V-2911-NEW361: 左向きでは弧も左へ膨らむよう角度を反転する。
+    if (drawFacing >= 0) ctx.arc(cx + drawFacing * 55, cy - 10, 18 + wp * 22, -0.9, 0.9);
+    else ctx.arc(cx + drawFacing * 55, cy - 10, 18 + wp * 22, Math.PI - 0.9, Math.PI + 0.9);
     ctx.stroke();
     ctx.restore();
   }
@@ -16307,7 +16325,13 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
   const charCell = (ch: (typeof CHARACTER_LIST)[number], onPick: () => void) => {
     const isP1 = selP1 === ch.id;
     const isP2 = selP2 === ch.id;
-    const glow = isP1 ? PLAYER_COLORS[0] : isP2 ? (mode === "cpu" ? "#9ca3af" : PLAYER_COLORS[1]) : null;
+    // V-2911-NEW359: P3〜P8 もグロー・手カーソル・きらめきの対象にする
+    // (旧は P1/P2 固定で、P3〜P8 は小バッジのみだった)。
+    const extraSels = mode === "ffa" ? [selP3, selP4, ...selExtra].slice(0, Math.max(0, playerCount - 2)) : [];
+    const pickedSlots = [isP1 ? 0 : -1, isP2 ? 1 : -1, ...extraSels.map((sel, i) => (sel === ch.id ? i + 2 : -1))].filter((i) => i >= 0);
+    const slotColor = (i: number) => (i === 1 && mode === "cpu" ? "#9ca3af" : PLAYER_COLORS[i]);
+    const glow = pickedSlots.length > 0 ? slotColor(pickedSlots[0]) : null;
+    const pickIdx = ["p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8"].indexOf(pickSlot);
     return (
       <button
         key={ch.id}
@@ -16318,19 +16342,20 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
         className="relative flex flex-col items-center gap-0.5 rounded-xl p-1 transition active:scale-95 hover:bg-white/10"
         style={{ background: `linear-gradient(165deg, ${ch.colors.main}66, rgba(15,23,42,0.85) 75%)`, ...(glow ? { boxShadow: `0 0 0 2px ${glow}, 0 0 18px ${glow}66` } : null) }}
       >
-        {/* 手カーソル (P1-7): 選んだ枠の手は常に表示、選ぶ枠の手はホバーに追従。 */}
-        {isP1 && (
-          <span className="pointer-events-none absolute -right-1 -top-2 z-10"><HandCursor color={PLAYER_COLORS[0]} size={30} port="1" /></span>
-        )}
-        {isP2 && (
-          <span className="pointer-events-none absolute -left-1 -top-2 z-10"><HandCursor color={mode === "cpu" ? "#9ca3af" : PLAYER_COLORS[1]} size={30} port={mode === "cpu" ? "CPU" : "2"} /></span>
-        )}
-        {hoverChar === ch.id && ((pickSlot === "p1" && !isP1) || (pickSlot === "p2" && !isP2)) && (
-          <span className="pointer-events-none absolute -right-1 -top-2 z-10 opacity-90"><HandCursor color={pickSlot === "p1" ? PLAYER_COLORS[0] : mode === "cpu" ? "#9ca3af" : PLAYER_COLORS[1]} size={30} port={pickSlot === "p1" ? "1" : mode === "cpu" ? "CPU" : "2"} /></span>
+        {/* 手カーソル (P1-7): 選んだ枠の手は常に表示、選ぶ枠の手はホバーに追従。
+            V-2911-NEW359: 全スロット分をポート色・番号付きで出し、重なる場合は
+            少しずつずらす。 */}
+        {pickedSlots.map((i, k) => (
+          <span key={i} className="pointer-events-none absolute -top-2 z-10" style={i === 1 ? { left: -4 - k * 10 } : { right: -4 - k * 10 }}>
+            <HandCursor color={slotColor(i)} size={30} port={i === 1 && mode === "cpu" ? "CPU" : String(i + 1)} />
+          </span>
+        ))}
+        {hoverChar === ch.id && pickIdx >= 0 && !pickedSlots.includes(pickIdx) && (
+          <span className="pointer-events-none absolute -right-1 -top-2 z-10 opacity-90"><HandCursor color={slotColor(pickIdx)} size={30} port={pickIdx === 1 && mode === "cpu" ? "CPU" : String(pickIdx + 1)} /></span>
         )}
         {/* V-2106-16: 選んだキャラの目元にキラキラ (本家 Wii U のセレクト画面の
             演出。Ultimate での有無は未確認のため控えめに 2 個だけ)。 */}
-        {(isP1 || isP2) && (
+        {pickedSlots.length > 0 && (
           <>
             <span className="fg-select-sparkle pointer-events-none absolute left-0 top-0 z-10 text-sm text-yellow-200">✦</span>
             <span className="fg-select-sparkle pointer-events-none absolute right-1 top-4 z-10 text-xs text-white" style={{ animationDelay: "0.4s" }}>✦</span>
