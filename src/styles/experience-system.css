@@ -208,6 +208,13 @@
 .notification-center,
 .timeline-shell { scrollbar-gutter: stable; }
 
+/* Long notification histories: keep offscreen rows out of the active paint/layout
+   work until they approach the viewport, while reserving a realistic row height. */
+.notification-center .notif-row {
+  content-visibility: auto;
+  contain-intrinsic-size: 112px;
+}
+
 @media (max-width: 640px) {
   .xc-experience-hero {
     align-items: flex-start;
