@@ -45,6 +45,7 @@ import {
   buyCosmeticShopItem,
   buyDoomsdayBundle,
   buyDoomsdayShopItem,
+  buyWinterfest2026ShopItem,
   buyLongStayShopItem,
   buyShopBundle,
   buyShopItem,
@@ -59,7 +60,9 @@ import {
   getVehicleShop,
   getDuneWave2Shop,
   getWinterfestShop,
+  getWinterfest2026Shop,
   WINTERFEST_SHOP_KIND_LABELS,
+  WINTERFEST_2026_SHOP_KIND_LABELS,
   getFreeShopItems,
   getLongStayShop,
   getPurchaseHistory,
@@ -75,6 +78,7 @@ import {
   isFreeShopItemClaimed,
   isShopItemOwned,
   isVehicleShopPurchasable,
+  isWinterfest2026ShopPurchasable,
   isShopItemUsed,
   isWishlisted,
   returnPurchaseWithTicket,
@@ -84,6 +88,7 @@ import {
   type DuneWave2ShopItem,
   type VehicleShopItem,
   type WinterfestShopItem,
+  type Winterfest2026ShopItem,
   type FreeShopItem,
   type ShopKindFilter,
   type ShopBundle,
@@ -228,6 +233,7 @@ export default function FortniteShop(): React.JSX.Element {
   const [shop, setShop] = useState<ShopItem[]>([]);
   const [duneItems, setDuneItems] = useState<DuneWave2ShopItem[]>([]);
   const [winterfestItems, setWinterfestItems] = useState<WinterfestShopItem[]>([]);
+  const [winterfest2026Items, setWinterfest2026Items] = useState<Winterfest2026ShopItem[]>([]);
   const [doomsdayItems, setDoomsdayItems] = useState<DoomsdayShopItem[]>([]);
   const [vehicleItems, setVehicleItems] = useState<VehicleShopItem[]>([]);
   const [owned, setOwned] = useState<Record<string, boolean>>({});
@@ -413,6 +419,7 @@ export default function FortniteShop(): React.JSX.Element {
     setShop(items);
     setDuneItems(getDuneWave2Shop());
     setWinterfestItems(getWinterfestShop());
+    setWinterfest2026Items(getWinterfest2026Shop());
     setDoomsdayItems(getDoomsdayShop());
     setVehicleItems(getVehicleShop());
     setBalance(getVCoinBalance());
@@ -645,6 +652,18 @@ export default function FortniteShop(): React.JSX.Element {
     refresh();
   };
 
+  /** Winterfest 2026 新規枠で買う（L-58）。 */
+  const handleBuyWinterfest2026 = (item: Winterfest2026ShopItem) => {
+    const result = buyWinterfest2026ShopItem(item.slotId);
+    if (result.ok && item.catalogId && item.kind !== "wrap" && item.kind !== "bundle") {
+      setLastPurchase({ kind: item.kind, id: item.catalogId, name: item.name });
+      setMessage("購入しました！");
+    } else {
+      setMessage(result.reason ?? "購入できませんでした");
+    }
+    refresh();
+  };
+
   /** 長期滞在枠で買う（1902 #4）。 */
   const handleBuyLongStay = (kind: ShopPurchaseKind, id: string) => {
     const result = buyLongStayShopItem(kind, id);
@@ -731,6 +750,15 @@ export default function FortniteShop(): React.JSX.Element {
   );
   const visibleWinterfestItems = winterfestItems.filter(
     (item) => kindFilter === "all" || shopKindMatchesFilter(item.kind, kindFilter),
+  );
+  const visibleWinterfest2026Items = winterfest2026Items.filter(
+    (item) =>
+      kindFilter === "all" ||
+      ((item.kind === "skin" ||
+        item.kind === "backBling" ||
+        item.kind === "pickaxe" ||
+        item.kind === "sidekick") &&
+        shopKindMatchesFilter(item.kind, kindFilter)),
   );
   const visibleDoomsdayItems = doomsdayItems.filter(
     (item) => kindFilter === "all" || shopKindMatchesFilter(item.kind, kindFilter),
@@ -1151,6 +1179,76 @@ export default function FortniteShop(): React.JSX.Element {
                 </button>
               </div>
             ))}
+          </div>
+        </div>
+      ) : null}
+
+      {/* Winterfest 2026 新規枠（2026-12-18 L-58）。Tuff／Rudy・
+          Flakey・Guffmas Tree・Winterfest Bushranger・Elf on the
+          Shelf 等。ラップとラップ入りバンドルは種別未対応のため
+          枠だけ表示で購入不可。購入は長押し確定。 */}
+      {visibleWinterfest2026Items.length > 0 ? (
+        <div style={{ marginBottom: 20 }}>
+          <h3 style={{ margin: "0 0 8px", fontSize: 16 }}>Winterfest 2026 新規枠</h3>
+          <p style={{ margin: "0 0 12px", color: "#b9c0d0", fontSize: 13 }}>
+            12月18日投入。アウトフィットはバックブリング付き。ラップとバンドルはラップ対応後に買えるようになります。
+          </p>
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))",
+              gap: 12,
+            }}
+          >
+            {visibleWinterfest2026Items.map((item) => {
+              const owned =
+                item.catalogId !== null &&
+                item.kind !== "wrap" &&
+                item.kind !== "bundle" &&
+                isShopItemOwned(item.kind, item.catalogId);
+              const purchasable = isWinterfest2026ShopPurchasable(item) && !owned;
+              return (
+                <div
+                  key={item.slotId}
+                  data-testid={`fortnite-shop-winterfest2026-${item.slotId}`}
+                  style={{
+                    border: "2px solid #7fc8e8",
+                    borderRadius: 10,
+                    padding: 12,
+                    background: "#1d2a38",
+                  }}
+                >
+                  <div style={{ fontWeight: "bold", fontSize: 15 }}>{item.name}</div>
+                  <div style={{ color: "#7fc8e8", fontSize: 13, margin: "2px 0 6px" }}>
+                    {WINTERFEST_2026_SHOP_KIND_LABELS[item.kind]}
+                    {item.note ? `・${item.note}` : ""}
+                    {`・${item.saleEndLabel}`}
+                  </div>
+                  <div style={{ fontSize: 14, marginBottom: 8 }}>
+                    🪙 {item.price.toLocaleString()} Vコイン
+                    {item.originalPrice !== null ? (
+                      <span style={{ color: "#b9c0d0", textDecoration: "line-through", marginLeft: 6 }}>
+                        {item.originalPrice.toLocaleString()}
+                      </span>
+                    ) : null}
+                  </div>
+                  <HoldToBuyButton
+                    testId={`fortnite-shop-winterfest2026-buy-${item.slotId}`}
+                    disabled={!purchasable}
+                    label={
+                      owned
+                        ? "所持済み"
+                        : purchasable
+                          ? "長押しで購入"
+                          : item.kind === "wrap" || item.kind === "bundle"
+                            ? "ラップ対応後に販売"
+                            : "販売終了"
+                    }
+                    onConfirm={() => handleBuyWinterfest2026(item)}
+                  />
+                </div>
+              );
+            })}
           </div>
         </div>
       ) : null}

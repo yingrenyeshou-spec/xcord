@@ -59,6 +59,17 @@ export const ONE_PIECE_SALE_END_MS = Date.UTC(2026, 11, 5, 23, 59, 59);
  */
 export const DOOMSDAY_SALE_END_MS = Date.UTC(2027, 0, 2, 0, 0, 0);
 
+/**
+ * Winterfest 2026 ショップ新規枠（2026-12-18 L-58）の販売終了時刻。
+ * 12月24日まで組（Tuff／Rudy／Elf on the Shelf 等）は
+ * 2026-12-24 19:00 ET ＝ 12-25 00:00 UTC ＝ 09:00 JST。
+ * 12月20日まで組（Flakey／Guffmas Tree／Winterfest Bushranger）は
+ * 同じ流儀で 12-20 19:00 ET ＝ 12-21 00:00 UTC ＝ 09:00 JST とする
+ * （集計出典の「Leaves Dec 20/24」表記。正確な時刻は未確認）。
+ */
+export const WINTERFEST_2026_DEC24_SALE_END_MS = Date.UTC(2026, 11, 25, 0, 0, 0);
+export const WINTERFEST_2026_DEC20_SALE_END_MS = Date.UTC(2026, 11, 21, 0, 0, 0);
+
 /** ワンピースコラボのショップ販売スキン id（6人。2026-12-04 L-35：
  * チョッパーはスキンからサイドキックに移行したためここから外した。
  * サイドキック版は ONE_PIECE_SIDEKICK_IDS を参照）。 */
@@ -640,6 +651,74 @@ export const SKINS: FortniteSkin[] = [
     price: 0,
     passOnly: true,
   },
+  // ---- 2026-12-18 L-58 Winterfest ショップ新規枠 ----
+  // 12月18日リセット投入。価格・期間はショップ集計出典で確定分のみ
+  // （fortniteShop.ts の L-58 欄参照）。色は色ブロック方式。
+  {
+    id: "tuff",
+    name: "Tuff",
+    description: "Winterfest Squad のアウトフィット。Sharpflake バックブリング付き販売。",
+    set: "Winterfest Squad",
+    rarity: "epic",
+    shirtColor: "#c62828",
+    pantsColor: "#37474f",
+    skinColor: "#f2c89b",
+    accentColor: "#ffffff",
+    price: 1200,
+    limitedUntil: WINTERFEST_2026_DEC24_SALE_END_MS,
+  },
+  {
+    id: "rudy",
+    name: "Rudy",
+    description: "Winterfest Squad のアウトフィット。Winterfest Cookie Tin バックブリング付き販売。",
+    set: "Winterfest Squad",
+    rarity: "epic",
+    shirtColor: "#2e7d32",
+    pantsColor: "#4e342e",
+    skinColor: "#f2c89b",
+    accentColor: "#ffd54f",
+    price: 1200,
+    limitedUntil: WINTERFEST_2026_DEC24_SALE_END_MS,
+  },
+  {
+    id: "flakey-the-snowbird",
+    name: "Flakey the Snowbird",
+    description: "雪の小鳥のアウトフィット。Flakey's Snowbag バックブリング付き販売。",
+    set: "Winterfest 2026",
+    rarity: "epic",
+    shirtColor: "#eceff1",
+    pantsColor: "#90caf9",
+    skinColor: "#ffffff",
+    accentColor: "#ff7043",
+    price: 1200,
+    limitedUntil: WINTERFEST_2026_DEC20_SALE_END_MS,
+  },
+  {
+    id: "guffmas-tree",
+    name: "Guffmas Tree",
+    description: "クリスマスツリーのガフ。Celebration Bell バックブリング付き販売。",
+    set: "Winterfest 2026",
+    rarity: "epic",
+    shirtColor: "#1b5e20",
+    pantsColor: "#2e7d32",
+    skinColor: "#a5d6a7",
+    accentColor: "#ffd54f",
+    price: 1200,
+    limitedUntil: WINTERFEST_2026_DEC20_SALE_END_MS,
+  },
+  {
+    id: "winterfest-bushranger",
+    name: "Winterfest Bushranger",
+    description: "冬仕様のブッシュレンジャー。2023年12月からファイル内にあり、ショップ初販売。",
+    set: "Winterfest 2026",
+    rarity: "rare",
+    shirtColor: "#33691e",
+    pantsColor: "#1b3a24",
+    skinColor: "#8d6e63",
+    accentColor: "#e53935",
+    price: 800,
+    limitedUntil: WINTERFEST_2026_DEC20_SALE_END_MS,
+  },
 ];
 
 // ---- サイドキック（2026-12-04 L-35） ----
@@ -712,6 +791,22 @@ export const SIDEKICKS: SidekickDef[] = [
     accentColor: "#ff7043",
     price: 0,
     passOnly: true,
+  },
+  // L-58（2026-12-18）：Elf on the Shelf コンパニオン（1,200）。
+  // xcord ではサイドキック種別で販売する。12月24日まで。
+  {
+    id: "elf-on-the-shelf",
+    name: "Elf on the Shelf",
+    description: "棚の上のエルフのコンパニオン。横を歩く相棒。",
+    set: "Winterfest 2026",
+    rarity: "epic",
+    icon: "🧝",
+    shirtColor: "#c62828",
+    pantsColor: "#2e7d32",
+    skinColor: "#f2c89b",
+    accentColor: "#ffffff",
+    price: 1200,
+    limitedUntil: WINTERFEST_2026_DEC24_SALE_END_MS,
   },
 ];
 
@@ -1034,6 +1129,37 @@ export const PICKAXES: PickaxeDef[] = [
     price: 500,
     colors: { head: "#7e57c2", handle: "#37474f" },
     limitedUntil: DOOMSDAY_SALE_END_MS,
+  },
+  // L-58（2026-12-18）：Winterfest ショップ新規枠のツルハシ3種。
+  {
+    id: "pickaxe-winters-wand",
+    name: "Winter's Wand",
+    description: "雪の結晶の杖ツルハシ。Flakey セット。",
+    set: "Winterfest 2026",
+    rarity: "rare",
+    price: 500,
+    colors: { head: "#b3e5fc", handle: "#0277bd" },
+    limitedUntil: WINTERFEST_2026_DEC20_SALE_END_MS,
+  },
+  {
+    id: "pickaxe-present-pummeler",
+    name: "Present Pummeler",
+    description: "プレゼント箱のツルハシ。Guffmas Tree セット。",
+    set: "Winterfest 2026",
+    rarity: "epic",
+    price: 800,
+    colors: { head: "#e53935", handle: "#2e7d32" },
+    limitedUntil: WINTERFEST_2026_DEC20_SALE_END_MS,
+  },
+  {
+    id: "pickaxe-elfcalibur",
+    name: "ELFCALIBUR",
+    description: "エルフの聖剣ツルハシ。Elf on the Shelf セット。",
+    set: "Winterfest 2026",
+    rarity: "epic",
+    price: 800,
+    colors: { head: "#ffd54f", handle: "#c62828" },
+    limitedUntil: WINTERFEST_2026_DEC24_SALE_END_MS,
   },
 ];
 
@@ -1734,6 +1860,51 @@ export const BACK_BLINGS: BackBlingDef[] = [
     colors: { primary: "#7e57c2", secondary: "#ff5252" },
     price: 300,
     limitedUntil: DOOMSDAY_SALE_END_MS,
+  },
+  // L-58（2026-12-18）：Winterfest ショップ新規枠のバックブリング4種。
+  {
+    id: "backbling-sharpflake",
+    name: "Sharpflake",
+    description: "鋭い雪の結晶のバックブリング。Tuff セット。",
+    set: "Winterfest Squad",
+    rarity: "rare",
+    icon: "❄️",
+    colors: { primary: "#b3e5fc", secondary: "#ffffff" },
+    price: 300,
+    limitedUntil: WINTERFEST_2026_DEC24_SALE_END_MS,
+  },
+  {
+    id: "backbling-winterfest-cookie-tin",
+    name: "Winterfest Cookie Tin",
+    description: "クッキー缶のバックブリング。Rudy セット。",
+    set: "Winterfest Squad",
+    rarity: "rare",
+    icon: "🍪",
+    colors: { primary: "#c62828", secondary: "#ffd54f" },
+    price: 300,
+    limitedUntil: WINTERFEST_2026_DEC24_SALE_END_MS,
+  },
+  {
+    id: "backbling-flakeys-snowbag",
+    name: "Flakey's Snowbag",
+    description: "雪だるまバッグのバックブリング。Flakey セット。",
+    set: "Winterfest 2026",
+    rarity: "rare",
+    icon: "🎒",
+    colors: { primary: "#eceff1", secondary: "#90caf9" },
+    price: 300,
+    limitedUntil: WINTERFEST_2026_DEC20_SALE_END_MS,
+  },
+  {
+    id: "backbling-celebration-bell",
+    name: "Celebration Bell",
+    description: "お祝いのベルのバックブリング。Guffmas Tree セット。",
+    set: "Winterfest 2026",
+    rarity: "rare",
+    icon: "🔔",
+    colors: { primary: "#ffd54f", secondary: "#c62828" },
+    price: 300,
+    limitedUntil: WINTERFEST_2026_DEC20_SALE_END_MS,
   },
 ];
 

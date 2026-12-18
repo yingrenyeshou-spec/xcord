@@ -7,6 +7,8 @@
 import { mulberry32, type Rarity } from "./fortniteTypes";
 import {
   DOOMSDAY_SALE_END_MS,
+  WINTERFEST_2026_DEC20_SALE_END_MS,
+  WINTERFEST_2026_DEC24_SALE_END_MS,
   ONE_PIECE_SIDEKICK_IDS,
   ONE_PIECE_SKIN_IDS,
   SKINS,
@@ -737,6 +739,167 @@ export function getVehicleShop(date: Date = new Date()): VehicleShopItem[] {
  */
 export function isVehicleShopPurchasable(_item: VehicleShopItem): boolean {
   return false;
+}
+
+
+// ---- Winterfest 2026 ショップ新規枠（2026-12-18 L-58） ----
+// 12月18日リセットで Winterfest 欄に新規・復帰枠が投入された。
+// 価格・終了日はショップ集計出典（ledgr.gg＝Fortnite-API 由来、
+// cuentazone、clancamp.gg）で裏取りした確定分のみ入れる。
+// - Tuff & Rudy Bundle 1,800（単品合計3,400、6点：スキン2・
+//   バックブリング2・ラップ2）／Tuff 1,200（Sharpflake 付き）／
+//   Rudy 1,200（Winterfest Cookie Tin 付き）／Sharpflake 300／
+//   Winterfest Cookie Tin 300／Winterfest Cookie ラップ 500／
+//   Flakey Night ラップ 500。いずれも12月24日まで
+//   （12-24 19:00 ET＝12-25 09:00 JST）。
+// - Flakey the Snowbird 1,200（Flakey's Snowbag 付き）／
+//   Flakey Bundle 1,500（単品合計2,200、4点）／Snowbag 300／
+//   Winter's Wand 500／Brisk Birdie ラップ 500。12月20日まで。
+// - Guffmas Tree 1,200（Celebration Bell 付き）／Guffmas Tree
+//   Bundle 1,600（単品合計2,500、4点）／Celebration Bell 300／
+//   Present Pummeler 800／Guffy's Gift ラップ 500。12月20日まで。
+// - Winterfest Bushranger 800（ショップ初販売）。12月20日まで。
+// - Elf on the Shelf コンパニオン 1,200＋ELFCALIBUR ツルハシ 800。
+//   12月24日まで。
+// xcord にはラップ種別が無いため、ラップ単品とラップを含む
+// バンドルは価格・期間の枠だけ出して購入はできない（車コスメ
+// L-56 と同じ「使えない品は売らない」関門）。ラップ種別を
+// 実装したら purchasable を開ける。購入は Vコインのみ。課金なし。
+
+/** L-58 欄の枠の種別（wrap／bundle は xcord 未対応のため購入不可）。 */
+export type Winterfest2026ShopKind =
+  | "skin"
+  | "backBling"
+  | "pickaxe"
+  | "sidekick"
+  | "wrap"
+  | "bundle";
+
+/** L-58 欄の種別の日本語名（表示用）。 */
+export const WINTERFEST_2026_SHOP_KIND_LABELS: Record<Winterfest2026ShopKind, string> = {
+  skin: "スキン",
+  backBling: "バックブリング",
+  pickaxe: "ツルハシ",
+  sidekick: "サイドキック",
+  wrap: "ラップ",
+  bundle: "バンドル",
+};
+
+/** L-58 ショップ枠の1件。 */
+export interface Winterfest2026ShopItem {
+  slotId: string;
+  kind: Winterfest2026ShopKind;
+  /** 公式確定した名前。 */
+  name: string;
+  /** 構成・補足（確定分）。なければ null。 */
+  note: string | null;
+  /** 公式確定した Vコイン価格。 */
+  price: number;
+  /** バンドルの単品合計価格。単品は null。 */
+  originalPrice: number | null;
+  /** 既存カタログの id。ラップ／バンドルは null。 */
+  catalogId: string | null;
+  /** アウトフィット購入時に付属するバックブリングの catalogId。なければ null。 */
+  includedBackBlingId: string | null;
+  /** 販売終了（JST 暦日表示用）。 */
+  saleEndLabel: string;
+  /** 販売終了時刻（epoch ms）。 */
+  saleEndMs: number;
+}
+
+const WF24 = WINTERFEST_2026_DEC24_SALE_END_MS;
+const WF20 = WINTERFEST_2026_DEC20_SALE_END_MS;
+
+/** L-58 の全20枠（12月18日リセット投入分）。 */
+export const WINTERFEST_2026_SHOP_ITEMS: readonly Winterfest2026ShopItem[] = [
+  { slotId: "wf2026-tuff-rudy-bundle", kind: "bundle", name: "Tuff & Rudy Bundle", note: "全6点（スキン2・バックブリング2・ラップ2）", price: 1800, originalPrice: 3400, catalogId: null, includedBackBlingId: null, saleEndLabel: "12月25日9:00まで", saleEndMs: WF24 },
+  { slotId: "wf2026-tuff", kind: "skin", name: "Tuff", note: "Sharpflake バックブリング付き", price: 1200, originalPrice: null, catalogId: "tuff", includedBackBlingId: "backbling-sharpflake", saleEndLabel: "12月25日9:00まで", saleEndMs: WF24 },
+  { slotId: "wf2026-rudy", kind: "skin", name: "Rudy", note: "Winterfest Cookie Tin バックブリング付き", price: 1200, originalPrice: null, catalogId: "rudy", includedBackBlingId: "backbling-winterfest-cookie-tin", saleEndLabel: "12月25日9:00まで", saleEndMs: WF24 },
+  { slotId: "wf2026-sharpflake", kind: "backBling", name: "Sharpflake", note: null, price: 300, originalPrice: null, catalogId: "backbling-sharpflake", includedBackBlingId: null, saleEndLabel: "12月25日9:00まで", saleEndMs: WF24 },
+  { slotId: "wf2026-winterfest-cookie-tin", kind: "backBling", name: "Winterfest Cookie Tin", note: null, price: 300, originalPrice: null, catalogId: "backbling-winterfest-cookie-tin", includedBackBlingId: null, saleEndLabel: "12月25日9:00まで", saleEndMs: WF24 },
+  { slotId: "wf2026-winterfest-cookie-wrap", kind: "wrap", name: "Winterfest Cookie", note: null, price: 500, originalPrice: null, catalogId: null, includedBackBlingId: null, saleEndLabel: "12月25日9:00まで", saleEndMs: WF24 },
+  { slotId: "wf2026-flakey-night-wrap", kind: "wrap", name: "Flakey Night", note: null, price: 500, originalPrice: null, catalogId: null, includedBackBlingId: null, saleEndLabel: "12月25日9:00まで", saleEndMs: WF24 },
+  { slotId: "wf2026-flakey-bundle", kind: "bundle", name: "Flakey the Snowbird Bundle", note: "全4点（スキン・バックブリング・ツルハシ・ラップ）", price: 1500, originalPrice: 2200, catalogId: null, includedBackBlingId: null, saleEndLabel: "12月21日9:00まで", saleEndMs: WF20 },
+  { slotId: "wf2026-flakey-the-snowbird", kind: "skin", name: "Flakey the Snowbird", note: "Flakey's Snowbag バックブリング付き", price: 1200, originalPrice: null, catalogId: "flakey-the-snowbird", includedBackBlingId: "backbling-flakeys-snowbag", saleEndLabel: "12月21日9:00まで", saleEndMs: WF20 },
+  { slotId: "wf2026-flakeys-snowbag", kind: "backBling", name: "Flakey's Snowbag", note: null, price: 300, originalPrice: null, catalogId: "backbling-flakeys-snowbag", includedBackBlingId: null, saleEndLabel: "12月21日9:00まで", saleEndMs: WF20 },
+  { slotId: "wf2026-winters-wand", kind: "pickaxe", name: "Winter's Wand", note: null, price: 500, originalPrice: null, catalogId: "pickaxe-winters-wand", includedBackBlingId: null, saleEndLabel: "12月21日9:00まで", saleEndMs: WF20 },
+  { slotId: "wf2026-brisk-birdie-wrap", kind: "wrap", name: "Brisk Birdie", note: null, price: 500, originalPrice: null, catalogId: null, includedBackBlingId: null, saleEndLabel: "12月21日9:00まで", saleEndMs: WF20 },
+  { slotId: "wf2026-guffmas-tree-bundle", kind: "bundle", name: "Guffmas Tree Bundle", note: "全4点（スキン・バックブリング・ツルハシ・ラップ）", price: 1600, originalPrice: 2500, catalogId: null, includedBackBlingId: null, saleEndLabel: "12月21日9:00まで", saleEndMs: WF20 },
+  { slotId: "wf2026-guffmas-tree", kind: "skin", name: "Guffmas Tree", note: "Celebration Bell バックブリング付き", price: 1200, originalPrice: null, catalogId: "guffmas-tree", includedBackBlingId: "backbling-celebration-bell", saleEndLabel: "12月21日9:00まで", saleEndMs: WF20 },
+  { slotId: "wf2026-celebration-bell", kind: "backBling", name: "Celebration Bell", note: null, price: 300, originalPrice: null, catalogId: "backbling-celebration-bell", includedBackBlingId: null, saleEndLabel: "12月21日9:00まで", saleEndMs: WF20 },
+  { slotId: "wf2026-present-pummeler", kind: "pickaxe", name: "Present Pummeler", note: null, price: 800, originalPrice: null, catalogId: "pickaxe-present-pummeler", includedBackBlingId: null, saleEndLabel: "12月21日9:00まで", saleEndMs: WF20 },
+  { slotId: "wf2026-guffys-gift-wrap", kind: "wrap", name: "Guffy's Gift", note: null, price: 500, originalPrice: null, catalogId: null, includedBackBlingId: null, saleEndLabel: "12月21日9:00まで", saleEndMs: WF20 },
+  { slotId: "wf2026-winterfest-bushranger", kind: "skin", name: "Winterfest Bushranger", note: "ショップ初販売", price: 800, originalPrice: null, catalogId: "winterfest-bushranger", includedBackBlingId: null, saleEndLabel: "12月21日9:00まで", saleEndMs: WF20 },
+  { slotId: "wf2026-elf-on-the-shelf", kind: "sidekick", name: "Elf on the Shelf", note: "コンパニオン", price: 1200, originalPrice: null, catalogId: "elf-on-the-shelf", includedBackBlingId: null, saleEndLabel: "12月25日9:00まで", saleEndMs: WF24 },
+  { slotId: "wf2026-elfcalibur", kind: "pickaxe", name: "ELFCALIBUR", note: null, price: 800, originalPrice: null, catalogId: "pickaxe-elfcalibur", includedBackBlingId: null, saleEndLabel: "12月25日9:00まで", saleEndMs: WF24 },
+];
+
+/** L-58 欄の販売開始時刻（2026-12-18 00:00 UTC＝09:00 JST リセット）。 */
+export const WINTERFEST_2026_SALE_START_MS = Date.UTC(2026, 11, 18, 0, 0, 0);
+
+/** L-58 欄の品揃え（販売期間内の枠だけ。開始前は空）。 */
+export function getWinterfest2026Shop(date: Date = new Date()): Winterfest2026ShopItem[] {
+  if (date.getTime() < WINTERFEST_2026_SALE_START_MS) return [];
+  return WINTERFEST_2026_SHOP_ITEMS.filter(
+    (item) => date.getTime() <= item.saleEndMs,
+  ).map((item) => ({ ...item }));
+}
+
+/**
+ * その枠が今買えるか。ラップ単品とラップを含むバンドルは
+ * xcord にラップ種別が無い間は買えない（枠だけ表示）。
+ */
+export function isWinterfest2026ShopPurchasable(
+  item: Winterfest2026ShopItem,
+  date: Date = new Date(),
+): boolean {
+  return (
+    date.getTime() >= WINTERFEST_2026_SALE_START_MS &&
+    date.getTime() <= item.saleEndMs &&
+    item.catalogId !== null &&
+    item.kind !== "wrap" &&
+    item.kind !== "bundle"
+  );
+}
+
+/**
+ * L-58 欄で買う。アウトフィットは対応バックブリングも付属で解放する。
+ * nowMs はテスト用の購入時刻（省略時は Date.now()）。
+ */
+export function buyWinterfest2026ShopItem(
+  slotId: string,
+  nowMs: number = Date.now(),
+): { ok: boolean; reason?: string; purchaseId?: string } {
+  const item = WINTERFEST_2026_SHOP_ITEMS.find((i) => i.slotId === slotId);
+  if (!item) return { ok: false, reason: "ショップにありません" };
+  if (!isWinterfest2026ShopPurchasable(item, new Date(nowMs)) || item.catalogId === null) {
+    return {
+      ok: false,
+      reason:
+        item.kind === "wrap" || item.kind === "bundle"
+          ? "ラップ対応後に買えるようになります"
+          : "販売が終了しています",
+    };
+  }
+  const kind = item.kind as ShopPurchaseKind;
+  if (isShopItemOwned(kind, item.catalogId)) {
+    return { ok: false, reason: "すでに持っています" };
+  }
+  if (getVCoinBalance() < item.price) {
+    return { ok: false, reason: "Vコインが足りません" };
+  }
+  if (!spendVCoins(item.price)) {
+    return { ok: false, reason: "Vコインが足りません" };
+  }
+  if (!unlockShopItem(kind, item.catalogId)) {
+    addVCoins(item.price);
+    return { ok: false, reason: "購入できませんでした（すでに持っています）" };
+  }
+  if (item.includedBackBlingId) {
+    unlockBackBling(item.includedBackBlingId);
+  }
+  const purchaseId = recordPurchase(kind, item.catalogId, item.price, nowMs);
+  return { ok: true, purchaseId };
 }
 
 /**
@@ -2041,7 +2204,7 @@ export const SHOP_SECTION_DEFS: {
 }[] = [
   { id: "doomsday", label: "Avengers: Doomsday", description: "12月18日投入・1月2日9:00まで（バンドル2,400）" },
   { id: "vehicle", label: "車コスメ", description: "Lightning McQueen／Ford Focus RS + hololive（近日登場）" },
-  { id: "winterfest", label: "Family Guy／Winterfest", description: "12月20日投入予定（価格未発表の品は近日登場）" },
+  { id: "winterfest", label: "Family Guy／Winterfest", description: "Winterfest新規枠販売中・Family Guyは12月20日投入予定" },
   { id: "dune", label: "Dune: Part Three", description: "コラボ Wave 2（公式発表済みの枠。価格未発表の品は近日登場）" },
   { id: "featured", label: "注目アイテム", description: "48時間滞在の目玉スキン（2日ごとに入れ替わり）" },
   { id: "daily", label: "デイリーコスメ", description: "コントレイル・スプレー・グライダー・ツルハシ・エモート・ロビー音楽（日替わり）" },
@@ -2055,7 +2218,7 @@ export function getShopSections(date: Date = new Date()): ShopSectionSummary[] {
   const counts: Record<ShopSectionId, number> = {
     doomsday: DOOMSDAY_SHOP_ITEMS.length + 1,
     vehicle: getVehicleShop(date).length,
-    winterfest: WINTERFEST_SHOP_ITEMS.length,
+    winterfest: WINTERFEST_SHOP_ITEMS.length + getWinterfest2026Shop(date).length,
     dune: DUNE_WAVE2_SHOP_ITEMS.length,
     featured: getDailyShop(date).length,
     daily: getDailyCosmeticShop(date).length,
