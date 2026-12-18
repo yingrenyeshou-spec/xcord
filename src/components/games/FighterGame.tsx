@@ -15,7 +15,7 @@ import {
   type AttackKind, type CrowdEvent, type CustomSmashOptions, type FighterInput, type HitEvent, type KoEvent, type MatchState, type TrainingSnapshot,
   type ShieldBreakEvent, type StageBalloon, type StageDef, type StagePlatform, type TechEvent, type TrainingCpuBehavior,
 } from "@/lib/fighterEngine";
-import { loadFighterKeyConfig, normalizeFighterKeyConfig, saveFighterKeyConfig, allFighterKeyCodes, keyCodeLabel, FIGHTER_ACTIONS, CSTICK_MODES, DEFAULT_KEY_CONFIG, type FighterKeyConfig } from "@/lib/fighterKeyConfig";
+import { loadFighterKeyConfig, normalizeFighterKeyConfig, saveFighterKeyConfig, allFighterKeyCodes, keyCodeLabel, FIGHTER_ACTIONS, CSTICK_MODES, DEFAULT_KEY_CONFIG, type CStickConfig, type FighterKeyConfig, type KeyMap } from "@/lib/fighterKeyConfig";
 import { applyCStickDir, clonePadMapping, DEFAULT_PAD_MAPPING, firstPad, firstPressedPadButton, loadPadMapping, readPadInput, rumbleGamepad, savePadMapping, type CStickState, type PadAction, type PadMapping, type PadRead } from "@/lib/gamepad";
 import {
   CHARACTER_LIST, CHAR_SERIES, cpuNumberLabel, getCharacter, type CharacterId, type CharPalette, type HitEffect,
@@ -13073,6 +13073,8 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
   const [squadFormat, setSquadFormat] = useState<SquadFormat>("elimination");
   const [squadHeal, setSquadHeal] = useState(0);
   const [tourneyStocks, setTourneyStocks] = useState(3);
+  // S-2911-NEW325: トーナメントCPUレベル (0=おまかせ3〜6循環、1〜9=固定)。
+  const [tourneyCpuLevel, setTourneyCpuLevel] = useState(0);
   const [classicIntensity, setClassicIntensity] = useState(1);
   const [mobType, setMobType] = useState<MobType>("century");
   const [mobBestTime, setMobBestTime] = useState(() => loadMobBestTime());
@@ -13141,16 +13143,29 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
   // S-2911-NEW313: 名前プロフィール (名前ごとに ctlSettings＋キー配置)。
   // 既存の全体設定 (ctlSettings / keyConfig の localStorage) はそのまま残し、
   // プロフィールは別キーに保存する。P2 の操作設定は未選択時は全体設定に従う。
-  type NameProfile = { ctl: CtlSettings; keyConfig: FighterKeyConfig };
+  // S-2911-NEW320: キー配置は「その人個人」の配置だけを持つ (ソロ用・
+  // 対戦用・Cスティック)。P1/P2 全体を保存すると反対スロット適用時に
+  // 当時の相手の配置が入ってしまうため、スロット単位に分離する。
+  type ProfileKeys = { solo: KeyMap; vs: KeyMap; cstick: CStickConfig };
+  type NameProfile = { ctl: CtlSettings; keys: ProfileKeys };
   const NAME_PROFILE_KEY = "xcord:fighter:name-profiles";
   const loadNameProfiles = (): Record<string, NameProfile> => {
     try {
       const raw = localStorage.getItem(NAME_PROFILE_KEY);
       if (!raw) return {};
-      const parsed = JSON.parse(raw) as Record<string, { ctl?: Partial<CtlSettings>; keyConfig?: unknown }>;
+      const parsed = JSON.parse(raw) as Record<string, { ctl?: Partial<CtlSettings>; keys?: { solo?: unknown; vs?: unknown; cstick?: unknown }; keyConfig?: unknown }>;
       const out: Record<string, NameProfile> = {};
       for (const [name, v] of Object.entries(parsed)) {
         if (!name || !v || typeof v !== "object") continue;
+        // 新形式 (keys) を優先し、旧形式 (keyConfig 全体) は個人分へ移行する。
+        // 旧形式は保存スロットが分からないため、P2 だけ既定から変わって
+        // いれば P2 保存とみなして p2 を対戦用配置にする (それ以外は p1)。
+        const legacy = normalizeFighterKeyConfig(v.keyConfig);
+        const p1Custom = JSON.stringify(legacy.p1) !== JSON.stringify(DEFAULT_KEY_CONFIG.p1);
+        const p2Custom = JSON.stringify(legacy.p2) !== JSON.stringify(DEFAULT_KEY_CONFIG.p2);
+        const fromNew = v.keys && typeof v.keys === "object"
+          ? normalizeFighterKeyConfig({ solo: v.keys.solo, p1: v.keys.vs, p2: v.keys.vs, cstick: v.keys.cstick })
+          : null;
         out[name.slice(0, 10)] = {
           ctl: {
             tapJump: typeof v.ctl?.tapJump === "boolean" ? v.ctl.tapJump : true,
@@ -13158,7 +13173,9 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
             abSmash: typeof v.ctl?.abSmash === "boolean" ? v.ctl.abSmash : false,
             rumble: typeof v.ctl?.rumble === "boolean" ? v.ctl.rumble : true,
           },
-          keyConfig: normalizeFighterKeyConfig(v.keyConfig),
+          keys: fromNew
+            ? { solo: fromNew.solo, vs: fromNew.p1, cstick: fromNew.cstick }
+            : { solo: legacy.solo, vs: p2Custom && !p1Custom ? legacy.p2 : legacy.p1, cstick: legacy.cstick },
         };
       }
       return out;
@@ -13186,6 +13203,36 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
     for (const n of names) if (next[n]) next[n] = { ...next[n], ...patch };
     persistNameProfiles(next);
   };
+  // S-2911-NEW320: キー配置の書き戻しは編集したスロットのプロフィールだけへ。
+  // scope: solo/p1/cstick は P1 側、p2 は P2 側。未指定 (既定に戻す等) は
+  // 両スロットそれぞれの個人分を書き戻す (相手のプロフィールを上書きしない)。
+  const writeBackKeys = (cfg: FighterKeyConfig, scope?: "solo" | "p1" | "p2" | "cstick") => {
+    const next = { ...nameProfilesRef.current };
+    let changed = false;
+    const put = (name: string, keys: ProfileKeys) => {
+      if (name && next[name]) { next[name] = { ...next[name], keys }; changed = true; }
+    };
+    if (scope !== "p2") {
+      const cur = next[activeProfileRef.current.p1]?.keys;
+      put(activeProfileRef.current.p1, {
+        solo: structuredClone(cfg.solo),
+        vs: structuredClone(cfg.p1),
+        cstick: structuredClone(cfg.cstick),
+        ...(scope === "solo" && cur ? { vs: cur.vs, cstick: cur.cstick } : {}),
+        ...(scope === "p1" && cur ? { solo: cur.solo, cstick: cur.cstick } : {}),
+        ...(scope === "cstick" && cur ? { solo: cur.solo, vs: cur.vs } : {}),
+      });
+    }
+    if (scope === "p2" || scope === undefined) {
+      const cur = next[activeProfileRef.current.p2]?.keys;
+      put(activeProfileRef.current.p2, {
+        solo: cur ? structuredClone(cur.solo) : structuredClone(cfg.solo),
+        vs: structuredClone(cfg.p2),
+        cstick: cur ? structuredClone(cur.cstick) : structuredClone(cfg.cstick),
+      });
+    }
+    if (changed) persistNameProfiles(next);
+  };
   const updateCtlSettings = (s: CtlSettings) => {
     setCtlSettings(s); saveCtlSettings(s);
     if (activeProfileRef.current.p1) writeBackProfile({ ctl: s }, 1);
@@ -13198,11 +13245,11 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
       if (next[n]) { next[n] = { ...next[n], ctl: s }; persistNameProfiles(next); }
     }
   };
-  const updateKeyConfig = (next: FighterKeyConfig, skipWriteBack = false) => {
+  const updateKeyConfig = (next: FighterKeyConfig, skipWriteBack = false, scope?: "solo" | "p1" | "p2" | "cstick") => {
     keyConfigRef.current = next;
     setKeyConfig(next);
     saveFighterKeyConfig(next);
-    if (!skipWriteBack) writeBackProfile({ keyConfig: structuredClone(next) });
+    if (!skipWriteBack) writeBackKeys(next, scope);
   };
   const updateKeyConfigRef = useRef(updateKeyConfig);
   updateKeyConfigRef.current = updateKeyConfig;
@@ -13213,20 +13260,37 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
       setTagP1(name);
       setActiveProfileP1(name); activeProfileRef.current.p1 = name;
       setCtlSettings(prof.ctl); saveCtlSettings(prof.ctl);
-      // P2 のキー配置は現在のまま (相手の名前設定を壊さない)。
-      updateKeyConfig({ ...structuredClone(prof.keyConfig), p2: keyConfigRef.current.p2 }, true);
+      // 個人の配置をソロ用・1P用・Cスティックへ入れる。P2 は現在のまま。
+      updateKeyConfig({
+        solo: structuredClone(prof.keys.solo),
+        p1: structuredClone(prof.keys.vs),
+        p2: keyConfigRef.current.p2,
+        cstick: structuredClone(prof.keys.cstick),
+      }, true);
     } else {
       setTagP2(name);
       setActiveProfileP2(name); activeProfileRef.current.p2 = name;
       setCtlP2(prof.ctl);
-      updateKeyConfig({ ...keyConfigRef.current, p2: structuredClone(prof.keyConfig.p2) }, true);
+      // どのスロットで保存した名前でも、個人の対戦用配置が 2P に入る。
+      updateKeyConfig({ ...keyConfigRef.current, p2: structuredClone(prof.keys.vs) }, true);
     }
     playSfx("cursor");
   };
   const saveNameProfile = (slot: 1 | 2) => {
     const name = (slot === 1 ? tagP1 : tagP2).trim().slice(0, 10);
     if (!name) return;
-    const next = { ...nameProfilesRef.current, [name]: { ctl: slot === 1 ? ctlSettings : effCtlP2, keyConfig: structuredClone(keyConfigRef.current) } };
+    const cfg = keyConfigRef.current;
+    const prevKeys = nameProfilesRef.current[name]?.keys;
+    const keys: ProfileKeys = slot === 1
+      ? { solo: structuredClone(cfg.solo), vs: structuredClone(cfg.p1), cstick: structuredClone(cfg.cstick) }
+      : {
+          // P2 保存時は対戦用配置だけが本人のもの。ソロ用/Cスティックは
+          // 既存プロフィールがあれば保持し、無ければ現在の全体設定を初期値にする。
+          solo: prevKeys ? structuredClone(prevKeys.solo) : structuredClone(cfg.solo),
+          vs: structuredClone(cfg.p2),
+          cstick: prevKeys ? structuredClone(prevKeys.cstick) : structuredClone(cfg.cstick),
+        };
+    const next = { ...nameProfilesRef.current, [name]: { ctl: slot === 1 ? ctlSettings : effCtlP2, keys } };
     persistNameProfiles(next);
     if (slot === 1) { setActiveProfileP1(name); activeProfileRef.current.p1 = name; }
     else { setActiveProfileP2(name); activeProfileRef.current.p2 = name; setCtlP2(effCtlP2); }
@@ -13570,10 +13634,14 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
     const effLaunchRate = bigFixed ? 1 : launchRate;
     const effCustomSmash = bigFixed ? normalizeCustomSmash() : customSmash;
     const effCustomBalanceOn = ov?.customBalance ? true : bigFixed ? false : customBalanceOn;
+    // S-2911-NEW321: スーパーサドンデス／味方攻撃も専用形式では効かせない
+    // (ルールセット適用で復活しても試合には入らない二重ガード)。
+    const effSuperSudden = bigFixed ? false : superSudden;
+    const effTeamAttack = bigFixed ? false : teamAttack;
     const effCustomBalance = ov?.customBalance ?? customBalance;
     // S-2911-NEW216: スーパーサドンデスはステージ変化併用不可 (通常フォーム固定。
     // ランダム系 stageMode の連戦継続でもフォームを変えない)。
-    const effStageForm = superSudden || bigFixed ? "normal" : nextStage.form;
+    const effStageForm = effSuperSudden || bigFixed ? "normal" : nextStage.form;
     if (nextMatchRef.current) {
       setStageId(effStageId);
       setStageForm(effStageForm);
@@ -13614,10 +13682,10 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
           hazardsOn,
           // S-2511-NEW3 (1106): ローカルのチーム戦設定をエンジンへ渡す。
           teamMode: effTeamMode,
-          teamAttack: effTeamMode && teamAttack,
+          teamAttack: effTeamMode && effTeamAttack,
           handicaps: effHandicaps,
           underdogBoost: effUnderdogBoost,
-          superSudden,
+          superSudden: effSuperSudden,
           superSuddenShrink,
           superSuddenBobombs,
           customSmash: effCustomSmash,
@@ -13689,7 +13757,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
           hazardsOn,
           handicaps: effHandicaps,
           underdogBoost: effUnderdogBoost,
-          superSudden,
+          superSudden: effSuperSudden,
           superSuddenShrink,
           superSuddenBobombs,
           customSmash: effCustomSmash,
@@ -13720,7 +13788,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
     // cpu/two のみ。デモ・スーパーサドンデス・スマッシュダウンは
     // 本家でリプレイ保存不可のため記録しない。
     morphTransRef.current = null;
-    m.recording = (mode === "cpu" || mode === "two") && !demoRef.current && !superSudden && !smashdown && !ov && !morphOn;
+    m.recording = (mode === "cpu" || mode === "two") && !demoRef.current && !effSuperSudden && !smashdown && !ov && !morphOn;
     matchRef.current = m;
     // S-2911-NEW309: カメラ斜めは 2D 描画の変換で出すため 3D 表示を切る。
     if (m.customSmash?.camera === "angled") setUse3d(false);
@@ -13987,7 +14055,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
         } else {
           (next[rb.scope] as Record<string, string>)[rb.action] = e.code;
         }
-        updateKeyConfigRef.current(next);
+        updateKeyConfigRef.current(next, false, rb.scope);
         setKeyRebind(null);
         (document.activeElement as HTMLElement | null)?.blur();
         return;
@@ -15652,7 +15720,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
           // 32人ではロースター20人を超えるため重複を許す。
           const c = randomCharId(undefined, used.size < CHARACTER_LIST.length ? used : undefined);
           used.add(c);
-          entrants.push({ charId: c, name: `CPU${i}`, isPlayer: false, level: 3 + (i % 4) });
+          entrants.push({ charId: c, name: `CPU${i}`, isPlayer: false, level: tourneyCpuLevel > 0 ? tourneyCpuLevel : 3 + (i % 4) });
         }
         tourneyRef.current = newTourney(entrants);
       }
@@ -15752,11 +15820,11 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
     }
     if (bm === "fp") {
       const fp = fpRef.current;
-      // S-2911-NEW306/319: 与/被ダメージ補正を段階 (1段階=10%) で近似する。
-      // スロット別補正なので同キャラでも相手へ汚染しない。与はFPスロット、
-      // 被は相手スロットの火力を下げる形 (プレイヤー味方には掛けない)。
+      // S-2911-NEW306/319/323: 与ダメージは段階 (1段階=10%) でFPスロットへ、
+      // 被ダメージはスロット別倍率 (fighterDamageTakenMult) でFP個体だけへ
+      // 掛ける。相手の火力を下げる近似だと味方プレイヤーの被ダメージまで
+      // 変わってしまうため使わない。
       const atkStep = Math.max(-3, Math.min(3, Math.round((fpAtkMult(fp.level) - 1) / 0.1)));
-      const defStep = Math.max(-3, Math.min(3, Math.round((fpDefMult(fp.level) - 1) / 0.1)));
       if (fpRoleRef.current === "ally") {
         const enemy2 = randomCharId(selP1);
         launchBigMatch({
@@ -15769,12 +15837,14 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
             { name: "CPU", charId: enemy2, isCpu: true, team: 1 },
           ],
           cpuLevels: [null, fpCpuLevel(fp.level), cpuLevelNum, cpuLevelNum],
-          fighterBalance: [0, atkStep, defStep, defStep],
+          fighterBalance: [0, atkStep, 0, 0],
+          fighterDamageTakenMult: [1, fpDefMult(fp.level), 1, 1],
         }, "ffa");
       } else {
         launchBigMatch({
           p2Char: fp.charId, p2Name: fp.name, cpuLevels: [null, fpCpuLevel(fp.level)],
-          fighterBalance: [defStep, atkStep],
+          fighterBalance: [0, atkStep],
+          fighterDamageTakenMult: [1, fpDefMult(fp.level)],
         }, "cpu");
       }
     }
@@ -17052,6 +17122,8 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                   onTourneySize={(n) => { setTourneySize(n); clearBigSeries(); }}
                   tourneyStocks={tourneyStocks}
                   onTourneyStocks={setTourneyStocks}
+                  tourneyCpuLevel={tourneyCpuLevel}
+                  onTourneyCpuLevel={(n) => { setTourneyCpuLevel(n); clearBigSeries(); }}
                   classicIntensity={classicIntensity}
                   onClassicIntensity={setClassicIntensity}
                   mobType={mobType}
@@ -17169,7 +17241,9 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                             if (Array.isArray(r.handicaps)) setHandicaps([...r.handicaps, 0, 0, 0, 0, 0, 0, 0, 0].slice(0, 8));
                             if (typeof r.underdogBoost === "boolean") setUnderdogBoost(r.underdogBoost);
                             if (typeof r.customBalanceOn === "boolean") setCustomBalanceOn(r.customBalanceOn); // S-2911-NEW211
-                            if (typeof r.superSudden === "boolean") setSuperSudden(r.superSudden);
+                            // S-2911-NEW321: 大型モード中はルールセットでも
+                            // スーパーサドンデスを復活させない (専用形式と併用不可)。
+                            if (typeof r.superSudden === "boolean") setSuperSudden(bigMode !== "off" ? false : r.superSudden);
                             // S-2911-NEW217: 縮小／ボム兵 (縮小OFF＋ボム兵ONは表示を揃えて丸める)。
                             if (typeof r.superSuddenShrink === "boolean") setSuperSuddenShrink(r.superSuddenShrink);
                             if (typeof r.superSuddenBobombs === "boolean") setSuperSuddenBobombs(r.superSuddenBobombs && r.superSuddenShrink !== false);
@@ -17177,7 +17251,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                             // 旧保存データ (未定義) は現行状態を壊さない。手編集
                             // localStorage 対策に新規分は範囲へ丸める。
                             if (typeof r.teamMode === "boolean") setTeamMode(r.teamMode);
-                            if (typeof r.teamAttack === "boolean") setTeamAttack(r.teamAttack);
+                            if (typeof r.teamAttack === "boolean") setTeamAttack(bigMode === "classic" || bigMode === "mob" || bigMode === "squad" || bigMode === "tourney" ? false : r.teamAttack);
                             if (Array.isArray(r.teamOf)) setTeamOf([0, 1, 2, 3, 4, 5, 6, 7].map((i) => { const v = r.teamOf?.[i]; return typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.min(3, Math.floor(v))) : i % 2; }));
                             if (typeof r.teammateTranslucent === "boolean") setTeammateTranslucent(r.teammateTranslucent);
                             if (r.stageForm === "normal" || r.stageForm === "omega" || r.stageForm === "battlefield") setStageForm(r.stageForm);
@@ -17208,7 +17282,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                             resetSmashdownSeries();
                             // S-2911-NEW216: 旧保存データの併用 (タイム戦+スーパー
                             // サドンデス等) を適用時点で丸める。
-                            if (r.superSudden === true) {
+                            if (r.superSudden === true && bigMode === "off") {
                               setTimeBattle(false);
                               setStaminaHp(0);
                               setFsMeterOn(false);
@@ -17303,7 +17377,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
                     );
                   })}
                   {CSTICK_MODES.map((m) => (
-                    <button key={m.id} type="button" title={m.desc} onClick={() => { const next = structuredClone(keyConfig); next.cstick.mode = m.id; updateKeyConfig(next); }} className={`px-2 py-1 rounded-full font-bold ${keyConfig.cstick.mode === m.id ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white"}`}>{m.label}</button>
+                    <button key={m.id} type="button" title={m.desc} onClick={() => { const next = structuredClone(keyConfig); next.cstick.mode = m.id; updateKeyConfig(next, false, "cstick"); }} className={`px-2 py-1 rounded-full font-bold ${keyConfig.cstick.mode === m.id ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white"}`}>{m.label}</button>
                   ))}
                 </div>
                 <p className="text-sm leading-relaxed text-white/90">ボタンを押してからキーを押すと割り当てが変わります (Esc でやめる)。Cスティックは押した方向の技を出します。</p>

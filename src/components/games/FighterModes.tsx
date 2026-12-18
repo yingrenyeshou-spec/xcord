@@ -221,6 +221,12 @@ export function newClassic(route: ClassicRound[], charId: CharacterId = "mario",
 /** wonDamage は勝った時の自分の% (ホンキ度上昇量の目安。本家の正確な
  *  上昇式は未確認のため、無傷に近いほど大きく上がる近似)。 */
 export function advanceClassic(s: ClassicState, won: boolean, wonDamage = 100): ClassicState {
+  // S-2911-NEW322: ボーナス戦は本編と別枠。敗北しても失敗・コンティニュー
+  // (ホンキ度-0.7) にはせず、そのまま次の戦へ進む (ホンキ度も変えない)。
+  if (!won && s.route[s.idx]?.bonus) {
+    const idx = s.idx + 1;
+    return { ...s, idx, failed: false, cleared: idx >= s.route.length };
+  }
   if (!won) return { ...s, failed: true };
   const idx = s.idx + 1;
   const gain = s.route[s.idx]?.bonus ? 0.1 : wonDamage <= 0 ? 0.5 : wonDamage < 50 ? 0.4 : 0.3;
@@ -377,6 +383,8 @@ export function BigModePanel(props: {
   onSquadChar: (side: "a" | "b", idx: number) => void;
   tourneySize: number; onTourneySize: (n: number) => void;
   tourneyStocks: number; onTourneyStocks: (n: number) => void;
+  /** S-2911-NEW325: CPUレベル。0=おまかせ (3〜6循環)、1〜9=全CPU固定。 */
+  tourneyCpuLevel: number; onTourneyCpuLevel: (n: number) => void;
   classicIntensity: number; onClassicIntensity: (n: number) => void;
   mobType: MobType; onMobType: (t: MobType) => void;
   mobBest: number; mobBestTime: number;
@@ -448,11 +456,33 @@ export function BigModePanel(props: {
               {n}
             </button>
           ))}
+          <span className="text-sm font-bold text-white">CPUレベル</span>
+          <button type="button" aria-pressed={props.tourneyCpuLevel === 0} onClick={() => props.onTourneyCpuLevel(0)} className={btn(props.tourneyCpuLevel === 0)}>
+            おまかせ
+          </button>
+          {[1, 3, 5, 7, 9].map((n) => (
+            <button key={n} type="button" aria-pressed={props.tourneyCpuLevel === n} onClick={() => props.onTourneyCpuLevel(n)} className={btn(props.tourneyCpuLevel === n)}>
+              Lv.{n}
+            </button>
+          ))}
+          <button type="button" aria-label="CPUレベルを下げる" disabled={props.tourneyCpuLevel <= 1} onClick={() => props.onTourneyCpuLevel(Math.max(1, props.tourneyCpuLevel - 1))} className={`${btn(false)} disabled:opacity-40`}>－</button>
+          <span className="text-sm font-black text-white">{props.tourneyCpuLevel === 0 ? "Lv.3〜6" : `Lv.${props.tourneyCpuLevel}`}</span>
+          <button type="button" aria-label="CPUレベルを上げる" disabled={props.tourneyCpuLevel >= 9} onClick={() => props.onTourneyCpuLevel(props.tourneyCpuLevel === 0 ? 1 : Math.min(9, props.tourneyCpuLevel + 1))} className={`${btn(false)} disabled:opacity-40`}>＋</button>
         </div>
       )}
       {bigMode === "classic" && (
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="text-sm font-bold text-white">ホンキ度</span>
+          {/* S-2911-NEW324: 開始値は 0.0〜5.0 を 0.1 刻みで設定できる。 */}
+          <button type="button" aria-label="ホンキ度を0.1下げる" disabled={props.classicIntensity <= 0} onClick={() => props.onClassicIntensity(Math.max(0, Math.round((props.classicIntensity - 0.1) * 10) / 10))} className={`${btn(false)} disabled:opacity-40`}>－</button>
+          <span className="min-w-10 text-center text-base font-black text-amber-300">{props.classicIntensity.toFixed(1)}</span>
+          <button type="button" aria-label="ホンキ度を0.1上げる" disabled={props.classicIntensity >= 5} onClick={() => props.onClassicIntensity(Math.min(5, Math.round((props.classicIntensity + 0.1) * 10) / 10))} className={`${btn(false)} disabled:opacity-40`}>＋</button>
+          <input
+            type="range" min={0} max={5} step={0.1} value={props.classicIntensity}
+            aria-label="ホンキ度開始値"
+            onChange={(e) => props.onClassicIntensity(Math.round(Number(e.target.value) * 10) / 10)}
+            className="w-36 accent-amber-400"
+          />
           {[0, 1, 2, 3, 4, 5].map((n) => (
             <button key={n} type="button" aria-pressed={props.classicIntensity === n} onClick={() => props.onClassicIntensity(n)} className={btn(props.classicIntensity === n)}>
               {n.toFixed(1)}
