@@ -1,7 +1,7 @@
 // 自動生成ファイル — 手で編集しないこと。
 // 生成元: src/lib/fighterEngine.ts + src/lib/fighterCharacters.ts
 // 生成: node scripts/gen-fighter-server.cjs (prebuild でも自動生成)
-// source-sha256: 41342c8cda1e10a11998fd7c4bf3d72cc3dabf802d0ea67c1583fdca0f586b6b
+// source-sha256: db0b081b354fac233bcd905f5dcc1ce52eb5d046c6519ae1313bba94f0585776
 "use strict";
 /** フレーム数 (60fps) を秒に変換する。エンジンは 120Hz で回るが、
 // フレームデータは本家と同じ 60fps 換算で持つ (1f = 2 ティック)。
@@ -600,7 +600,7 @@ const FIGHTER_CHARACTERS = {
             nair: { damage: 12, startup: fighterFr(7), active: fighterFr(24), recovery: fighterFr(14), landingLagF: 9, autocancel: [[1, 3], [40, Infinity]], baseKb: 251, growthKb: 3.70, angleDeg: 361, hits: [{ damage: 12, startupF: 7, activeF: 2, baseKb: 251, growthKb: 3.70 }, { damage: 8, startupF: 9, activeF: 22, baseKb: 136, growthKb: 3.40 }] }, // 判定 F7-8 (早 12%・BKB 40/KBG 70 → 251/3.70) / F9-30 (遅 8%・BKB 13/KBG 90 → 136/3.40)。総 45F (UFD。196C: 旧 active 10F/recovery 28F) C-2706-NEW13: 両窓 361° (Dragdown)。
             fair: { damage: 15.5, startup: fighterFr(11), active: fighterFr(7), recovery: fighterFr(36), landingLagF: 11, reach: 52, radius: 55, autocancel: [[1, 2], [40, Infinity]], baseKb: 199, growthKb: 5.02, angleDeg: 361 }, // S-TH3: 埋め追撃のため判定を大きく。判定 F11 / F12-14 / F15-17。総 54F (UFD。196C: 旧 active 4F/recovery 39F)。早 先端 15.5%・BKB 36/KBG 76 → 199/5.02。根元 13.5% (218/4.45)・遅 先端 10% (207/3.17)・遅 根元 8% (218/2.64) は位置・窓別で未再現 C-2706-NEW13: 全窓 361° (Dragdown)。
             bair: { damage: 14.5, tip: 19, tipBaseKb: 206, tipGrowthKb: 6.74, startup: fighterFr(18), active: fighterFr(3), recovery: fighterFr(28), landingLagF: 14, reach: 50, spike: true, autocancel: [[1, 3], [50, Infinity]], baseKb: 90, growthKb: 4.99, angleDeg: 270, rootAngleDeg: 45 }, // 判定 F18-20・総 49F (UFD。196C: 旧 active 4F/recovery 27F)。甘いメテオ 19%・270°・BKB 45/KBG 85 → 206/6.74 は tip で再現 (遠=拳)。酸っぱい 14.5%・BKB 15/KBG 80 → 90/4.99 は近=腕 (C-NEW-27 と同型の tip 構造。ガノン空下と同型)。酸っぱい判定の 45° は rootAngleDeg (C-NEW-41: 汎用 tip 経路で使用し、近ヒットは 45° で打ち出す)。tipFrom は既定 (reach 50 + radius 34/2 = 67)。プローブ較正が望ましい
-            uair: { damage: 14, startup: fighterFr(7), active: fighterFr(13), recovery: fighterFr(51), landingLagF: 13, lift: 230, autocancel: [[1, 2], [70, Infinity]], baseKb: 482, growthKb: 3.63, angleDeg: 85, hits: [{ damage: 14, startupF: 7, activeF: 7, baseKb: 482, growthKb: 3.63, angleDeg: 85 }, { damage: 10, startupF: 14, activeF: 6, baseKb: 508, growthKb: 2.36, angleDeg: 85 }] }, // 判定 F7-13 (早 14%・85°・BKB 84/KBG 60 → 482/3.63。Dragdown 採用。KH 56/85 → 327/5.14 と衝突) / F14-19 (遅 10%・BKB 85/KBG 52 → 508/2.36)。総 71F (UFD。196C: 旧 active 5F/recovery 59F)
+            uair: { damage: 14, startup: fighterFr(7), active: fighterFr(13), recovery: fighterFr(51), landingLagF: 13, lift: 230, autocancel: [[1, 2], [70, Infinity]], baseKb: 482, growthKb: 3.63, angleDeg: 85, hits: [{ damage: 14, startupF: 7, activeF: 7, baseKb: 482, growthKb: 3.63, angleDeg: 85 }, { damage: 10, startupF: 14, activeF: 6, baseKb: 508, growthKb: 2.36, angleDeg: 85 }] }, // 判定 F7-13 (早 14%・85°・BKB 84/KBG 60 → 482/3.63。Dragdown 採用。KH 56/85 → 327/5.14 と衝突) / F14-19 (遅 10%・BKB 85/KBG 52 → 508/2.36)。総 71F (UFD。196C: 旧 active 5F/recovery 59F)。2026-12-18 検証: KH の 85/56 は 6.0.0 前の旧値で、現行は 84/60 (SmashWiki 更新履歴「85 base/56 scaling → 84/60」)。比率法 growthKb=7.555×(0.1+d/20)×KBG/100、baseKb=5.65×(18×KBG/100+BKB)−1.05×d×growthKb で早 482.3/3.626・遅 508.4/2.357 となり実装 482/3.63・508/2.36 と一致 (数値変更なし)
             dair: { damage: 9, startup: fighterFr(14), active: fighterFr(8), recovery: fighterFr(39), landingLagF: 14, spike: true, autocancel: [[1, 3], [40, Infinity]], baseKb: 288, growthKb: 4.16, angleDeg: 361, meteorFrames: [13, 14], meteorDamage: 12, meteorBaseKb: 88, meteorGrowthKb: 4.76 }, // 判定 F14-15 (早 メテオ 12%・270°・BKB 10/KBG 90 → 88/4.76) / F16-21 (遅 非メテオ 9%・361°・BKB 40/KBG 20 → 288/4.16)。総 61F (UFD。196C: 旧 active 4F/recovery 43F)。C-NEW-25: meteorFrames [13, 15]→[13, 14] (zoneFrame。実F14-15 のみ。旧は実F16 もメテオになっていた)
         },
         specials: {
@@ -611,9 +611,10 @@ const FIGHTER_CHARACTERS = {
             // (cannonball: 1) で実装。B 押し続けで吸引 (エンジン側の vacuum)。
             // 角度 60°・BKB18/KBG92 → 比率法 124/5.21 (6.0.0 強化後。旧 BKB30/KBG70 → 228/3.96 は 6.0.0 前の値)。
             // 総 65F (発生 25 + 判定 4 + 後隙 36。UFD 総F 65。C-2106-NEW2: KH の FAF 70 とは出典間で食い違うが、プロジェクトの総F基準は UFD のため 65F を採用。旧総 69F は「UFD 割り込み可 70F」という誤った帰属に基づくものだった)。
-            neutral: { name: "ブランダーバス", desc: "大砲の弾を放つ", behavior: "cannonball", damage: 13, baseKb: 124, growthKb: 5.21, lift: 120, angleDeg: 60, startup: fighterFr(25), active: fighterFr(4), recovery: fighterFr(36), reach: 34, radius: 26, projectile: "cannonball", projSpeed: 700, projGravity: 0 },
+            neutral: { name: "ブランダーバス", desc: "大砲の弾を放つ", behavior: "cannonball", damage: 13, baseKb: 124, growthKb: 5.21, lift: 120, angleDeg: 60, startup: fighterFr(25), active: fighterFr(4), recovery: fighterFr(36), reach: 34, radius: 26, projectile: "cannonball", projSpeed: 700, projGravity: 0 }, // 弾速 700px/s は設計値 (2026-12-18 出典確認: SmashWiki は「終点の3/4を徐々に減速しながら約2秒飛ぶ」のみで速度数値なし。減速 0.9925/tick 込みで飛距離約650px になるよう較正した値)
             // 横必殺: クラウナーラン (王冠ブーメラン)。本家 (SmashWiki / UFD): 往路 9%・
-            // 復路 7%、投げたアイテムは 10.3%。王冠はブーメランのように戻り、受け取れ
+            // 復路 7% (engine が戻り開始で damage=7 に切替)、アイテム化した王冠の
+            // 基礎ダメージは 6.0% (投げ実ダメージは本家式 6.0-0.4+速度×1.5。engine 側)。王冠はブーメランのように戻り、受け取れ
             // なければ地面に落ちて誰でも拾えるアイテムになる。王冠が崖外に落ちるか
             // 地面で 12 秒経つとクルールの頭に新しい王冠が戻る。王冠がない間は横必殺は
             // 出せない (engine の crown 状態で管理)。projectile は専用の "crown"。
@@ -11843,8 +11844,11 @@ function fighterExplodeDarkDive(state, f) {
 }
 /** 王冠が頭に戻るまでの時間 (本家 Crownerang: 地面で 12 秒、崖外に落ちても 12 秒)。 */
 const CROWN_RESPAWN_TIME = 12;
-/** 拾った王冠を投げたときのダメージ (本家 UFD: 投げアイテム 10.3%)。 */
-const CROWN_THROW_DAMAGE = 10.3;
+/** 王冠アイテムの基礎ダメージ (本家 SmashWiki 技術頁 Item Crown: 6.0%・BK30/KS100。
+    投げたときの実ダメージは fighterItemThrowDamage の本家式 (6.0 - 0.4 + 速度×1.5) で決まる。
+    旧値 10.3 は「投げアイテム 10.3%」という結果値を基礎値に入れていた二重計上で、
+    前投げ (660px/s) で 11.67% になっていた。2026-12-18 キングクルール仕様検証で修正)。 */
+const CROWN_THROW_DAMAGE = 6.0;
 /** Smash の 1 単位あたりの px (マリオ 112px = 12.0u 基準。:5672 の換算と同じ)。 */
 const FIGHTER_PX_PER_SMASH_UNIT = 112 / 12;
 /** S-ITEM-NEW3: 投げダメージの本家式 (SmashWiki「Item throw」Item throw damage)。
@@ -11910,7 +11914,8 @@ function fighterDropHeldCrown(state, f, voluntary = false) {
 /** 拾った王冠を投げる (本家: 投げアイテム。投げた王冠はブーメランとして
     飛ぶが、戻るのは元のクルールに投げたときだけ。他人が投げた王冠は普通の
     アイテムとしてまっすぐ飛び、落ちる)。ダメージは S-ITEM-NEW3 の本家式
-    (10.3 - 0.4 + 速度 × 1.5)。方向・強さは fighterItemThrowVector で決める。 */
+    (基礎 6.0 - 0.4 + 速度 × 1.5。前投げ 660px/s で約 7.37%)。
+    方向・強さは fighterItemThrowVector で決める。 */
 function fighterThrowHeldCrown(state, f, tv) {
     if (f.heldCrownOf == null)
         return;
