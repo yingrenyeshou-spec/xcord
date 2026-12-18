@@ -771,6 +771,10 @@ export type AttackDef = {
   angleTip?: number;
   angleTipBaseKb?: number;
   angleTipGrowthKb?: number;
+  /** 角度付き横強の根元ダメージ (C-2906-NEW561: サムス横強は角度付きで
+      全ゾーン +1% のため根元も要る。未指定時は rootDamage のまま。
+      KB は rootBaseKb/rootGrowthKb を使う) */
+  angleRootDamage?: number;
   /** 技の持続中にダメージが段階的に減る (本家: ファルコンキック・サムス空N 等)。
       最後に当てはまる段を採用する */ 
   damageFalloff?: { damage: number; fromF: number }[];
@@ -5506,13 +5510,16 @@ function resolveZoneHit(
         const tip = isTipDistance(f, victim, d);
         const angBase = ta === 1 ? d.angleUpBaseKb : d.angleDownBaseKb;
         const angGrowth = ta === 1 ? d.angleUpGrowthKb : d.angleDownGrowthKb;
+        // C-2906-NEW561: 3ゾーン横強 (サムス) の角度付きは根元も別ダメージ。
+        // 角度別 KB 未指定のゾーンは正面のゾーン KB (tip/root) を使う。
+        const root = !tip && d.rootDamage != null && zoneDist(f, victim, d) < (d.rootFrom ?? (d.tipFrom ?? d.reach + d.radius * 0.5));
         return {
-          damage: tip ? (d.angleTip ?? d.tip ?? angDmg) : angDmg,
+          damage: tip ? (d.angleTip ?? d.tip ?? angDmg) : root ? (d.angleRootDamage ?? d.rootDamage ?? angDmg) : angDmg,
           spike: false, electric: !!d.electric,
           effect: d.effect ?? (d.electric ? "electric" : undefined),
           semiSpike: !!d.semiSpike || (ta === -1 && !!d.angleDownSemiSpike), shieldBonus: d.shieldBonus ?? 0,
-          baseKb: tip ? (d.angleTipBaseKb ?? angBase) : angBase,
-          growthKb: tip ? (d.angleTipGrowthKb ?? angGrowth) : angGrowth,
+          baseKb: tip ? (d.angleTipBaseKb ?? d.tipBaseKb ?? angBase) : root ? (d.rootBaseKb ?? angBase) : angBase,
+          growthKb: tip ? (d.angleTipGrowthKb ?? d.tipGrowthKb ?? angGrowth) : root ? (d.rootGrowthKb ?? angGrowth) : angGrowth,
           angleDeg,
         };
       }
@@ -6699,7 +6706,9 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
     d.landingLagF = 8;
     d.reach = 70; // グラップルビームの長いリーチ (近似値)
     d.radius = 22;
-    d.hits = [{ damage: 2.5, startupF: 8, activeF: 8, shieldBonus: 1 }, { damage: 4.0, startupF: 16, activeF: 4, shieldBonus: 1 }];
+    // C-2906-NEW568: 吹っ飛び角度 45° (Dragdown Early/Clean とも 45)。
+    // BKB/KBG と数値リーチは出典未確認のため汎用 air KB・reach70 のまま保留。
+    d.hits = [{ damage: 2.5, startupF: 8, activeF: 8, shieldBonus: 1, angleDeg: 45 }, { damage: 4.0, startupF: 16, activeF: 4, shieldBonus: 1, angleDeg: 45 }];
   }
   // クルール下強は地上 8% + 埋め / 空中 13% で埋めなし (本家: 地上版は埋める)。
   // 地上かどうかは attack.grounded (未指定なら現在の grounded) で判定する。
@@ -19290,7 +19299,10 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         if (f.tether) {
           // サムスのテザー (C-A3): 空中つかみは崖へのテザーで、相手は掴まない。
           // つかみ判定のアクティブ窓はなく、硬直 30F が明けたらそのまま空振り後隙。
-          const whiffF = GRAB_WHIFF_F[f.charId]?.[f.grabKind] ?? 30;
+          // C-2906-NEW567: Zエア総 59F (UFD) に合わせ、30F + 29F = 59F で
+          // 行動可能にする (旧は地上つかみ空振り 36F を積んで約 66F だった。
+          // grabKind が dash/pivot 残留でも同じ 29F)。
+          const whiffF = 29;
           f.grabCooldown = whiffF / 60;
           f.grabWhiff = whiffF / 60;
         } else {
