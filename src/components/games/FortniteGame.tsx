@@ -178,6 +178,7 @@ import {
   type VisualSoundKind,
 } from "@/lib/fortniteAudio";
 import { addBattlePassXP, getBattlePassProgress } from "@/lib/fortniteBattlePass";
+import { altitudeViewDistance } from "@/lib/fortniteViewDistance";
 import { addVCoins } from "@/lib/fortniteCurrency";
 /** 裏技 F2（Team C）：隠し宝箱のメッシュ色・Vコイン報酬額。 */
 import { SECRET_CHEST_COLOR, SECRET_CHEST_VCOINS } from "@/lib/fortniteSecrets";
@@ -5002,7 +5003,16 @@ export default function FortniteGame() {
       // キャラ
       const fighters: FighterState[] = [state.player, ...state.bots];
       const seen = new Set<string>();
-      const drawDist = QUALITY_SETTINGS[qualityRef.current].drawDistance;
+      // 高度連動の視界（2026-12-19 バス視界バグ修正）：バス高度400mでは
+      // 地上用の霧（fogFar 低250/中350）・far（低450）の外に地面があり
+      // 何も見えなかった。地面からの高度で霧・far・描画距離を伸ばす
+      // （地上では従来値そのまま）。適用はカメラ配置後（下の fog 更新）。
+      const viewDist = altitudeViewDistance(
+        QUALITY_SETTINGS[qualityRef.current],
+        focusFighter.pos.y -
+          state.world.heightAt(focusFighter.pos.x, focusFighter.pos.z),
+      );
+      const drawDist = viewDist.drawDistance;
       // バス搭乗中の船の進行方向（ローカル +Z＝船首）。乗客の顔・座席配置に使う。
       const busHeading = Math.atan2(
         state.world.busTo.x - state.world.busFrom.x,
@@ -6043,7 +6053,15 @@ export default function FortniteGame() {
           lastBiomeAmbientAtRef.current = now;
           try {
             setBiomeAmbient(biomeAt(state.player.pos.x, state.player.pos.z), {
-              gliding: state.player.gliding,
+              // 2026-12-19 ノイズ修正：バス搭乗中・スカイダイビング中・
+              // 死亡中は屋外アンビエントを鳴らさない（旧実装はバス中も
+              // 鳴り続け、バスエンジン音と重なってノイズに聞こえた）。
+              // gliding=true で setBiomeAmbient 側がループを止める。
+              gliding:
+                state.player.gliding ||
+                state.player.skydiving ||
+                state.phase === "bus" ||
+                !state.player.alive,
               nearWater: nearWaterAt(
                 state.player.pos.x,
                 state.player.pos.z,
@@ -6332,6 +6350,20 @@ export default function FortniteGame() {
       ctx.camera.position.set(camX, camY, camZ);
       ctx.camera.lookAt(focusFighter.pos.x, focusFighter.pos.y + 2, focusFighter.pos.z);
       } // else: ridingBusCam でないときの三人称カメラ
+
+      // 高度連動の霧・カメラ far を毎フレーム反映（2026-12-19）。
+      // applyQuality が地上用の値を入れ直しても、ここで上書きされる。
+      {
+        const fog = ctx.scene.fog as { near: number; far: number } | null;
+        if (fog) {
+          fog.near = viewDist.fogNear;
+          fog.far = viewDist.fogFar;
+        }
+        if (Math.abs(ctx.camera.far - viewDist.cameraFar) > 1) {
+          ctx.camera.far = viewDist.cameraFar;
+          ctx.camera.updateProjectionMatrix();
+        }
+      }
 
       // ADS中は FOV を狭める（見回り項目 (1)：BASE_FOV 70 → ADS_FOV 55 へ補間）。
       // スコープ付き武器の ADS 中はさらに SCOPE_FOV 20 まで狭める（0702 #5）。

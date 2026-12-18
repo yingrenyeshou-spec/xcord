@@ -27,6 +27,12 @@ let ctx: AudioContext | null = null;
 let master: GainNode | null = null;
 /** 音楽バス（ロビーBGM・エモート音楽）。master の下にぶら下がる。 */
 let musicBus: GainNode | null = null;
+/** 音楽ミックスの出口（コンプレッサー）。リバーブ／ディレイの戻り先。 */
+let musicFxIn: AudioNode | null = null;
+/** 音楽用リバーブ送り（遅延生成。Low 音質では作らない）。 */
+let musicReverbSend: GainNode | null = null;
+/** 音楽用ディレイ送り（付点8分・フィードバック付き。遅延生成）。 */
+let musicDelaySend: GainNode | null = null;
 /** 効果音バス（playSound の全音・風ループ・足音）。master の下にぶら下がる。 */
 let sfxBus: GainNode | null = null;
 let noiseBuf: AudioBuffer | null = null;
@@ -572,7 +578,19 @@ export function initAudio(): void {
       master.connect(ctx.destination);
       musicBus = ctx.createGain();
       musicBus.gain.value = volumes.music;
-      musicBus.connect(master);
+      // 音楽バスのミックス（2026-12-19 BGM作り直し）：
+      // musicBus → コンプレッサー → master。ドラム＋ベース＋パッド＋
+      // メロディが重なっても潰れず、音量も稼げる。
+      const musicComp = ctx.createDynamicsCompressor();
+      musicComp.threshold.value = -18;
+      musicComp.knee.value = 18;
+      musicComp.ratio.value = 4;
+      musicComp.attack.value = 0.004;
+      musicComp.release.value = 0.18;
+      musicBus.connect(musicComp);
+      musicComp.connect(master);
+      // 音楽用リバーブ／ディレイの送り（ensureMusicFx が遅延生成する）。
+      musicFxIn = musicComp;
       sfxBus = ctx.createGain();
       sfxBus.gain.value = volumes.sfx;
       sfxBus.connect(master);
@@ -611,8 +629,10 @@ export function setMuted(m: boolean): void {
 
 const BGM_KEY = "xcord:fortnite-bgm-enabled";
 const BGM_TRACK_KEY = "xcord:fortnite-bgm-track";
-/** 1小節の長さ（秒）。4小節で 1ループ（16秒）。 */
-export const LOBBY_BGM_BAR_SECONDS = 4;
+/** 1小節の長さ（秒）。4小節で 1ループ（10秒）。96BPM。
+ * 旧 4秒/小節（60BPM）は遅すぎて「間延びした電子音」に聞こえたため
+ * 2026-12-19 に作り直した。 */
+export const LOBBY_BGM_BAR_SECONDS = 2.5;
 
 /** ロビーBGMの入手経路（1902 #2）。本家は Default だけが初期解放で、
  * 他の曲はバトルパス／ショップ／クエストなどから入手する。
@@ -1309,33 +1329,315 @@ export function isLobbyBgmPlaying(): boolean {
   return bgmTimer !== null;
 }
 
+// ---- BGM 編曲エンジン（2026-12-19 作り直し） ----
+// 旧編曲の問題：60BPM・純音サイン波のメロディ＋三角波パッド＋全音符ベース
+// だけ。ドラム無し、リバーブ／ディレイ無し、ステレオ幅無し、音量も
+// 0.035〜0.05（master 0.5 × music 0.8 で実効 0.014〜0.02）と極小で、
+// 「音楽」ではなく電子音の羅列に聞こえた。
+// 新編曲：96BPM。キック／スネア（クラップ）／ハット、シンコペーション
+// するベース、デチューンしたノコギリ波パッド（ローパス＋ゆっくりした
+// アタック、9th／7th のテンション追加）、プラック系メロディ（休符と
+// 強弱、付点8分ディレイ＋リバーブ送り）、オフビートのコードスタブ。
+// トラック定義（chords／melody）は従来のまま使うため、入手経路・装備・
+// Moments の仕組みは無変更。Low 音質では層を減らし送りも切る。
+
+/** 音楽用リバーブ／ディレイを遅延生成する（High のみ。1回だけ）。 */
+function ensureMusicFx(): void {
+  if (!ctx || !musicFxIn || musicReverbSend) return;
+  if (!isReverbEnabled()) return;
+  try {
+    // リバーブ：2.6秒の指数減衰ノイズIR（ステレオで左右を変える）。
+    const convolver = ctx.createConvolver();
+    const len = Math.floor(ctx.sampleRate * 2.6);
+    const ir = ctx.createBuffer(2, len, ctx.sampleRate);
+    for (let ch = 0; ch < 2; ch++) {
+      const data = ir.getChannelData(ch);
+      for (let i = 0; i < len; i++) {
+        data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.6);
+      }
+    }
+    convolver.buffer = ir;
+    const revGain = ctx.createGain();
+    revGain.gain.value = 0.5;
+    musicReverbSend = ctx.createGain();
+    musicReverbSend.gain.value = 1;
+    musicReverbSend.connect(convolver);
+    convolver.connect(revGain);
+    revGain.connect(musicFxIn);
+    // ディレイ：付点8分（96BPM で 0.46875秒）。戻りはローパスで暗くし、
+    // フィードバック 0.34 で 3〜4 回の山びこにする。
+    const delay = ctx.createDelay(1);
+    delay.delayTime.value = (LOBBY_BGM_BAR_SECONDS / 8) * 1.5;
+    const fbFilter = ctx.createBiquadFilter();
+    fbFilter.type = "lowpass";
+    fbFilter.frequency.value = 2600;
+    const fbGain = ctx.createGain();
+    fbGain.gain.value = 0.34;
+    const delayGain = ctx.createGain();
+    delayGain.gain.value = 0.32;
+    musicDelaySend = ctx.createGain();
+    musicDelaySend.gain.value = 1;
+    musicDelaySend.connect(delay);
+    delay.connect(fbFilter);
+    fbFilter.connect(fbGain);
+    fbGain.connect(delay);
+    delay.connect(delayGain);
+    delayGain.connect(musicFxIn);
+  } catch {
+    musicReverbSend = null;
+    musicDelaySend = null;
+  }
+}
+
+interface MusicNoteOpts {
+  type?: OscillatorType;
+  /** ローパスのカットオフ（Hz）。省略時はフィルタなし。 */
+  cutoff?: number;
+  /** アタック（秒）。既定 0.005。 */
+  attack?: number;
+  /** ステレオ位置 -1..1。 */
+  pan?: number;
+  /** リバーブ送り量 0..1。 */
+  reverb?: number;
+  /** ディレイ送り量 0..1。 */
+  delay?: number;
+  /** デチューン（セント）。指定時は ± の2声にする。 */
+  detunePair?: number;
+  /** 持続音（パッド用）。dur の8割まで音量を保ってから離す。 */
+  sustain?: boolean;
+}
+
+/** BGM 用の1音（絶対時刻 t0・秒）。musicBus へ送り、必要なら FX 送りも付ける。 */
+function musicNote(
+  freq: number,
+  t0: number,
+  dur: number,
+  vol: number,
+  opts: MusicNoteOpts = {},
+): void {
+  if (!ctx || !musicBus) return;
+  const out = ctx.createGain();
+  out.gain.value = 1;
+  let head: AudioNode = out;
+  if (opts.cutoff) {
+    const filter = ctx.createBiquadFilter();
+    filter.type = "lowpass";
+    filter.frequency.value = opts.cutoff;
+    filter.Q.value = 0.4;
+    out.connect(filter);
+    head = filter;
+  }
+  if (opts.pan !== undefined && typeof ctx.createStereoPanner === "function") {
+    const panner = ctx.createStereoPanner();
+    panner.pan.value = Math.max(-1, Math.min(1, opts.pan));
+    head.connect(panner);
+    head = panner;
+  }
+  head.connect(musicBus);
+  if (opts.reverb && musicReverbSend) {
+    const send = ctx.createGain();
+    send.gain.value = opts.reverb;
+    head.connect(send);
+    send.connect(musicReverbSend);
+  }
+  if (opts.delay && musicDelaySend) {
+    const send = ctx.createGain();
+    send.gain.value = opts.delay;
+    head.connect(send);
+    send.connect(musicDelaySend);
+  }
+  const attack = opts.attack ?? 0.005;
+  const env = ctx.createGain();
+  env.gain.setValueAtTime(0.0001, t0);
+  env.gain.exponentialRampToValueAtTime(Math.max(0.0001, vol), t0 + attack);
+  if (opts.sustain) {
+    env.gain.setTargetAtTime(vol * 0.85, t0 + attack, dur / 2);
+    env.gain.setTargetAtTime(0.0001, t0 + dur * 0.82, 0.22);
+  } else {
+    env.gain.setTargetAtTime(0.0001, t0 + attack, Math.max(0.03, dur / 3.2));
+  }
+  env.connect(out);
+  const detunes = opts.detunePair ? [-opts.detunePair, opts.detunePair] : [0];
+  for (const cents of detunes) {
+    const osc = ctx.createOscillator();
+    osc.type = opts.type ?? "sine";
+    osc.frequency.setValueAtTime(Math.max(1, freq), t0);
+    osc.detune.value = cents;
+    osc.connect(env);
+    osc.start(t0);
+    osc.stop(t0 + dur + 0.4);
+  }
+}
+
+/** BGM 用のノイズ1発（ハット／スネア）。musicBus 直結で声数制限の対象外。 */
+function musicNoise(
+  t0: number,
+  dur: number,
+  vol: number,
+  filterType: BiquadFilterType,
+  filterFreq: number,
+  pan = 0,
+): void {
+  if (!ctx || !musicBus) return;
+  const buf = getNoiseBuffer();
+  if (!buf) return;
+  const src = ctx.createBufferSource();
+  src.buffer = buf;
+  src.loop = true;
+  src.playbackRate.value = 1;
+  const filter = ctx.createBiquadFilter();
+  filter.type = filterType;
+  filter.frequency.value = filterFreq;
+  filter.Q.value = 0.8;
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.0001, t0);
+  g.gain.exponentialRampToValueAtTime(Math.max(0.0001, vol), t0 + 0.003);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  src.connect(filter);
+  filter.connect(g);
+  if (pan !== 0 && typeof ctx.createStereoPanner === "function") {
+    const panner = ctx.createStereoPanner();
+    panner.pan.value = pan;
+    g.connect(panner);
+    panner.connect(musicBus);
+  } else {
+    g.connect(musicBus);
+  }
+  src.start(t0);
+  src.stop(t0 + dur + 0.05);
+}
+
+/** キック（サイン波のピッチドロップ）。 */
+function musicKick(t0: number, vol: number): void {
+  if (!ctx || !musicBus) return;
+  const osc = ctx.createOscillator();
+  const g = ctx.createGain();
+  osc.type = "sine";
+  osc.frequency.setValueAtTime(128, t0);
+  osc.frequency.exponentialRampToValueAtTime(44, t0 + 0.11);
+  g.gain.setValueAtTime(0.0001, t0);
+  g.gain.exponentialRampToValueAtTime(vol, t0 + 0.004);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.24);
+  osc.connect(g);
+  g.connect(musicBus);
+  osc.start(t0);
+  osc.stop(t0 + 0.3);
+}
+
 function scheduleBgmBar(barIndex: number, barStart: number): void {
   if (!ctx) return;
-  const when = Math.max(0, barStart - ctx.currentTime);
+  ensureMusicFx();
   // トラックは小節ごとに読み直す（ロッカーでの変更を再生中に反映する）。
   // Moments の上書き（勝利・バス降下時）があるときはそちらを優先する。
   const track = bgmTrackOverride ?? getLobbyBgmTrack();
-  const chords = track.chords;
-  const melody = track.melody;
-  const chord = chords[barIndex % chords.length];
-  const dest = musicBus ?? undefined;
-  // パッド：コードの3音をゆっくり鳴らす（音量は控えめ）。
-  // Low（2330 #13）：声の数を減らすためルート＋3度だけにする（5度を省く）。
-  // 残響（2330 #13）：オクターブ重ねのキラキラ層は High のときだけ鳴らす。
-  const padNotes = isReverbEnabled() ? chord : chord.slice(0, 2);
-  for (const freq of padNotes) {
-    tone(freq, LOBBY_BGM_BAR_SECONDS - 0.2, "triangle", 0.035, when, undefined, dest);
-    if (isReverbEnabled()) {
-      tone(freq * 2, LOBBY_BGM_BAR_SECONDS - 0.2, "sine", 0.012, when, undefined, dest);
+  const chord = track.chords[barIndex % track.chords.length];
+  const mel = track.melody[barIndex % track.melody.length];
+  const bar = LOBBY_BGM_BAR_SECONDS;
+  const beat = bar / 4;
+  const eighth = bar / 8;
+  const rich = isReverbEnabled();
+  const root = chord[0];
+  // コードの長短（ルート→3度の比）からテンションを決める。
+  const thirdRatio = chord[1] / root;
+  const isMinor = thirdRatio < 1.22;
+  const seventh = root * 2 * (isMinor ? 1.782 : 1.888); // b7 / maj7
+  const ninth = root * 2 * 1.122; // 9th
+
+  // パッド：1オクターブ上のボイシング＋テンション。デチューンした
+  // ノコギリ波をローパスで丸め、ゆっくり立ち上げる（旧：三角波の全音符）。
+  const padNotes = rich
+    ? [chord[0] * 2, chord[1] * 2, chord[2] * 2, seventh, ninth]
+    : [chord[0] * 2, chord[1] * 2];
+  padNotes.forEach((freq, i) => {
+    musicNote(freq, barStart, bar + 0.3, i < 3 ? 0.02 : 0.01, {
+      type: "sawtooth",
+      cutoff: 1150,
+      attack: 0.45,
+      sustain: true,
+      pan: (i - (padNotes.length - 1) / 2) * 0.22,
+      detunePair: rich ? 7 : undefined,
+      reverb: rich ? 0.55 : 0,
+    });
+  });
+
+  // ベース：8分のシンコペーション（ルート中心、4拍目裏で5度／オクターブ）。
+  const bassPattern: (number | null)[] = [
+    1, null, 1, null, 1, null, 1.5, 2,
+  ];
+  bassPattern.forEach((mult, i) => {
+    if (mult === null) return;
+    const t0 = barStart + i * eighth;
+    musicNote(root * mult, t0, eighth * 1.7, 0.16, { type: "sine" });
+    musicNote(root * mult * 2, t0, eighth * 0.9, 0.035, {
+      type: "triangle",
+      cutoff: 700,
+    });
+  });
+
+  // ドラム：キック 1・3拍目（＋4拍目裏のゴースト）、スネア 2・4拍目、
+  // ハットは8分裏拍中心で控えめに（ノイズ感を出さない音量）。
+  musicKick(barStart, 0.5);
+  musicKick(barStart + beat * 2, 0.46);
+  if (rich) musicKick(barStart + beat * 3.5, 0.22);
+  for (const b of [1, 3]) {
+    const t0 = barStart + beat * b;
+    musicNoise(t0, 0.13, 0.11, "bandpass", 1900);
+    musicNoise(t0, 0.05, 0.05, "highpass", 5200);
+    musicNote(196, t0, 0.09, 0.05, { type: "triangle" });
+  }
+  if (rich) {
+    for (let i = 0; i < 8; i++) {
+      const offbeat = i % 2 === 1;
+      musicNoise(
+        barStart + i * eighth,
+        offbeat ? 0.09 : 0.04,
+        offbeat ? 0.045 : 0.02,
+        "highpass",
+        7800,
+        offbeat ? 0.25 : -0.25,
+      );
     }
   }
-  // ベース：ルート音を低く1音。
-  tone(chord[0] / 2, LOBBY_BGM_BAR_SECONDS - 0.2, "sine", 0.05, when, undefined, dest);
-  // メロディ：8分音符×8。
-  const mel = melody[barIndex % melody.length];
-  const step = LOBBY_BGM_BAR_SECONDS / mel.length;
+
+  // コードスタブ：2拍目裏・4拍目裏に短く（ファンク寄りの押し）。
+  if (rich) {
+    for (const at of [beat * 1.5, beat * 3.5]) {
+      chord.forEach((freq, i) => {
+        musicNote(freq * 4, barStart + at, 0.16, 0.02, {
+          type: "triangle",
+          cutoff: 2400,
+          pan: (i - 1) * 0.3,
+          reverb: 0.3,
+        });
+      });
+    }
+  }
+
+  // メロディ：プラック（三角波＋オクターブ上のサイン）。全8分を埋めず、
+  // 決定的な休符パターンでフレーズにする。4小節目は1オクターブ上げて
+  // ループの山を作る。ディレイ＋リバーブで奥行きを付ける。
+  const restPattern = [false, false, true, false, false, true, false, false];
+  const octaveUp = barIndex % track.chords.length === track.chords.length - 1;
   mel.forEach((freq, i) => {
-    tone(freq, step * 0.9, "sine", 0.05, when + i * step, undefined, dest);
+    if (restPattern[i] && i !== 0) return;
+    const f = octaveUp ? freq * 2 : freq;
+    const accent = i % 2 === 0;
+    const t0 = barStart + i * eighth;
+    musicNote(f, t0, eighth * 2.4, accent ? 0.13 : 0.095, {
+      type: "triangle",
+      cutoff: 3200,
+      pan: 0.08,
+      reverb: rich ? 0.4 : 0,
+      delay: rich ? 0.5 : 0,
+    });
+    if (rich) {
+      musicNote(f * 2, t0, eighth * 1.4, 0.028, {
+        type: "sine",
+        pan: -0.12,
+        reverb: 0.5,
+        delay: 0.4,
+      });
+    }
   });
 }
 
@@ -1401,10 +1703,10 @@ export function stopLobbyBgm(): void {
 // 流し、stopLobbyBgm() でロビーBGMへ戻る。
 // ・セレブレーション：勝利ファンファーレ（victory・約4.7秒）のあと、
 //   選ばれたセレブレーション音楽を流す（勝利画面にいる間は流れ続ける）。
-// ・イントロ：バスから降りた瞬間に選ばれたイントロ音楽を1ループ（16秒）だけ
+// ・イントロ：バスから降りた瞬間に選ばれたイントロ音楽を1ループ（10秒）だけ
 //   流し、自動で止める（試合中に BGM が流れ続けない＝本家BRと同じ）。
 
-/** Moments イントロの長さ（秒。ロビーBGM 1ループ＝4小節×4秒）。 */
+/** Moments イントロの長さ（秒。ロビーBGM 1ループ＝4小節×2.5秒）。 */
 export const MOMENT_INTRO_SECONDS = LOBBY_BGM_BAR_SECONDS * 4;
 
 let momentIntroTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1491,7 +1793,7 @@ export function playMusicalContrailTrack(_trackId: string): boolean {
 
 /**
  * バス降下時のイントロ音楽を開始する。装備中のロビーBGMを1ループ
- * （16秒）だけ流し、自動で止める。すでに再生中なら何もしない。
+ * （10秒）だけ流し、自動で止める。すでに再生中なら何もしない。
  * ロビーBGM がオフの設定でも鳴らさない（設定を尊重する）。
  * contrailId（任意）：装備中のコントレイルID。ミュージカルコントレイルが
  * 登録されていればそのトラックで上書きする（B-10）。実音源が無い現状は
@@ -1961,6 +2263,41 @@ interface WindLoop {
   rate: number;
 }
 
+let windNoiseBuf: AudioBuffer | null = null;
+
+/**
+ * 風ループ専用のピンクノイズ風バッファ（2026-12-19 ノイズ修正）。
+ * 従来は白色ノイズ（getNoiseBuffer）をそのままループしていたため、
+ * 高域が強く「ザー」というノイズに聞こえたうえ、1秒ごとのループ境界で
+ * 波形が不連続になりクリックも混ざった。ここでは低域寄りのピンクノイズを
+ * 2秒分生成し、末尾0.1秒を先頭へクロスフェードして境界を消す。
+ * 短い効果音（noise()）は従来の白色ノイズのまま（銃声等の質感を変えない）。
+ */
+function getWindNoiseBuffer(): AudioBuffer | null {
+  if (!ctx) return null;
+  if (!windNoiseBuf) {
+    const len = Math.floor(ctx.sampleRate * 2);
+    windNoiseBuf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = windNoiseBuf.getChannelData(0);
+    // Paul Kellet のピンクノイズ近似フィルタ。
+    let b0 = 0, b1 = 0, b2 = 0;
+    for (let i = 0; i < len; i++) {
+      const white = Math.random() * 2 - 1;
+      b0 = 0.99765 * b0 + white * 0.099046;
+      b1 = 0.963 * b1 + white * 0.2965164;
+      b2 = 0.57 * b2 + white * 1.0526913;
+      data[i] = (b0 + b1 + b2 + white * 0.1848) * 0.22;
+    }
+    // ループ境界のクロスフェード（末尾を先頭へなじませる）。
+    const fade = Math.floor(ctx.sampleRate * 0.1);
+    for (let i = 0; i < fade; i++) {
+      const t = i / fade;
+      data[len - fade + i] = data[len - fade + i] * (1 - t) + data[i] * t;
+    }
+  }
+  return windNoiseBuf;
+}
+
 let gliderWind: WindLoop | null = null;
 let stormWind: WindLoop | null = null;
 
@@ -1969,7 +2306,7 @@ function startWindLoop(
   filterFreq: number,
 ): WindLoop | null {
   if (!ctx || !sfxBus) return null;
-  const buf = getNoiseBuffer();
+  const buf = getWindNoiseBuffer();
   if (!buf) return null;
   const src = ctx.createBufferSource();
   src.buffer = buf;
@@ -1977,6 +2314,8 @@ function startWindLoop(
   const filter = ctx.createBiquadFilter();
   filter.type = filterType;
   filter.frequency.value = filterFreq;
+  // bandpass のピークを抑えて耳障りな帯域の張り付きを防ぐ。
+  filter.Q.value = 0.6;
   const gain = ctx.createGain();
   gain.gain.value = 0.0001;
   src.connect(filter);
@@ -2065,7 +2404,7 @@ export function startStormWind(): void {
   if (stormWind) return;
   initAudio();
   stormWind = startWindLoop("lowpass", 300);
-  setWindLevel(stormWind, 0.6);
+  setWindLevel(stormWind, 0.35);
 }
 
 export function isStormWindPlaying(): boolean {
@@ -2081,6 +2420,9 @@ export function stopStormWind(): void {
 // 公式v10.00「Ambient sound no longer cuts out when players walk between
 // biomes」— バイオームごとにアンビエント音がある。公式v8.10「Removed outdoor
 // ambient sounds when gliding」— グライダー中は屋外アンビエント音を除去。
+// 音量は 2026-12-19 に大幅に下げた（旧 0.45〜0.55 は白色ノイズ×
+// ゲイン0.35×マスター0.5 で常時「ザー」と鳴るノイズに聞こえた。
+// 現在 0.12〜0.16＋ピンクノイズで、背景の気配程度に留める）。
 // バイオーム判定は fortniteWorld.ts:45-50／fortniteTerrain.ts:86-91 と同じ
 // 数値・同じ順番のローカル実装（biomeAt。あちらと同じく並行作業のため
 // import ではなくローカルに置く流儀）。ループ自体は既存の startWindLoop 系を
@@ -2100,17 +2442,17 @@ export function biomeAmbientParams(biome: BiomeKind): {
   switch (biome) {
     case "snow":
       // 雪原：こもった低い風（高域を落とす）。
-      return { filterType: "lowpass", filterFreq: 400, level: 0.45 };
+      return { filterType: "lowpass", filterFreq: 400, level: 0.13 };
     case "cherry":
       // 桜：軽い高めの風（花びらの気配）。
-      return { filterType: "bandpass", filterFreq: 900, level: 0.5 };
+      return { filterType: "bandpass", filterFreq: 650, level: 0.14 };
     case "desert":
       // 砂漠：乾いた低い風（やや強め）。
-      return { filterType: "lowpass", filterFreq: 250, level: 0.55 };
+      return { filterType: "lowpass", filterFreq: 250, level: 0.16 };
     case "grass":
     default:
       // 草原：標準の風。
-      return { filterType: "bandpass", filterFreq: 700, level: 0.5 };
+      return { filterType: "bandpass", filterFreq: 500, level: 0.14 };
   }
 }
 
@@ -2172,7 +2514,7 @@ export function setBiomeAmbient(
   stopBiomeAmbient();
   initAudio();
   const params = nearWater
-    ? { filterType: "lowpass" as BiquadFilterType, filterFreq: 500, level: 0.4 }
+    ? { filterType: "lowpass" as BiquadFilterType, filterFreq: 500, level: 0.12 }
     : biomeAmbientParams(biome);
   biomeWind = startWindLoop(params.filterType, params.filterFreq);
   if (biomeWind) {
@@ -2220,11 +2562,17 @@ export function startBusEngine(): void {
   initAudio();
   if (!ctx || !sfxBus) return;
   const wind = startWindLoop("lowpass", 250);
-  if (wind) setWindLevel(wind, 0.7);
+  if (wind) setWindLevel(wind, 0.32);
   const oscGain = ctx.createGain();
   oscGain.gain.value = 0.0001;
-  oscGain.gain.setTargetAtTime(0.22, ctx.currentTime, 0.2);
-  oscGain.connect(sfxBus);
+  // 2026-12-19：旧 0.22 の生 sawtooth はブザーのようなノイズに聞こえた。
+  // 音量を下げ、200Hz ローパスを通して低い唸りだけを残す。
+  oscGain.gain.setTargetAtTime(0.06, ctx.currentTime, 0.2);
+  const oscFilter = ctx.createBiquadFilter();
+  oscFilter.type = "lowpass";
+  oscFilter.frequency.value = 200;
+  oscGain.connect(oscFilter);
+  oscFilter.connect(sfxBus);
   const osc1 = ctx.createOscillator();
   osc1.type = "sawtooth";
   osc1.frequency.value = 55;
@@ -2461,6 +2809,9 @@ export function stopAllAudioLoops(): void {
   stopAllBotEmoteMusic();
   stopGliderWind();
   stopStormWind();
+  // 2026-12-19：バイオームアンビエントが停止対象から漏れていて、
+  // 試合終了・アンマウント後も風ノイズが鳴り続けるリークだった。
+  stopBiomeAmbient();
   stopBusEngine();
   stopStormAmbient();
   stopStormTick();
