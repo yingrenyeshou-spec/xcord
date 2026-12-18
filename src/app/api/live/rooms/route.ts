@@ -20,15 +20,18 @@ export async function GET() {
   if (isRateLimited(`live-list:${viewerId}`, 60, 60_000)) {
     return NextResponse.json({ error: "配信一覧の取得回数が多すぎます" }, { status: 429 });
   }
-  // 開始前のまま放置された配信は期限切れにして、新規作成を塞がないようにする
+  // 開始前・予約済みの期限切れ整理は1回の UPDATE にまとめる。
+  // 以前は一覧を開くたびに直列で2回 UPDATE しており、一覧APIの待ち時間と
+  // DB往復が無駄に増えていた。条件・更新内容は従来と同じ。
+  const now = new Date();
   await prisma.liveStream.updateMany({
-    where: { status: "starting", createdAt: { lt: new Date(Date.now() - LIVE_STARTING_TTL_MS) } },
-    data: { status: "ended", endedAt: new Date() },
-  }).catch(() => undefined);
-  // 予約時刻を24時間過ぎた予約は終了扱いにして、予約枠を食い続けないようにする
-  await prisma.liveStream.updateMany({
-    where: { status: "scheduled", scheduledAt: { lt: new Date(Date.now() - 24 * 60 * 60_000) } },
-    data: { status: "ended", endedAt: new Date() },
+    where: {
+      OR: [
+        { status: "starting", createdAt: { lt: new Date(now.getTime() - LIVE_STARTING_TTL_MS) } },
+        { status: "scheduled", scheduledAt: { lt: new Date(now.getTime() - 24 * 60 * 60_000) } },
+      ],
+    },
+    data: { status: "ended", endedAt: now },
   }).catch(() => undefined);
   const rows = await prisma.liveStream.findMany({
     // 自分の開始前配信も出す（作成後に一覧へ戻っても迷子にならない）。
@@ -62,7 +65,12 @@ export async function GET() {
     return (!s.creator.isPrivate && s.visibility === "public") || followedIds.has(s.creatorId);
   });
   const service = liveKitRoomService();
-  const reconciled = await Promise.all(visible.map(async (s) => {
+  // APIレスポンスは最大40件なので、LiveKit照会も先頭40候補に限定する。
+  // DBでは可視性フィルタ用に120件取得するが、全件に listParticipants を
+  // 発行すると一覧を開くたびに最大120回の外部API呼び出しが発生していた。
+  // 可視性判定は既に完了しており、visible はDBの並び順を維持している。
+  const reconcileCandidates = visible.slice(0, 40);
+  const reconciled = await Promise.all(reconcileCandidates.map(async (s) => {
     let viewerCount = 0;
     let status = s.status;
     let startedAt = s.startedAt;
