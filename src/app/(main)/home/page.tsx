@@ -4,6 +4,7 @@ import useSWR from "swr";
 import Link from "next/link";
 import { Sparkles, RefreshCw, Pin, TrendingUp, Hash, Clapperboard, MoreHorizontal, Users, X, BookOpen, ArrowUp } from "lucide-react";
 import PostComposer from "@/components/PostComposer";
+import ExperiencePageHeader from "@/components/ExperiencePageHeader";
 import PostCard from "@/components/PostCard";
 import StoriesBar from "@/components/StoriesBar";
 import BdrStrip from "@/components/BdrStrip";
@@ -2562,6 +2563,13 @@ export default function HomePage() {
           });
         }}
       >
+        <ExperiencePageHeader
+          compact
+          eyebrow="YOUR SPACE"
+          title="ホーム"
+          description="おすすめとフォロー中の最新ポスト"
+          icon={<Sparkles size={19} />}
+        />
         <header className="sticky top-0 bg-primary/90 backdrop-blur-xl border-b border-app z-10">
           <div className="flex relative overflow-x-auto">
             <TabBtn active={scope === "recommended"} onClick={() => handleScopeTab("recommended")}>おすすめ</TabBtn>

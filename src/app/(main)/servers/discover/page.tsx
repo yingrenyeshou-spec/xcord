@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Users, Hash, ArrowLeft, Plus, Search } from "lucide-react";
 import CreateServerModal from "@/components/CreateServerModal";
+import ExperiencePageHeader from "@/components/ExperiencePageHeader";
 import { optimizedImageUrl, isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
@@ -59,13 +60,19 @@ export default function DiscoverServersPage() {
 
   return (
     <div className="flex-1 overflow-y-auto p-6 max-w-6xl mx-auto w-full">
-      <div className="flex items-center gap-3 mb-4">
-        <Link href="/home" className="text-muted hover:text-primary"><ArrowLeft size={20} /></Link>
-        <h1 className="text-2xl font-bold flex-1">サーバーを探す</h1>
-        <button onClick={() => setShowCreate(true)} className="btn inline-flex items-center gap-1.5">
-          <Plus size={16} /> サーバーを作成
-        </button>
-      </div>
+      <ExperiencePageHeader
+        eyebrow="FIND YOUR PEOPLE"
+        title="サーバーを探す"
+        description="興味のあるコミュニティに参加して、会話やイベントを楽しもう。"
+        icon={<Users size={21} />}
+      >
+        <div className="flex items-center gap-2">
+          <Link href="/home" className="xc-experience-hero__action">ホーム</Link>
+          <button onClick={() => setShowCreate(true)} className="xc-experience-hero__action inline-flex items-center gap-2">
+            <Plus size={15} />作成
+          </button>
+        </div>
+      </ExperiencePageHeader>
 
       <div className="flex gap-2 mb-4">
         <div className="relative flex-1">

@@ -1,6 +1,5 @@
 "use client";
 // ILLIT ミュージック (/music)。Spotify 風の音楽ページ。
-// ILLIT の全曲 (シンセ再現) を一覧・再生し、プレイリストの作成・編集もできる。
 // 再生そのものはグローバルプレイヤー (IllitBgmPlayer / illitBgm.ts) が担い、
 // このページは UI だけ。ページ遷移しても音は途切れない。
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -11,6 +10,7 @@ import {
   ChevronUp, ChevronDown, ChevronLeft, ChevronRight, X, ListMusic, Heart, Sparkles,
   ScrollText, RotateCcw, Dices, ListPlus, LayoutGrid, List, MoreHorizontal, Clapperboard, ArrowUpRight, Gamepad2, Copy, Check, Library,
 } from "lucide-react";
+import Link from "next/link";
 import {
   ALL_MUSIC_SONGS,
   MUSIC_ARTISTS,
@@ -67,10 +67,8 @@ import {
 import { jacketStyle, CoverImage } from "@/components/SongCover";
 import PlayerBarSongInfo, { useLastPlayedSongId } from "@/components/PlayerBarSongInfo";
 import LyricsFloat, { loadLyricsFloatOpen, saveLyricsFloatOpen } from "@/components/LyricsFloat";
-import MvPlayer from "@/components/MvPlayer";
-import MvShelf, { getMvSongs } from "@/components/MvShelf";
+import { getMvSongs } from "@/lib/mvSongs";
 import MusicKeyboardSeek from "@/components/MusicKeyboardSeek";
-import Link from "next/link";
 import { hasMv } from "@/lib/mvLibrary";
 import {
   buildRecommendations,
@@ -105,8 +103,6 @@ import {
   type MusicFilters,
   type MusicLengthFilter,
 } from "@/lib/musicFilters";
-import AlbumGrid from "@/components/AlbumGrid";
-import MusicQueuePanel from "@/components/MusicQueuePanel";
 import {
   buildArtistRadioQueue,
   buildRadioQueue,
@@ -118,24 +114,25 @@ import {
   type RadioStation,
 } from "@/lib/musicRadio";
 import { MusicRadioStation, RadioArtistButton, RadioSongButton, RadioSongButtonWide } from "@/components/MusicRadio";
-import MusicMixes from "@/components/MusicMixes";
 import MusicHero from "@/components/MusicHero";
 import { EqualizerBars, ListenStreakStrip, MusicEmptyState, pickMusicQuip } from "@/components/MusicCraft";
 import type { NowPlayingMode } from "@/components/MusicNowPlaying";
+import DeferredMount from "@/components/DeferredMount";
+
+// 大型・補助UIは必要な場所で初めてロードする。スクロール棚は DeferredMount と組み合わせる。
+const MvPlayer = dynamic(() => import("@/components/MvPlayer"), { ssr: false });
+const MvShelf = dynamic(() => import("@/components/MvShelf"), { ssr: false });
+const AlbumGrid = dynamic(() => import("@/components/AlbumGrid"), { ssr: false });
+const MusicQueuePanel = dynamic(() => import("@/components/MusicQueuePanel"), { ssr: false });
+const MusicMixes = dynamic(() => import("@/components/MusicMixes"), { ssr: false });
+const MusicNowPlaying = dynamic(() => import("@/components/MusicNowPlaying"), { ssr: false });
+
 // Amazon Music ダウンロード＋ダウンロード済み曲の再生 (2026-12-16)。
-// ページ本体を重くしないよう遅延読み込みする。
-const AmazonMusicDownloader = dynamic(() => import("@/components/AmazonMusicDownloader"), {
-  ssr: false,
-});
-const DownloadedTracks = dynamic(() => import("@/components/DownloadedTracks"), {
-  ssr: false,
-});
+const AmazonMusicDownloader = dynamic(() => import("@/components/AmazonMusicDownloader"), { ssr: false });
+const DownloadedTracks = dynamic(() => import("@/components/DownloadedTracks"), { ssr: false });
 const MusicWrapped = dynamic(() => import("@/components/MusicWrapped"), { ssr: false });
 const MusicLyricsSearch = dynamic(() => import("@/components/MusicLyricsSearch"), { ssr: false });
 const MusicPlaybackSettings = dynamic(() => import("@/components/MusicPlaybackSettings"), { ssr: false });
-const MusicNowPlaying = dynamic(() => import("@/components/MusicNowPlaying"), {
-  ssr: false,
-});
 
 function formatDuration(sec?: number): string {
   if (sec === undefined || sec === null) return "";
@@ -341,7 +338,7 @@ export default function MusicPage() {
         recordMusicPlay(st.songId);
         setHistoryVersion((v) => v + 1);
       }
-    }, 500);
+    }, 1000);
     return () => {
       window.removeEventListener(ILLIT_PLAYER_EVENT, onPlayer);
       clearInterval(timer);
@@ -1512,7 +1509,9 @@ export default function MusicPage() {
                 {/* ミックス (今週の発見・お気に入りミックス)。お気に入り・プレイリスト・検索中は出さない。 */}
                 {!favView && !selectedPlaylist && !narrowing && (
                   <div className="card p-3 mb-4">
-                    <MusicMixes />
+                    <DeferredMount minHeight={132}>
+                      <MusicMixes />
+                    </DeferredMount>
                   </div>
                 )}
                 {/* 人気の曲 (P1-5)。お気に入り・プレイリスト・検索中は出さない。 */}
@@ -1787,10 +1786,16 @@ export default function MusicPage() {
                 )}
                 {/* アルバム (P1-1)。よく聴くアルバム順。お気に入り・プレイリスト・検索中は出さない。 */}
                 {!favView && !selectedPlaylist && !narrowing && (
-                  <AlbumGrid albums={popularAlbums} title="アルバム" />
+                  <DeferredMount minHeight={164}>
+                    <AlbumGrid albums={popularAlbums} title="アルバム" />
+                  </DeferredMount>
                 )}
                 {/* MVのある曲シェルフ (MV最大化ラウンド 2026-11-22)。お気に入り・検索中でも表示される位置。 */}
-                {!filtersActive && <MvShelf />}
+                {!filtersActive && (
+                  <DeferredMount minHeight={190}>
+                    <MvShelf />
+                  </DeferredMount>
+                )}
                 {narrowing && (
                   <p className="text-sm font-bold mb-3">
                     {query.trim() ? `「${query.trim()}」に合う曲` : "条件に合う曲"} {visibleSongs.length} 曲
@@ -2215,7 +2220,7 @@ export default function MusicPage() {
           </div>
         )}
         {/* フルスクリーン再生 (P1-3。モーダル) */}
-        <MusicNowPlaying
+        {nowPlayingOpen && <MusicNowPlaying
           open={nowPlayingOpen}
           initialMode={nowPlayingMode}
           onClose={() => setNowPlayingOpen(false)}
@@ -2223,9 +2228,9 @@ export default function MusicPage() {
             setNowPlayingOpen(false);
             setMvSong(s);
           }}
-        />
-        {/* MV プレイヤー (曲の「MV」ボタンから開くモーダル) */}
-        <MvPlayer song={mvSong} onClose={() => setMvSong(null)} playlist={mvSongs} onSongChange={setMvSong} />
+        />}
+        {/* MV プレイヤーは開いたときだけロードする。 */}
+        {mvSong && <MvPlayer song={mvSong} onClose={() => setMvSong(null)} playlist={mvSongs} onSongChange={setMvSong} />}
       </div>
     </div>
   );

@@ -1,0 +1,246 @@
+/* Xcord shared premium experience layer.
+   Applied only to editorial workspace headers and scroll surfaces; chat/game/live
+   interaction layouts keep their own specialized visual language. */
+
+:root {
+  --xc-experience-edge: color-mix(in srgb, var(--text-primary) 11%, transparent);
+  --xc-experience-highlight: color-mix(in srgb, var(--accent) 23%, transparent);
+}
+
+.xc-experience-hero {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: clamp(16px, 3vw, 28px);
+  min-width: 0;
+  min-height: 148px;
+  margin: 18px clamp(12px, 2.2vw, 28px) 20px;
+  padding: clamp(20px, 2.8vw, 30px);
+  overflow: hidden;
+  border: 1px solid var(--xc-experience-edge);
+  border-radius: 24px;
+  color: var(--text-primary);
+  background:
+    radial-gradient(ellipse at 92% 12%, var(--xc-experience-highlight), transparent 42%),
+    linear-gradient(118deg,
+      color-mix(in srgb, var(--bg-secondary) 96%, var(--accent) 4%),
+      color-mix(in srgb, var(--bg-primary) 92%, var(--accent) 8%));
+  box-shadow:
+    0 18px 42px rgba(0, 0, 0, .13),
+    inset 0 1px 0 rgba(255, 255, 255, .045);
+}
+
+.xc-experience-hero__grid {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  pointer-events: none;
+  opacity: .22;
+  background-image:
+    linear-gradient(color-mix(in srgb, var(--text-primary) 5%, transparent) 1px, transparent 1px),
+    linear-gradient(90deg, color-mix(in srgb, var(--text-primary) 5%, transparent) 1px, transparent 1px);
+  background-size: 36px 36px;
+  mask-image: linear-gradient(105deg, transparent 4%, #000 62%, #000);
+}
+
+.xc-experience-hero__glow {
+  position: absolute;
+  z-index: -1;
+  top: -88px;
+  right: -42px;
+  width: 260px;
+  height: 260px;
+  border-radius: 50%;
+  pointer-events: none;
+  background: radial-gradient(circle, var(--xc-experience-highlight) 0%, transparent 72%);
+  opacity: .82;
+}
+
+.xc-experience-hero__content {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+}
+
+.xc-experience-hero__icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--panel-border));
+  border-radius: 16px;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 13%, var(--bg-primary));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .07), 0 8px 22px rgba(0, 0, 0, .12);
+}
+
+.xc-experience-hero__copy { min-width: 0; }
+
+.xc-experience-hero__eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 5px;
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: .19em;
+  line-height: 1.4;
+  text-transform: uppercase;
+}
+
+.xc-experience-hero__eyebrow > span {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.xc-experience-hero h1 {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: clamp(24px, 3vw, 34px);
+  font-weight: 900;
+  letter-spacing: -.045em;
+  line-height: 1.12;
+}
+
+.xc-experience-hero__description {
+  max-width: 58ch;
+  margin: 8px 0 0;
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1.65;
+}
+
+.xc-experience-hero__aside {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  flex: none;
+}
+
+.xc-experience-hero__stat {
+  min-width: 92px;
+  padding: 11px 14px;
+  border: 1px solid var(--xc-experience-edge);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--bg-primary) 58%, transparent);
+  text-align: right;
+}
+
+.xc-experience-hero__stat span,
+.xc-experience-hero__stat strong {
+  display: block;
+}
+
+.xc-experience-hero__stat span {
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: .06em;
+}
+
+.xc-experience-hero__stat strong {
+  margin-top: 3px;
+  color: var(--text-primary);
+  font-size: 21px;
+  font-weight: 900;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.xc-experience-hero__action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 42px;
+  padding: 0 16px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  border-radius: 12px;
+  color: white;
+  background: var(--accent-btn);
+  font-size: 12px;
+  font-weight: 850;
+  box-shadow: 0 8px 18px color-mix(in srgb, var(--accent-btn) 24%, transparent);
+  transition: transform 160ms ease, filter 160ms ease, box-shadow 160ms ease;
+}
+
+.xc-experience-hero__action:hover:not(:disabled) {
+  filter: brightness(1.09);
+  transform: translateY(-1px);
+  box-shadow: 0 11px 24px color-mix(in srgb, var(--accent-btn) 30%, transparent);
+}
+
+.xc-experience-hero__action:active:not(:disabled) { transform: translateY(0) scale(.98); }
+.xc-experience-hero__action:disabled { cursor: not-allowed; opacity: .48; }
+.xc-experience-hero__action:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+.xc-experience-hero.is-compact {
+  min-height: 96px;
+  margin-top: 12px;
+  margin-bottom: 14px;
+  padding: 16px 20px;
+  border-radius: 19px;
+}
+
+.xc-experience-hero.is-compact .xc-experience-hero__icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 13px;
+}
+
+.xc-experience-hero.is-compact .xc-experience-hero__eyebrow { margin-bottom: 3px; font-size: 9px; }
+.xc-experience-hero.is-compact h1 { font-size: clamp(21px, 2.4vw, 27px); }
+.xc-experience-hero.is-compact .xc-experience-hero__description { margin-top: 4px; font-size: 12px; }
+
+.notification-center .xc-experience-hero { margin-inline: 16px; }
+
+/* Keep scrollbars from appearing/disappearing with content and shifting page width. */
+.notification-center,
+.timeline-shell { scrollbar-gutter: stable; }
+
+/* Long notification histories: keep offscreen rows out of the active paint/layout
+   work until they approach the viewport, while reserving a realistic row height. */
+.notification-center .notif-row {
+  content-visibility: auto;
+  contain-intrinsic-size: 112px;
+}
+
+/* The DM rail can contain hundreds of conversations; defer offscreen row painting. */
+.discord-dm-sidebar .discord-dm-item {
+  content-visibility: auto;
+  contain-intrinsic-size: 64px;
+}
+
+@media (max-width: 640px) {
+  .xc-experience-hero {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 14px;
+    min-height: 0;
+    margin: 12px 10px 14px;
+    padding: 19px;
+    border-radius: 19px;
+  }
+  .xc-experience-hero__content { gap: 12px; }
+  .xc-experience-hero__icon { width: 44px; height: 44px; border-radius: 13px; }
+  .xc-experience-hero__aside { width: 100%; justify-content: flex-start; }
+  .xc-experience-hero__stat { flex: 1; text-align: left; }
+  .xc-experience-hero.is-compact { min-height: 0; padding: 14px 16px; }
+  .xc-experience-hero.is-compact .xc-experience-hero__description { display: none; }
+  .xc-experience-hero.is-compact .xc-experience-hero__aside { justify-content: flex-end; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .xc-experience-hero__action { transition: none; }
+  .xc-experience-hero__action:hover:not(:disabled) { transform: none; }
+}

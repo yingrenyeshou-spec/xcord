@@ -12,8 +12,8 @@ import MentionText from "@/components/MentionText";
 import MentionInput from "@/components/MentionInput";
 import ImageUploadButton from "@/components/ImageUploadButton";
 import VoiceMessageRecorder from "@/components/VoiceMessageRecorder";
-import GifPicker from "@/components/GifPicker";
-import AttachmentGrid from "@/components/AttachmentGrid";
+const GifPicker = dynamic(() => import("@/components/GifPicker"), { ssr: false });
+const AttachmentGrid = dynamic(() => import("@/components/AttachmentGrid"), { ssr: false });
 import ReactionBar, { aggregateReactions } from "@/components/ReactionBar";
 // 2026-12-14: リアクション追加はホバー/タップ時のアクションバー内ピッカーだけ。
 const EmojiPicker = dynamic(() => import("@/components/EmojiPicker"), { ssr: false });
@@ -95,9 +95,9 @@ export default function DMChatPage() {
 
   const { data: messages, error: messagesLoadError, mutate, isValidating } = useSWR(otherId ? `/api/dm/${otherId}` : null, fetcher, {
     // Socket.IOを即時更新の主経路にし、HTTPは取りこぼし対策として
-    // 表示中だけ10秒間隔で補完する。非表示タブではSWR自体が再検証しない。
-    // 30回/分のAPI制限に余裕を残し、Socket.IOの即時反映を邪魔しない。
-    refreshInterval: 10000,
+    // 表示中だけ30秒間隔で補完する。非表示タブではSWR自体が再検証しない。
+    // 再接続時・フォーカス復帰時も mutate するため、常時10秒ポーリングは不要。
+    refreshInterval: 30000,
     refreshWhenHidden: false,
     refreshWhenOffline: false,
     revalidateOnFocus: true,

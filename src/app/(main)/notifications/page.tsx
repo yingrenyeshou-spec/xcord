@@ -1,8 +1,9 @@
 "use client";
-import { useEffect, useRef, useState, Fragment } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, Fragment } from "react";
 import useSWR from "swr";
 import Link from "next/link";
 import { Heart, Repeat2, UserPlus, MessageCircle, Mail, AtSign, Smile, Hash, Megaphone, Bell, Gamepad2, Shield, Users, Crown, Flag, ChevronDown, Phone, BadgeCheck, KeyRound, Trash2 } from "lucide-react";
+import ExperiencePageHeader from "@/components/ExperiencePageHeader";
 import { timeAgo } from "@/lib/utils";
 import Avatar from "@/components/Avatar";
 import UserBadge from "@/components/UserBadge";
@@ -160,8 +161,8 @@ export default function NotificationsPage() {
   // extraItems に、新 ID の行が baseItems に残って同じ投稿が2行になる。
   // いいね／リアクションは type:entityId で束ね（id が変わっても同じ
   // グループとみなす）、他は rowKey で弾く。先勝ち（baseItems 優先）。
-  const dedupKey = (n: any) =>
-    (n.type === "like" || n.type === "reaction") && n.entityId ? `${n.type}:${n.entityId}` : rowKey(n);
+  const dedupKey = useCallback((n: any) =>
+    (n.type === "like" || n.type === "reaction") && n.entityId ? `${n.type}:${n.entityId}` : rowKey(n), []);
   // 2026-12-13 日次 低優先d: 重複するいいね／リアクショングループは
   // 捨てずに束ね直す。従来は先勝ちで後半を捨てていたため、ページ
   // 境界で割れたグループ (先頭ページ末尾＋次ページ先頭) の後半の
@@ -170,7 +171,7 @@ export default function NotificationsPage() {
   // なかった)。actors は id で重複除去して和集合にし、再取得で
   // 同じグループが重なった場合も二重に数えない。count は重なった
   // actor 分を差し引いて合算する。
-  const dedupList = (items: any[]) => {
+  const dedupList = useCallback((items: any[]) => {
     const out: any[] = [];
     const indexByKey = new Map<string, number>();
     for (const n of items) {
@@ -197,7 +198,7 @@ export default function NotificationsPage() {
       };
     }
     return out;
-  };
+  }, [dedupKey]);
   // 2026-11-21 B2 (daily #6): 「未読のみ」は unreadKeys だけでなく
   // n.read も見る。別タブで既読になった通知が残り続けないようにする。
   // 2026-12-13 連続スイープ 0741 #27: 個別削除した行を楽観的に隠す。
@@ -207,31 +208,37 @@ export default function NotificationsPage() {
   // 新しい返信が来ても同じキーで隠れ続け、一覧に表示されなかった。
   // 隠すキーは削除した時点のグループ (最終返信時刻・件数・既読) に
   // 限定し、新しい返信で作り直されたグループは表示する。
-  const hiddenKey = (n: any) =>
+  const hiddenKey = useCallback((n: any) =>
     n._kind === "reply-group"
       ? `${rowKey(n)}:${n.createdAt ?? ""}:${n.count ?? ""}:${n.read ? 1 : 0}`
-      : rowKey(n);
+      : rowKey(n), []);
   const [deletingKeys, setDeletingKeys] = useState<Set<string>>(new Set());
-  const list = (tab === "unread"
-    ? dedupList([...baseItems, ...extraItems]).filter((n: any) => !n.read && unreadKeys?.has(rowKey(n)))
-    : dedupList([...baseItems, ...extraItems])
-  ).filter((n: any) => !hiddenKeys.has(hiddenKey(n)));
-  // 追加読み込みで順番が前後するので、API と同じ基準で新しい順にそろえる。
-  const timeOf = (n: any) => new Date(n.lastSeenAt || n.createdAt).getTime();
-  list.sort((a: any, b: any) => timeOf(b) - timeOf(a));
+  // 通知データが変わらない状態更新（メニュー開閉・ボタン処理など）では、
+  // 重複除去と並び替えをやり直さない。更新対象の入力が変わった場合だけ再計算する。
+  const timeOf = useCallback((n: any) => new Date(n.lastSeenAt || n.createdAt).getTime(), []);
+  const list = useMemo(() => {
+    const deduped = dedupList([...baseItems, ...extraItems]);
+    const visible = (tab === "unread"
+      ? deduped.filter((n: any) => !n.read && unreadKeys?.has(rowKey(n)))
+      : deduped
+    ).filter((n: any) => !hiddenKeys.has(hiddenKey(n)));
+    return visible.sort((a: any, b: any) => timeOf(b) - timeOf(a));
+  }, [tab, baseItems, extraItems, unreadKeys, hiddenKeys, dedupList, hiddenKey, timeOf]);
 
   // 追加ページの読み込み。窓の境界で割れたいいね/リアクショングループは
   // 同じキー (type:entityId) で束ね直す。重複行は rowKey で弾く。
-  // 日付の見出し。並びが前後しても同じ見出しは二度出さない。
-  const today = new Date().setHours(0, 0, 0, 0);
-  let lastBucket = -1;
-  const dateHeadings = list.map((n: any) => {
-    const t = timeOf(n);
-    const bucket = t >= today ? 0 : t >= today - 86400000 ? 1 : t >= today - 6 * 86400000 ? 2 : 3;
-    if (bucket <= lastBucket) return null;
-    lastBucket = bucket;
-    return ["今日", "昨日", "過去7日間", "それ以前"][bucket];
-  });
+  // 日付の見出しも、並びが変わったときだけ作り直す。
+  const dateHeadings = useMemo(() => {
+    const today = new Date().setHours(0, 0, 0, 0);
+    let lastBucket = -1;
+    return list.map((n: any) => {
+      const t = timeOf(n);
+      const bucket = t >= today ? 0 : t >= today - 86400000 ? 1 : t >= today - 6 * 86400000 ? 2 : 3;
+      if (bucket <= lastBucket) return null;
+      lastBucket = bucket;
+      return ["今日", "昨日", "過去7日間", "それ以前"][bucket];
+    });
+  }, [list, timeOf]);
   const loadMore = async () => {
     if (loadingMore || !hasMore) return;
     // 2026-12-10 連続スイープ 1541 #8: 開始時の swrKey を捕捉し、取得中に
@@ -471,17 +478,21 @@ export default function NotificationsPage() {
         html[data-ui-mode="discord"] .notif-row.notif-row:hover,
         html[data-ui-mode="hybrid"] .notif-row.notif-row:hover { background: var(--bg-tertiary) !important; }
       `}</style>
-      <header className="notif-header flex items-center justify-between gap-2">
-        <span>通知</span>
+      <ExperiencePageHeader
+        eyebrow="YOUR ACTIVITY"
+        title="通知"
+        description="リアクション、返信、フォローなど、コミュニティの最新アクティビティ。"
+        icon={<Bell size={21} />}
+      >
         <button
           type="button"
           onClick={markAllRead}
           disabled={markingRead || !data}
-          className="shrink-0 rounded-full px-3 py-1.5 text-sm font-bold text-accent transition-colors hover:bg-secondary/50 disabled:opacity-50"
+          className="xc-experience-hero__action"
         >
           {markingRead ? "既読にしています…" : "すべて既読"}
         </button>
-      </header>
+      </ExperiencePageHeader>
       {/* 2026-11-27 AI-UI第3波 3-4 (D-U9): タブは3つ（すべて／メンション／
           未読のみ）に集約。種類（いいね・返信・フォロー）の絞り込みは
           右端の「種類」メニューへ移した（第2波の折り返し表示は維持）。
@@ -580,8 +591,8 @@ export default function NotificationsPage() {
             // 2026-12-18: 自動既読化 (上の autoReadAtRef の effect) で n.read が true になっても、
             // この画面を開いた時点で未読だった行 (unreadKeys) は青表示を残す。
             // 画面を離れる／「すべて既読」で消える。
-            className={`notif-row post-enter ${!n.read || unreadKeys?.has(rowKey(n)) ? "is-unread" : ""}`}
-            style={{ "--enter-delay": `${Math.min(i, 8) * 30}ms` } as React.CSSProperties}
+            className={`notif-row ${i < 9 ? "post-enter" : ""} ${!n.read || unreadKeys?.has(rowKey(n)) ? "is-unread" : ""}`}
+            style={i < 9 ? ({ "--enter-delay": `${i * 30}ms` } as React.CSSProperties) : undefined}
           >
             <div className={`notif-icon-chip ${n.type}`} aria-hidden>{icon(n.type)}</div>
             <div className="flex-1 min-w-0">

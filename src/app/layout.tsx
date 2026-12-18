@@ -2,14 +2,14 @@ import "./globals.css";
 import "./fonts.css";
 import "../styles/xcord-ultimate.css";
 import "../styles/premium-experience.css";
+import "../styles/experience-system.css";
 import type { Metadata, Viewport } from "next";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import Providers from "@/components/Providers";
-import IllitBgmPlayer from "@/components/IllitBgmPlayer";
-// LIGHT-2 (2026-11-24): ミニプレイヤーは遅延読み込み (GlobalMusicMiniPlayerLazy
-// 経由の next/dynamic)。本体ファイルは音楽ボタン班が編集中のため触らない。
-// BGM プレイヤー (IllitBgmPlayer) は自動再生の開始が遅れるため静的のまま。
+import IllitBgmPlayerLazy from "@/components/IllitBgmPlayerLazy";
+// 音楽エンジンとミニプレイヤー UI は専用ラッパー経由でブラウザのアイドル時間に読み込む。
+// 保存済み自動 BGM 設定の同期は維持しつつ、全ページ共通の初期 JavaScript から楽曲データ群を分離する。
 import GlobalMusicMiniPlayerLazy from "@/components/GlobalMusicMiniPlayerLazy";
 import GgSansFontLoader from "@/components/GgSansFontLoader";
 
@@ -66,7 +66,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
               push-files で送れないため。詳細は src/lib/ggSansFontLoader.ts）。 */}
           <GgSansFontLoader />
           {children}
-          {session?.user ? <IllitBgmPlayer /> : null}
+          {session?.user ? <IllitBgmPlayerLazy /> : null}
           {/* どこでも音楽を操作できるミニプレイヤー (/music・ゲーム中も常駐)。
               LIGHT-2: 遅延読み込み (初回はハイドレーション直後にチャンクを読む)。 */}
           {session?.user ? <GlobalMusicMiniPlayerLazy /> : null}

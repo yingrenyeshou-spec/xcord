@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { ArrowLeft, Globe, ListPlus } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import ListsSection from "@/components/ListsSection";
+import ExperiencePageHeader from "@/components/ExperiencePageHeader";
 import Avatar from "@/components/Avatar";
 
 // 2026-11-23 設定班 2341 #11: !r.ok 時に throw する strict fetcher。
@@ -178,14 +179,14 @@ export default function ListsPage() {
   return (
     <div className="flex-1 overflow-y-auto min-w-0">
       <div className="max-w-4xl mx-auto w-full">
-        <header className="sticky top-0 bg-primary/90 backdrop-blur-xl border-b border-app z-10 px-4 py-3 flex items-center gap-3">
-          <Link href="/home" className="text-muted hover:text-primary"><ArrowLeft size={20} /></Link>
-          <ListPlus size={20} className="text-muted shrink-0" />
-          <div className="min-w-0 flex-1">
-            <div className="font-bold">リスト</div>
-            <div className="text-xs text-muted">気になるユーザーをまとめてタイムラインで見られます</div>
-          </div>
-        </header>
+        <ExperiencePageHeader
+          eyebrow="CURATED FEEDS"
+          title="リスト"
+          description="気になるユーザーをまとめて、自分だけのタイムラインをつくる。"
+          icon={<ListPlus size={21} />}
+        >
+          <Link href="/home" className="xc-experience-hero__action">ホームに戻る</Link>
+        </ExperiencePageHeader>
 
         <section className="px-4 py-3 border-b border-app">
           <div className="flex items-center gap-2">
