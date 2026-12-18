@@ -35,19 +35,21 @@ import type { NowPlayingMode } from "@/components/MusicNowPlaying";
 const MusicNowPlaying = dynamic(() => import("@/components/MusicNowPlaying"), {
   ssr: false,
 });
-import LyricsFloat, {
+import {
+  LyricsFloatLive,
   loadLyricsFloatOpen,
   saveLyricsFloatOpen,
 } from "@/components/LyricsFloat";
+import { MusicProgressBar, MusicTimeLabel } from "@/components/MusicProgress";
 import { getMusicArtist, getMusicSong, type MusicSong } from "@/lib/musicLibrary";
-import MvPlayer from "@/components/MvPlayer";
-import { getMvSongs } from "@/components/MvShelf";
+// MV プレイヤーは開いたときだけ読み込む (閉じている間はマウントもしない)。
+const MvPlayer = dynamic(() => import("@/components/MvPlayer"), { ssr: false });
+import { getMvSongs } from "@/lib/mvSongs";
 import { hasMv } from "@/lib/mvLibrary";
 import { CoverImage, jacketStyle } from "@/components/SongCover";
 import {
   cycleIllitRepeat,
   getIllitBgmVolume,
-  getIllitPlayerProgress,
   getIllitPlayerState,
   getIllitPlayerTimes,
   isIllitAutoplayActive,
@@ -195,9 +197,26 @@ function saveDuck(on: boolean): void {
   }
 }
 
-function formatTime(sec: number): string {
-  if (!Number.isFinite(sec) || sec <= 0) return "0:00";
-  return `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, "0")}`;
+/** プレイヤー状態の同値判定。getIllitPlayerState() は呼ぶたびに新しい
+ * オブジェクト (queue はコピー) を返すため、そのまま setPlayer すると
+ * 進捗イベント (約 4Hz) のたびに全体が再描画される。内容が同じなら
+ * 前の state を返して再描画を止める (/music ページと同じ方式)。 */
+function samePlayerState(a: IllitPlayerState, b: IllitPlayerState): boolean {
+  return (
+    a.playing === b.playing &&
+    a.songId === b.songId &&
+    a.mode === b.mode &&
+    a.queueIndex === b.queueIndex &&
+    a.shuffle === b.shuffle &&
+    a.repeat === b.repeat &&
+    a.volume === b.volume &&
+    a.loopCount === b.loopCount &&
+    a.loopsPerSong === b.loopsPerSong &&
+    a.audioBlocked === b.audioBlocked &&
+    a.quality === b.quality &&
+    a.queue.length === b.queue.length &&
+    a.queue.every((id, i) => id === b.queue[i])
+  );
 }
 
 /** クリック後にフォーカスを外す (Space / Enter がゲームに届くように)。 */
@@ -209,6 +228,32 @@ function blurAfter(e: React.SyntheticEvent): void {
   }
 }
 
+/** Media Session 接続専用の子。再生位置 (約 4Hz) の state をここに閉じ込め、
+ * ミニプレイヤー全体が位置更新で再描画されないようにする。 */
+function MiniMediaSession({
+  track,
+  playing,
+  controls,
+}: {
+  track: MusicMediaSessionTrack | null;
+  playing: boolean;
+  controls: Parameters<typeof useMusicMediaSession>[4];
+}) {
+  const [times, setTimes] = useState({ positionSec: 0, durationSec: 0 });
+  useEffect(() => {
+    const update = () => {
+      const t = getIllitPlayerTimes();
+      setTimes((prev) =>
+        prev.positionSec === t.positionSec && prev.durationSec === t.durationSec ? prev : t,
+      );
+    };
+    update();
+    return subscribeIllitPlayerProgress(update);
+  }, []);
+  useMusicMediaSession(track, playing, times.positionSec, times.durationSec, controls);
+  return null;
+}
+
 export default function GlobalMusicMiniPlayer() {
   const pathname = usePathname();
   const [mounted, setMounted] = useState(false);
@@ -217,8 +262,6 @@ export default function GlobalMusicMiniPlayer() {
   // 従来通り (常に表示) にしておき、リロード復帰の完了前にボタンが
   // 一瞬消えるちらつきを防ぐ (下の showRoundButton 参照)。
   const [playerSynced, setPlayerSynced] = useState(false);
-  const [progress, setProgress] = useState(0);
-  const [times, setTimes] = useState({ positionSec: 0, durationSec: 0 });
   const [geom, setGeom] = useState<MiniGeom>(() => defaultGeom());
   const [userVolume, setUserVolume] = useState(1);
   const [duckInGames, setDuckInGames] = useState(true);
@@ -333,12 +376,12 @@ export default function GlobalMusicMiniPlayer() {
     // loadSleepTimerEnd が破棄して null を返す。
     setSleepEndMs(loadSleepTimerEnd(localStorage, Date.now()));
     setMounted(true);
+    // 進捗・時刻の表示は MusicProgress の子が自己購読する。ここでは
+    // 状態の追従と再生ログの観測だけを行い、同値では再描画しない。
     const refresh = () => {
-      setProgress(getIllitPlayerProgress());
       const timesNow = getIllitPlayerTimes();
-      setTimes(timesNow);
       const st = getIllitPlayerState();
-      setPlayer(st);
+      setPlayer((prev) => (samePlayerState(prev, st) ? prev : st));
       if (st.songId) {
         lastQueueRef.current = { ids: st.queue, index: st.queueIndex, songId: st.songId };
       }
@@ -352,10 +395,11 @@ export default function GlobalMusicMiniPlayer() {
       }
       // 再生ログ (M-4): 曲の遷移から skip / complete を判定する。
       observePlayLogTransition(st.songId ?? null, timesNow.positionSec, timesNow.durationSec);
-      setAutoplayActive(isIllitAutoplayActive());
+      const autoplay = isIllitAutoplayActive();
+      setAutoplayActive((prev) => (prev === autoplay ? prev : autoplay));
       // 初回のエンジン状態の読み込みが済んだ (これ以降は player.songId が
       // 確定しているので、丸いボタンの表示判定に使ってよい)。
-      setPlayerSynced(true);
+      setPlayerSynced((prev) => (prev ? prev : true));
     };
     const onPlayer = () => refresh();
     window.addEventListener(ILLIT_PLAYER_EVENT, onPlayer);
@@ -512,7 +556,7 @@ export default function GlobalMusicMiniPlayer() {
       artworkSrc: currentSong.cover ?? null,
     };
   }, [currentSong, artist]);
-  useMusicMediaSession(mediaTrack, player.playing, times.positionSec, times.durationSec, {
+  const mediaControls = {
     play: resumePlay,
     pause: () => {
       if (getIllitPlayerState().playing) pauseIllitBgm();
@@ -530,7 +574,7 @@ export default function GlobalMusicMiniPlayer() {
       if (t.durationSec > 0) seekIllitBgmToRatio(sec / t.durationSec);
     },
     seekBy: (delta: number) => seekIllitBgmBySeconds(delta),
-  });
+  };
 
   // Discord風アクティビティ表示: 再生中の曲を「🎵 ○○を聴いている」として公開する。
   // 停止・曲なしのときは消す。アンマウント時も消す。
@@ -544,16 +588,6 @@ export default function GlobalMusicMiniPlayer() {
     return () => setActivitySource("music", null);
   }, [player.playing, currentSong, artist]);
 
-  const seekFromBarClick = useCallback(
-    (e: React.MouseEvent<HTMLDivElement>) => {
-      const rect = e.currentTarget.getBoundingClientRect();
-      if (rect.width <= 0) return;
-      seekIllitBgmToRatio((e.clientX - rect.left) / rect.width);
-      setProgress(getIllitPlayerProgress());
-      setTimes(getIllitPlayerTimes());
-    },
-    [],
-  );
 
   const onPointerDown = (e: React.PointerEvent) => {
     // ボタン・スライダー・進捗バーからのドラッグ開始は無視する。
@@ -697,9 +731,13 @@ export default function GlobalMusicMiniPlayer() {
             )}
           </span>
           <span className="block text-[11px] text-muted truncate">
-            {currentSong
-              ? `${artist ? artist.name : ""} ・ ${formatTime(times.positionSec)} / ${formatTime(times.durationSec)}`
-              : "タップでフルスクリーン"}
+            {currentSong ? (
+              <>
+                {artist ? artist.name : ""} ・ <MusicTimeLabel />
+              </>
+            ) : (
+              "タップでフルスクリーン"
+            )}
           </span>
         </button>
         <button
@@ -860,25 +898,12 @@ export default function GlobalMusicMiniPlayer() {
         {sleepEndedFlash && (
           <span className="text-[11px] font-bold text-[var(--accent)] shrink-0">タイマー終了</span>
         )}
-        <div
+        <MusicProgressBar
           className="flex-1 h-4 flex items-center cursor-pointer min-w-0"
-          data-nodrag
-          onPointerDown={(e) => e.stopPropagation()}
-          onClick={seekFromBarClick}
+          trackClassName="w-full h-1.5 rounded-full bg-tertiary overflow-hidden"
           title="タップでシーク"
-          role="slider"
-          aria-label="再生位置"
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={Math.round(progress * 100)}
-        >
-          <div className="w-full h-1.5 rounded-full bg-tertiary overflow-hidden">
-            <div
-              className="h-full bg-[var(--accent)] rounded-full"
-              style={{ width: `${Math.min(100, Math.max(0, progress * 100))}%` }}
-            />
-          </div>
-        </div>
+          stopPointerDown
+        />
         <button
           onClick={(e) => {
             toggleMute();
@@ -986,19 +1011,19 @@ export default function GlobalMusicMiniPlayer() {
         {body}
       </div>
       {/* 歌詞フロート (/music ではページ側のものを使うため、ここでは出さない)。 */}
-      {pathname !== "/music" && (
-        <LyricsFloat
+      {pathname !== "/music" && lyricsOpen && (
+        <LyricsFloatLive
           open={lyricsOpen}
           onClose={closeLyrics}
           songId={currentSong?.id ?? null}
           songTitle={songTitle}
           hasAudioFile={!!currentSong?.audioFile}
-          positionSec={times.positionSec}
         />
       )}
       {/* キュー一覧 (P1-2。ミニプレイヤーの「キュー」ボタンから開く小窓)。 */}
       {queueOpen && <MusicQueuePanel variant="popover" onClose={() => setQueueOpen(false)} />}
       {/* フルスクリーン再生 (P1-3。モーダル)。 */}
+      {nowPlayingOpen && (
       <MusicNowPlaying
         open={nowPlayingOpen}
         initialMode={nowPlayingMode}
@@ -1008,8 +1033,14 @@ export default function GlobalMusicMiniPlayer() {
           setMvSong(s);
         }}
       />
-      {/* MV プレイヤー (ミニプレイヤーの MV ボタンから開く。連続再生付き)。 */}
-      <MvPlayer song={mvSong} onClose={() => setMvSong(null)} playlist={mvSongs} onSongChange={setMvSong} />
+      )}
+      {/* MV プレイヤー (ミニプレイヤーの MV ボタンから開く。連続再生付き。
+          開いている間だけマウントし、コードも遅延読み込みする)。 */}
+      {mvSong && (
+        <MvPlayer song={mvSong} onClose={() => setMvSong(null)} playlist={mvSongs} onSongChange={setMvSong} />
+      )}
+      {/* Media Session の位置更新は小さい子に閉じ込める (全体を再描画しない)。 */}
+      <MiniMediaSession track={mediaTrack} playing={player.playing} controls={mediaControls} />
     </>,
     document.body,
   );

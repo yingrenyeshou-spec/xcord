@@ -24,8 +24,6 @@ import {
 } from "@/lib/musicLibrary";
 import {
   getIllitPlayerState,
-  getIllitPlayerProgress,
-  getIllitPlayerTimes,
   seekIllitBgmToRatio,
   playIllitQueue,
   pauseIllitBgm,
@@ -66,9 +64,11 @@ import {
 } from "@/lib/illitPlaylists";
 import { jacketStyle, CoverImage } from "@/components/SongCover";
 import PlayerBarSongInfo, { useLastPlayedSongId } from "@/components/PlayerBarSongInfo";
-import LyricsFloat, { loadLyricsFloatOpen, saveLyricsFloatOpen } from "@/components/LyricsFloat";
+import { LyricsFloatLive, loadLyricsFloatOpen, saveLyricsFloatOpen } from "@/components/LyricsFloat";
+import { MusicProgressBar, MusicTimeLabel } from "@/components/MusicProgress";
 import MvPlayer from "@/components/MvPlayer";
-import MvShelf, { getMvSongs } from "@/components/MvShelf";
+import MvShelf from "@/components/MvShelf";
+import { getMvSongs } from "@/lib/mvSongs";
 import MusicKeyboardSeek from "@/components/MusicKeyboardSeek";
 import Link from "next/link";
 import { hasMv } from "@/lib/mvLibrary";
@@ -182,8 +182,9 @@ function ShelfRow({ label, children }: { label: string; children: ReactNode }) {
 // IllitPlayerState は getIllitPlayerState() が呼ぶたびに新しいオブジェクト
 // (queue はコピー) を返すため、そのまま setPlayer すると 500ms ごとに
 // 常に再レンダーする。内容が同じなら前の state を返して再レンダーを止める
-// (停止中・一時停止中は進捗も変わらないため、/music を開きっぱなしの
-// 常駐コストが消える。再生中は progress/times が変わるため従来通り更新される)。
+// (停止中・一時停止中は /music を開きっぱなしの常駐コストが消える。
+// 再生位置は MusicProgress の子コンポーネントが自己購読するため、
+// 再生中でもページ全体は位置更新で再描画されない)。
 function samePlayerState(a: IllitPlayerState, b: IllitPlayerState): boolean {
   return (
     a.playing === b.playing &&
@@ -204,8 +205,6 @@ function samePlayerState(a: IllitPlayerState, b: IllitPlayerState): boolean {
 
 export default function MusicPage() {
   const [player, setPlayer] = useState<IllitPlayerState>(() => getIllitPlayerState());
-  const [progress, setProgress] = useState(0);
-  const [times, setTimes] = useState({ positionSec: 0, durationSec: 0 });
   const [volume, setVolume] = useState(1);
   const [sort, setSort] = useState<"default" | "title" | "artist" | "plays" | "new" | "long" | "short">("default");
   const [filters, setFilters] = useState<MusicFilters>(EMPTY_MUSIC_FILTERS);
@@ -308,17 +307,14 @@ export default function MusicPage() {
     setRadioStation(loadRadioStation());
     setRecentSearches(loadRecentSearches());
     setTop30d(getTopPlayedSongs30d(10));
-    const onPlayer = () => setPlayer(getIllitPlayerState());
+    const onPlayer = () => {
+      const st = getIllitPlayerState();
+      setPlayer((prev) => (samePlayerState(prev, st) ? prev : st));
+    };
     window.addEventListener(ILLIT_PLAYER_EVENT, onPlayer);
+    // 進捗・時刻は MusicProgress の子が自己購読する。ここでは状態の
+    // 追従だけを行い、値が同じときは再レンダーしない (同値ガード)。
     const timer = setInterval(() => {
-      setProgress(getIllitPlayerProgress());
-      // getIllitPlayerTimes() も呼ぶたびに新しいオブジェクトを返すため、
-      // 値が変わっていないときは前の state を返して再レンダーを止める
-      // (停止中は {0,0} のままなので、500ms ごとの再レンダーが消える)。
-      setTimes((prev) => {
-        const t = getIllitPlayerTimes();
-        return prev.positionSec === t.positionSec && prev.durationSec === t.durationSec ? prev : t;
-      });
       // 再生が止まった (キュー終了など) ときも状態を追従する。
       const st = getIllitPlayerState();
       setPlayer((prev) => (samePlayerState(prev, st) ? prev : st));
@@ -762,15 +758,6 @@ export default function MusicPage() {
   const stopRadioStation = () => {
     stopRadio();
     setRadioStation(null);
-  };
-
-  /** 進捗バーのクリック位置からシークする (0..1)。 */
-  const seekFromBarClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    if (rect.width <= 0) return;
-    seekIllitBgmToRatio((e.clientX - rect.left) / rect.width);
-    setProgress(getIllitPlayerProgress());
-    setTimes(getIllitPlayerTimes());
   };
 
   const togglePlay = () => {
@@ -2020,21 +2007,12 @@ export default function MusicPage() {
               </div>
             )}
             <div className="w-full sm:hidden">
-              <div
+              <MusicProgressBar
                 className="h-1.5 bg-tertiary rounded-full overflow-hidden cursor-pointer"
-                onClick={seekFromBarClick}
+                fillClassName="h-full bg-[var(--accent)] rounded-full transition-all"
                 title="タップでシーク"
-                role="slider"
-                aria-label="再生位置"
-                aria-valuenow={Math.round(progress * 100)}
-                aria-valuemin={0}
-                aria-valuemax={100}
-              >
-                <div className="h-full bg-[var(--accent)] rounded-full transition-all" style={{ width: `${Math.round(progress * 100)}%` }} />
-              </div>
-              {times.durationSec > 0 && (
-                <div className="text-right text-xs text-muted tabular-nums mt-1">{formatDuration(times.positionSec)} / {formatDuration(times.durationSec)}</div>
-              )}
+              />
+              <MusicTimeLabel className="block text-right text-xs text-muted tabular-nums mt-1" hideWhenNoDuration />
             </div>
             <div className="flex items-center gap-2 min-w-40 flex-1">
               <PlayerBarSongInfo
@@ -2145,21 +2123,12 @@ export default function MusicPage() {
               </div>
             </div>
             <div className={`items-center gap-2 shrink-0 ${dockMore ? "flex" : "hidden sm:flex"}`}>
-              <div
+              <MusicProgressBar
                 className="hidden sm:block w-32 h-1.5 bg-tertiary rounded-full overflow-hidden cursor-pointer"
-                onClick={seekFromBarClick}
+                fillClassName="h-full bg-[var(--accent)] rounded-full transition-all"
                 title="クリックでシーク"
-                role="slider"
-                aria-label="再生位置"
-                aria-valuenow={Math.round(progress * 100)}
-                aria-valuemin={0}
-                aria-valuemax={100}
-              >
-                <div className="h-full bg-[var(--accent)] rounded-full transition-all" style={{ width: `${Math.round(progress * 100)}%` }} />
-              </div>
-              {times.durationSec > 0 && (
-                <span className="hidden sm:inline text-xs text-muted tabular-nums">{formatDuration(times.positionSec)} / {formatDuration(times.durationSec)}</span>
-              )}
+              />
+              <MusicTimeLabel className="hidden sm:inline text-xs text-muted tabular-nums" hideWhenNoDuration />
               <button
                 onClick={() => {
                   // ミュート解除はミュート前の音量に戻す (0 のまま保存されるのを防ぐ)。
@@ -2194,14 +2163,15 @@ export default function MusicPage() {
           </div>
         </div>
         {/* フローティング歌詞 (右上に常に表示するモード) */}
-        <LyricsFloat
-          open={lyricsFloatOpen}
-          onClose={() => { setLyricsFloatOpen(false); saveLyricsFloatOpen(false); }}
-          songId={currentSong?.id ?? null}
-          songTitle={currentSong ? `${currentSong.title} — ${getMusicArtist(currentSong.artist).name}` : null}
-          hasAudioFile={!!currentSong?.audioFile}
-          positionSec={times.positionSec}
-        />
+        {lyricsFloatOpen && (
+          <LyricsFloatLive
+            open={lyricsFloatOpen}
+            onClose={() => { setLyricsFloatOpen(false); saveLyricsFloatOpen(false); }}
+            songId={currentSong?.id ?? null}
+            songTitle={currentSong ? `${currentSong.title} — ${getMusicArtist(currentSong.artist).name}` : null}
+            hasAudioFile={!!currentSong?.audioFile}
+          />
+        )}
         {/* キュー一覧 (P1-2。再生バーの「キュー」ボタンから開く小窓) */}
         {queueOpen && <MusicQueuePanel variant="popover" onClose={() => setQueueOpen(false)} />}
         {playlistNotice && (
@@ -2215,6 +2185,7 @@ export default function MusicPage() {
           </div>
         )}
         {/* フルスクリーン再生 (P1-3。モーダル) */}
+        {nowPlayingOpen && (
         <MusicNowPlaying
           open={nowPlayingOpen}
           initialMode={nowPlayingMode}
@@ -2224,8 +2195,11 @@ export default function MusicPage() {
             setMvSong(s);
           }}
         />
-        {/* MV プレイヤー (曲の「MV」ボタンから開くモーダル) */}
-        <MvPlayer song={mvSong} onClose={() => setMvSong(null)} playlist={mvSongs} onSongChange={setMvSong} />
+        )}
+        {/* MV プレイヤー (曲の「MV」ボタンから開くモーダル。開いている間だけマウント) */}
+        {mvSong && (
+          <MvPlayer song={mvSong} onClose={() => setMvSong(null)} playlist={mvSongs} onSongChange={setMvSong} />
+        )}
       </div>
     </div>
   );

@@ -7,27 +7,19 @@
 // (page.tsx は音楽 P0 班が所有しているため、このファイル自体は page.tsx を触らない)。
 import { useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Clapperboard, Play } from "lucide-react";
-import { getMvEntry, MV_ENTRIES } from "@/lib/mvLibrary";
+import { getMvEntry } from "@/lib/mvLibrary";
 import { getMusicArtist, getMusicSong, type MusicSong } from "@/lib/musicLibrary";
 import { jacketStyle, CoverImage } from "@/components/SongCover";
 import MvPlayer from "@/components/MvPlayer";
+import { getMvSongs } from "@/lib/mvSongs";
+
+export { getMvSongs };
 
 function formatDuration(sec?: number): string {
   if (sec === undefined || sec === null || !Number.isFinite(sec)) return "";
   return `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, "0")}`;
 }
 
-/** MV がある曲の一覧 (MV_ENTRIES の順)。曲データがないものは除く。 */
-export function getMvSongs(): MusicSong[] {
-  const out: MusicSong[] = [];
-  for (const e of MV_ENTRIES) {
-    // ILLIT は mvLibrary が "illit-magnetic"、musicLibrary が "magnetic" のため
-    // 接頭辞を外した ID でも探す (getMvEntry の正規化と対になる処理)。
-    const s = getMusicSong(e.songId) ?? getMusicSong(e.songId.replace(/^illit-/, ""));
-    if (s) out.push(s);
-  }
-  return out;
-}
 
 export default function MvShelf({
   songs,

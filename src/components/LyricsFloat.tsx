@@ -10,6 +10,10 @@ import { createPortal } from "react-dom";
 import { ChevronDown, ChevronUp, GripVertical, X } from "lucide-react";
 import LyricsView from "@/components/LyricsView";
 import { hasLyrics } from "@/lib/lyrics";
+import {
+  getIllitPlayerTimes,
+  subscribeIllitPlayerProgress,
+} from "@/lib/illitBgm";
 
 const FLOAT_KEY = "xcord:lyrics-float";
 
@@ -272,4 +276,31 @@ export default function LyricsFloat({ open, onClose, songId, songTitle, hasAudio
     </div>,
     document.body,
   );
+}
+
+/**
+ * 再生位置を自己購読する LyricsFloat。親 (/music・ミニプレイヤー) が
+ * 位置更新で再描画されないよう、位置はここに閉じ込める。
+ * 開いている間だけマウントする前提 (閉じたら親が外す)。
+ * シンセ曲は timeupdate が来ないため 500ms ポーリングも併用する。
+ * 0.1 秒単位で同値なら再描画しない。
+ */
+export function LyricsFloatLive(props: Omit<LyricsFloatProps, "positionSec">) {
+  const [positionSec, setPositionSec] = useState(0);
+  useEffect(() => {
+    const update = () => {
+      const next = Math.round(getIllitPlayerTimes().positionSec * 10) / 10;
+      setPositionSec((prev) => (prev === next ? prev : next));
+    };
+    update();
+    const unsubscribe = subscribeIllitPlayerProgress(update);
+    const timer = window.setInterval(() => {
+      if (!document.hidden) update();
+    }, 500);
+    return () => {
+      unsubscribe();
+      window.clearInterval(timer);
+    };
+  }, []);
+  return <LyricsFloat {...props} positionSec={positionSec} />;
 }
