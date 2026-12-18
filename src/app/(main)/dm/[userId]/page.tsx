@@ -93,7 +93,14 @@ export default function DMChatPage() {
   const meId = (session?.user as any)?.id;
   const meName = session?.user?.name || "";
 
-  const { data: messages, error: messagesLoadError, mutate, isValidating } = useSWR(otherId ? `/api/dm/${otherId}` : null, fetcher, { refreshInterval: 30000 });
+  const { data: messages, error: messagesLoadError, mutate, isValidating } = useSWR(otherId ? `/api/dm/${otherId}` : null, fetcher, {
+    // Socket.IOを即時更新の主経路にし、HTTPは取りこぼし対策として
+    // アクティブなタブだけ10秒間隔で同期する。30回/分のAPI制限に余裕を残す。
+    refreshInterval: () => (typeof document !== "undefined" && document.visibilityState === "visible" && document.hasFocus() ? 10000 : 0),
+    refreshWhenHidden: false,
+    refreshWhenOffline: false,
+    revalidateOnFocus: true,
+  });
   // 2026-11-22 05:41 #1: 消えるメッセージは開いたままの画面でも期限で消す。
   // サーバーは取得時にしか期限切れを除外しない (notExpiredWhere) ため、
   // 描画側で expiresAt を見て除外し、次に期限が来る時刻までの setTimeout
@@ -1239,7 +1246,14 @@ export default function DMChatPage() {
     // 2026-12-04 1341 #2: 再接続時に join:dm も再送する。送らないと
     // dm:<pair> 部屋から外れたままになり、dm:new／edited／deleted／
     // reaction／typing 等のライブ更新が一切届かなくなる。
-    const onReconnect = () => { if (s.connected) s.emit("join:dm", { a: meId, b: otherId }); void refreshOlderMessages(); };
+    const onReconnect = () => {
+      if (s.connected) s.emit("join:dm", { a: meId, b: otherId });
+      // 切断中に届いた最新メッセージを、30秒ポーリングを待たずに補完する。
+      if (document.visibilityState === "visible" && document.hasFocus()) {
+        void mutate();
+        void refreshOlderMessages();
+      }
+    };
     // 2026-12-13 連続スイープ 0541 #29: join:dm のレート制限 (10回/分) に
     // 当たると従来は無言で部屋参加が落ちライブ更新が止まった。サーバーが
     // room:denied (rate-limited) を返すようになったため、少し待って再参加する。
@@ -1285,8 +1299,16 @@ export default function DMChatPage() {
   // 証する。ソケット再接続だけでは、接続が切れずにフォーカスだけ外れていた
   // 場合の編集・削除を取りこぼすため。30 秒スロットルは関数内で行う。
   useEffect(() => {
-    const onFocus = () => { void refreshOlderMessages(); };
-    const onVisible = () => { if (document.visibilityState === "visible") void refreshOlderMessages(); };
+    const onFocus = () => {
+      if (!document.hasFocus()) return;
+      void mutate();
+      void refreshOlderMessages();
+    };
+    const onVisible = () => {
+      if (document.visibilityState !== "visible" || !document.hasFocus()) return;
+      void mutate();
+      void refreshOlderMessages();
+    };
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onVisible);
     return () => {
