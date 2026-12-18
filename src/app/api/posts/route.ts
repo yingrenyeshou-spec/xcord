@@ -29,6 +29,13 @@ import { verifyAiAnswerToken } from "@/lib/aiAnswerToken";
 import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 import { escapeLikePattern } from "@/lib/likeEscape";
 import { Prisma } from "@prisma/client";
+import {
+  compareFeedRowsDesc,
+  encodeFeedCursorId,
+  feedCursorIdsAt,
+  parseFeedCursorIds,
+  selectAnnouncementBoost,
+} from "@/lib/feedChronology";
 
 // 2026-12-15 連続スイープ 0341 #3: 作成Tx内の再判定で弾くときのエラー。
 // $transaction の外側 catch で status 付き応答に変換する。
@@ -555,31 +562,6 @@ export async function GET(req: Request) {
   // して lte で含める (cursorWhereFor の emptyIdInclusive)。
   // 旧形式の素の id が来た場合 (符号化前のクライアント状態) は
   // encoded=false とし、従来の inclusive 初回バッチにフォールバックする。
-  const parseFeedCursorIds = (s: string | null): { postId: string; repostId: string; encoded: boolean } => {
-    const m = (s || "").match(/^p:([^|]*)\|r:(.*)$/);
-    if (m) return { postId: m[1], repostId: m[2], encoded: true };
-    return { postId: s || "", repostId: s || "", encoded: false };
-  };
-  const encodeFeedCursorId = (ids: { postId: string; repostId: string }): string =>
-    `p:${ids.postId}|r:${ids.repostId}`;
-  // 表示ページの境界時刻に表示された投稿・リポストのうち、それぞれ
-  // 最も小さい id (次ページはその id より小さい行から排他的に辿る)。
-  // ページ内の並びは _sortAt 降順だが同一ミリ秒内は id 順とは限らない
-  // ため、末尾ではなく最小値を取る (大きい方を取ると未表示行を飛ばす)。
-  const feedCursorIdsAt = (items: any[], at: Date | string): { postId: string; repostId: string } => {
-    const atMs = new Date(at).getTime();
-    let postId = "";
-    let repostId = "";
-    for (const x of items) {
-      if (new Date(x._sortAt || x.createdAt).getTime() !== atMs) continue;
-      if (x.repostId) {
-        if (!repostId || x.repostId < repostId) repostId = x.repostId;
-      } else if (!postId || x.id < postId) {
-        postId = x.id;
-      }
-    }
-    return { postId, repostId };
-  };
   // 19:41 #2: 補充ループ用のカーソル進行。生の取得物のうち最も古い
   // _sortAt から次のカーソルを作る (クライアントがページをまたぐときと
   // 同じ _sortAt / repostId 方式。_sortAt が無い素の投稿は createdAt を使う)。
@@ -659,7 +641,7 @@ export async function GET(req: Request) {
       if (!r.post) continue;
       byId.set(r.post.id, { ...r.post, repostedBy: r.user, repostId: r.id, _sortAt: r.createdAt });
     }
-    return [...byId.values()].sort((a, b) => new Date(b._sortAt).getTime() - new Date(a._sortAt).getTime());
+    return [...byId.values()].sort(compareFeedRowsDesc);
   };
 
   // 2026-12-04 連続スイープ 1141 #5: バッチをまたいだ重複除去。
@@ -686,9 +668,7 @@ export async function GET(req: Request) {
     // カーソルは生バッチの split カーソルから進めるため並べ直しと矛盾しない。
     // 末尾行は並べ直し後の最古行になり、nextCursorId (last.repostId || last.id、
     // 1141 #6) の意味も変わらない。
-    collected.sort(
-      (a, b) => new Date(b._sortAt || b.createdAt).getTime() - new Date(a._sortAt || a.createdAt).getTime()
-    );
+    collected.sort(compareFeedRowsDesc);
   };
 
   if (scope === "search") {
@@ -1754,17 +1734,9 @@ export async function GET(req: Request) {
     });
   }
 
-  // P2-1: おすすめフィード (機械学習なしの重み付きランキング)。
-  // 直近 7 日の「見られる投稿」だけを候補にし、フォロー/親しい友達・
-  // エンゲージメント (いいね/リポスト/返信)・新しさの減衰でスコア化する。12 時間で半減する減衰 +
-  // 日替わりジッターで、古いバズ投稿が何日も上に居座らず、日替わりで
-  // 並びが少し入れ替わる。1 人の作者は 1 ページ 3 件まで。
-  // おすすめは基本的に最新の投稿が流れる時系列フィード (2026-11-13 の要望)。
-  // 従来は直近 200 件をエンゲージメント×減衰×ジッターで並べ替え、offset で
-  // 切り出していたが、スコアが刻々と変わるため offset ページネーションが不安定で、
-  // 投稿がページをまたいで欠落・重複していた (「数件で消える」原因)。
-  // フォロー中タブと同じ複合カーソル (createdAt, id) の純粋な時系列にし、
-  // 7日窓・作者キャップ・自分の投稿の除外もやめた。重複・欠落が起きない。
+  // おすすめフィードは純粋な新着順。反応数・時間減衰・ジッターでは
+  // 並べ替えず、投稿／リポスト時刻とIDの複合カーソルだけで辿る。
+  // 管理者アナウンスだけ、初回ページ先頭へ最大5件を例外的に置く。
   if (scope === "recommended") {
     if (!meId) return NextResponse.json({ error: "未認証" }, { status: 401 });
     // ミュート／ブロック集合と「興味なし」設定は独立して取得できる。
@@ -1828,7 +1800,7 @@ export async function GET(req: Request) {
     if (!cursorDate) {
       boostedAnnouncements = await prisma.post.findMany({
         where: { ...where, isAnnouncement: true, createdAt: { gte: announcementBoostCutoff } },
-        orderBy: { createdAt: "desc" },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         take: 5,
         include: includeWithMe,
       });
@@ -1842,7 +1814,7 @@ export async function GET(req: Request) {
       // (汎用テールの select id だけの取得と同じ。初回ページの挙動は不変)。
       const boosted = await prisma.post.findMany({
         where: { ...where, isAnnouncement: true, createdAt: { gte: announcementBoostCutoff } },
-        orderBy: { createdAt: "desc" },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         take: 5,
         select: { id: true },
       });
@@ -1852,7 +1824,11 @@ export async function GET(req: Request) {
         repostExtraPostAnd.push({ id: { notIn: boostedIds } });
       }
     }
-    const visibleBoosted = notMuted(boostedAnnouncements);
+    const visibleBoosted = selectAnnouncementBoost(notMuted(boostedAnnouncements), Date.now(), {
+      excludedAuthorIds: excludedAuthors,
+      hiddenAuthorIds,
+      hiddenPostIds,
+    });
     // 19:41 #2: ミュートワードで弾かれる分を補うため、50 件集まるまで
     // 最大 5 バッチ繰り返し取得する (検索・ハッシュタグと同じ方式)。
     // 2026-12-06 日次 #18: ブースト分込みで 51 件まで集め、サーバー主導の
@@ -1911,17 +1887,10 @@ export async function GET(req: Request) {
     // 飛ばしうる)。
     const chronologicalPage = page.slice(Math.min(visibleBoosted.length, page.length));
     const last = chronologicalPage[chronologicalPage.length - 1] || page[page.length - 1];
-    // 2026-12-13 日次 #27: 「おすすめ」が実質時系列だったため、取得済み
-    // ページ内だけ簡易スコア (いいね/リポスト/返信＋新しさ減衰) で
-    // 並べ替える。ページングのカーソルは並べ替え前の時系列末尾 (last)
-    // のまま返すため、欠落・重複は起きない (過去に offset ランキングで
-    // 欠落した問題の再発防止)。アナウンスのブースト分は先頭固定。
-    const boostedCount = Math.min(visibleBoosted.length, page.length);
     // おすすめは反応数による順位変動をやめ、取得済みの新着順をそのまま表示する。
     // ページング用カーソルも同じ時系列なので、更新のたびの並び替えによる重複・欠落を防ぐ。
-    const sortedPage = page;
     return NextResponse.json({
-      items: sortedPage.map((p) => shape(p)),
+      items: page.map((p) => shape(p)),
       // 2026-12-09 連続スイープ 1941 #1: 5 バッチで打ち切られても未枯渇なら
       // hasMore を true にする (検索・ハッシュタグと同じ形。0 件のときは false)。
       hasMore: page.length > 0 && ([...visibleBoosted, ...collected].length > PAGE_SIZE || !exhausted),

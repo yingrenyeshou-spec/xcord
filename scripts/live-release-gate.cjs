@@ -420,7 +420,8 @@ section("視聴者画質選択");
   ok("画質選択を保存", /xcord-live-quality/.test(room));
   ok("受信音声・映像の低遅延再生ヒントあり",
     /LIVE_PLAYOUT_DELAY_SECONDS = 0\.15/.test(room) && /setLivePlayoutDelay\(track\)/.test(room));
-  ok("実効画質表示あり", /formatEffectiveQuality/.test(room) && /effectiveQuality/.test(room));
+  const shared = read("src/components/live/LiveRoomShared.tsx");
+  ok("実効画質表示あり（小コンポーネントへ分離）", /LiveEffectiveQuality/.test(room) && /formatEffectiveQuality/.test(shared) && /LiveEffectiveQuality/.test(shared));
 }
 
 

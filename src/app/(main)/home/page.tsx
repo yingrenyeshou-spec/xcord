@@ -13,6 +13,7 @@ import { EmptyState } from "@/components/SiteCraft";
 import UserBadge from "@/components/UserBadge";
 import { useScrollMemory } from "@/hooks/useScrollMemory";
 import { useSession } from "next-auth/react";
+import { sortFeedRowsChronologically } from "@/lib/feedChronology";
 
 // API がエラーを返したときは undefined を返す (401 時の .map クラッシュを
 // 防ぐ)。呼び出し側は undefined を失敗として扱うこと。
@@ -96,8 +97,7 @@ function dedupeFeedRows(rows: any[]): any[] {
 }
 
 export default function HomePage() {
-  // ホーム (時系列・全投稿) タブは廃止。「おすすめ」(重み付きランキング) /
-  // 「フォロー中」 (時系列) の2タブ (本家Xと同じ)。
+  // ホームは「おすすめ」「フォロー中」とも新着順の2タブ (本家Xと同じ)。
   // 「親しい友達」 (close 限定) はタブから外し、末尾の「…」メニューへ
   // 移した (2026-11-27 AI-UI第3波 3-4: scope=close の切替ロジックは維持)。
   // 既定はおすすめ。ピン留めリストも同じ「…」メニューから選ぶ
@@ -437,10 +437,8 @@ export default function HomePage() {
   // 2026-12-06 日次 #18: おすすめ/フォロー中/すべて は API が
   // {items, hasMore} を返す (scope=all と同じ形)。サーバー主導の hasMore
   // はここに保持する (配列のまま返る close 等では null のまま)。
-  // 2026-12-13 連続スイープ 1941 #5: nextCursor/nextCursorId も保持する。
-  // おすすめはページ内をスコア順に並べ替えるため、表示末尾行から
-  // カーソルを作ると時系列末尾とずれ、次ページがほぼ同じ 50 件に
-  // なって進まなかった。サーバーは並べ替え前の時系列末尾を返す。
+  // nextCursor/nextCursorId も保持する。先頭のアナウンス表示があるため、
+  // 表示末尾ではなくサーバーが返す時系列カーソルをそのまま使う。
   const feedPageRef = useRef<{ hasMore: boolean | null; nextCursor: string | null; nextCursorId: string | null }>({
     hasMore: null,
     nextCursor: null,
@@ -931,8 +929,7 @@ export default function HomePage() {
     if (!data) return undefined;
     // 2026-12-06 日次 #18: おすすめ/フォロー中/すべて は {items, hasMore}
     // 形 (scope=all と同じ)。旧形式の配列のまま返るスコープも両対応する。
-    // 1941 #5: hasMore と一緒にサーバーの nextCursor/nextCursorId も
-    // ref に保持する (おすすめのランキング末尾行をカーソルにしない)。
+    // hasMore と一緒にサーバーの nextCursor/nextCursorId も ref に保持する。
     if (!Array.isArray(data)) {
       feedPageRef.current = {
         hasMore: !!data.hasMore,
@@ -1073,7 +1070,7 @@ export default function HomePage() {
       });
       // 2026-12-15 再修正: 投稿直後に refresh が走ると、自分の投稿は
       // beforeKeys に入っているため arrived 救済の対象外で、スナップ
-      // ショット先頭50件に無い (おすすめの並び替え・取得タイミング) と
+      // ショット先頭50件に無い (取得タイミング) と
       // そのまま消えていた。直近10分の自分の素の投稿は先頭に残す
       // (削除済み墓標がある分は除く)。
       const ownRecent = (postsRef.current || []).filter((p: any) => {
@@ -1646,8 +1643,7 @@ export default function HomePage() {
         const merged = dedupeFeedRows([...(prev || []), ...mergeSnapshotRows(list, startedAt)]);
         return prev && merged.length === prev.length && merged.every((r: any, i: number) => r === prev[i]) ? prev : merged;
       });
-      // 1941 #5: 追加ページでもサーバーの nextCursor/nextCursorId を
-      // 使う (おすすめの表示末尾行はランキング順で時系列末尾ではない)。
+      // 追加ページでもサーバーの nextCursor/nextCursorId を使う。
       if (!Array.isArray(data)) {
         setCursor(data.nextCursor ?? (list.length > 0 ? list[list.length - 1]._sortAt || list[list.length - 1].createdAt : cursor));
         setCursorId(data.nextCursorId ?? (list.length > 0 ? list[list.length - 1].repostId || list[list.length - 1].id : cursorId));
@@ -2055,26 +2051,9 @@ export default function HomePage() {
     // リポスト解除で素の行に戻したとき、リポスト時刻の位置に残らないようにする。
     // 2026-12-09 19:41 #7: onVisibilityNarrowed でも使うため、onRepostRemoved
     // の中からここへ引き上げた。
-    const sortFeedRows = (list: any[]) => {
-      // 2026-12-13 連続スイープ 1941 #23: おすすめはスコア順のため
-      // 時系列に並び直さない (他人のリポスト解除／限定化だけで表示中の
-      // ランキングが組み替わっていた)。対象行はその場で置換／除去され、
-      // 順位は次回取得で再計算される。
-      if (scopeRef.current === "recommended") return list;
-      // 2026-12-12 連続スイープ 1941 #18: 先頭のブースト済みアナウンス
-      // (サーバーが作成時刻より前に置く。_sortAt は持たない) は再ソート
-      // 対象から外して先頭ブロックのまま残す。全体を時系列で並べ直すと
-      // アナウンスが時系列位置へ落ちていた。先頭でないアナウンス
-      // (6件目以降など) は通常どおり時系列で並ぶ。
-      let head = 0;
-      while (head < list.length && list[head].isAnnouncement && !list[head].repostedBy) head++;
-      const rest = list.slice(head).sort((a, b) => {
-        const ka = a._sortAt || a.createdAt || "";
-        const kb = b._sortAt || b.createdAt || "";
-        return kb > ka ? 1 : kb < ka ? -1 : 0;
-      });
-      return [...list.slice(0, head), ...rest];
-    };
+    // おすすめ／フォロー中とも新着順。先頭のアナウンス表示だけを残し、
+    // それ以外は投稿／リポスト時刻とIDの降順へ戻す。
+    const sortFeedRows = (list: any[]) => sortFeedRowsChronologically(list);
     const toPlainRow = (p: any) => {
       const { repostedBy, repostId, ...rest } = p;
       // 2026-12-12 連続スイープ 0341 #1: reposted も false にする。

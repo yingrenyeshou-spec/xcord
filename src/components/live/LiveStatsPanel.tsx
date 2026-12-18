@@ -61,11 +61,15 @@ export default function LiveStatsPanel({
 }) {
   const [stats, setStats] = useState<Stats | null>(null);
   const prev = useRef<Sample | null>(null);
+  const inFlight = useRef(false);
   const kbpsHistory = useRef<number[]>([]);
 
   useEffect(() => {
     let alive = true;
     const read = async () => {
+      if (inFlight.current) return;
+      inFlight.current = true;
+      try {
       const room = roomRef.current;
       const local = room ? [...room.localParticipant.videoTrackPublications.values()].filter((p) => !p.isMuted) : [];
       const obs = room ? [...(room.remoteParticipants.get(`${hostId}:obs`)?.videoTrackPublications.values() ?? [])].filter((p) => !p.isMuted) : [];
@@ -119,6 +123,9 @@ export default function LiveStatsPanel({
         lostTotal: lost, lossRatePercent, lostDelta,
         bitrateDropPercent, baselineKbps, limit,
       });
+      } finally {
+        inFlight.current = false;
+      }
     };
     const timer = window.setInterval(() => { if (!document.hidden) void read(); }, SAMPLE_MS);
     return () => { alive = false; window.clearInterval(timer); };
