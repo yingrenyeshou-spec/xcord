@@ -34,7 +34,7 @@ import {
   stopEmoteMusic,
   stopLobbyBgm,
 } from "@/lib/fortniteAudio";
-import { getVCoinBalance } from "@/lib/fortniteCurrency";
+import { getVCoinBalance, spendVCoins } from "@/lib/fortniteCurrency";
 import {
   DOOMSDAY_BUNDLE,
   DOOMSDAY_SHOP_KIND_LABELS,
@@ -94,7 +94,10 @@ import {
 } from "@/lib/fortniteShop";
 import {
   getJamTrackShopItems,
+  isJamTrackOwned,
   isJamTrackPurchasable,
+  unlockJamTrack,
+  type JamTrackDef,
 } from "@/lib/fortniteJamTracks";
 import FortniteSkinFigure from "./FortniteSkinFigure";
 
@@ -246,6 +249,12 @@ export default function FortniteShop(): React.JSX.Element {
   const [history, setHistory] = useState<ShopPurchaseRecord[]>([]);
   const [returnTickets, setReturnTickets] = useState(RETURN_TICKET_INITIAL_FALLBACK);
   const [message, setMessage] = useState<string>("");
+  // ジャムトラック（音源は /music から取得。2026-12-18）。
+  const [jamOwned, setJamOwned] = useState<Record<string, boolean>>({});
+  const [jamAudioUrls, setJamAudioUrls] = useState<Record<string, string>>({});
+  const [jamBusyId, setJamBusyId] = useState<string | null>(null);
+  const [jamPlayingId, setJamPlayingId] = useState<string | null>(null);
+  const jamAudioRef = useRef<HTMLAudioElement | null>(null);
   /** 種類フィルター（0902 #2）。セクション分けとは別軸の絞り込み。 */
   const [kindFilter, setKindFilter] = useState<ShopKindFilter>("all");
   // 直前に買ったアイテム（0902 #10：その場で装備するボタン用）。
@@ -447,11 +456,128 @@ export default function FortniteShop(): React.JSX.Element {
     setWishlistInShop(getWishlistEntriesInShop());
     setHistory(getPurchaseHistory());
     setReturnTickets(getReturnTickets());
+    const nextJamOwned: Record<string, boolean> = {};
+    for (const t of getJamTrackShopItems()) nextJamOwned[t.id] = isJamTrackOwned(t.id);
+    setJamOwned(nextJamOwned);
   }, []);
 
   useEffect(() => {
     refresh();
   }, [refresh]);
+
+  // ジャムトラックの音源が /music に取得済みか確認する（取得はしない）。
+  useEffect(() => {
+    let cancelled = false;
+    for (const t of getJamTrackShopItems()) {
+      if (!t.musicAsin && !t.audioUrl) continue;
+      fetch(`/api/games/fortnite-jamtrack?id=${encodeURIComponent(t.id)}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data: { available?: boolean; audioUrl?: string | null } | null) => {
+          if (cancelled || !data?.available || !data.audioUrl) return;
+          const url = data.audioUrl;
+          setJamAudioUrls((prev) => (prev[t.id] === url ? prev : { ...prev, [t.id]: url }));
+        })
+        .catch(() => {});
+    }
+    return () => {
+      cancelled = true;
+      if (jamAudioRef.current) {
+        jamAudioRef.current.pause();
+        jamAudioRef.current = null;
+      }
+    };
+  }, []);
+
+  // 音源を /music から取得して URL を返す。失敗したら null（Vコインは引かない）。
+  const ensureJamAudio = useCallback(
+    async (track: JamTrackDef): Promise<string | null> => {
+      if (track.audioUrl) return track.audioUrl;
+      const known = jamAudioUrls[track.id];
+      if (known) return known;
+      try {
+        const res = await fetch("/api/games/fortnite-jamtrack", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: track.id }),
+        });
+        const data = (await res.json().catch(() => null)) as {
+          audioUrl?: string | null;
+          error?: string;
+        } | null;
+        if (!res.ok || !data?.audioUrl) {
+          setMessage(data?.error ?? "音源をミュージックから取得できませんでした");
+          return null;
+        }
+        const url = data.audioUrl;
+        setJamAudioUrls((prev) => ({ ...prev, [track.id]: url }));
+        return url;
+      } catch {
+        setMessage("音源をミュージックから取得できませんでした");
+        return null;
+      }
+    },
+    [jamAudioUrls],
+  );
+
+  const stopJamPlayback = useCallback(() => {
+    if (jamAudioRef.current) {
+      jamAudioRef.current.pause();
+      jamAudioRef.current = null;
+    }
+    setJamPlayingId(null);
+  }, []);
+
+  // 試聴（未所有）／再生（所有済み）。音源が無ければ /music から取得する。
+  const handlePlayJamTrack = useCallback(
+    async (track: JamTrackDef) => {
+      if (jamPlayingId === track.id) {
+        stopJamPlayback();
+        return;
+      }
+      stopJamPlayback();
+      setJamBusyId(track.id);
+      try {
+        const url = await ensureJamAudio(track);
+        if (!url) return;
+        const audio = new Audio(url);
+        audio.addEventListener("ended", () => setJamPlayingId(null));
+        jamAudioRef.current = audio;
+        await audio.play();
+        setJamPlayingId(track.id);
+      } catch {
+        setMessage("再生できませんでした");
+      } finally {
+        setJamBusyId(null);
+      }
+    },
+    [ensureJamAudio, jamPlayingId, stopJamPlayback],
+  );
+
+  // 購入：先に音源を /music から確保し、成功してから Vコインを引く。
+  const handleBuyJamTrack = useCallback(
+    async (track: JamTrackDef) => {
+      if (track.price === null || isJamTrackOwned(track.id)) return;
+      if (getVCoinBalance() < track.price) {
+        setMessage("Vコインが足りません");
+        return;
+      }
+      setJamBusyId(track.id);
+      try {
+        const url = await ensureJamAudio(track);
+        if (!url) return;
+        if (!spendVCoins(track.price)) {
+          setMessage("Vコインが足りません");
+          return;
+        }
+        unlockJamTrack(track.id);
+        setMessage(`「${track.name}」を購入しました！`);
+        refresh();
+      } finally {
+        setJamBusyId(null);
+      }
+    },
+    [ensureJamAudio, refresh],
+  );
 
   const handleBuy = (skinId: string) => {
     const result = buyShopItem(skinId);
@@ -606,8 +732,8 @@ export default function FortniteShop(): React.JSX.Element {
     (item) => kindFilter === "all" || shopKindMatchesFilter(item.kind, kindFilter),
   );
   const showFree = kindFilter === "all" || kindFilter === "free";
-  // ジャムトラック欄（N-44）：掲載期間内の曲だけ。実音源が無い間は
-  // 枠だけ出して購入不可（isJamTrackPurchasable が関門）。
+  // ジャムトラック欄（N-44）：掲載期間内の曲だけ。音源は /music から
+  // 取得する（取得経路が無い曲は isJamTrackPurchasable が購入不可にする）。
   const jamTrackItems = kindFilter === "all" ? getJamTrackShopItems() : [];
   // 車コスメ欄（L-56）：種類フィルターでは「すべて」のときだけ出す。
   const visibleVehicleItems = kindFilter === "all" ? vehicleItems : [];
@@ -1026,13 +1152,13 @@ export default function FortniteShop(): React.JSX.Element {
       ) : null}
 
       {/* ジャムトラック（2026-12-18 N-44／N-45）。
-          実音源が未確保のため価格・期限の枠だけ出し、購入はできない。
-          音源を入れたら fortniteJamTracks.ts の audioUrl で販売になる。 */}
+          音源は /music から取得する。購入・試聴時にサーバーが取得し、
+          取得できてから Vコインを引く（失敗時は引かない）。 */}
       {jamTrackItems.length > 0 ? (
         <div style={{ marginBottom: 20 }}>
           <h3 style={{ margin: "0 0 8px", fontSize: 16 }}>ジャムトラック</h3>
           <p style={{ margin: "0 0 12px", color: "#b9c0d0", fontSize: 13 }}>
-            期間限定。実音源の準備ができ次第、購入できるようになります。
+            期間限定。音源はミュージックから取得します（取得した曲はミュージックにも並びます）。
           </p>
           <div
             style={{
@@ -1041,7 +1167,12 @@ export default function FortniteShop(): React.JSX.Element {
               gap: 12,
             }}
           >
-            {jamTrackItems.map((track) => (
+            {jamTrackItems.map((track) => {
+              const ownedJam = !!jamOwned[track.id];
+              const purchasable = isJamTrackPurchasable(track);
+              const busy = jamBusyId === track.id;
+              const canAfford = track.price !== null && balance >= track.price;
+              return (
               <div
                 key={track.id}
                 data-testid={`fortnite-shop-jamtrack-${track.id}`}
@@ -1066,23 +1197,67 @@ export default function FortniteShop(): React.JSX.Element {
                 </div>
                 <button
                   type="button"
-                  data-testid={`fortnite-shop-jamtrack-buy-${track.id}`}
-                  disabled={!isJamTrackPurchasable(track)}
+                  data-testid={`fortnite-shop-jamtrack-play-${track.id}`}
+                  disabled={!purchasable || busy}
+                  onClick={() => void handlePlayJamTrack(track)}
                   style={{
                     width: "100%",
                     padding: "8px 0",
+                    marginBottom: 6,
                     borderRadius: 8,
-                    border: "none",
-                    background: "#555",
-                    color: "#fff",
+                    border: "1px solid #b48ce8",
+                    background: "transparent",
+                    color: "#e6dcff",
                     fontWeight: "bold",
-                    cursor: "not-allowed",
+                    cursor: purchasable && !busy ? "pointer" : "not-allowed",
+                    opacity: purchasable ? 1 : 0.5,
                   }}
                 >
-                  近日登場
+                  {busy
+                    ? "音源を取得中…"
+                    : jamPlayingId === track.id
+                      ? "■ 停止"
+                      : ownedJam
+                        ? "▶ 再生"
+                        : "▶ 試聴"}
                 </button>
+                {ownedJam ? (
+                  <button
+                    type="button"
+                    data-testid={`fortnite-shop-jamtrack-buy-${track.id}`}
+                    disabled
+                    style={{
+                      width: "100%",
+                      padding: "8px 0",
+                      borderRadius: 8,
+                      border: "none",
+                      background: "#555",
+                      color: "#fff",
+                      fontWeight: "bold",
+                      cursor: "not-allowed",
+                    }}
+                  >
+                    所持済み
+                  </button>
+                ) : (
+                  <HoldToBuyButton
+                    testId={`fortnite-shop-jamtrack-buy-${track.id}`}
+                    disabled={!purchasable || busy || !canAfford}
+                    label={
+                      !purchasable
+                        ? "近日登場"
+                        : busy
+                          ? "音源を取得中…"
+                          : canAfford
+                            ? "長押しで購入"
+                            : "Vコイン不足"
+                    }
+                    onConfirm={() => void handleBuyJamTrack(track)}
+                  />
+                )}
               </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       ) : null}

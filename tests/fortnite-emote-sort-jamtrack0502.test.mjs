@@ -62,7 +62,7 @@ test("E-44 favorite wheel page applies the sort setting", () => {
   assert.ok(locker.includes("setEmoteWheelSort(opt.id)"));
 });
 
-test("N-44/N-45 jam tracks: 3 shop tracks 500 V-coins, no audio = not purchasable", () => {
+test("N-44/N-45 jam tracks: 3 shop tracks 500 V-coins, audio from /music (musicAsin)", () => {
   const shop = jam.getJamTrackShopItems(new Date("2026-12-18T00:00:00+09:00"));
   assert.deepEqual(
     shop.map((t) => t.name),
@@ -70,7 +70,12 @@ test("N-44/N-45 jam tracks: 3 shop tracks 500 V-coins, no audio = not purchasabl
   );
   assert.ok(shop.every((t) => t.price === 500));
   assert.ok(shop.every((t) => t.audioUrl === null));
-  assert.ok(shop.every((t) => jam.isJamTrackPurchasable(t) === false));
+  // 音源は /music から取得する（iTunes 曲 ID を持つ曲は購入可能）。
+  assert.deepEqual(
+    shop.map((t) => t.musicAsin),
+    ["itunes-1848001723", "itunes-6828155289", "itunes-1869782491"],
+  );
+  assert.ok(shop.every((t) => jam.isJamTrackPurchasable(t) === true));
   // Naughty List／Milk N Cookies は12月24日まで。
   assert.deepEqual(
     shop.slice(0, 2).map((t) => t.shopUntil),
@@ -87,7 +92,8 @@ test("N-45 ACELERADA: listed Dec 18, artist confirmed, end date unconfirmed (nul
   // 正確な掲載終了日は未確認。推測で埋めず null のまま。
   assert.equal(t.shopUntil, null);
   assert.equal(t.audioUrl, null);
-  assert.equal(jam.isJamTrackPurchasable(t), false);
+  assert.equal(t.musicAsin, "itunes-1869782491");
+  assert.equal(jam.isJamTrackPurchasable(t), true);
   // 12月17日時点ではまだ並ばない。
   const before = jam.getJamTrackShopItems(new Date("2026-12-17T12:00:00+09:00"));
   assert.ok(!before.some((x) => x.id === "acelerada"));
@@ -117,6 +123,9 @@ test("N-44 Deck The Wall registered as present reward, not in shop, artist uncon
   assert.equal(deck.price, null);
   assert.equal(deck.artist, null);
   assert.equal(deck.audioUrl, null);
+  // Fortnite オリジナルで iTunes に無いため /music から取得できず購入不可。
+  assert.equal(deck.musicAsin, null);
+  assert.equal(jam.isJamTrackPurchasable(deck), false);
   const shop = jam.getJamTrackShopItems(new Date("2026-12-20T12:00:00+09:00"));
   assert.ok(!shop.some((t) => t.id === "deck-the-wall"));
   // 音源が入れば購入可能になる関門の確認
@@ -124,4 +133,38 @@ test("N-44 Deck The Wall registered as present reward, not in shop, artist uncon
     jam.isJamTrackPurchasable({ ...deck, price: 500, audioUrl: "/x.mp3" }),
     true,
   );
+});
+
+test("jam track audio API: fixed registry tracks only, reuses /music UserTrack", () => {
+  const route = readFileSync(
+    new URL("../src/app/api/games/fortnite-jamtrack/route.ts", import.meta.url),
+    "utf8",
+  );
+  // 任意の asin を受け付けず、レジストリの musicAsin だけを対象にする。
+  assert.ok(route.includes("getJamTrackById"));
+  assert.ok(route.includes("track.musicAsin"));
+  assert.ok(!route.includes("body.asin"));
+  // /music の取得済み音源を参照し、無ければ曲追加と同じ経路で取得する。
+  assert.ok(route.includes("prisma.userTrack.findFirst"));
+  assert.ok(route.includes("fetchGatewayAudio"));
+  // 曲追加の1日上限は消費しない（固定曲のシステム取得）。
+  assert.ok(!route.includes("reserveMusicDownload"));
+});
+
+test("jam track ownership: unlock once, unknown id rejected", () => {
+  const store = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => store.get(k) ?? null,
+    setItem: (k, v) => store.set(k, v),
+  };
+  try {
+    assert.equal(jam.isJamTrackOwned("acelerada"), false);
+    assert.equal(jam.unlockJamTrack("acelerada"), true);
+    assert.equal(jam.isJamTrackOwned("acelerada"), true);
+    assert.equal(jam.unlockJamTrack("acelerada"), false);
+    assert.equal(jam.unlockJamTrack("no-such-track"), false);
+    assert.deepEqual(jam.getOwnedJamTrackIds(), ["acelerada"]);
+  } finally {
+    delete globalThis.localStorage;
+  }
 });
