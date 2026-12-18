@@ -146,7 +146,6 @@ export default function DMChatPage() {
   // 「読み込みに失敗しました」＋再試行ではなく「ユーザーが見つかりません」を出し、
   // コンポーザー・通話ボタン等を無効化する。
   const userNotFound = (messagesLoadError as any)?.status === 404;
-  const { data: conversations } = useSWR("/api/dm", fetcher);
   const { data: targetUser } = useSWR(otherId ? `/api/users/id/${otherId}` : null, fetcher);
   const { data: dmRequest, mutate: mutateDmRequest } = useSWR(otherId ? `/api/dm/${otherId}/request` : null, fetcher);
   // 通知レベル (B-26)。グループ DM のベルと同じ考え方。
@@ -354,8 +353,10 @@ export default function DMChatPage() {
   const { data: callLogs, mutate: mutateCallLogs } = useSWR(otherId ? `/api/dm/${otherId}/call` : null, fetcher, { refreshInterval: 60000 });
   // API エラー時 ({error}) は配列ではないため、そのまま .find / .map すると
   // クラッシュする。セッション切れ後の再取得で全画面エラーにならないようガードする。
-  const partner = (Array.isArray(conversations) ? conversations : []).find((c: any) => c.partner.id === otherId)?.partner;
-  const partnerUser = partner || targetUser;
+  // 以前は相手の表示用データを DM 一覧 API（/api/dm・200件取得）から探していたが、
+  // この画面では既に /api/users/id/${otherId} を取得しているため、重い一覧 API の
+  // フェッチを無くして表示を速くする。
+  const partnerUser = targetUser;
   // 2026-11-24 1341 #2: 通話はフレンド同士のみ (API が非フレンドに 403)。
   // フレンド確認済みの非フレンドには通話ボタンを無効化し、死にボタンにしない。
   // 確認前・失敗時は従来どおり表示し、API の 403 が最終ゲートになる。
