@@ -530,6 +530,11 @@ const THROWN_HEAL_COLORS: Record<string, number> = {
   medkit: 0xef4444,
   shield: 0x3b82f6,
   minis: 0x7dd3fc,
+  // D-34/D-64/D-65: 投擲スプラッシュ系とプレゼント。
+  chugsplash: 0xf59e0b,
+  chilichugsplash: 0xef4444,
+  shieldkeg: 0x8b5cf6,
+  present: 0xdc2626,
 };
 /** 同時に出せるトイの最大数（超えたら古いものから消す）。 */
 const TOY_MAX_ACTIVE = 4;
@@ -1412,6 +1417,11 @@ export default function FortniteGame() {
   const healArcMarkerRef = useRef<InstanceType<ThreeModule["Mesh"]> | null>(null);
   /** 飛翔中の投げた回復アイテムのメッシュ（1102 #6。id → メッシュ）。 */
   const thrownHealMeshesRef = useRef<
+    Map<number, InstanceType<ThreeModule["Mesh"]>>
+  >(new Map());
+  /** 設置中のシールドケグのメッシュ（D-64。id → メッシュ）。以前は描画されず
+   * 見えなかった。 */
+  const shieldKegMeshesRef = useRef<
     Map<number, InstanceType<ThreeModule["Mesh"]>>
   >(new Map());
   /** エモートホイールのページ（1902 #3。0 = 第1ホイール、1 = 第2ホイール（お気に入り））。 */
@@ -3121,6 +3131,19 @@ export default function FortniteGame() {
       // メッシュ破棄の失敗は試合開始を妨げない
     }
     thrownHealMeshesRef.current.clear();
+    try {
+      const ctx0 = threeRef.current;
+      if (ctx0) {
+        for (const mesh of shieldKegMeshesRef.current.values()) {
+          ctx0.scene.remove(mesh);
+          mesh.geometry.dispose();
+          (mesh.material as InstanceType<ThreeModule["Material"]>).dispose();
+        }
+      }
+    } catch {
+      // メッシュ破棄の失敗は試合開始を妨げない
+    }
+    shieldKegMeshesRef.current.clear();
     if (healArcLineRef.current) healArcLineRef.current.visible = false;
     if (healArcMarkerRef.current) healArcMarkerRef.current.visible = false;
     const gameMode: GameMode = mode ?? modeRef.current;
@@ -4667,8 +4690,12 @@ export default function FortniteGame() {
           for (const t of thrown) {
             let mesh = meshes.get(t.id);
             if (!mesh) {
+              // プレゼントは箱、それ以外は球で描く。
+              const geometry = t.kind === "present"
+                ? new THREE.BoxGeometry(0.42, 0.42, 0.42)
+                : new THREE.SphereGeometry(0.25, 12, 8);
               mesh = new THREE.Mesh(
-                new THREE.SphereGeometry(0.25, 12, 8),
+                geometry,
                 new THREE.MeshLambertMaterial({
                   color: THROWN_HEAL_COLORS[t.kind] ?? 0xffffff,
                 }),
@@ -4677,6 +4704,33 @@ export default function FortniteGame() {
               meshes.set(t.id, mesh);
             }
             mesh.position.set(t.pos.x, t.pos.y, t.pos.z);
+            if (t.kind === "present") mesh.rotation.y = state.time * 2;
+          }
+          // 設置中のシールドケグを樽として描く（エンジンは当たり判定だけ持っており、
+          // 以前は見えなかった）。残り体力で色を少し暗くする。
+          const kegs = fortniteEngineNS.getShieldKegs(state);
+          const kegMeshes = shieldKegMeshesRef.current;
+          for (const [id, mesh] of [...kegMeshes]) {
+            if (!kegs.some((k) => k.id === id)) {
+              ctx.scene.remove(mesh);
+              mesh.geometry.dispose();
+              (mesh.material as InstanceType<ThreeModule["Material"]>).dispose();
+              kegMeshes.delete(id);
+            }
+          }
+          for (const keg of kegs) {
+            let mesh = kegMeshes.get(keg.id);
+            if (!mesh) {
+              mesh = new THREE.Mesh(
+                new THREE.CylinderGeometry(0.42, 0.42, 0.95, 12),
+                new THREE.MeshLambertMaterial({ color: 0x8b5cf6 }),
+              );
+              ctx.scene.add(mesh);
+              kegMeshes.set(keg.id, mesh);
+            }
+            mesh.position.set(keg.pos.x, keg.pos.y + 0.475, keg.pos.z);
+            const hpRatio = Math.max(0.15, Math.min(1, keg.hp / 100));
+            (mesh.material as InstanceType<ThreeModule["MeshLambertMaterial"]>).opacity = 0.55 + 0.45 * hpRatio;
           }
         } catch {
           // アーク表示の失敗は試合を妨げない

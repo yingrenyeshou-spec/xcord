@@ -38,6 +38,8 @@ type Entry = {
   draws: number;
   winRate: number;
   bestScore: number | null;
+  /** 2026-12-18: クリッカーの到達世界 (0=第一の世界..9=第十の世界)。 */
+  tier?: number | null;
   rank: number;
 };
 
@@ -52,6 +54,20 @@ type LeaderboardData = {
   /** Team B が API に追加予定 (未実装なら undefined)。自分が圏外のときの 1 つ上の人。 */
   rival?: Entry | null;
 };
+
+/** クリッカーの「世界」表記 (0 = 第一の世界, 1 = 第二の世界 ...)。 */
+function clickerWorldLabel(tier: number): string {
+  return tier <= 0 ? "第一の世界" : `第${Math.floor(tier) + 1}の世界`;
+}
+
+/** スコア表示 (クリッカーは世界バッジ + コイン)。 */
+function ClickerWorldChip({ tier }: { tier: number }) {
+  return (
+    <span className={`ml-1.5 align-middle inline-flex items-center rounded-full px-1.5 py-0.5 text-[10px] font-black whitespace-nowrap ${tier > 0 ? "bg-violet-500/25 text-violet-300 ring-1 ring-violet-400/50" : "bg-white/10 text-muted"}`}>
+      {clickerWorldLabel(tier)}
+    </span>
+  );
+}
 
 /** ティアバッジ (色 + ラベル + lucide アイコン。絵文字は使わない)。 */
 function TierBadge({ tier }: { tier: TierInfo }) {
@@ -129,7 +145,7 @@ function scoreLabel(game: GameKey, versus: boolean): string {
   if (versus) return "勝利数";
   if (game === "rhythm") return "最高精度";
   if (TIME_GAMES.includes(game)) return "最速タイム";
-  if (game === "clicker") return "累計コイン";
+  if (game === "clicker") return "世界・累計コイン";
   if (game === "game2048") return "合計スコア";
   return "ベストスコア";
 }
@@ -140,7 +156,7 @@ function criterionText(game: GameKey, versus: boolean): string {
   if (versus) return "勝利数の順（同じ勝利数なら勝率の順）・3戦以上が対象";
   if (game === "game2048") return "タイルを合体して稼いだ合計点の順（大きいタイル1枚の数字じゃないよ）";
   if (game === "rhythm") return "一番よかった1曲の精度の順";
-  if (game === "clicker") return "累計で稼いだコインの順";
+  if (game === "clicker") return "上の世界に進んだ人が上位（同じ世界なら累計コインの多い順）";
   if (TIME_GAMES.includes(game)) return "一番速くクリアしたタイムの順";
   return "ベストスコアの順";
 }
@@ -380,6 +396,7 @@ export default function Leaderboard() {
               {data.me.displayName}
               <span className="ml-1.5 text-[11px] font-bold px-1.5 py-0.5 rounded-full bg-accent/20 text-accent">あなた</span>
               {myTier && <span className="ml-1.5 align-middle"><TierBadge tier={myTier} /></span>}
+              {game === "clicker" && data.me.tier != null && <ClickerWorldChip tier={data.me.tier} />}
             </span>
             <span className="text-right shrink-0">
               <span className="block text-lg font-black tabular-nums">
@@ -474,6 +491,7 @@ export default function Leaderboard() {
                     {e.displayName}
                     {isMe && <span className="ml-1.5 text-[11px] font-bold px-1.5 py-0.5 rounded-full bg-accent/20 text-accent">あなた</span>}
                     {e.rank === 1 && <Crown size={14} className="inline ml-1.5 text-amber-400" />}
+                    {game === "clicker" && e.tier != null && <ClickerWorldChip tier={e.tier} />}
                     {(e.rank <= 3 || isMe) && (
                       <span className="ml-1.5 align-middle"><TierBadge tier={tierOf(game, e)} /></span>
                     )}

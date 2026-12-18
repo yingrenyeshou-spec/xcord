@@ -106,6 +106,17 @@ async function postGameResult(req: Request) {
     difficulty = body.difficulty;
   }
   const reason: string | null = difficulty ? difficultyReason(difficulty) : null;
+  // 2026-12-18: クリッカーの世界 (0=第一の世界..9=第十の世界)。クリッカー以外は 400。
+  let clickerTier: number | null = null;
+  if (body?.tier !== undefined && body?.tier !== null) {
+    if (game !== "clicker") {
+      return NextResponse.json({ error: "tier はクリッカーでのみ指定できます" }, { status: 400 });
+    }
+    if (typeof body.tier !== "number" || !Number.isInteger(body.tier) || body.tier < 0 || body.tier > 9) {
+      return NextResponse.json({ error: "tier が不正です (0〜9)" }, { status: 400 });
+    }
+    clickerTier = body.tier;
+  }
   // V-H2 (2026-11-19 変更、2026-12-14 上限訂正): スコアは DB の BigInt
   // (PostgreSQL int64、約 9.22e18) に収まる範囲のみ保存する。クリッカーの
   // 累計は INT_MAX も int64 も超えるため、保存時に 9e18 へクランプする。
@@ -113,6 +124,7 @@ async function postGameResult(req: Request) {
   // syncResultToServer が lowerIsBetter の記録だけを -Math.round(value) にする。
   const TIME_SCORE_GAMES = ["game2048", "minesweeper", "memory", "solitaire"] as const;
   let score: number | null = null;
+  let scoreLog: number | null = null;
   if (body?.score !== undefined && body?.score !== null) {
     if (typeof body.score !== "number" || !Number.isInteger(body.score)) {
       return NextResponse.json({ error: "score は整数で指定してください" }, { status: 400 });
@@ -137,6 +149,8 @@ async function postGameResult(req: Request) {
     // 拒否ではなく PG_BIGINT_SAFE_MAX へクランプして保存する。
     const maxAbs = MAX_SCORE_ABS[game] ?? DEFAULT_MAX_SCORE_ABS;
     if (game === "clicker") {
+      // クランプ前の生の値から対数を取る (クランプ後だと全員同じ値になる)。
+      scoreLog = body.score > 1 ? Math.floor(Math.log10(body.score) * 1000) : 0;
       score = Math.min(body.score, PG_BIGINT_SAFE_MAX);
     } else if (Math.abs(body.score) > maxAbs) {
       return NextResponse.json({ error: "score が不正です" }, { status: 400 });
@@ -225,7 +239,13 @@ async function postGameResult(req: Request) {
   const row = await prisma.gameResult.create({
     // score は BigInt 列 (int64)。上の検証/クランプで |score| <= 9e18 に
     // 収まっているため BigInt() 変換が PostgreSQL の範囲を超えない。
-    data: { userId, game, result, score: score === null ? null : BigInt(Math.round(score)), opponentId, reason },
+    data: {
+      userId, game, result,
+      score: score === null ? null : BigInt(Math.round(score)),
+      tier: clickerTier,
+      scoreLog,
+      opponentId, reason,
+    },
   });
   // BigInt は JSON にできないため、レスポンスでは number に戻す。
   return NextResponse.json({

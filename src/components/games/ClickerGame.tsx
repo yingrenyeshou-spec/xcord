@@ -1135,7 +1135,7 @@ export function parseClickerRank(data: { ranks?: Record<string, unknown> } | nul
 /** Team C（ランキング工夫）：クリッカーの全体順位を小さく表示。
  * /api/games/my-ranks を開いたとき＋1分に1回だけ呼ぶ（常時ポーリングなし）。
  * 順位が無い（未プレイ・圏外）ときは何も出さない。 */
-function MyClickerRank({ totalEarned }: { totalEarned: number }) {
+function MyClickerRank({ totalEarned, worldTier = 0 }: { totalEarned: number; worldTier?: number }) {
   const [rank, setRank] = useState<number | null>(null);
   useEffect(() => {
     let alive = true;
@@ -1161,7 +1161,7 @@ function MyClickerRank({ totalEarned }: { totalEarned: number }) {
     <div className="flex items-center gap-1.5 text-[11px] text-white/70">
       <Trophy size={12} className="text-amber-300" />
       <span>
-        あなたの順位：<span className="font-black text-amber-300">{rank}位</span>
+        {tierName(worldTier)}・総合<span className="font-black text-amber-300">{rank}位</span>
       </span>
       <span
         className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-black"
@@ -1184,7 +1184,20 @@ export default function ClickerGame() {
   const sessionUserId = (session?.user as { id?: string } | undefined)?.id ?? null;
   const sessionKey =
     sessionStatus === "loading" ? null : sessionStatus === "authenticated" ? (sessionUserId ?? "auth") : "guest";
-  const [buyAmount, setBuyAmount] = useState<1 | 10 | 100>(1);
+  // 一括購入の選択を次回訪問でも保持する (便利化)。
+  const [buyAmount, setBuyAmount] = useState<1 | 10 | 100>(() => {
+    if (typeof window === "undefined") return 1;
+    try {
+      const v = Number(window.localStorage.getItem("xcord.clicker.buyAmount"));
+      return v === 10 || v === 100 ? v : 1;
+    } catch {
+      return 1;
+    }
+  });
+  const changeBuyAmount = (n: 1 | 10 | 100) => {
+    setBuyAmount(n);
+    try { window.localStorage.setItem("xcord.clicker.buyAmount", String(n)); } catch { /* storage is optional */ }
+  };
   const [tab, setTab] = useState<Tab>("play");
   /** 転生時に切り替えるプレイスタイルの予約 (null = 変更なし)。 */
   const [pendingStyle, setPendingStyle] = useState<ClickerStyle | null>(null);
@@ -1620,7 +1633,7 @@ export default function ClickerGame() {
     if (!loaded) return;
     const syncClickerTotal = () => {
       const s = stateRef.current;
-      updateScoreRecord("clicker:total", s.totalEarned + pendingRef.current.earned);
+      updateScoreRecord("clicker:total", s.totalEarned + pendingRef.current.earned, { tier: s.tier ?? 0 });
     };
     const t = setInterval(syncClickerTotal, 60_000);
     const onHide = () => {
@@ -1774,7 +1787,7 @@ export default function ClickerGame() {
     const last = reached[reached.length - 1];
     setToast({ id: Date.now(), text: `🎉 目標達成「${last.title}」: ${last.desc}` });
     if (soundRef.current) playChime("milestone", effectsRef.current === "calm");
-    updateScoreRecord("clicker:total", state.totalEarned);
+    updateScoreRecord("clicker:total", state.totalEarned, { tier: state.tier ?? 0 });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.totalEarned, loaded]);
 
@@ -2339,6 +2352,10 @@ export default function ClickerGame() {
   /** 全コンプリートの進み具合 (超越の解放判定用)。 */
   const completion = clickerCompletion(state);
   const canTranscendNow = canTranscend(state, state.tier);
+  /** 次の世界へ進むための総合進捗 (7分野の平均)。プレイ画面でも常に見せる。 */
+  const completionPct = completion.categories.length
+    ? completion.categories.reduce((sum, c) => sum + Math.min(1, Math.max(0, c.progress)), 0) / completion.categories.length
+    : 0;
 
   const doPrestige = () => {
     if (gain <= 0) return;
@@ -2420,7 +2437,7 @@ export default function ClickerGame() {
     setPendingStyle(null);
     applyBoost(REBIRTH_BOOST_MULT, PRESTIGE_BOOST_SECONDS, "再出発ブースト");
     setShopSnap({ coins: startCoins, totalEarned: state.totalEarned });
-    updateScoreRecord("clicker:total", state.totalEarned);
+    updateScoreRecord("clicker:total", state.totalEarned, { tier: prestiged.tier ?? state.tier ?? 0 });
     // 控えめモードでは演出オーバーレイを出さず、トーストだけにする。
     if (effectsRef.current !== "calm") setCelebrate({ kind: "prestige", text: "転生！", sub: `転生ポイント +${gain} ・ 3分間 生産×2` });
     if (soundRef.current) playChime("prestige", effectsRef.current === "calm");
@@ -2506,7 +2523,7 @@ export default function ClickerGame() {
     pushClickerProgress(ascended, true);
     applyBoost(REBIRTH_BOOST_MULT, ASCENSION_BOOST_SECONDS, "再出発ブースト");
     setShopSnap({ coins: startCoins, totalEarned: state.totalEarned });
-    updateScoreRecord("clicker:total", state.totalEarned);
+    updateScoreRecord("clicker:total", state.totalEarned, { tier: ascended.tier ?? state.tier ?? 0 });
     // 控えめモードでは演出オーバーレイを出さず、トーストだけにする。
     if (effectsRef.current !== "calm") setCelebrate({ kind: "ascension", text: "覚醒！", sub: `覚醒ポイント +${aGain} ・ 5分間 生産×2` });
     if (soundRef.current) playChime("prestige", effectsRef.current === "calm");
@@ -2567,7 +2584,7 @@ export default function ClickerGame() {
     pushClickerProgress(transcended, true);
     applyBoost(REBIRTH_BOOST_MULT, 300, "再出発ブースト");
     setShopSnap({ coins: 0, totalEarned: state.totalEarned });
-    updateScoreRecord("clicker:total", state.totalEarned);
+    updateScoreRecord("clicker:total", state.totalEarned, { tier: transcended.tier });
     // 控えめモードでは演出オーバーレイを出さず、トーストだけにする。
     if (effectsRef.current !== "calm")
       setCelebrate({ kind: "transcend", text: "次のレベルへ！", sub: `${tierName(nextTier)} ・ クリックと全生産 ×${tierMult(nextTier)}` });
@@ -2809,7 +2826,7 @@ export default function ClickerGame() {
         </span>
       </div>
       {/* Team C（ランキング工夫）：自分の全体順位＋ティア。順位が無い（未プレイ・圏外）ときは何も出さない。 */}
-      <MyClickerRank totalEarned={state.totalEarned} />
+      <MyClickerRank totalEarned={state.totalEarned} worldTier={state.tier ?? 0} />
       {/* デイリーボーナス — 高さを予約してコインの位置を固定する (受け取り済みの表示も同じ高さ) */}
       <div className="flex min-h-[88px] flex-col justify-center">
         {dailyAvailable ? (
@@ -2924,9 +2941,25 @@ export default function ClickerGame() {
             <div key={perSecBumpKey} className="text-lg font-black text-white tabular-nums" style={{ animation: perSecBumpKey ? "numBump 0.45s ease-out" : undefined }}>+{formatNumber(effPerSecond)}</div>
           </div>
         </div>
-        <div className="text-[11px] text-cyan-200/90 tabular-nums">
-          🌌 {tierName(state.tier)}
-          {state.tier > 0 && <span> ・ クリック・全生産 ×{tierMult(state.tier)}</span>}
+        <div className="rounded-2xl bg-white/5 px-2.5 py-2 text-left">
+          <div className="flex items-center justify-between gap-2 text-[11px] text-cyan-200/90 tabular-nums">
+            <span>🌌 {tierName(state.tier)}{state.tier > 0 && <span> ・ ×{tierMult(state.tier)}</span>}</span>
+            <button
+              type="button"
+              onClick={() => setTab("prestige")}
+              className={`rounded-full px-2 py-0.5 font-black ${canTranscendNow ? "bg-violet-500/40 text-white hover:bg-violet-500/60" : "bg-white/10 text-white/75 hover:bg-white/20"}`}
+            >
+              {state.tier >= TRANSCEND_MAX_TIER ? "最終世界" : canTranscendNow ? `${tierName(state.tier + 1)}へ進める！` : `次の世界まで ${Math.round(completionPct * 100)}%`}
+            </button>
+          </div>
+          {state.tier < TRANSCEND_MAX_TIER && (
+            <div className="mt-1 h-1.5 rounded-full bg-white/10 overflow-hidden" aria-hidden>
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-indigo-400 via-violet-400 to-fuchsia-400 transition-all"
+                style={{ width: `${Math.max(3, Math.min(100, completionPct * 100))}%` }}
+              />
+            </div>
+          )}
         </div>
         {/* 転生・覚醒ボーナス行 — 高さを予約してコインの位置を固定する (フィーバー表示は上のバナーに集約) */}
         <div className="min-h-[16px] text-xs text-white/60 tabular-nums">
@@ -3314,7 +3347,7 @@ export default function ClickerGame() {
               <button
                 key={n}
                 type="button"
-                onClick={() => setBuyAmount(n)}
+                onClick={() => changeBuyAmount(n)}
                 className={`px-3 py-1 rounded-full text-xs font-bold ${buyAmount === n ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}
               >
                 {n === 100 ? "最大" : `×${n}`}

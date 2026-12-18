@@ -38,6 +38,8 @@ type Entry = {
   draws: number;
   winRate: number;
   bestScore: number | null;
+  /** 2026-12-18: クリッカーの到達世界 (0=第一の世界..9=第十の世界)。他ゲームは null。 */
+  tier: number | null;
   rank: number;
 };
 
@@ -97,17 +99,17 @@ type GroupedRow = {
   userId: string;
   result: string;
   _count: { _all: number };
-  _max: { score: bigint | number | null };
+  _max: { score: bigint | number | null; tier?: number | null; scoreLog?: number | null };
 };
 
-type Agg = { wins: number; losses: number; draws: number; bestScore: number | null };
-type Row = { userId: string; wins: number; losses: number; draws: number; played: number; winRate: number; bestScore: number | null };
+type Agg = { wins: number; losses: number; draws: number; bestScore: number | null; tier: number | null; scoreLog: number | null };
+type Row = { userId: string; wins: number; losses: number; draws: number; played: number; winRate: number; bestScore: number | null; tier: number | null; scoreLog: number | null };
 
 /** groupBy 結果をユーザー単位に集計する (既存ロジックそのまま)。 */
 function aggregateGrouped(grouped: GroupedRow[]): Map<string, Agg> {
   const agg = new Map<string, Agg>();
   for (const g of grouped) {
-    const cur = agg.get(g.userId) ?? { wins: 0, losses: 0, draws: 0, bestScore: null };
+    const cur = agg.get(g.userId) ?? { wins: 0, losses: 0, draws: 0, bestScore: null, tier: null, scoreLog: null };
     const n = g._count._all;
     if (g.result === "win") cur.wins += n;
     else if (g.result === "loss") cur.losses += n;
@@ -117,16 +119,22 @@ function aggregateGrouped(grouped: GroupedRow[]): Map<string, Agg> {
       const best = Number(g._max.score);
       cur.bestScore = cur.bestScore === null ? best : Math.max(cur.bestScore, best);
     }
+    if (typeof g._max.tier === "number") {
+      cur.tier = cur.tier === null ? g._max.tier : Math.max(cur.tier, g._max.tier);
+    }
+    if (typeof g._max.scoreLog === "number") {
+      cur.scoreLog = cur.scoreLog === null ? g._max.scoreLog : Math.max(cur.scoreLog, g._max.scoreLog);
+    }
     agg.set(g.userId, cur);
   }
   return agg;
 }
 
 /** 集計済み Map を順位付け済みの行列にする (既存のフィルタ・並べ替えそのまま)。 */
-function rowsFromAgg(agg: Map<string, Agg>, versus: boolean): Row[] {
+function rowsFromAgg(agg: Map<string, Agg>, versus: boolean, game?: string): Row[] {
   let rows: Row[] = [...agg.entries()].map(([userId, a]) => {
     const played = a.wins + a.losses + a.draws;
-    return { userId, wins: a.wins, losses: a.losses, draws: a.draws, played, winRate: played > 0 ? a.wins / played : 0, bestScore: a.bestScore };
+    return { userId, wins: a.wins, losses: a.losses, draws: a.draws, played, winRate: played > 0 ? a.wins / played : 0, bestScore: a.bestScore, tier: a.tier, scoreLog: a.scoreLog };
   });
   if (versus) {
     rows = rows.filter((r) => r.played >= MIN_GAMES_FOR_VERSUS);
@@ -139,7 +147,19 @@ function rowsFromAgg(agg: Map<string, Agg>, versus: boolean): Row[] {
     // played は敗北でも増えるため、同点のライバルが遊ぶだけで抜いてしまい
     // 偽の「抜かれた」通知を量産していた。勝利数も同じなら userId 順で固定し、
     // プレイ回数では順位が動かないようにする。
-    rows.sort((a, b) => (b.bestScore ?? 0) - (a.bestScore ?? 0) || b.wins - a.wins || (a.userId < b.userId ? -1 : a.userId > b.userId ? 1 : 0));
+    if (game === "clicker") {
+      // 2026-12-18: クリッカーは「世界 (tier) が上 → 累計の対数 → 累計コイン」の順。
+      // 累計は 9e18 でクランプされて第二の世界以降が同点になっていたため、
+      // 世界と対数で正しく位置づける。
+      rows.sort((a, b) =>
+        (b.tier ?? 0) - (a.tier ?? 0) ||
+        (b.scoreLog ?? 0) - (a.scoreLog ?? 0) ||
+        (b.bestScore ?? 0) - (a.bestScore ?? 0) ||
+        b.wins - a.wins ||
+        (a.userId < b.userId ? -1 : a.userId > b.userId ? 1 : 0));
+    } else {
+      rows.sort((a, b) => (b.bestScore ?? 0) - (a.bestScore ?? 0) || b.wins - a.wins || (a.userId < b.userId ? -1 : a.userId > b.userId ? 1 : 0));
+    }
   }
   return rows;
 }
@@ -208,10 +228,10 @@ export async function GET(req: Request) {
     by: ["userId", "result"],
     where,
     _count: { _all: true },
-    _max: { score: true },
+    _max: { score: true, tier: true, scoreLog: true },
   });
 
-  const rows = rowsFromAgg(aggregateGrouped(grouped), versus);
+  const rows = rowsFromAgg(aggregateGrouped(grouped), versus, game);
 
   const meIndex = rows.findIndex((r) => r.userId === meId);
   const meRow = meIndex >= 0 ? rows[meIndex] : null;
@@ -243,6 +263,7 @@ export async function GET(req: Request) {
       draws: r.draws,
       winRate: Math.round(r.winRate * 10000) / 10000,
       bestScore: r.bestScore,
+      tier: game === "clicker" ? r.tier : null,
       rank,
     };
   };

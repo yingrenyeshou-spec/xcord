@@ -1039,6 +1039,11 @@ model GameResult {
   // クリッカーの累計は 2.1B をすぐに超えるため、Int (32bit) では
   // ランキングが INT_MAX で張り付いていた。BigInt にする (2026-11-19)。
   score      BigInt?
+  // 2026-12-18: クリッカーの「世界」(0=第一の世界..9=第十の世界) と累計コインの
+  // 対数 (floor(log10(score)*1000))。累計はすぐ int64 上限 9e18 にクランプされ
+  // トップ層が同点になるため、世界→対数→スコアの順で正しく並べる。
+  tier       Int?
+  scoreLog   Int?
   opponentId String?
   reason     String?
   createdAt  DateTime @default(now())

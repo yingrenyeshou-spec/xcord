@@ -334,6 +334,9 @@ export type RecordOptions = {
   /** サーバーへ送るスコアを直接指定する (リズムの精度 0〜10000 等)。
    * 指定時は record.value からの変換・譜面取得を行わない。 */
   serverScore?: number;
+  /** 2026-12-18: クリッカーの到達した世界 (0=第一の世界..9=第十の世界)。
+   * クリッカー以外では送らない。ランキングは世界→対数→累計の順で並べる。 */
+  tier?: number;
 };
 
 /** 1 ゲームの結果を記録する。XP 加算・実績解除・デイリー達成までまとめて行う。 */
@@ -447,8 +450,10 @@ const SCORE_SYNC_GAMES: Record<string, GameKey> = {
   "tetris:score": "tetris",
 };
 
-/** 2048 のようにスコアを競うゲームの最高記録だけを更新する (勝敗は付けない)。 */
-export function updateScoreRecord(key: string, value: number) {
+/** 2048 のようにスコアを競うゲームの最高記録だけを更新する (勝敗は付けない)。
+ * opts.tier (クリッカーの世界) を渡すと、累計が伸びていなくても世界が
+ * 上がったときにランキングへ送り直す。 */
+export function updateScoreRecord(key: string, value: number, opts?: { tier?: number }) {
   const stats = loadStats();
   const isNewBest = value > (stats.records[key] ?? 0);
   if (isNewBest) {
@@ -476,13 +481,16 @@ export function updateScoreRecord(key: string, value: number) {
     void (async () => {
       const userId = await resolveCurrentUserId();
       if (!userId) return;
-      if (syncGame && effective > loadSyncedScores(userId)[key]) {
+      const tier = syncGame === "clicker" && typeof opts?.tier === "number" ? opts.tier : undefined;
+      const tierUp = tier !== undefined && tier > loadSyncedTiers(userId)[key];
+      if (syncGame && (effective > loadSyncedScores(userId)[key] || tierUp)) {
       // 2026-12-11 日次スイープ #2/#19: ベストスコアの同期は「score」行で送る。
       // 以前の "draw" 行は reportGameResult の win/loss 行と別行になり、
       // played が 2 回数えられていた。score 行は集計で played に数えず、
       // _max.score にだけ寄与する (leaderboard / my-ranks 側で対応済み)。
         syncResultToServer(syncGame, "score", {
           record: { key, value: Math.min(effective, 1e300) },
+          ...(tier !== undefined ? { tier } : {}),
         }, userId);
       }
     })();
@@ -544,6 +552,8 @@ type QueuedResult = {
   game: GameKey;
   result: string;
   score?: number;
+  /** 2026-12-18: クリッカーの世界 (0..9)。送信・再試行でも保持する。 */
+  tier?: number;
   opponentId?: string;
   difficulty?: string;
   /** updateScoreRecord の記録キー (送信成功時に synced へ記録。サーバーへは送らない)。 */
@@ -602,20 +612,48 @@ function loadSyncedScores(userId: string): Record<string, number> {
   }
 }
 
-function markScoreSynced(key: string, value: number, userId: string | undefined) {
+/** 記録キーごとに「最後にサーバー送信成功した世界ティア」。未送信は -Infinity 扱い。 */
+function loadSyncedTiers(userId: string): Record<string, number> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.localStorage.getItem(SYNCED_SCORES_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    const out: Record<string, number> = {};
+    if (parsed && typeof parsed === "object" && parsed.userId === userId && parsed.tiers && typeof parsed.tiers === "object") {
+      for (const [k, v] of Object.entries(parsed.tiers)) {
+        if (typeof v === "number" && Number.isFinite(v)) out[k] = v;
+      }
+    }
+    return new Proxy(out, { get: (t, k) => (typeof k === "string" && k in t ? t[k] : -Infinity) });
+  } catch {
+    return new Proxy({}, { get: () => -Infinity });
+  }
+}
+
+function markScoreSynced(key: string, value: number, userId: string | undefined, tier?: number) {
   if (typeof window === "undefined" || !userId) return;
   try {
     const cur: Record<string, number> = {};
+    const curTiers: Record<string, number> = {};
     const raw = window.localStorage.getItem(SYNCED_SCORES_KEY);
     const parsed = raw ? JSON.parse(raw) : null;
-    if (parsed && typeof parsed === "object" && parsed.userId === userId && parsed.scores && typeof parsed.scores === "object") {
-      for (const [k, v] of Object.entries(parsed.scores)) {
-        if (typeof v === "number" && Number.isFinite(v)) cur[k] = v;
+    if (parsed && typeof parsed === "object" && parsed.userId === userId) {
+      if (parsed.scores && typeof parsed.scores === "object") {
+        for (const [k, v] of Object.entries(parsed.scores)) {
+          if (typeof v === "number" && Number.isFinite(v)) cur[k] = v;
+        }
+      }
+      if (parsed.tiers && typeof parsed.tiers === "object") {
+        for (const [k, v] of Object.entries(parsed.tiers)) {
+          if (typeof v === "number" && Number.isFinite(v)) curTiers[k] = v;
+        }
       }
     }
-    if (value > (cur[key] ?? -Infinity)) {
-      cur[key] = value;
-      window.localStorage.setItem(SYNCED_SCORES_KEY, JSON.stringify({ userId, scores: cur }));
+    let changed = false;
+    if (value > (cur[key] ?? -Infinity)) { cur[key] = value; changed = true; }
+    if (typeof tier === "number" && tier > (curTiers[key] ?? -Infinity)) { curTiers[key] = tier; changed = true; }
+    if (changed) {
+      window.localStorage.setItem(SYNCED_SCORES_KEY, JSON.stringify({ userId, scores: cur, tiers: curTiers }));
     }
   } catch {
     /* noop */
@@ -664,10 +702,14 @@ function enqueueResult(body: QueuedResult) {
   if (!body.userId) return;
   let queue = loadResultQueue();
   if (body.result === "score" && typeof body.score === "number") {
+    const rankOf = (e: QueuedResult) => [(e.tier ?? -1), (e.score ?? -Infinity)] as const;
+    const newer = (a: [number, number], b: [number, number]) =>
+      a[0] !== b[0] ? a[0] > b[0] : a[1] > b[1];
+    const mine = rankOf(body);
     queue = queue.filter(
-      (e) => !(e.result === "score" && e.game === body.game && e.userId === body.userId && (e.score ?? -Infinity) <= body.score!),
+      (e) => !(e.result === "score" && e.game === body.game && e.userId === body.userId && !newer(rankOf(e), mine)),
     );
-    if (queue.some((e) => e.result === "score" && e.game === body.game && e.userId === body.userId && (e.score ?? -Infinity) > body.score!)) {
+    if (queue.some((e) => e.result === "score" && e.game === body.game && e.userId === body.userId && newer(rankOf(e), mine))) {
       saveResultQueue(queue);
       return;
     }
@@ -688,7 +730,7 @@ async function postGameResultOnce(body: QueuedResult): Promise<"ok" | "drop" | "
       body: JSON.stringify(payload),
     });
     if (res.ok) {
-      if (syncKey && typeof body.score === "number") markScoreSynced(syncKey, body.score, body.userId);
+      if (syncKey && typeof body.score === "number") markScoreSynced(syncKey, body.score, body.userId, body.tier);
       try {
         window.dispatchEvent(new CustomEvent(RESULT_SYNCED_EVENT, { detail: { game: body.game } }));
       } catch {
@@ -770,6 +812,8 @@ function syncResultToServer(game: GameKey, result: ServerResult, options: Record
       game,
       result: resultForServer,
       ...(score !== undefined ? { score } : {}),
+      // 2026-12-18: クリッカーの世界はクリッカーのときだけ送る。
+      ...(game === "clicker" && typeof options.tier === "number" ? { tier: options.tier } : {}),
       // 難易度は minesweeper のときだけ送る (他ゲームの行に reason を付けない)。
       ...(game === "minesweeper" && options.difficulty ? { difficulty: options.difficulty } : {}),
       ...(options.opponentId ? { opponentId: options.opponentId } : {}),
