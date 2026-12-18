@@ -87,7 +87,8 @@ export const HEISTED_BREACHER_SHOTGUN_V4410 = {
 
 // ---- K-102：Festive Firepower の一部数値（2026-12-18 判明分） ----
 // Hailstorm／Chomping Treelights は fortnite.gg 由来の武器表で確定。
-// Blizzard Grenade／Toy Car の数値（持続・速度等）は未確認のため null。
+// Blizzard Grenade／Toy Car はレア度・投入モードのみ判明（K-102補遺）。
+// 数値（持続・速度等）は未確認のため values は null。
 export const FESTIVE_FIREPOWER_V4410 = {
   hailstorm: {
     name: "Hailstorm",
@@ -99,6 +100,12 @@ export const FESTIVE_FIREPOWER_V4410 = {
     magazine: 40,
     reloadSec: 2.13,
     structureDamage: 23,
+    // K-102補遺（2026-12-18）：レア度別の投入モード。
+    modesByRarity: {
+      common: ["BR"],
+      uncommonToLegendary: ["BR", "Blitz"],
+      infinite: ["BR", "Zero Build"],
+    },
   },
   chompingTreelights: {
     name: "Chomping Treelights",
@@ -106,9 +113,74 @@ export const FESTIVE_FIREPOWER_V4410 = {
     damage: 70,
     fireRatePerSec: 1,
     structureDamage: 420,
+    modes: ["BR", "Blitz"],
   },
-  blizzardGrenade: null,
-  toyCar: null,
+  // K-102補遺：レア度・投入モードは判明。数値（持続・速度等）は
+  // 未確認のため values は null のまま（推測で埋めない）。
+  blizzardGrenade: {
+    name: "Blizzard Grenade",
+    rarity: "rare",
+    modes: ["BR", "Blitz"],
+    values: null,
+  },
+  toyCar: {
+    name: "Toy Car",
+    rarities: ["rare", "infinite"],
+    modes: ["BR", "Zero Build"],
+    values: null,
+  },
+  holidayPresents: {
+    name: "Holiday Presents",
+    rarity: "legendary",
+    modes: ["BR"],
+  },
+  infiniteAnchor: {
+    name: "Infinite Anchor",
+    rarity: "legendary",
+    modes: ["BR"],
+  },
+} as const;
+
+// ---- C-64：v44.10 BRルートレア度再配分（2026-12-18 第267巡） ----
+// 本家は通常チェストLegendaryを武器1種あたり<0.1%に抑制し、高レア度を
+// レアチェスト・補給物資へ寄せた（fortnite.gg ゲームファイル読み取り、
+// 二次情報。Epic公式数値なし）。武器1種あたりの%からレア度全体の合計%は
+// 算出できない（プール構成依存）ため、合計は未確認。下の重みは方向に
+// 合わせた xcord 設計値であり、本家の合計%ではない。
+export const LOOT_RARITY_V4410 = {
+  /** 武器1種あたりの出現率（確定範囲・%）。合計%は未確認。 */
+  confirmedPerWeaponPct: {
+    rareChestRare: [2.2, 3.7],
+    rareChestEpic: [2.6, 5.5],
+    rareChestLegendary: [0.95, 2.2],
+    normalChestLegendaryMax: 0.1,
+  },
+  totalsConfirmed: false,
+} as const;
+
+/**
+ * 宝箱武器のレア度重み（設計値・合計100）。
+ * 通常宝箱：Legendary 0.8%（Legendary武器10種で1種あたり約0.08%、
+ * 本家の<0.1%に合わせた）。旧 35/30/20/15 から大幅に抑制。
+ * レア宝箱：Rare 30 / Epic 50 / Legendary 20（旧 Epic50/Legendary50。
+ * 本家の1種あたり範囲の中点から正規化した方向に合わせた設計値）。
+ */
+export const CHEST_WEAPON_RARITY_WEIGHTS_V4410 = {
+  normal: { uncommon: 56, rare: 31, epic: 12.2, legendary: 0.8 },
+  rare: { rare: 30, epic: 50, legendary: 20 },
+} as const;
+
+/**
+ * 床ルートのレア度重み（設計値・合計100）。
+ * 旧 Common50/Uncommon25/Rare15/Epic7/Legendary3 から高レア度を抑制し、
+ * Legendaryは1%（1種あたり約0.1%）にした。
+ */
+export const FLOOR_RARITY_WEIGHTS_V4410 = {
+  common: 52,
+  uncommon: 27,
+  rare: 14,
+  epic: 6,
+  legendary: 1,
 } as const;
 
 // ---- C-61：ボス4体体制（Post Malone 追加。位置・体力・ドロップ未公表） ----

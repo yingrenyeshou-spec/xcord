@@ -19,6 +19,10 @@
 //   1 フレームだけ true になるパルス入力として扱う（描画班・ボット班と共有）。
 
 import { createWorld } from "./fortniteTerrain";
+import {
+  CHEST_WEAPON_RARITY_WEIGHTS_V4410,
+  FLOOR_RARITY_WEIGHTS_V4410,
+} from "./fortniteV4410";
 /** 裏技 F2（Team C）：隠し宝箱の座標・中身。 */
 import {
   SECRET_CHEST_MATERIAL_AMOUNT,
@@ -1987,11 +1991,14 @@ function botDropT(bot: FighterState): number {
 const RARITIES: Rarity[] = ["common", "uncommon", "rare", "epic", "legendary"];
 
 function randomRarity(rng: () => number): Rarity {
-  const r = rng();
-  if (r < 0.5) return "common";
-  if (r < 0.75) return "uncommon";
-  if (r < 0.9) return "rare";
-  if (r < 0.97) return "epic";
+  // C-64（v44.10）：床ルートも高レア度を抑制（設計値・合計100）。
+  // 旧 Common50/Uncommon25/Rare15/Epic7/Legendary3。
+  const w = FLOOR_RARITY_WEIGHTS_V4410;
+  let r = rng() * 100;
+  if ((r -= w.common) < 0) return "common";
+  if ((r -= w.uncommon) < 0) return "uncommon";
+  if ((r -= w.rare) < 0) return "rare";
+  if ((r -= w.epic) < 0) return "epic";
   return "legendary";
 }
 
@@ -2203,21 +2210,32 @@ function makeLootForSpot(
 
 /**
  * 宝箱の武器のレア度抽選（宝箱班・設計書項目2）。
- * 標準宝箱：アンコモン〜レジェンド（コモンは出ない）。
- * レア宝箱（青）：エピックかレジェンドのみ。
+ * 標準宝箱：アンコモン〜レジェンド（コモンは出ない。C-64で高レア度抑制）。
+ * レア宝箱（青）：レア／エピック／レジェンド（C-64）。
  */
 function randomChestWeaponRarity(rng: () => number, rare: boolean): Rarity {
-  if (rare) return rng() < 0.5 ? "epic" : "legendary";
-  const r = rng();
-  if (r < 0.35) return "uncommon";
-  if (r < 0.65) return "rare";
-  if (r < 0.85) return "epic";
+  // C-64（v44.10 BRルート再配分）：通常宝箱Legendaryは武器1種あたり
+  // <0.1%（xcord設計値0.8%・10種で約0.08%/種）、高レア度はレア宝箱へ。
+  // レア宝箱は Rare30/Epic50/Legendary20（設計値）。旧 通常35/30/20/15、
+  // レア Epic50/Legendary50。合計%は本家未確認（fortniteV4410参照）。
+  if (rare) {
+    const w = CHEST_WEAPON_RARITY_WEIGHTS_V4410.rare;
+    let r = rng() * 100;
+    if ((r -= w.rare) < 0) return "rare";
+    if ((r -= w.epic) < 0) return "epic";
+    return "legendary";
+  }
+  const w = CHEST_WEAPON_RARITY_WEIGHTS_V4410.normal;
+  let r = rng() * 100;
+  if ((r -= w.uncommon) < 0) return "uncommon";
+  if ((r -= w.rare) < 0) return "rare";
+  if ((r -= w.epic) < 0) return "epic";
   return "legendary";
 }
 
 /**
  * 宝箱の中身を生成する（本家の5アイテム構成。設計書項目2）。
- * 1) 武器1つ（標準：アンコモン〜レジェンド／レア：エピック・レジェンドのみ）
+ * 1) 武器1つ（標準：アンコモン〜レジェンド／レア：レア〜レジェンド。C-64）
  * 2) その武器の弾薬（light/medium 30、heavy/shells 12）
  * 3) 素材30（木材。material: "wood" を明示。2026-11-26 Team C #5）
  * 4) 追加アイテム（回復1個。D-4・2026-11-28 22巡：レア宝箱でも1個。
@@ -2241,7 +2259,7 @@ export function makeChestContents(state: GameState, chest: Chest): LootItem[] {
     // そのレア度の武器が無い場合（例：アンコモンのARが無い）は
     // 許されるレア度の武器から選び直す。
     const allowed: Rarity[] = chest.rare
-      ? ["epic", "legendary"]
+      ? ["rare", "epic", "legendary"]
       : ["uncommon", "rare", "epic", "legendary"];
     pool = WEAPONS.filter((w) => allowed.includes(w.rarity));
   }

@@ -25,8 +25,18 @@ test("C-63 Heisted Breacher + K-102 Festive Firepower values", () => {
   assert.equal(v.FESTIVE_FIREPOWER_V4410.hailstorm.damage, 21);
   assert.equal(v.FESTIVE_FIREPOWER_V4410.hailstorm.magazine, 40);
   assert.equal(v.FESTIVE_FIREPOWER_V4410.chompingTreelights.structureDamage, 420);
-  assert.equal(v.FESTIVE_FIREPOWER_V4410.blizzardGrenade, null);
-  assert.equal(v.FESTIVE_FIREPOWER_V4410.toyCar, null);
+  // K-102補遺：レア度・投入モード判明、数値は未確認のまま
+  assert.equal(v.FESTIVE_FIREPOWER_V4410.blizzardGrenade.rarity, "rare");
+  assert.deepEqual(v.FESTIVE_FIREPOWER_V4410.blizzardGrenade.modes, ["BR", "Blitz"]);
+  assert.equal(v.FESTIVE_FIREPOWER_V4410.blizzardGrenade.values, null);
+  assert.deepEqual(v.FESTIVE_FIREPOWER_V4410.toyCar.rarities, ["rare", "infinite"]);
+  assert.deepEqual(v.FESTIVE_FIREPOWER_V4410.toyCar.modes, ["BR", "Zero Build"]);
+  assert.equal(v.FESTIVE_FIREPOWER_V4410.toyCar.values, null);
+  assert.deepEqual(v.FESTIVE_FIREPOWER_V4410.hailstorm.modesByRarity.common, ["BR"]);
+  assert.deepEqual(v.FESTIVE_FIREPOWER_V4410.hailstorm.modesByRarity.infinite, ["BR", "Zero Build"]);
+  assert.equal(v.FESTIVE_FIREPOWER_V4410.chompingTreelights.rarity, "epic");
+  assert.equal(v.FESTIVE_FIREPOWER_V4410.holidayPresents.rarity, "legendary");
+  assert.equal(v.FESTIVE_FIREPOWER_V4410.infiniteAnchor.rarity, "legendary");
 });
 
 test("C-61 bosses: 4 incl Post Malone with unconfirmed poi/hp/drop", () => {
@@ -60,4 +70,29 @@ test("D-67 throwable present is wired into engine loot + splash", () => {
   const combat = readFileSync(new URL("../src/lib/fortniteCombat.ts", import.meta.url), "utf8");
   assert.ok(combat.includes('id: "present"'));
   assert.equal(v.THROWABLE_PRESENT.contentsConfirmed, false);
+});
+
+test("C-64 loot rarity redistribution: normal chest legendary suppressed, rare chest shifted", () => {
+  const n = v.CHEST_WEAPON_RARITY_WEIGHTS_V4410.normal;
+  const r = v.CHEST_WEAPON_RARITY_WEIGHTS_V4410.rare;
+  const f = v.FLOOR_RARITY_WEIGHTS_V4410;
+  assert.equal(n.uncommon + n.rare + n.epic + n.legendary, 100);
+  assert.equal(r.rare + r.epic + r.legendary, 100);
+  assert.equal(f.common + f.uncommon + f.rare + f.epic + f.legendary, 100);
+  // 通常宝箱Legendaryは合計1%未満（10種で1種あたり<0.1%）。旧15%から抑制。
+  assert.ok(n.legendary < 1);
+  assert.ok(n.epic < 20);
+  // レア宝箱はLegendary 20%（旧50%）、Epic中心、Rareも出る。
+  assert.equal(r.legendary, 20);
+  assert.ok(r.epic > r.rare && r.rare > r.legendary);
+  // 床ルートLegendaryも1%まで抑制（旧3%）。
+  assert.equal(f.legendary, 1);
+  // 本家の合計%は未確認のまま記録する。
+  assert.equal(v.LOOT_RARITY_V4410.totalsConfirmed, false);
+  assert.equal(v.LOOT_RARITY_V4410.confirmedPerWeaponPct.normalChestLegendaryMax, 0.1);
+  // エンジンが重みを使う（旧固定抽選が残っていない）。
+  const engine = readFileSync(new URL("../src/lib/fortniteEngine.ts", import.meta.url), "utf8");
+  assert.ok(engine.includes("CHEST_WEAPON_RARITY_WEIGHTS_V4410"));
+  assert.ok(engine.includes("FLOOR_RARITY_WEIGHTS_V4410"));
+  assert.ok(!engine.includes('if (rare) return rng() < 0.5 ? "epic" : "legendary"'));
 });
