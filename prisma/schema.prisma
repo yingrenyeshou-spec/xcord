@@ -1133,6 +1133,8 @@ model FighterRating {
 // streak は符号付き連勝/連敗数、peak は歴代最高戦闘力。
 // guestGain* はゲストが絡む試合でログイン済みアカウントが得た
 // 戦闘力の1日上限 (JST日付) 管理用。負けの下がりには上限を付けない。
+// guestClaimedAt はゲスト戦闘力の引き継ぎ (claim) 済み時刻 (2026-12-18)。
+// 引き継ぎはアカウントにつき1回だけ。null の間だけ claim できる。
 model TetrisRating {
   id             String   @id @default(cuid())
   userId         String   @unique
@@ -1144,6 +1146,7 @@ model TetrisRating {
   bestStreak     Int      @default(0)
   guestGainDate  String?
   guestGainToday Int      @default(0)
+  guestClaimedAt DateTime?
   updatedAt      DateTime @updatedAt
 
   @@index([rating])
@@ -1172,6 +1175,28 @@ model TetrisGuestRating {
   updatedAt      DateTime @updatedAt
 
   @@index([rating])
+}
+
+// テトリス・ゲスト戦闘力の救済申請 (2026-12-18)。
+// 旧 guestId を失って新規ゲストになった人が、旧ゲスト名を申告して
+// 旧戦績を現在のゲスト行へ統合してもらうための申請。
+// status: pending (管理者審査待ち) / done (統合済み) / rejected。
+// 自動承認 (旧行が14日以上未使用 かつ rating < 1900) の場合は
+// autoApproved=true で直接 done になる。guestId の生値は保存しない。
+model TetrisGuestRecoveryRequest {
+  id              String    @id @default(cuid())
+  oldGuestKeyHash String
+  newGuestKeyHash String
+  oldDisplayName  String
+  status          String    @default("pending")
+  autoApproved    Boolean   @default(false)
+  createdAt       DateTime  @default(now())
+  resolvedAt      DateTime?
+  resolvedBy      String?
+
+  @@index([status, createdAt])
+  @@index([newGuestKeyHash, status])
+  @@index([oldGuestKeyHash])
 }
 
 // Ranked Tetris result window for repeat-disconnect penalties.

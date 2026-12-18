@@ -7,6 +7,7 @@ import Avatar from "@/components/Avatar";
 import UserBadge from "@/components/UserBadge";
 import AiUsagePanel from "@/components/admin/AiUsagePanel";
 import SiteRedirectPanel from "@/components/admin/SiteRedirectPanel";
+import TetrisGuestRecoveryPanel from "@/components/admin/TetrisGuestRecoveryPanel";
 
 // API が { error } を返したら throw する。返された { error } オブジェクトを
 // そのまま data にすると、描画側の .map/.filter が TypeError でページ全体が
@@ -474,6 +475,8 @@ export default function AdminPage() {
       <AiUsagePanel />
 
       <SiteRedirectPanel />
+
+      <TetrisGuestRecoveryPanel />
 
       <section className="card space-y-3">
         <div className="flex items-center gap-2 font-bold"><Flag size={18} className="text-red-400" /> 通報 ({reportsData?.total ?? openReports.length}件)</div>

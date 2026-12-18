@@ -35,22 +35,32 @@ const BODY_LIMIT_EXEMPT_API_PREFIXES = ["/api/upload", "/api/ai/"];
 // 使わないため対象外 (PUBLIC_API_PREFIXES の素通りより後ろの判定でも二重に除外)。
 const CSRF_EXEMPT_API_PREFIXES = ["/api/webhooks/", "/api/bot/", "/api/live/webhook"];
 // テトリス独立サイト (別ドメイン) 向け API は Cookie 認証を使わない
-// (ログインは ID/パスワード検証、ゲスト名チェックは未認証、結果送信は
-// Bearer トークン) ため CSRF 対象外。Cookie で守る書き込みではないので
-// 他サイトから叩かれても本人のセッションでは実行されない。
+// (ログインは ID/パスワード検証、ゲスト名チェックとゲスト救済申請は
+// 未認証、結果送信は Bearer トークン) ため CSRF 対象外。Cookie で守る
+// 書き込みではないので他サイトから叩かれても本人のセッションでは
+// 実行されない。ここに載せた POST は下の認証チェックも素通りする
+// (isPublicTetrisApi) ため、レート制限・検証は各ルート側が担う。
 const CSRF_EXEMPT_TETRIS_PATHS = [
   "/api/tetris-standalone/login",
   "/api/tetris-standalone/guest-name",
+  "/api/tetris-standalone/recover-guest",
 ];
 // 独立サイトから直接叩く API の OPTIONS プリフライトだけは、未認証でも
 // 各ルートの OPTIONS ハンドラへ通す。通さないとミドルウェアの 401/403 で
 // 止まり、ブラウザ側は Failed to fetch になる。許可 Origin の判定と
 // CORS ヘッダ付与は各ルート側 (tetrisStandaloneAuth) が行い、許可外
 // Origin にはヘッダを付けない。Cookie 認証は跨オリジンへ広げない。
-const TETRIS_STANDALONE_ORIGIN = "https://tetris-standalone.onrender.com";
+// 旧 Origin と移行先 (2026-12-18) の両方。tetrisStandaloneAuth /
+// server.js の Socket CORS と同じリストに揃えること。
+const TETRIS_STANDALONE_ORIGINS = [
+  "https://tetris-standalone.onrender.com",
+  "https://tetris-standalone-s71a.onrender.com",
+];
 const TETRIS_CORS_PREFLIGHT_PATHS = [
   "/api/tetris-standalone/login",
   "/api/tetris-standalone/guest-name",
+  "/api/tetris-standalone/claim-guest",
+  "/api/tetris-standalone/recover-guest",
   "/api/games/results",
   "/api/games/tetris-rank",
 ];
@@ -61,7 +71,7 @@ function isTetrisCorsPreflight(req: NextRequest): boolean {
   }
   const origin = req.headers.get("origin");
   if (!origin) return false;
-  if (origin === TETRIS_STANDALONE_ORIGIN) return true;
+  if (TETRIS_STANDALONE_ORIGINS.includes(origin)) return true;
   // 2026-12-16 連続スイープ 0941 #12: API 側 (tetrisStandaloneAuth) が
   // CORS_ALLOWED_ORIGINS で許可する Origin もプリフライトを通す。従来は
   // 固定 Origin 完全一致のみで、環境変数で足した Origin が実際は使えなかった。
@@ -176,6 +186,16 @@ export async function middleware(req: NextRequest) {
     req.method === "POST" &&
     pathname === "/api/games/results" &&
     /^Bearer[ \t]+/.test(req.headers.get("authorization") || "");
+  // ゲスト戦闘力の引き継ぎ (claim-guest) は独立サイトから Bearer で
+  // 叩く。Bearer は Cookie 認証ではないため CSRF 対象外にし、下の
+  // 認証チェックも素通りさせてルート側の resolveUserId (sid 失効
+  // 含む) に判定させる。素通りさせないと失効・期限切れトークンが
+  // CORS ヘッダ無しの 401 になり、独立サイト側で読めない。
+  // Cookie で叩く場合は従来どおり CSRF + セッション必須のまま。
+  const isBearerTetrisClaimPost =
+    req.method === "POST" &&
+    pathname === "/api/tetris-standalone/claim-guest" &&
+    /^Bearer[ \t]+/.test(req.headers.get("authorization") || "");
   if (
     pathname.startsWith("/api/") &&
     req.method !== "GET" &&
@@ -183,6 +203,7 @@ export async function middleware(req: NextRequest) {
     !CSRF_EXEMPT_API_PREFIXES.some((p) => matchesPathPrefix(pathname, p)) &&
     !CSRF_EXEMPT_TETRIS_PATHS.includes(pathname) &&
     !isBearerResultsPost &&
+    !isBearerTetrisClaimPost &&
     !isSameOriginRequest(req)
   ) {
     return NextResponse.json({ error: "オリジンが一致しません" }, { status: 403 });
@@ -217,7 +238,9 @@ export async function middleware(req: NextRequest) {
     const isPublicTetrisApi =
       ((req.method === "GET" || req.method === "HEAD") &&
         pathname === "/api/games/tetris-rank") ||
-      (req.method === "POST" && CSRF_EXEMPT_TETRIS_PATHS.includes(pathname));
+      (req.method === "POST" && CSRF_EXEMPT_TETRIS_PATHS.includes(pathname)) ||
+      // claim-guest の Bearer 経路はルート側で認証する (上記コメント)。
+      isBearerTetrisClaimPost;
     if (!token && !isGuestCandidatePost && !isPublicTetrisApi) {
       return NextResponse.json({ error: "未認証" }, { status: 401 });
     }

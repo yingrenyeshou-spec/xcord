@@ -29,6 +29,12 @@ function normalizeOrigin(origin: string): string {
 
 /** コード側で常に許可する独立サイトの Origin (これ以外は環境変数次第)。 */
 export const TETRIS_STANDALONE_ORIGIN = "https://tetris-standalone.onrender.com";
+// 移行先 (2026-12-18)。旧 Origin も残す (両サイト並行稼働のため)。
+// middleware.ts / server.js の Socket CORS と同じリストに揃えること。
+export const TETRIS_STANDALONE_ORIGINS = [
+  TETRIS_STANDALONE_ORIGIN,
+  "https://tetris-standalone-s71a.onrender.com",
+];
 
 /** 固定 Origin + CORS_ALLOWED_ORIGINS を返す (環境変数は毎回読む)。 */
 export function corsAllowedOrigins(): string[] {
@@ -36,7 +42,7 @@ export function corsAllowedOrigins(): string[] {
     .split(",")
     .map(normalizeOrigin)
     .filter(Boolean);
-  return Array.from(new Set([TETRIS_STANDALONE_ORIGIN, ...fromEnv]));
+  return Array.from(new Set([...TETRIS_STANDALONE_ORIGINS, ...fromEnv]));
 }
 
 /** Origin が許可リストにあるか。"*" は許可扱いにしない (明示リストのみ)。 */
