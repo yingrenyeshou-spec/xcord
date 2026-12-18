@@ -22,8 +22,9 @@
 // - 復帰ボーナス: 歴代最高から150以上落ちた状態での勝利に +3
 //   (久しぶりの復帰戦・スランプ明けで元の帯へ戻りやすくする)。
 //   復活+復帰の合計は最大+6 (稼ぎ防止)。
-// - 配置戦 (認定戦): 最初の10戦は K=48 で大きく動く (既存)。
-//   結果画面に「認定戦あとN戦」を出して、大きく動く理由を見せる。
+// - 認定戦: 最初の10戦は K=24 (通常 K=20、2100以上 K=16)。
+//   tetrisRatingMath.js / tetrisRank.ts の tetrisUpsetBonusPreview と
+//   同じ K を使う。結果画面に「認定戦あとN戦」を出して、大きく動く理由を見せる。
 // - 連敗数は streak 列に負数で保存する (スキーマ変更なし)。
 //   streak>=2 が連勝、streak<=-2 が連敗。表示側は符号で判定すること。
 
@@ -101,6 +102,8 @@ export type RatingBreakdownInput = {
   lossCushion?: number;
   /** 切断ペナルティ (正の数で渡す)。 */
   disconnectPenalty?: number;
+  /** 相手の反復切断で勝者に付いたボーナス (正の数)。 */
+  disconnectBonus?: number;
 };
 
 /**
@@ -115,8 +118,9 @@ export function ratingBreakdown(input: RatingBreakdownInput): RatingBreakdownPar
   const protection = input.protection ?? 0;
   const cushion = input.lossCushion ?? 0;
   const penalty = input.disconnectPenalty ?? 0;
-  // delta = 基本 + ボーナス類 + 保護 + 緩和 - 切断ペナルティ。
-  const base = input.delta - streak - upset - comeback - ret - protection - cushion + penalty;
+  const disconnectBonus = input.disconnectBonus ?? 0;
+  // delta = 基本 + ボーナス類 + 切断相手ボーナス + 保護 + 緩和 - 切断ペナルティ。
+  const base = input.delta - streak - upset - comeback - ret - protection - cushion + penalty - disconnectBonus;
   const parts: RatingBreakdownPart[] = [{ label: "基本", value: base }];
   if (upset > 0) parts.push({ label: "格上撃破", value: upset });
   if (streak > 0) parts.push({ label: "連勝", value: streak });
@@ -124,6 +128,7 @@ export function ratingBreakdown(input: RatingBreakdownInput): RatingBreakdownPar
   if (ret > 0) parts.push({ label: "復帰", value: ret });
   if (protection > 0) parts.push({ label: "格上保護", value: protection });
   if (cushion > 0) parts.push({ label: "連敗緩和", value: cushion });
+  if (disconnectBonus > 0) parts.push({ label: "切断相手", value: disconnectBonus });
   if (penalty > 0) parts.push({ label: "切断", value: -penalty });
   return parts;
 }

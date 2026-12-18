@@ -10,6 +10,7 @@ import { isRateLimited } from "@/lib/rateLimit";
 import { getClientIp } from "@/lib/clientIp";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import { TETRIS_RATING_DEFAULT } from "@/lib/tetrisRank";
+import { compareTetrisRanking, tetrisAheadWhere } from "@/lib/tetrisRanking";
 
 // テトリス・オンライン対戦の戦闘力ランキング (2026-12-14、ゲスト対応 2026-12-15)。
 // GET /api/games/tetris-rank → { me, myRank, top[] }。シーズンなし・通算。
@@ -103,13 +104,16 @@ async function getTetrisRank(req: Request) {
     const played = !!me && me.wins + me.losses > 0;
     let myRank: number | null = null;
     if (played && me) {
+      // 一覧と同じ順 (rating降順 → wins降順 → updatedAt昇順) で自分より
+      // 上に並ぶ行だけ数える。同点の勝数・更新順を無視して順位がずれるのを
+      // 防ぐ (2026-12-18 修正)。
+      const meUpdatedAt = userId ? meRow?.updatedAt : guestMeRow?.updatedAt;
+      const aheadWhere = {
+        AND: [{ OR: playedWhere.OR }, { OR: tetrisAheadWhere(me.rating, me.wins, meUpdatedAt) }],
+      };
       const [loggedAbove, guestAbove] = await Promise.all([
-        prisma.tetrisRating.count({
-          where: { rating: { gt: me.rating }, ...playedWhere },
-        }),
-        prisma.tetrisGuestRating.count({
-          where: { rating: { gt: me.rating }, ...playedWhere },
-        }),
+        prisma.tetrisRating.count({ where: aheadWhere }),
+        prisma.tetrisGuestRating.count({ where: aheadWhere }),
       ]);
       myRank = loggedAbove + guestAbove + 1;
     }
@@ -172,12 +176,7 @@ async function getTetrisRank(req: Request) {
         updatedAt: r.updatedAt,
       })),
     ];
-    entries.sort(
-      (a, b) =>
-        b.rating - a.rating ||
-        b.wins - a.wins ||
-        a.updatedAt.getTime() - b.updatedAt.getTime(),
-    );
+    entries.sort(compareTetrisRanking);
     const top = entries.slice(0, TOP_N).map((e, i) => {
       const { updatedAt: _updatedAt, ...rest } = e;
       return { rank: i + 1, ...rest };

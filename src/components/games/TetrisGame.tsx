@@ -110,7 +110,7 @@ export type TetrisVersusHooks = {
 
 export type TetrisGameProps = {
   /** モード選択の初期値 (未指定ならモード選択画面)。 */
-  initialMode?: "solo" | "online";
+  initialMode?: "solo" | "online" | "cpu";
   /** 招待リンク (?tetrisRoom=CODE) のコード。指定時はオンラインから始める。 */
   initialRoomCode?: string | null;
   /** オンライン対戦の埋め込み (TetrisOnline が渡す)。 */
@@ -120,6 +120,14 @@ export type TetrisGameProps = {
 // オンライン対戦画面は動的読み込み (TetrisOnline が TetrisGame を import
 // するため、静的 import だと循環になる)。
 const TetrisOnline = dynamic(() => import("./TetrisOnline"), {
+  ssr: false,
+  loading: () => (
+    <div className="py-16 text-center text-sm font-bold text-white/70">読み込み中…</div>
+  ),
+});
+
+// CPU 対戦画面も動的読み込み (TetrisCpu も TetrisGame を import するため循環回避)。
+const TetrisCpu = dynamic(() => import("./TetrisCpu"), {
   ssr: false,
   loading: () => (
     <div className="py-16 text-center text-sm font-bold text-white/70">読み込み中…</div>
@@ -344,7 +352,7 @@ export default function TetrisGame({ initialRoomCode, initialMode, versus }: Tet
 const initialRoomCodeRef = useRef<string | null>(initialRoomCode ?? null);
 if (initialRoomCode && initialRoomCodeRef.current !== initialRoomCode) initialRoomCodeRef.current = initialRoomCode;
 // モード選択 (versus 埋め込み時はモード選択を出さず盤面だけを出す)。
-const [mode, setMode] = useState<"select" | "solo" | "online">(() =>
+const [mode, setMode] = useState<"select" | "solo" | "online" | "cpu">(() =>
   versus ? "solo" : initialRoomCode ? "online" : (initialMode ?? "select"),
 );
 const versusRef = useRef(versus);
@@ -393,6 +401,10 @@ const [bgmVolume, setBgmVolumeState] = useState<number>(() => getTetrisBgmVolume
 // 設定パネル・ヘルプの開閉。開いている間はゲーム操作を受け付けない。
 const [settingsOpen, setSettingsOpen] = useState(false);
 const [helpOpen, setHelpOpen] = useState(false);
+const settingsOpenRef = useRef(false);
+settingsOpenRef.current = settingsOpen;
+const helpOpenRef = useRef(false);
+helpOpenRef.current = helpOpen;
 // キー設定のキャプチャ中 (どのアクションに割り当てようとしているか)。
 const [capturing, setCapturing] = useState<TetrisAction | null>(null);
 // 重複キーの警告 (置き換えるかキャンセルするか選ぶ)。
@@ -805,7 +817,7 @@ useEffect(() => {
 const onKeyDown = (e: KeyboardEvent) => {
 // モード選択・オンライン画面 (外側のインスタンス) ではゲーム操作を受け付けない。
 // 対戦中の盤面は versus 埋め込みの別インスタンスが受け持つ。
-if (!versusRef.current && modeRef.current !== "solo") return;
+if (!versusRef.current && modeRef.current !== "solo" && !(modeRef.current === "select" && (settingsOpenRef.current || helpOpenRef.current))) return;
 const target = e.target as HTMLElement | null;
 if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT")) return;
 // キー設定のキャプチャ中: 押したキーをそのアクションに割り当てる。
@@ -969,409 +981,8 @@ useEffect(() => () => {
 
 const isNewBestLive = hud.score > 0 && hud.score > best;
 
-// モード選択画面 (ソロ / オンライン対戦)。
-// 入口の見た目だけ: 大きなタイトル + ミノ色の帯 + 大きめの主ボタン
-// (他ゲームの入口と共通の言語。CSS のみで操作感には触らない)。
-if (!versus && mode === "select") {
-return (
-<div className="relative mx-auto w-full max-w-[560px] overflow-hidden rounded-3xl border border-white/10 bg-gradient-to-b from-slate-800/90 via-slate-900/90 to-slate-950/95 px-4 pb-7 pt-8 text-center text-white shadow-2xl sm:px-6">
-<div aria-hidden className="mx-auto mb-5 flex w-fit gap-1">
-{["bg-cyan-400", "bg-yellow-400", "bg-purple-500", "bg-green-400", "bg-red-500", "bg-blue-500", "bg-orange-400"].map((c) => (
-<span key={c} className={`h-3 w-3 rounded-[3px] shadow-[inset_0_2px_0_rgba(255,255,255,0.35)] ${c}`} />
-))}
-</div>
-<h2 className="text-5xl font-black italic leading-none tracking-tight drop-shadow-[0_4px_0_rgba(0,0,0,0.45)] sm:text-6xl">
-<span className="text-cyan-400">T</span>
-<span className="text-yellow-400">E</span>
-<span className="text-purple-400">T</span>
-<span className="text-green-400">R</span>
-<span className="text-red-400">I</span>
-<span className="text-orange-400">S</span>
-</h2>
-<p className="mt-2 text-xs font-black tracking-[0.6em] text-white/70">テトリス</p>
-{best > 0 && (
-<p className="mx-auto mt-4 w-fit rounded-full bg-white/10 px-3.5 py-1 text-xs font-bold text-white/85">
-ベスト <span className="font-black tabular-nums text-amber-300">{best}</span>
-</p>
-)}
-<div className="mt-7 flex flex-col items-center gap-3">
-<button
-type="button"
-onClick={() => setMode("solo")}
-className="min-h-[56px] w-full max-w-[340px] rounded-2xl bg-gradient-to-b from-cyan-400 to-sky-600 px-6 text-base font-black text-white shadow-lg shadow-cyan-500/30 transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-cyan-300/70 active:scale-[0.98] motion-safe:hover:-translate-y-0.5"
->
-▶ ソロ
-</button>
-<button
-type="button"
-onClick={() => setMode("online")}
-className="min-h-[56px] w-full max-w-[340px] rounded-2xl border border-white/15 bg-white/10 px-6 text-base font-black text-white transition hover:bg-white/20 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-white/40 active:scale-[0.98] motion-safe:hover:-translate-y-0.5"
->
-⚔️ オンライン対戦
-</button>
-</div>
-</div>
-);
-}
-
-// オンライン対戦画面 (モード選択から / 招待リンクから)。
-if (!versus && mode === "online") {
-return (
-<TetrisOnline
-initialRoomCode={initialRoomCodeRef.current}
-onExit={() => setMode("select")}
-/>
-);
-}
-
-return (
-<div className="relative mx-auto w-full max-w-[560px] rounded-2xl bg-slate-900/80 p-4 text-white shadow-xl sm:p-5">
-<div className="flex items-start justify-between gap-3">
-<div>
-<h2 className="text-lg font-black">🧱 テトリス</h2>
-</div>
-<div className="flex shrink-0 items-center gap-2">
-{!versus && isNewBestLive && (
-<span className="rounded-full bg-amber-400 px-2.5 py-1 text-xs font-black text-amber-950">
-NEW BEST!
-</span>
-)}
-<button
-type="button"
-onClick={openHelp}
-aria-label="操作方法を見る"
-className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white/80 hover:bg-white/20"
->
-？
-</button>
-<button
-type="button"
-onClick={openSettings}
-aria-label="設定を開く"
-className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white/80 hover:bg-white/20"
->
-⚙ 設定
-</button>
-<button
-type="button"
-onClick={toggleMute}
-aria-label={muted? "音を出す": "ミュート"}
-className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white/80 hover:bg-white/20"
->
-{muted? "🔇 ミュート中": "🔊 音あり"}
-</button>
-{!versus && (
-<button
-type="button"
-onClick={goToOnline}
-title="ソロをやめてオンライン対戦へ (進行中のゲームは放棄として1敗になります)"
-className="rounded-full bg-cyan-500 px-3 py-1 text-xs font-black text-white hover:bg-cyan-400"
->
-⚔️ オンライン対戦
-</button>
-)}
-<button
-type="button"
-onClick={togglePause}
-disabled={!!versus || (phase!== "playing" && phase!== "paused")}
-aria-label={phase === "paused"? "つづける": "一時停止"}
-className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white/80 hover:bg-white/20 disabled:opacity-40"
->
-{phase === "paused"? "▶ つづける": "⏸ 一時停止"}
-</button>
-</div>
-</div>
-
-{/* HUD (LockEvent・フェーズ変化のときだけ更新される) */}
-<div className="mt-3 grid grid-cols-4 gap-2 text-center">
-<div className="rounded-xl bg-white/5 px-2 py-2">
-<div className="text-xs text-white/70">スコア</div>
-<div className="text-2xl font-black tabular-nums">{hud.score}</div>
-</div>
-<div className="rounded-xl bg-white/5 px-2 py-2">
-<div className="text-xs text-white/70">ベスト</div>
-<div className="text-2xl font-black tabular-nums">{Math.max(best, hud.score)}</div>
-</div>
-<div className="rounded-xl bg-white/5 px-2 py-2">
-<div className="text-xs text-white/70">レベル</div>
-<div className="text-2xl font-black tabular-nums text-cyan-300">{hud.level}</div>
-</div>
-<div className="rounded-xl bg-white/5 px-2 py-2">
-<div className="text-xs text-white/70">ライン</div>
-<div className="text-2xl font-black tabular-nums">{hud.lines}</div>
-</div>
-</div>
-<div className="mt-2 flex items-center justify-center gap-3 text-xs font-bold text-white/75 min-h-[1rem]">
-{hud.combo >= 2 && <span className="text-amber-300">{hud.combo}コンボ！</span>}
-{hud.b2b && <span className="text-cyan-300">B2B</span>}
-{hud.lastClear && <span className="text-emerald-300">{hud.lastClear}</span>}
-{phase === "paused" && <span>一時停止中</span>}
-</div>
-
-{/* 盤面＋ホールド / NEXT */}
-<div className="mt-2 flex items-start justify-center gap-3">
-<div className="w-[72px] shrink-0 text-center">
-<div className="text-xs font-bold text-white/70">ホールド</div>
-<canvas
-ref={holdRef}
-width={4 * MINI}
-height={2 * MINI}
-className="mx-auto mt-1 block rounded-lg bg-black/30"
-aria-label="ホールド中のブロック"
-/>
-{!versus && (phase === "playing" || phase === "paused") && (
-<button
-type="button"
-onClick={() => restart()}
-title="進行中のゲームをやめて最初から (放棄として1敗になります)"
-className="mt-3 rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white/80 hover:bg-white/20"
->
-↺ 最初から
-</button>
-)}
-</div>
-<div className="relative shrink-0">
-<canvas
-ref={boardRef}
-width={BOARD_W}
-height={BOARD_H}
-className="block rounded-xl border border-white/10"
-aria-label="テトリスの画面"
-/>
-{phase === "idle" && !versus && (
-<div className="absolute inset-0 flex flex-col items-center gap-3 overflow-y-auto overscroll-contain rounded-xl bg-black/65 p-3 [justify-content:safe_center]">
-<p aria-hidden className="text-3xl font-black italic leading-none tracking-tight drop-shadow-[0_3px_0_rgba(0,0,0,0.5)]">
-<span className="text-cyan-400">T</span>
-<span className="text-yellow-400">E</span>
-<span className="text-purple-400">T</span>
-<span className="text-green-400">R</span>
-<span className="text-red-400">I</span>
-<span className="text-orange-400">S</span>
-</p>
-<div className="flex flex-wrap items-center justify-center gap-1.5 text-[11px] font-bold">
-<span className="rounded-full bg-cyan-500/25 px-2.5 py-1 text-cyan-200">目標 {WIN_SCORE.toLocaleString("ja-JP")}</span>
-{best > 0 && (
-<span className="rounded-full bg-white/10 px-2.5 py-1 text-white/85">
-ベスト <span className="font-black tabular-nums text-amber-300">{best}</span>
-</span>
-)}
-</div>
-<button
-type="button"
-onClick={startGame}
-className="min-h-[52px] w-full max-w-[200px] rounded-2xl bg-gradient-to-b from-cyan-400 to-sky-600 px-6 text-base font-black text-white shadow-lg shadow-cyan-500/30 transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-cyan-300/70 active:scale-[0.98] motion-safe:hover:-translate-y-0.5"
->
-▶ はじめる
-</button>
-{/* 操作説明は開始画面の下側に寄せ、入口ではタイトルと開始を主役にする
-(ポーズ画面・？ヘルプにも同じ表がある)。 */}
-<div className="mt-1 opacity-80">
-<ControlsTable bindings={bindings} />
-</div>
-</div>
-)}
-{phase === "paused" && !versus && (
-<div className="absolute inset-0 flex flex-col items-center gap-3 overflow-y-auto overscroll-contain rounded-xl bg-black/60 p-3 [justify-content:safe_center]">
-<p className="text-lg font-black">一時停止中</p>
-<ControlsTable bindings={bindings} />
-<button
-type="button"
-onClick={togglePause}
-className="rounded-full bg-cyan-500 px-6 py-2 text-sm font-black text-white hover:bg-cyan-400"
->
-つづける
-</button>
-<button
-type="button"
-onClick={goToOnline}
-className="rounded-full bg-white/10 px-6 py-2 text-sm font-bold text-white hover:bg-white/20"
->
-⚔️ オンライン対戦へ
-</button>
-</div>
-)}
-{phase === "over" && !versus && (
-<div className="absolute inset-0 flex flex-col items-center gap-2 overflow-y-auto overscroll-contain rounded-xl bg-black/70 p-3 [justify-content:safe_center]">
-<p className="text-lg font-black">ゲームオーバー</p>
-<p className="text-sm text-white/80">
-スコア <span className="text-xl font-black text-white tabular-nums">{hud.score}</span>
-</p>
-<p className="text-xs text-white/75">ベスト: {Math.max(best, hud.score)}</p>
-<p className="text-xs text-white/75">ライン: {hud.lines} / レベル: {hud.level}</p>
-{hud.score >= WIN_SCORE && (
-<p className="rounded-full bg-emerald-400 px-3 py-1 text-xs font-black text-emerald-950">
-🎉 デイリー達成！
-</p>
-)}
-<button
-type="button"
-onClick={startGame}
-className="mt-2 rounded-full bg-cyan-500 px-6 py-2 text-sm font-black text-white hover:bg-cyan-400"
->
-もう一度
-</button>
-<button
-type="button"
-onClick={goToOnline}
-className="rounded-full bg-white/10 px-6 py-2 text-sm font-bold text-white hover:bg-white/20"
->
-⚔️ オンライン対戦へ
-</button>
-</div>
-)}
-</div>
-<div className="w-[72px] shrink-0 text-center">
-<div className="text-xs font-bold text-white/70">NEXT</div>
-<canvas
-ref={nextRef}
-width={4 * MINI}
-height={10 * MINI}
-className="mx-auto mt-1 block rounded-lg bg-black/30"
-aria-label="次のブロック"
-/>
-</div>
-</div>
-
-{/* スマホ用タップボタン (←→・↓ は長押しで DAS/ARR リピート) */}
-<div className="mx-auto mt-4 grid max-w-[340px] grid-cols-4 gap-2 sm:hidden" aria-label="テトリスの操作ボタン">
-<button
-type="button"
-aria-label="左へ移動"
-onPointerDown={(e) => {
-e.preventDefault();
-pressDir(-1);
-}}
-onPointerUp={() => releaseDir(-1)}
-onPointerLeave={() => releaseDir(-1)}
-onPointerCancel={() => releaseDir(-1)}
-onContextMenu={(e) => e.preventDefault()}
-className="flex h-12 touch-none select-none items-center justify-center rounded-xl bg-white/10 text-lg font-black active:bg-cyan-500"
->
-◀
-</button>
-<button
-type="button"
-aria-label="右へ移動"
-onPointerDown={(e) => {
-e.preventDefault();
-pressDir(1);
-}}
-onPointerUp={() => releaseDir(1)}
-onPointerLeave={() => releaseDir(1)}
-onPointerCancel={() => releaseDir(1)}
-onContextMenu={(e) => e.preventDefault()}
-className="flex h-12 touch-none select-none items-center justify-center rounded-xl bg-white/10 text-lg font-black active:bg-cyan-500"
->
-▶
-</button>
-<button
-type="button"
-aria-label="ソフトドロップ"
-onPointerDown={(e) => {
-e.preventDefault();
-pressDown();
-}}
-onPointerUp={releaseDown}
-onPointerLeave={releaseDown}
-onPointerCancel={releaseDown}
-onContextMenu={(e) => e.preventDefault()}
-className="flex h-12 touch-none select-none items-center justify-center rounded-xl bg-white/10 text-lg font-black active:bg-cyan-500"
->
-▼
-</button>
-<button
-type="button"
-aria-label="回転"
-onPointerDown={(e) => {
-e.preventDefault();
-doRotate(1);
-}}
-onContextMenu={(e) => e.preventDefault()}
-className="flex h-12 touch-none select-none items-center justify-center rounded-xl bg-white/10 text-lg font-black active:bg-cyan-500"
->
-⟳
-</button>
-<button
-type="button"
-aria-label="逆回転"
-onPointerDown={(e) => {
-e.preventDefault();
-doRotate(-1);
-}}
-onContextMenu={(e) => e.preventDefault()}
-className="flex h-12 touch-none select-none items-center justify-center rounded-xl bg-white/10 text-lg font-black active:bg-cyan-500"
->
-⟲
-</button>
-<button
-type="button"
-aria-label="180度回転"
-onPointerDown={(e) => {
-e.preventDefault();
-doRotate180();
-}}
-onContextMenu={(e) => e.preventDefault()}
-className="flex h-12 touch-none select-none items-center justify-center rounded-xl bg-white/10 text-lg font-black active:bg-cyan-500"
->
-⟲⟳
-</button>
-<button
-type="button"
-aria-label="ハードドロップ"
-onPointerDown={(e) => {
-e.preventDefault();
-doHardDrop();
-}}
-onContextMenu={(e) => e.preventDefault()}
-className="flex h-12 touch-none select-none items-center justify-center rounded-xl bg-white/10 text-lg font-black active:bg-cyan-500"
->
-⤓
-</button>
-<button
-type="button"
-aria-label="ホールド"
-onPointerDown={(e) => {
-e.preventDefault();
-doHold();
-}}
-onContextMenu={(e) => e.preventDefault()}
-className="flex h-12 touch-none select-none items-center justify-center rounded-xl bg-white/10 text-sm font-black active:bg-cyan-500"
->
-ホールド
-</button>
-</div>
-
-{!versus && (
-<div className="mt-3 flex items-center justify-center gap-2">
-{phase === "idle" || phase === "over"? (
-<button
-type="button"
-onClick={startGame}
-className="rounded-full bg-cyan-500 px-5 py-2 text-sm font-black text-white hover:bg-cyan-400"
->
-▶ {phase === "over"? "もう一度": "はじめる"}
-</button>
-): phase === "playing"? (
-<button
-type="button"
-onClick={togglePause}
-className="rounded-full bg-white/10 px-5 py-2 text-sm font-bold hover:bg-white/20"
->
-⏸ 一時停止
-</button>
-): (
-<button
-type="button"
-onClick={togglePause}
-className="rounded-full bg-cyan-500 px-5 py-2 text-sm font-black text-white hover:bg-cyan-400"
->
-▶ つづける
-</button>
-)}
-</div>
-)}
-
-{/* 設定パネル */}
+const settingsPanel = (
+<>
 {settingsOpen && (
 <div className="absolute inset-0 z-20 flex flex-col items-center justify-start gap-4 overflow-y-auto overscroll-contain rounded-2xl bg-black/85 p-4">
 <div className="flex w-full items-center justify-between">
@@ -1535,6 +1146,470 @@ className="shrink-0 rounded-full bg-white/10 px-3 py-1 text-xs font-bold"
 </div>
 </div>
 )}
+</>
+);
+
+// モード選択画面 (ソロ / オンライン対戦)。
+// 入口の見た目だけ: 大きなタイトル + ミノ色の帯 + 大きめの主ボタン
+// (他ゲームの入口と共通の言語。CSS のみで操作感には触らない)。
+if (!versus && mode === "select") {
+return (
+<div className="relative mx-auto w-full max-w-[560px] overflow-hidden rounded-3xl border border-white/10 bg-gradient-to-b from-slate-800/90 via-slate-900/90 to-slate-950/95 px-4 pb-7 pt-8 text-center text-white shadow-2xl sm:px-6">
+<div aria-hidden className="mx-auto mb-5 flex w-fit gap-1">
+{["bg-cyan-400", "bg-yellow-400", "bg-purple-500", "bg-green-400", "bg-red-500", "bg-blue-500", "bg-orange-400"].map((c) => (
+<span key={c} className={`h-3 w-3 rounded-[3px] shadow-[inset_0_2px_0_rgba(255,255,255,0.35)] ${c}`} />
+))}
+</div>
+<h2 className="text-5xl font-black italic leading-none tracking-tight drop-shadow-[0_4px_0_rgba(0,0,0,0.45)] sm:text-6xl">
+<span className="text-cyan-400">T</span>
+<span className="text-yellow-400">E</span>
+<span className="text-purple-400">T</span>
+<span className="text-green-400">R</span>
+<span className="text-red-400">I</span>
+<span className="text-orange-400">S</span>
+</h2>
+<p className="mt-2 text-xs font-black tracking-[0.6em] text-white/70">テトリス</p>
+<p className="mt-2 text-[11px] font-bold text-white/55">ソロで練習、オンラインで戦闘力バトル</p>
+{best > 0 && (
+<p className="mx-auto mt-4 w-fit rounded-full bg-white/10 px-3.5 py-1 text-xs font-bold text-white/85">
+ベスト <span className="font-black tabular-nums text-amber-300">{best}</span>
+</p>
+)}
+<div className="mt-7 flex flex-col items-center gap-3">
+<button
+type="button"
+onClick={() => setMode("solo")}
+className="min-h-[56px] w-full max-w-[340px] rounded-2xl bg-gradient-to-b from-cyan-400 to-sky-600 px-6 text-base font-black text-white shadow-lg shadow-cyan-500/30 transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-cyan-300/70 active:scale-[0.98] motion-safe:hover:-translate-y-0.5"
+>
+▶ ソロ
+</button>
+<button
+type="button"
+onClick={() => setMode("online")}
+className="min-h-[56px] w-full max-w-[340px] rounded-2xl border border-white/15 bg-white/10 px-6 text-base font-black text-white transition hover:bg-white/20 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-white/40 active:scale-[0.98] motion-safe:hover:-translate-y-0.5"
+>
+⚔️ オンライン対戦
+</button>
+<button
+type="button"
+onClick={() => setMode("cpu")}
+className="min-h-[56px] w-full max-w-[340px] rounded-2xl border border-white/15 bg-white/10 px-6 text-base font-black text-white transition hover:bg-white/20 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-white/40 active:scale-[0.98] motion-safe:hover:-translate-y-0.5"
+>
+🤖 CPU対戦
+</button>
+<div className="flex w-full max-w-[340px] items-center justify-center gap-2">
+<button
+type="button"
+onClick={() => {
+  setHelpOpen(false);
+  setCapturing(null);
+  setConflict(null);
+  setSettingsOpen(true);
+}}
+className="min-h-[44px] flex-1 rounded-xl border border-white/10 bg-white/5 px-4 text-sm font-bold text-white/85 transition hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 active:scale-[0.98]"
+>
+⚙ 設定
+</button>
+<button
+type="button"
+onClick={() => {
+  setSettingsOpen(false);
+  setHelpOpen(true);
+}}
+className="min-h-[44px] flex-1 rounded-xl border border-white/10 bg-white/5 px-4 text-sm font-bold text-white/85 transition hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 active:scale-[0.98]"
+>
+？ 操作方法
+</button>
+</div>
+</div>
+{settingsPanel}
+{helpOpen && (
+<div className="absolute inset-0 z-20 flex flex-col items-center justify-start gap-4 overflow-y-auto overscroll-contain rounded-3xl bg-black/85 p-4 text-left">
+<div className="flex w-full items-center justify-between">
+<h3 className="text-base font-black">？ 操作方法</h3>
+<button
+type="button"
+onClick={() => setHelpOpen(false)}
+className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white/80 hover:bg-white/20"
+>
+✕ 閉じる
+</button>
+</div>
+<ControlsTable bindings={bindings} />
+</div>
+)}
+</div>
+);
+}
+
+// CPU 対戦画面。
+if (!versus && mode === "cpu") {
+return <TetrisCpu onExit={() => setMode("select")} />;
+}
+
+// オンライン対戦画面 (モード選択から / 招待リンクから)。
+if (!versus && mode === "online") {
+return (
+<TetrisOnline
+initialRoomCode={initialRoomCodeRef.current}
+onExit={() => setMode("select")}
+/>
+);
+}
+
+return (
+<div className="relative mx-auto w-full max-w-[560px] rounded-2xl bg-slate-900/80 p-4 text-white shadow-xl sm:p-5">
+<div className="relative z-20 flex items-start justify-between gap-3">
+<div>
+<h2 className="text-lg font-black">🧱 テトリス</h2>
+</div>
+<div className="flex flex-wrap items-center justify-end gap-1.5">
+{!versus && isNewBestLive && (
+<span className="rounded-full bg-amber-400 px-2.5 py-1 text-xs font-black text-amber-950">
+NEW BEST!
+</span>
+)}
+<button
+type="button"
+onClick={openHelp}
+aria-label="操作方法を見る"
+className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white/80 hover:bg-white/20"
+>
+？
+</button>
+<button
+type="button"
+onClick={openSettings}
+aria-label="設定を開く"
+className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white/80 hover:bg-white/20"
+>
+⚙ 設定
+</button>
+<button
+type="button"
+onClick={toggleMute}
+aria-label={muted? "音を出す": "ミュート"}
+className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white/80 hover:bg-white/20"
+>
+{muted? "🔇 ミュート中": "🔊 音あり"}
+</button>
+{!versus && (
+<button
+type="button"
+onClick={goToOnline}
+title="ソロをやめてオンライン対戦へ (進行中のゲームは放棄として1敗になります)"
+className="rounded-full bg-cyan-500 px-3 py-1 text-xs font-black text-white hover:bg-cyan-400"
+>
+⚔️ オンライン対戦
+</button>
+)}
+<button
+type="button"
+onClick={togglePause}
+disabled={!!versus || (phase!== "playing" && phase!== "paused")}
+aria-label={phase === "paused"? "つづける": "一時停止"}
+className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white/80 hover:bg-white/20 disabled:opacity-40"
+>
+{phase === "paused"? "▶ つづける": "⏸ 一時停止"}
+</button>
+</div>
+</div>
+
+{/* HUD (LockEvent・フェーズ変化のときだけ更新される) */}
+<div className="mt-3 grid grid-cols-4 gap-2 text-center">
+<div className="rounded-xl bg-white/5 px-2 py-2">
+<div className="text-xs text-white/70">スコア</div>
+<div className="text-2xl font-black tabular-nums">{hud.score}</div>
+</div>
+<div className="rounded-xl bg-white/5 px-2 py-2">
+<div className="text-xs text-white/70">ベスト</div>
+<div className="text-2xl font-black tabular-nums">{Math.max(best, hud.score)}</div>
+</div>
+<div className="rounded-xl bg-white/5 px-2 py-2">
+<div className="text-xs text-white/70">レベル</div>
+<div className="text-2xl font-black tabular-nums text-cyan-300">{hud.level}</div>
+</div>
+<div className="rounded-xl bg-white/5 px-2 py-2">
+<div className="text-xs text-white/70">ライン</div>
+<div className="text-2xl font-black tabular-nums">{hud.lines}</div>
+</div>
+</div>
+<div className="mt-2 flex items-center justify-center gap-3 text-xs font-bold text-white/75 min-h-[1rem]">
+{hud.combo >= 2 && <span className="text-amber-300">{hud.combo}コンボ！</span>}
+{hud.b2b && <span className="text-cyan-300">B2B</span>}
+{hud.lastClear && <span className="text-emerald-300">{hud.lastClear}</span>}
+{phase === "paused" && <span>一時停止中</span>}
+</div>
+
+{/* 盤面＋ホールド / NEXT */}
+<div className="mt-2 flex items-start justify-center gap-2 sm:gap-3">
+<div className="w-12 shrink-0 text-center sm:w-[72px]">
+<div className="text-[10px] font-bold text-white/70 sm:text-xs">ホールド</div>
+<canvas
+ref={holdRef}
+width={4 * MINI}
+height={2 * MINI}
+className="mx-auto mt-1 block h-auto w-12 rounded-lg bg-black/30 sm:w-[72px]"
+aria-label="ホールド中のブロック"
+/>
+{!versus && (phase === "playing" || phase === "paused") && (
+<button
+type="button"
+onClick={() => restart()}
+title="進行中のゲームをやめて最初から (放棄として1敗になります)"
+aria-label="最初から"
+className="mt-2 rounded-full bg-white/10 px-2 py-1 text-xs font-bold text-white/80 hover:bg-white/20 sm:mt-3 sm:px-3"
+>
+↺<span className="hidden sm:inline"> 最初から</span>
+</button>
+)}
+</div>
+<div className="relative shrink-0">
+<canvas
+ref={boardRef}
+width={BOARD_W}
+height={BOARD_H}
+className="block h-auto w-[156px] rounded-xl border border-white/10 min-[420px]:w-[200px] sm:w-[240px]"
+aria-label="テトリスの画面"
+/>
+</div>
+<div className="w-12 shrink-0 text-center sm:w-[72px]">
+<div className="text-[10px] font-bold text-white/70 sm:text-xs">NEXT</div>
+<canvas
+ref={nextRef}
+width={4 * MINI}
+height={10 * MINI}
+className="mx-auto mt-1 block h-auto w-12 rounded-lg bg-black/30 sm:w-[72px]"
+aria-label="次のブロック"
+/>
+</div>
+</div>
+
+{phase === "idle" && !versus && (
+<div className="absolute inset-0 z-10 flex flex-col items-center gap-3 overflow-y-auto overscroll-contain rounded-2xl bg-slate-950/90 p-4 [justify-content:safe_center]">
+<p aria-hidden className="text-4xl font-black italic leading-none tracking-tight drop-shadow-[0_3px_0_rgba(0,0,0,0.5)] sm:text-5xl">
+<span className="text-cyan-400">T</span>
+<span className="text-yellow-400">E</span>
+<span className="text-purple-400">T</span>
+<span className="text-green-400">R</span>
+<span className="text-red-400">I</span>
+<span className="text-orange-400">S</span>
+</p>
+<div className="flex flex-wrap items-center justify-center gap-1.5 text-[11px] font-bold">
+<span className="rounded-full bg-cyan-500/25 px-2.5 py-1 text-cyan-200">目標 {WIN_SCORE.toLocaleString("ja-JP")}</span>
+{best > 0 && (
+<span className="rounded-full bg-white/10 px-2.5 py-1 text-white/85">
+ベスト <span className="font-black tabular-nums text-amber-300">{best}</span>
+</span>
+)}
+</div>
+<button
+type="button"
+onClick={startGame}
+className="min-h-[52px] w-full max-w-[200px] rounded-2xl bg-gradient-to-b from-cyan-400 to-sky-600 px-6 text-base font-black text-white shadow-lg shadow-cyan-500/30 transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-cyan-300/70 active:scale-[0.98] motion-safe:hover:-translate-y-0.5"
+>
+▶ はじめる
+</button>
+{/* 操作説明は開始画面の下側に寄せ、入口ではタイトルと開始を主役にする
+(ポーズ画面・？ヘルプにも同じ表がある)。 */}
+<div className="mt-1 w-full max-w-[320px] rounded-xl bg-white/5 p-3 opacity-90">
+<ControlsTable bindings={bindings} />
+</div>
+</div>
+)}
+{phase === "paused" && !versus && (
+<div className="absolute inset-0 z-10 flex flex-col items-center gap-3 overflow-y-auto overscroll-contain rounded-2xl bg-slate-950/90 p-4 [justify-content:safe_center]">
+<p className="text-lg font-black">一時停止中</p>
+<div className="w-full max-w-[320px] rounded-xl bg-white/5 p-3">
+<ControlsTable bindings={bindings} />
+</div>
+<button
+type="button"
+onClick={togglePause}
+className="rounded-full bg-cyan-500 px-6 py-2 text-sm font-black text-white hover:bg-cyan-400"
+>
+つづける
+</button>
+<button
+type="button"
+onClick={goToOnline}
+className="rounded-full bg-white/10 px-6 py-2 text-sm font-bold text-white hover:bg-white/20"
+>
+⚔️ オンライン対戦へ
+</button>
+</div>
+)}
+{phase === "over" && !versus && (
+<div className="absolute inset-0 z-10 flex flex-col items-center gap-2 overflow-y-auto overscroll-contain rounded-2xl bg-slate-950/90 p-4 [justify-content:safe_center]">
+<p className="text-lg font-black">ゲームオーバー</p>
+<p className="text-sm text-white/80">
+スコア <span className="text-xl font-black text-white tabular-nums">{hud.score}</span>
+</p>
+<p className="text-xs text-white/75">ベスト: {Math.max(best, hud.score)}</p>
+<p className="text-xs text-white/75">ライン: {hud.lines} / レベル: {hud.level}</p>
+{hud.score >= WIN_SCORE && (
+<p className="rounded-full bg-emerald-400 px-3 py-1 text-xs font-black text-emerald-950">
+🎉 目標クリア！
+</p>
+)}
+<button
+type="button"
+onClick={startGame}
+className="mt-2 rounded-full bg-cyan-500 px-6 py-2 text-sm font-black text-white hover:bg-cyan-400"
+>
+もう一度
+</button>
+<button
+type="button"
+onClick={goToOnline}
+className="rounded-full bg-white/10 px-6 py-2 text-sm font-bold text-white hover:bg-white/20"
+>
+⚔️ オンライン対戦へ
+</button>
+</div>
+)}
+
+{/* スマホ用タップボタン (←→・↓ は長押しで DAS/ARR リピート) */}
+<div className="mx-auto mt-4 grid max-w-[340px] grid-cols-4 gap-2 sm:hidden" aria-label="テトリスの操作ボタン">
+<button
+type="button"
+aria-label="左へ移動"
+onPointerDown={(e) => {
+e.preventDefault();
+pressDir(-1);
+}}
+onPointerUp={() => releaseDir(-1)}
+onPointerLeave={() => releaseDir(-1)}
+onPointerCancel={() => releaseDir(-1)}
+onContextMenu={(e) => e.preventDefault()}
+className="flex h-12 touch-none select-none items-center justify-center rounded-xl bg-white/10 text-lg font-black active:bg-cyan-500"
+>
+◀
+</button>
+<button
+type="button"
+aria-label="右へ移動"
+onPointerDown={(e) => {
+e.preventDefault();
+pressDir(1);
+}}
+onPointerUp={() => releaseDir(1)}
+onPointerLeave={() => releaseDir(1)}
+onPointerCancel={() => releaseDir(1)}
+onContextMenu={(e) => e.preventDefault()}
+className="flex h-12 touch-none select-none items-center justify-center rounded-xl bg-white/10 text-lg font-black active:bg-cyan-500"
+>
+▶
+</button>
+<button
+type="button"
+aria-label="ソフトドロップ"
+onPointerDown={(e) => {
+e.preventDefault();
+pressDown();
+}}
+onPointerUp={releaseDown}
+onPointerLeave={releaseDown}
+onPointerCancel={releaseDown}
+onContextMenu={(e) => e.preventDefault()}
+className="flex h-12 touch-none select-none items-center justify-center rounded-xl bg-white/10 text-lg font-black active:bg-cyan-500"
+>
+▼
+</button>
+<button
+type="button"
+aria-label="回転"
+onPointerDown={(e) => {
+e.preventDefault();
+doRotate(1);
+}}
+onContextMenu={(e) => e.preventDefault()}
+className="flex h-12 touch-none select-none items-center justify-center rounded-xl bg-white/10 text-lg font-black active:bg-cyan-500"
+>
+⟳
+</button>
+<button
+type="button"
+aria-label="逆回転"
+onPointerDown={(e) => {
+e.preventDefault();
+doRotate(-1);
+}}
+onContextMenu={(e) => e.preventDefault()}
+className="flex h-12 touch-none select-none items-center justify-center rounded-xl bg-white/10 text-lg font-black active:bg-cyan-500"
+>
+⟲
+</button>
+<button
+type="button"
+aria-label="180度回転"
+onPointerDown={(e) => {
+e.preventDefault();
+doRotate180();
+}}
+onContextMenu={(e) => e.preventDefault()}
+className="flex h-12 touch-none select-none items-center justify-center rounded-xl bg-white/10 text-lg font-black active:bg-cyan-500"
+>
+⟲⟳
+</button>
+<button
+type="button"
+aria-label="ハードドロップ"
+onPointerDown={(e) => {
+e.preventDefault();
+doHardDrop();
+}}
+onContextMenu={(e) => e.preventDefault()}
+className="flex h-12 touch-none select-none items-center justify-center rounded-xl bg-white/10 text-lg font-black active:bg-cyan-500"
+>
+⤓
+</button>
+<button
+type="button"
+aria-label="ホールド"
+onPointerDown={(e) => {
+e.preventDefault();
+doHold();
+}}
+onContextMenu={(e) => e.preventDefault()}
+className="flex h-12 touch-none select-none items-center justify-center rounded-xl bg-white/10 text-sm font-black active:bg-cyan-500"
+>
+ホールド
+</button>
+</div>
+
+{!versus && (
+<div className="mt-3 flex items-center justify-center gap-2">
+{phase === "idle" || phase === "over"? (
+<button
+type="button"
+onClick={startGame}
+className="rounded-full bg-cyan-500 px-5 py-2 text-sm font-black text-white hover:bg-cyan-400"
+>
+▶ {phase === "over"? "もう一度": "はじめる"}
+</button>
+): phase === "playing"? (
+<button
+type="button"
+onClick={togglePause}
+className="rounded-full bg-white/10 px-5 py-2 text-sm font-bold hover:bg-white/20"
+>
+⏸ 一時停止
+</button>
+): (
+<button
+type="button"
+onClick={togglePause}
+className="rounded-full bg-cyan-500 px-5 py-2 text-sm font-black text-white hover:bg-cyan-400"
+>
+▶ つづける
+</button>
+)}
+</div>
+)}
+
+{/* 設定パネル */}
+{settingsPanel}
 
 {/* ヘルプ (操作方法) */}
 {helpOpen && (

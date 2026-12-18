@@ -730,7 +730,7 @@ export default function TetrisOnline({
               {oppInfo?.isGuest && <GuestBadge />}
               {typeof oppInfo?.rating === "number" && <RankChip rating={oppInfo.rating} small />}
               <span className={`rounded-full px-2 py-0.5 font-black ${ranked ? "bg-amber-400/20 text-amber-300" : "bg-white/10 text-white/60"}`}>
-                {ranked ? "⚔️ ランク戦" : "専用部屋（戦闘力変動なし）"}
+                {ranked ? "⚔️ ランク戦" : "オンライン対戦（戦闘力変動なし）"}
               </span>
             </p>
           )}
@@ -758,7 +758,7 @@ export default function TetrisOnline({
             type="button"
             onClick={doQuickplay}
             disabled={state.busy}
-            className="w-full max-w-[320px] rounded-full bg-cyan-500 px-6 py-3 text-sm font-black text-white hover:bg-cyan-400 disabled:opacity-40"
+            className="w-full max-w-[320px] rounded-full bg-cyan-500 px-6 py-3 text-sm font-black text-white hover:bg-cyan-400 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-cyan-300/70 disabled:opacity-40"
           >
             ⚔️ クイックマッチ
           </button>
@@ -766,7 +766,7 @@ export default function TetrisOnline({
             type="button"
             onClick={doCreateRoom}
             disabled={state.busy}
-            className="w-full max-w-[320px] rounded-full bg-white/10 px-6 py-3 text-sm font-bold hover:bg-white/20 disabled:opacity-40"
+            className="w-full max-w-[320px] rounded-full bg-white/10 px-6 py-3 text-sm font-bold hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 disabled:opacity-40"
           >
             部屋を作る
           </button>
@@ -786,11 +786,14 @@ export default function TetrisOnline({
               type="button"
               onClick={() => void doJoin(joinCode)}
               disabled={state.busy || joinCode.trim().length === 0}
-              className="shrink-0 rounded-full bg-cyan-500 px-5 py-2 text-sm font-black text-white hover:bg-cyan-400 disabled:opacity-40"
+              className="shrink-0 rounded-full bg-cyan-500 px-5 py-2 text-sm font-black text-white hover:bg-cyan-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300/70 disabled:opacity-40"
             >
               参加する
             </button>
           </div>
+          <p className="max-w-[320px] text-center text-[11px] leading-relaxed text-white/55">
+            ⚔️ クイックマッチ・部屋・招待対戦はすべてランク戦です（勝敗で戦闘力が変動します）。
+          </p>
           <RankRanking top={rankTop} />
         </div>
       )}
@@ -1007,6 +1010,11 @@ export default function TetrisOnline({
                           🛟 連敗緩和で減少を{ratingDelta.lossCushion}おさえた
                         </span>
                       )}
+                      {(ratingDelta.disconnectPenalty ?? 0) > 0 && (
+                        <span className="text-xs font-black text-red-300">
+                          ⚠️ 繰り返し切断により -{ratingDelta.disconnectPenalty}
+                        </span>
+                      )}
                       {(ratingDelta.disconnectBonus ?? 0) > 0 && (
                         <span className="text-xs font-black text-emerald-300">
                           相手の繰り返し切断により +{ratingDelta.disconnectBonus}
@@ -1052,6 +1060,9 @@ export default function TetrisOnline({
                   <RankChip rating={ratingDelta.after} />
                 </div>
               )}
+              {ranked && !ratingDelta && (
+                <p className="text-xs font-bold text-white/60">戦闘力更新中…</p>
+              )}
               {state.rematchDeclined && (
                 <p className="text-xs font-bold text-white/70">相手が断りました</p>
               )}
@@ -1069,7 +1080,7 @@ export default function TetrisOnline({
                     <button
                       type="button"
                       onClick={doRematch}
-                      className="rounded-full bg-cyan-500 px-6 py-2 text-sm font-black text-white hover:bg-cyan-400"
+                      className="rounded-full bg-cyan-500 px-6 py-2 text-sm font-black text-white hover:bg-cyan-400 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-cyan-300/70"
                     >
                       受ける
                     </button>
@@ -1094,7 +1105,7 @@ export default function TetrisOnline({
                     <button
                       type="button"
                       onClick={doRematch}
-                      className="rounded-full bg-cyan-500 px-6 py-2 text-sm font-black text-white hover:bg-cyan-400"
+                      className="rounded-full bg-cyan-500 px-6 py-2 text-sm font-black text-white hover:bg-cyan-400 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-cyan-300/70"
                     >
                       リマッチ
                     </button>

@@ -32,6 +32,7 @@ const {
   hasRepeatedTetrisDisconnect,
   applyTetrisDisconnectPenalty,
   tetrisHistoryReason,
+  tetrisHistoryMatchId,
   tetrisRatingHistoryKey,
 } = require("./src/lib/tetrisDisconnectPolicy");
 
@@ -10743,7 +10744,9 @@ function tetrisComputeDeltas(winner, loser, reason, durationMs, rematchCount, ex
     protection = Math.min(protection, relief);
     loserMagnitude = Math.max(lossFloor, loserMagnitude - relief);
   } else {
-    winnerDelta = Math.floor(winnerDelta / 2);
+    // 退出・切断勝ちは勝者の増加を半分にする。半減して 0 になっても
+    // 勝ちは最低 +1 にする (格上すぎる勝利で 0 になる穴を防ぐ)。
+    winnerDelta = Math.max(1, Math.floor(winnerDelta / 2));
   }
   // 敗北上限20 (Codex 2026-12-17)。反復切断の追加減点はこの後に乗る。
   loserMagnitude = capTetrisLoss(loserMagnitude);
@@ -11088,25 +11091,62 @@ function tetrisFinishMatch(match, winnerUserId, loserUserId, reason) {
     if (p) io.to(p.socketId).emit("tetris:result", payload);
   }
   if (match.ranked && tetrisMatchRanked(match.players) && !match.ratingApplied) {
-    match.ratingApplied = true;
-    tetrisApplyRating(match, winnerUserId, loserUserId, reason).catch((e) => {
-      process.stderr.write("[error] tetris rating failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
-    });
+    tetrisScheduleRating(match, winnerUserId, loserUserId, reason);
   }
   return true;
+}
+
+// 戦闘力の反映は DB の読み書きを伴う。試合終了の直後にリマッチや別マッチが
+// 始まると、前の試合の反映が終わる前に次の試合が同じ行を読んで書き戻し、
+// 変動が消えることがある (2026-12-18 修正)。反映は既存のユーザー単位
+// 直列化 (tetrisApplyRating) に乗せ、一時的な DB エラーは 1 回だけ
+// 3 秒後に再試行する。リマッチ受付は ratingPromise の完了を待つ。
+function tetrisClearRatingRetryTimer(match) {
+  if (match && match.ratingRetryTimer) {
+    clearTimeout(match.ratingRetryTimer);
+    match.ratingRetryTimer = null;
+  }
+}
+function tetrisScheduleRating(match, winnerUserId, loserUserId, reason, attempt = 0) {
+  if (!match || match.status !== "finished" || match.ratingApplied) return null;
+  if (match.ranked !== true || !tetrisMatchRanked(match.players)) return null;
+  const round = match.rematchCount || 0;
+  const historyMatchId = tetrisHistoryMatchId(match.id, round);
+  match.ratingApplied = true;
+  tetrisClearRatingRetryTimer(match);
+  const promise = tetrisApplyRating(match, winnerUserId, loserUserId, reason, historyMatchId);
+  match.ratingPromise = promise;
+  promise.catch((e) => {
+    process.stderr.write("[error] tetris rating failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
+    if (match.status === "finished" && (match.rematchCount || 0) === round) {
+      match.ratingApplied = false;
+      if (attempt < 1) {
+        const timer = setTimeout(() => {
+          match.ratingRetryTimer = null;
+          if (match.status === "finished" && (match.rematchCount || 0) === round && !match.ratingApplied) {
+            tetrisScheduleRating(match, winnerUserId, loserUserId, reason, attempt + 1);
+          }
+        }, 3000);
+        if (timer.unref) timer.unref();
+        match.ratingRetryTimer = timer;
+      }
+    }
+  });
+  return promise;
 }
 
 // 戦闘力更新の直列化 (2026-12-17): 2タブ・連続試合で同じユーザーの
 // 更新が並行すると、古い値を読んだ側が新しい値を上書きしてしまう。
 // ユーザー単位で順番待ちにする (両者分をまとめて確保し、デッドロック回避)。
 const tetrisRatingChains = new Map(); // userId -> Promise (末尾)
-function tetrisApplyRating(match, winnerUserId, loserUserId, reason) {
+function tetrisApplyRating(match, winnerUserId, loserUserId, reason, historyMatchId) {
   // 終了時刻・開始時刻・リマッチ回数は直列化前に確保する
   // (待っている間に再戦が始まって match 側が書き換わっても影響を受けない)。
   const snapshot = {
     finishedAt: match.finishedAt || Date.now(),
     startedAt: match.startedAt || 0,
     rematchCount: match.rematchCount || 0,
+    historyMatchId: historyMatchId || tetrisHistoryMatchId(match.id, match.rematchCount || 0),
   };
   const keys = [winnerUserId, loserUserId];
   const prevs = keys.map((k) => tetrisRatingChains.get(k) || Promise.resolve());
@@ -11174,8 +11214,8 @@ async function tetrisApplyRatingInner(match, winnerUserId, loserUserId, reason, 
   if (reason === "disconnect") {
     const previous = await prisma.tetrisRatingHistory.findMany({
       where: { ratingUserKey: loserHistoryKey },
-      orderBy: { createdAt: "desc" },
-      take: TETRIS_RATING_HISTORY_WINDOW,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: TETRIS_RATING_HISTORY_WINDOW - 1,
       select: { reason: true },
     }).catch(() => []);
     d = applyTetrisDisconnectPenalty(d, hasRepeatedTetrisDisconnect(previous, reason));
@@ -11257,8 +11297,8 @@ async function tetrisApplyRatingInner(match, winnerUserId, loserUserId, reason, 
       makeUpsert(loserPlayer, l, lAfter, false, lStreak),
       prisma.tetrisRatingHistory.createMany({
         data: [
-          { matchId: match.id, ratingUserKey: winnerHistoryKey, reason: tetrisHistoryReason(reason, true) },
-          { matchId: match.id, ratingUserKey: loserHistoryKey, reason: tetrisHistoryReason(reason, false) },
+          { matchId: snapshot.historyMatchId, ratingUserKey: winnerHistoryKey, reason: tetrisHistoryReason(winnerUserId, loserUserId, reason) },
+          { matchId: snapshot.historyMatchId, ratingUserKey: loserHistoryKey, reason: tetrisHistoryReason(loserUserId, loserUserId, reason) },
         ],
         skipDuplicates: true,
       }),
@@ -11267,8 +11307,8 @@ async function tetrisApplyRatingInner(match, winnerUserId, loserUserId, reason, 
     // 無効試合でも切断履歴は残す (反復切断判定のため)。
     await prisma.tetrisRatingHistory.createMany({
       data: [
-        { matchId: match.id, ratingUserKey: winnerHistoryKey, reason: tetrisHistoryReason(reason, true) },
-        { matchId: match.id, ratingUserKey: loserHistoryKey, reason: tetrisHistoryReason(reason, false) },
+        { matchId: snapshot.historyMatchId, ratingUserKey: winnerHistoryKey, reason: tetrisHistoryReason(winnerUserId, loserUserId, reason) },
+        { matchId: snapshot.historyMatchId, ratingUserKey: loserHistoryKey, reason: tetrisHistoryReason(loserUserId, loserUserId, reason) },
       ],
       skipDuplicates: true,
     }).catch(() => {});
@@ -11330,6 +11370,7 @@ async function tetrisApplyRatingInner(match, winnerUserId, loserUserId, reason, 
 
 function tetrisDeleteMatch(match) {
   if (!match) return;
+  tetrisClearRatingRetryTimer(match);
   for (const p of match.players) {
     if (p) tetrisClearDisconnectTimer(match, p.userId);
   }
@@ -18907,7 +18948,7 @@ setInterval(() => {
 
     // 再戦。finished の試合でのみ有効。要求 → 相手へ rematch-request。
     // 相手が accept:true → 新 seed で即 tetris:start。accept:false → 要求者へ declined。
-    socket.on("tetris:rematch", (payload, acknowledge) => {
+    socket.on("tetris:rematch", async (payload, acknowledge) => {
       const reply = typeof acknowledge === "function" ? acknowledge : () => {};
       try {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
@@ -18923,6 +18964,14 @@ setInterval(() => {
         if (match.status !== "finished") return reply({ ok: false, error: "not-finished" });
         const other = tetrisOtherPlayer(match, userId);
         if (!other) return reply({ ok: false, error: "not-playing" });
+        // 前の試合の戦闘力反映を待ってから再戦の受付へ進む (反映と次の
+        // 試合の読み書きが競合して変動が消えるのを防ぐ)。
+        if (match.status === "finished" && match.ratingPromise) {
+          const pending = match.ratingPromise;
+          try { await pending; } catch { /* 再試行側に任せる */ }
+          if (match.status !== "finished") return reply({ ok: false, error: "not-finished" });
+          if (match.ratingPromise === pending) match.ratingPromise = null;
+        }
         // 相手が切断済みなら再戦を始めない (2026-12-17)。
         if (!io.sockets.sockets.has(other.socketId)) return reply({ ok: false, error: "opponent-disconnected" });
         const accept = payload?.accept;
