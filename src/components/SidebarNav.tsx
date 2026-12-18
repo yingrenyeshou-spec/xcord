@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import Link from "next/link";
 import { Home, Users, Bell, Mail, Settings, Compass, User, Hash, Bookmark, Plus, Sparkles, Feather, CalendarClock, List, Gamepad2, Music, Trophy, BookOpen, Camera, Search, MoreHorizontal, Radio, Download, PanelLeftClose, PanelLeftOpen } from "lucide-react";
@@ -231,6 +231,8 @@ type NavItemProps = {
 };
 
 function NavItem({ href, onClick, icon, label, active, badge = 0, live = false, compact = false, disabled = false }: NavItemProps) {
+  const router = useRouter();
+  const prefetchTarget = () => { if (href) { try { router.prefetch(href); } catch { /* navigation remains available */ } } };
   const accessibleLabel = badge > 0
     ? live
       ? `${label}、配信中 ${badge}件`
@@ -298,7 +300,10 @@ function NavItem({ href, onClick, icon, label, active, badge = 0, live = false, 
     <Link
       prefetch={false}
       href={href!}
-      aria-current={active ? "page" : undefined}
+      onMouseEnter={prefetchTarget}
+      onFocus={prefetchTarget}
+      onTouchStart={prefetchTarget}
+      aria-current={active ? "page" : undefined>
       aria-label={accessibleLabel}
       title={label}
       className={className}
@@ -336,6 +341,8 @@ function MobileNav({ me, session, pathname, profileHref, serverHref, notificatio
   messageCount?: number;
   liveCount?: number;
 }) {
+  const router = useRouter();
+  const prefetchTarget = (href: string) => { try { router.prefetch(href); } catch { /* navigation remains available */ } };
   // U-02/O-1: X の「もっと見る」に相当するモバイル用メニュー。
   const [moreOpen, setMoreOpen] = useState(false);
   useEffect(() => {
@@ -435,7 +442,11 @@ function MobileNav({ me, session, pathname, profileHref, serverHref, notificatio
               <kbd className="ml-auto text-[11px] text-muted border border-app rounded px-1.5 py-0.5">Ctrl K</kbd>
             </button>
             {MORE_MENU_LINKS.map((item) => (
-              <Link prefetch={false} key={item.href} href={item.href} onClick={() => setMoreOpen(false)}>
+              <Link prefetch={false} key={item.href} href={item.href}
+                onMouseEnter={() => prefetchTarget(item.href)}
+                onFocus={() => prefetchTarget(item.href)}
+                onTouchStart={() => prefetchTarget(item.href)}
+                onClick={() => setMoreOpen(false)}>
                 {item.icon}
                 <span>{item.label}</span>
               </Link>
@@ -486,6 +497,8 @@ type MobileNavItemProps = {
 };
 
 function MobileNavItem({ href, icon, label, active, badge = 0, live = false, onLongPress, longPressHint }: MobileNavItemProps) {
+  const router = useRouter();
+  const prefetchTarget = () => { try { router.prefetch(href); } catch { /* navigation remains available */ } };
   const baseLabel = badge > 0
     ? live
       ? `${label}、配信中 ${badge}件`
@@ -535,7 +548,10 @@ function MobileNavItem({ href, icon, label, active, badge = 0, live = false, onL
     <Link
       prefetch={false}
       href={href}
-      aria-current={active ? "page" : undefined}
+      onMouseEnter={prefetchTarget}
+      onFocus={prefetchTarget}
+      onTouchStart={prefetchTarget}
+      aria-current={active ? "page" : undefined>
       aria-label={accessibleLabel}
       title={longPressHint}
       className={`mobile-nav-item ${active ? "is-active" : ""}`}
