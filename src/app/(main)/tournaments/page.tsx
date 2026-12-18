@@ -6,6 +6,7 @@ import { useState } from "react";
 import Link from "next/link";
 import useSWR from "swr";
 import { Plus, Search, Trophy, Users, X } from "lucide-react";
+import ExperiencePageHeader from "@/components/ExperiencePageHeader";
 import { TOURNAMENT_STATUS_LABEL, type Tournament, type TournamentStatus } from "@/lib/tournamentTypes";
 import { selectTournaments, type TournamentListSort } from "@/lib/tournamentList";
 import { useMe } from "@/hooks/useSharedData";
@@ -54,17 +55,18 @@ export default function TournamentListPage() {
 
   return (
     <div className="mx-auto w-full max-w-6xl flex-1 min-h-0 overflow-y-auto px-4 py-4 sm:px-6">
-      <div className="flex items-center gap-2">
-        <Trophy size={20} className="text-[var(--accent)]" />
-        <h1 className="text-xl font-bold">トーナメント</h1>
-        <span className="flex-1" />
+      <ExperiencePageHeader
+        eyebrow="COMPETE TOGETHER"
+        title="トーナメント"
+        description="仲間と競い、結果を残す。開催中の大会や参加募集をチェック。"
+        icon={<Trophy size={21} />}
+      >
         {canCreate && (
-          <Link href="/tournaments/new" className="btn-accent inline-flex items-center gap-1 rounded-full text-sm font-bold px-3 py-2">
-            <Plus size={15} />
-            新規作成
+          <Link href="/tournaments/new" className="xc-experience-hero__action inline-flex items-center gap-2">
+            <Plus size={15} />新規作成
           </Link>
         )}
-      </div>
+      </ExperiencePageHeader>
 
       <div className="mt-3 flex flex-wrap gap-2">
         <div className="flex min-w-0 flex-1 items-center gap-2 rounded-full border border-app bg-secondary px-3">
