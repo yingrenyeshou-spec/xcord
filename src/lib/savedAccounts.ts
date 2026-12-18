@@ -404,7 +404,26 @@ export type ActivateResult = {
   tokenSaved?: boolean;
 };
 
-export async function activateSavedAccount(username: string): Promise<ActivateResult> {
+// 2026-12-18: 同じアカウントへの切り替えは同時に 1 本だけ走らせる。
+// 切替トークンは使うたびにサーバー側でローテーションされる (旧トークンは即失効)。
+// 二重タップ・複数コンポーネントからの呼び出しで同じトークンの activate が
+// 2 本走ると、後着の 401 (旧トークンは失効済み) が、先着が保存した新しい
+// トークンを「期限切れ」として消してしまい、毎回パスワード入力になっていた。
+// 実行中の呼び出しには同じ Promise を返す。
+const activateInFlight = new Map<string, Promise<ActivateResult>>();
+
+export function activateSavedAccount(username: string): Promise<ActivateResult> {
+  const key = normalizeUsername(username);
+  const running = activateInFlight.get(key);
+  if (running) return running;
+  const p: Promise<ActivateResult> = activateSavedAccountOnce(username).finally(() => {
+    if (activateInFlight.get(key) === p) activateInFlight.delete(key);
+  });
+  activateInFlight.set(key, p);
+  return p;
+}
+
+async function activateSavedAccountOnce(username: string): Promise<ActivateResult> {
   const account = readSavedAccounts().find((a) => a.username === normalizeUsername(username));
   if (!account?.switchToken) {
     return { ok: false, error: "この端末に保存されたログインがありません。パスワードを入力してください", kind: "failed" };
@@ -423,6 +442,14 @@ export async function activateSavedAccount(username: string): Promise<ActivateRe
         // （容量超過等）expired として返す。従来は write の throw が外側
         // catch に拾われ kind:"failed"／「通信に失敗しました」と誤報し、
         // 期限切れトークンの破棄が走らなかった。
+        // 2026-12-18: 保存トークンが、今送ったものから変わっていれば消さない。
+        // 別タブ・別の切り替えが、ローテーション済みの新しいトークンを
+        // 既に保存している (今の 401 は旧トークンへの応答)。消すと有効な
+        // トークンまで失われ、パスワード入力が必要になる。
+        const latest = readSavedAccounts().find((a) => a.username === account.username);
+        if (latest && latest.switchToken && latest.switchToken !== account.switchToken) {
+          return { ok: false, status: 409, kind: "failed", error: "他のタブで切り替え情報が更新されました。もう一度お試しください" };
+        }
         try {
           saveAccount({
             username: account.username,
@@ -457,7 +484,10 @@ export async function activateSavedAccount(username: string): Promise<ActivateRe
     // 設定された後なので、この端末のプッシュ購読を切替先ユーザーへ
     // 付け替える。残すと旧アカウントの通知が届き続ける。失敗しても
     // 切替自体は成功扱い (設定画面の stale 表示から再登録できる)。
-    await transferPushToCurrentUser().catch(() => false);
+    // 2026-12-18: 付け替えは、ローテーション済みの新しい切替トークンを
+    // 保存した「後」に行う (下の各 return の直前)。サーバーは旧トークンを
+    // 既に失効させているため、付け替えを待つ間にページ遷移・中断が入ると
+    // 新トークンを保存できず、次回はパスワード入力になっていた。
     const nextToken = typeof data.switchToken === "string" && data.switchToken ? data.switchToken : account.switchToken;
     // 2026-12-13 連続スイープ 2341 #3: 応答 username が保存行と
     // 食い違う場合は、ローテーション済みトークンを正しい名前の行へ
@@ -471,6 +501,7 @@ export async function activateSavedAccount(username: string): Promise<ActivateRe
         switchToken: nextToken,
         switchTokenStatus: "valid",
       });
+      await transferPushToCurrentUser().catch(() => false);
       return { ok: true, tokenSaved: saved };
     }
     // ローテーション済みトークンの保存は activate の成功と分離して扱う。
@@ -484,6 +515,7 @@ export async function activateSavedAccount(username: string): Promise<ActivateRe
         saveAccount({ ...account, switchTokenStatus: "expired" });
       } catch {}
     }
+    await transferPushToCurrentUser().catch(() => false);
     return { ok: true, tokenSaved };
   } catch {
     return { ok: false, kind: "failed", error: "通信に失敗しました" };

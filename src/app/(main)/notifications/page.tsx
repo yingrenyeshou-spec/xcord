@@ -338,6 +338,34 @@ export default function NotificationsPage() {
     }
   };
 
+  // 2026-12-18: 一覧を見ている間は自動で既読化する (見てもバッジが減らない不具合の修正)。
+  // 2026-11-27 に「開いた瞬間の自動既読」を廃止して以来、通知を開いても
+  // 「すべて既読」を押すまでバッジ・タブタイトルの件数が残り続けていた。
+  // 画面が見えていて未読があるときだけ、1.2 秒待ってから既読化する
+  // (開いてすぐ閉じた場合は既読にしない)。
+  // ・「すべて」タブ・種類フィルタなしのときだけ行う。絞り込み中は一部の通知しか
+  //   見ていないため。「未読のみ」タブは未読を並べて確認する画面なので対象外。
+  // ・未読行の青表示は unreadKeys (開いた時点のスナップショット) で残るため、
+  //   既読化後に一覧が再取得されても「何が新着だったか」は見分けられる。
+  // ・失敗しても連打しない (PATCH は 30回/分)。次の再検証・新着で再試行する。
+  const autoReadAtRef = useRef(0);
+  const hasUnreadRows = baseItems.some((n: any) => !n.read);
+  useEffect(() => {
+    if (!hasUnreadRows || tab !== "all" || typeFilter !== "all") return;
+    const timer = setTimeout(async () => {
+      if (typeof document === "undefined" || document.visibilityState !== "visible") return;
+      if (Date.now() - autoReadAtRef.current < 5000) return;
+      autoReadAtRef.current = Date.now();
+      try {
+        const res = await fetch("/api/notifications", { method: "PATCH" });
+        if (res.ok) refreshUnreadSoon();
+      } catch {
+        // 通信失敗は無視 (次回の再検証で再試行する)。
+      }
+    }, 1200);
+    return () => clearTimeout(timer);
+  }, [hasUnreadRows, tab, typeFilter, data]);
+
   // 2026-12-12 日次 #3 (通知班): 行タップ時にその行だけ既読化する
   // (PATCH /api/notifications/[id])。返信グループは reply:<postId> で
   // PostReplyNotifState の該当行だけ既読化する。遷移先へ行く前に
@@ -549,7 +577,10 @@ export default function NotificationsPage() {
         const others = actors.length - 1;
         const content = (
           <div
-            className={`notif-row post-enter ${!n.read ? "is-unread" : ""}`}
+            // 2026-12-18: 自動既読化 (上の autoReadAtRef の effect) で n.read が true になっても、
+            // この画面を開いた時点で未読だった行 (unreadKeys) は青表示を残す。
+            // 画面を離れる／「すべて既読」で消える。
+            className={`notif-row post-enter ${!n.read || unreadKeys?.has(rowKey(n)) ? "is-unread" : ""}`}
             style={{ "--enter-delay": `${Math.min(i, 8) * 30}ms` } as React.CSSProperties}
           >
             <div className={`notif-icon-chip ${n.type}`} aria-hidden>{icon(n.type)}</div>

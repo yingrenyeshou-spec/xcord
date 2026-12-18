@@ -25,6 +25,7 @@ import { getAttachmentKind } from "@/lib/attachments";
 import { playUiSound } from "@/lib/uiSounds";
 import { usePresenceStatus } from "@/hooks/usePresenceStatus";
 import { uploadPastedFiles } from "@/lib/pasteFiles";
+import { refreshUnreadSoon } from "@/lib/unreadSync";
 
 const fetcher = async (url: string) => {
   const r = await fetch(url);
@@ -1058,6 +1059,14 @@ export default function DMChatPage() {
             void sendMarkRead(targetId);
           }
         }, 61_000);
+      } else if (res.ok) {
+        // 2026-12-18: 既読化できたら、赤バッジ (サイドバー・モバイルナビ・DM一覧)
+        // を自分で取り直す。従来はサーバーからのソケット通知 (unread:changed)
+        // だけに頼っていたため、ソケットが切れていたりイベントを取りこぼすと、
+        // 会話を見ても件数が次のポーリング (最大60秒) まで減らなかった。
+        // refreshUnreadSoon は 500ms デバウンス済みで、ソケット通知と重なっても
+        // 1回にまとまる。
+        refreshUnreadSoon();
       }
     } catch {
       // 通信失敗は pending に残さず、次回 markRead() で送り直す。
