@@ -532,6 +532,11 @@ export type MultiHit = {
       resolveZoneHit の tipBaseKb/tipGrowthKb と同義 (多段ヒット経路用)。 */
   tipBaseKb?: number;
   tipGrowthKb?: number;
+  /** 根元 (軌跡) ゾーン (C-2906-NEW543: ピカチュウ横スマ中心18/軌跡15/先端12)。
+      距離境界は技定義の rootFrom/tipFrom。未指定時は従来通り */
+  rootDamage?: number;
+  rootBaseKb?: number;
+  rootGrowthKb?: number;
   /** 先端ヒットの固定ふっとび (C-2906-NEW11): この段の先端ヒット時の fixedKb。
       未指定時は段の fixedKb。R.O.B. 空上多段の先端 ID1 (240°・BK25) 用。
       地上/空中別 fixedKb (groundFixedKb/airFixedKb) がある場合はそちらが優先。 */
@@ -761,6 +766,8 @@ export type AttackDef = {
   angleUpGrowthKb?: number;
   angleDownBaseKb?: number;
   angleDownGrowthKb?: number;
+  /** 下角度セミスパイク (C-2906-NEW540: ピカチュウ横強の下角度) */
+  angleDownSemiSpike?: boolean;
   angleTip?: number;
   angleTipBaseKb?: number;
   angleTipGrowthKb?: number;
@@ -1865,6 +1872,12 @@ export type FighterState = {
       空中 F29-46 は石 HP 25 の間ダメージ・ノックバックを受けず、累計
       ダメージで尽きた一撃は 0.5 倍ダメージで変身が解ける。変身開始で 25) */
   stoneHp: number;
+  /** カービィ: ストーンの形態 0-5 (V-2911-NEW355。変身開始時に matchSeed と
+      発動回数から決定的に決める。オンラインで全クライアント同じ姿にするため
+      エンジン状態に持つ。旧は描画側がクライアントごとに抽選していた) */
+  stoneForm: number;
+  /** カービィ: ストーンの発動回数 (形態抽選の種) */
+  stoneCount: number;
   /** 埋めからの抜けラグ (秒。本家: 抜けると 12F 動けず、地上なら少し飛び出す) */
   buryEscapeT: number;
   /** もがきの入力クールダウン残り (秒。S-2106-11。本家: 同ボタン 1F・異ボタン 2F。
@@ -2332,6 +2345,16 @@ export type FighterState = {
   /** S-2911-NEW309: いろいろ乱闘 body=rocket の燃料使用量 (秒。着地で 0 に
       戻る。未設定 = 0)。上限は tickOnce の物理ブロック参照。 */
   customBodyT?: number;
+  /** S-2911-NEW318: いろいろ乱闘 body=tail のしっぽ回転の残り時間 (秒)。
+      空中攻撃入力で通常の空中攻撃の代わりに出る。>0 の間は接触判定。 */
+  customTailT?: number;
+  /** S-2911-NEW318: いろいろ乱闘 body=screw のスクリュージャンプの残り
+      時間 (秒)。ジャンプ実行時に立ち、>0 の間だけ接触判定が出る
+      (上必殺等の上昇全般には効かない)。 */
+  customScrewT?: number;
+  /** S-2911-NEW315: 被ダメージ倍率 (勝ち上がりメタル戦用。未設定 = 1。
+      applyHit の一箇所スケールで効く。投げ等の直接ダメージは対象外)。 */
+  damageTakenMult?: number;
   /** FS-A 2026-11-26: 発動中の切りふだ種別 (null = 発動中でない)。
       契約は FS-CONTRACT-2026-11-26.md §2。 */
   fsKind: FinalSmashKind | null;
@@ -2598,7 +2621,10 @@ export type SteveTnt = { x: number; y: number; fuseT: number; owner: number; vy?
     rider = 乗っているファイターの state.fighters での添字 (null = 空)。
     owner / id / mounts / hitCd / captive / captiveT / poweredT / railAcc / railLeft /
     grounded / dir / capCount / vy は内部用。 */
-export type SteveCart = { x: number; y: number; vx: number; hp: number; rider: number | null; owner?: number; id?: number; mounts?: number; hitCd?: number; captive?: number | null; captiveT?: number; poweredT?: number; railAcc?: number; railLeft?: number; grounded?: boolean; dir?: 1 | -1; capCount?: number; vy?: number; stopT?: number; ageT?: number };
+export type SteveCart = { x: number; y: number; vx: number; hp: number; rider: number | null; owner?: number; id?: number; mounts?: number; hitCd?: number; captive?: number | null; captiveT?: number; poweredT?: number; railAcc?: number; railLeft?: number; grounded?: boolean; dir?: 1 | -1; capCount?: number; vy?: number; stopT?: number; ageT?: number;
+  /** 敷いたレールの跡 (V-2911-NEW354。描画用)。[x, y, 加速なら1] の平坦配列で
+      60px ごとに1点、最大32点。y はレールの上面 (車輪の下)。 */
+  railTrail?: number[]; trailAcc?: number };
 
 /** スティーブの作業台 (本家 §4)。座標は中心 (UI との約束)。hp = 耐久 30。
     owner / vy / hitCd は内部用。 */
@@ -2859,6 +2885,14 @@ const CUSTOM_BALANCE_STEP = 0.1;
     (本家: ローカル無線・オンライン不可、1人用はトレーニングのみ)。
     アイテム由来ダメージ (isItem) には乗せない (親判断。片翼1.3倍の前例)。 */
 export function customBalanceMult(state: MatchState, attacker: FighterState): number {
+  // S-2911-NEW319: スロット単位の補正 (FP・クルエル・勝ち上がり特殊戦用)。
+  // キャラ単位のカスタムバランス流用だと同キャラ時に相手へ汚染するため、
+  // fighterBalance が指定されたスロットはこちらを優先する (customBalanceOn
+  // の ON/OFF によらず効く。オンライン経路は opts を渡さないため無効)。
+  const slot = state.fighterBalance?.[attacker.id - 1];
+  if (typeof slot === "number") {
+    return 1 + CUSTOM_BALANCE_STEP * Math.max(-3, Math.min(3, slot));
+  }
   if (!state.customBalanceOn) return 1;
   const v = state.customBalance?.[attacker.charId] ?? 0;
   return 1 + CUSTOM_BALANCE_STEP * Math.max(-3, Math.min(3, v));
@@ -2946,7 +2980,7 @@ export type MatchState = {
   replayFrames: Array<{ a: FighterInput; b: FighterInput; n: number } | { inputs: FighterInput[]; n: number }>;
   /** 採掘で素材を得た瞬間のポップ (138): UI が読んでスティーブの頭上に
       素材アイコンを流すエフェクトを描く。at は state.frame。古いものは 100 件で切る。 */
-  steveMinePops: Array<{ mat: string; at: number }>;
+  steveMinePops: Array<{ mat: string; at: number; owner?: number }>; // V-2911-NEW348: owner は採掘したファイターの id
   shieldBreaks: ShieldBreakEvent[];
   /** 受け身の発生履歴 (UI が受け身演出を描く用)。drainEvents で消費する */
   techEvents: TechEvent[];
@@ -3103,6 +3137,12 @@ export type MatchState = {
   customBalanceOn: boolean;
   /** S-2911-NEW211: キャラ別のカスタムバランス値 -3〜+3 (既定は空=全員0)。 */
   customBalance: Partial<Record<CharacterId, number>>;
+  /** S-2911-NEW319: スロット別の与ダメージ補正段階 -3〜+3 (FP・クルエル・
+      勝ち上がり特殊戦用。指定スロットはキャラ単位値より優先)。 */
+  fighterBalance?: number[];
+  /** S-2911-NEW314: 組み手の敵ローテーション (team=1 の敵が復活するたびに
+      次のキャラへ交代する。試合分割連戦をやめ試合内連続出現にする)。 */
+  mobRotate?: boolean;
   /** ボブ-omb (サドンデス 14 秒後に落下。null = なし。UI が描画する) */
   bobOmb: { x: number; y: number; vy: number } | null;
   /** ボブ-omb を既に落としたか (1 試合に 1 回だけ) */
@@ -3541,6 +3581,8 @@ export function createFighter(id: number, name: string, spawn: Vec2, facing: 1 |
     throwAnim: null,
     bellyHp: 18.01,
     stoneHp: 0,
+    stoneForm: 0,
+    stoneCount: 0,
     buryEscapeT: 0,
     mashCdT: 0,
     wallSplatT: 0,
@@ -3861,6 +3903,17 @@ export function createMatch(opts: {
   customBalanceOn?: boolean;
   /** S-2911-NEW211: キャラ別の値 -3〜+3 (生成時に整数へクランプ)。 */
   customBalance?: Partial<Record<CharacterId, number>>;
+  /** S-2911-NEW319: スロット別の与ダメージ補正段階 -3〜+3。 */
+  fighterBalance?: number[];
+  /** S-2911-NEW314: スロット別の開始ストック数 (組み手: 自分1・敵多数)。
+      未指定スロットは stocks 共通値。 */
+  fighterStocks?: number[];
+  /** S-2911-NEW314: 組み手の敵キャラ交代 (復活ごとに次キャラ)。 */
+  mobRotate?: boolean;
+  /** S-2911-NEW315: スロット別の体格スケール (勝ち上がり巨大戦用)。 */
+  fighterSizeScale?: number[];
+  /** S-2911-NEW315: スロット別の被ダメージ倍率 (勝ち上がりメタル戦用)。 */
+  fighterDamageTakenMult?: number[];
 }): MatchState {
   const stage = getStage(opts.stageId);
   const stocks = Math.max(1, Math.min(99, opts.stocks ?? 3)); // P1-10: ストック 1〜99 (R-1906-NEW9。本家 1〜99)
@@ -3944,6 +3997,34 @@ export function createMatch(opts: {
       if (typeof ctl.tapJump === "boolean") f.tapJump = ctl.tapJump;
       if (typeof ctl.stickSensitivity === "number") f.stickSensitivity = ctl.stickSensitivity;
       if (typeof ctl.abSmash === "boolean") f.abSmash = ctl.abSmash;
+    });
+  }
+  // S-2911-NEW314: スロット別ストック (組み手の敵は多数ストックで
+  // 試合内連続出現にする。練習モードの無限ストックが優先)。
+  if (opts.fighterStocks && !training) {
+    fighters.forEach((f, i) => {
+      const v = opts.fighterStocks?.[i];
+      if (typeof v === "number") f.stocks = Math.max(1, Math.min(999, Math.floor(v)));
+    });
+  }
+  // S-2911-NEW315: スロット別体格・被ダメージ倍率 (勝ち上がり特殊戦)。
+  if (opts.fighterSizeScale) {
+    fighters.forEach((f, i) => {
+      const v = opts.fighterSizeScale?.[i];
+      if (typeof v === "number" && v > 0 && v !== 1) {
+        const cx = f.x + f.w / 2;
+        const bottom = f.y + f.h;
+        f.w *= v;
+        f.h *= v;
+        f.x = cx - f.w / 2;
+        f.y = bottom - f.h;
+      }
+    });
+  }
+  if (opts.fighterDamageTakenMult) {
+    fighters.forEach((f, i) => {
+      const v = opts.fighterDamageTakenMult?.[i];
+      if (typeof v === "number" && v > 0) f.damageTakenMult = v;
     });
   }
   // S-2911-NEW309: いろいろ乱闘 size (mega/mini)。判定・見た目スケールは
@@ -4141,6 +4222,9 @@ export function createMatch(opts: {
         .map(([k, v]) => [k, Math.max(-3, Math.min(3, Math.round(v ?? 0)))])
         .filter(([, v]) => v !== 0),
     ) as Partial<Record<CharacterId, number>>,
+    // S-2911-NEW319/314: スロット別補正と組み手ローテーション。
+    fighterBalance: opts.fighterBalance?.map((v) => Math.max(-3, Math.min(3, Math.round(v || 0)))),
+    mobRotate: opts.mobRotate ?? false,
     bobOmb: null,
     bobOmbSpawned: false,
     bobOmbNextT: SUDDEN_DEATH_BOBOMB_FIRST_S, // サドンデス開始から 25 秒 (ズーム完了 11 秒 + 14 秒) で初落下、以後 5 秒ごと。
@@ -4307,8 +4391,8 @@ function steveMineTool(terrain: "dirt" | "wood" | "stone" | "iron" | "neutral", 
   return "pickaxe";
 }
 /** 素材ポップを 1 件追加する (138。100 件で古いものから切る)。 */
-function pushSteveMinePop(state: MatchState, mat: string): void {
-  state.steveMinePops.push({ mat, at: state.frame });
+function pushSteveMinePop(state: MatchState, mat: string, owner?: number): void {
+  state.steveMinePops.push({ mat, at: state.frame, owner });
   if (state.steveMinePops.length > 100) state.steveMinePops.splice(0, state.steveMinePops.length - 100);
 }
 /** 採掘で次に得る素材 (本家 §4: 素材列の進行位置は steveMineIdx で保持する。
@@ -4352,7 +4436,7 @@ function steveGrantMine(state: MatchState, f: FighterState, mat?: string): void 
   f.steveMats[m] = Math.min(cap, f.steveMats[m] + qty);
   f.steveMineIdx += 1;
   // 素材ポップ (138): UI が読んでスティーブの頭上にアイコンを流す。
-  pushSteveMinePop(state, m);
+  pushSteveMinePop(state, m, f.id);
   if (f.steveTool && f.steveTool.tier !== "fist") {
     steveSpendToolDurability(f, STEVE_MINE_COST_PCT[steveCostIdx(f.steveTool.tier)]);
   }
@@ -4577,6 +4661,7 @@ function spawnSteveCart(state: MatchState, f: FighterState): void {
     owner: idx, id: state.steveCartId, mounts: 0, hitCd: 0, captive: null, captiveT: 0,
     poweredT: powered ? 2 : 0, railAcc: 0, railLeft: 0, grounded: true, dir: f.facing, capCount: 0, vy: 0,
     stopT: 0, ageT: 0,
+    railTrail: [Math.round(f.x + f.w / 2), Math.round(f.y + f.h), powered ? 1 : 0], trailAcc: 0,
   });
   f.steveRiding = true;
   f.cartCaptive = null;
@@ -4740,6 +4825,17 @@ function updateSteveEntities(state: MatchState, inputs: FighterInput[]): void {
       cart.vx = approach(cart.vx, 0, AIR_FRICTION * STEP);
     }
     cart.x += cart.vx * STEP;
+    // V-2911-NEW354: 敷いたレールの跡を残す (描画用)。接地して走った距離
+    // 60px ごとに1点。加速レール区間は powered=1 で記録する。
+    if (cart.grounded && Math.abs(cart.vx) > 10) {
+      cart.trailAcc = (cart.trailAcc ?? 0) + Math.abs(cart.vx) * STEP;
+      if ((cart.trailAcc ?? 0) >= 60) {
+        cart.trailAcc = 0;
+        const trail = cart.railTrail ?? (cart.railTrail = []);
+        trail.push(Math.round(cart.x), Math.round(cart.y + STEVE_CART_H / 2), (cart.poweredT ?? 0) > 0 ? 1 : 0);
+        while (trail.length > 32 * 3) trail.splice(0, 3);
+      }
+    }
     // 壁に当たると反対方向へ跳ね返る (本家 §1)。
     // 作業台は壁にならない (低い机のためトロッコは通り抜ける。近似)。
     {
@@ -5159,6 +5255,13 @@ function attackHitboxHits(f: FighterState, def: AttackDef, victim: FighterState)
     全方位 = 中心、上空中は頭上、下空中は足元)。未指定のワザは従来通りワザ種別で決める。 */
 export function hitboxCenter(f: FighterState, def: AttackDef): Vec2 {
   const dir = def.hitDir;
+  if (def.kind === "utilt" && f.charId === "pikachu" && f.attack?.kind === "utilt") {
+    // C-2906-NEW545: 尻尾を後ろから振り上げる弧。前方の相手には F9-10 頃まで
+    // 当たらず、後ろ・頭上は発生 F7 から当たる。判定円を後ろ→前へ移動させる。
+    const frNow = (f.attack.t + 1e-9) * 60;
+    const prog = Math.max(0, Math.min(1, (frNow - 6) / 6));
+    return { x: f.x + f.w / 2 + f.facing * (-42 + 78 * prog), y: f.y + f.h * (0.42 - 0.27 * Math.sin(prog * Math.PI)) };
+  }
   if (def.kind === "usmash" || def.kind === "utilt") {
     // 地上上ワザ: 頭上中心だけだと、背の高い攻撃側の頭部より背の低い相手の頭が
     // 下にあり、横に隣接しても円が届かなかった (ドンキー utilt vs カービィ等)。
@@ -5207,6 +5310,13 @@ export function hitboxCenter(f: FighterState, def: AttackDef): Vec2 {
     // クルールのプロペラパック (U-P0-1): 判定は頭上のプロペラのみ (本家)。
     // 胸＋前方ではないため、地上の隣接相手には当たらない。y は頭上 20px。
     return { x: f.x + f.w / 2, y: f.y - 20 };
+  }
+  if (def.kind === "ftilt" && f.attack?.kind === "ftilt" && (f.attack.tiltAngle ?? 0) !== 0) {
+    // C-2906-NEW550: 角度付き横強は脚の振り上げ/振り下げで判定位置も上下する。
+    // 本家の正確な到達範囲は未確認のため、reach 連動の設計値 (縦 ±reach×0.34・
+    // 横 reach×0.94) で近似する。ダメージ/KB 分岐は resolveZoneHit 側。
+    const ta = f.attack.tiltAngle ?? 0;
+    return { x: f.x + f.w / 2 + f.facing * def.reach * 0.94, y: f.y + f.h * 0.42 - ta * def.reach * 0.34 };
   }
   return { x: f.x + f.w / 2 + f.facing * def.reach, y: f.y + f.h * 0.42 };
 }
@@ -5400,7 +5510,7 @@ function resolveZoneHit(
           damage: tip ? (d.angleTip ?? d.tip ?? angDmg) : angDmg,
           spike: false, electric: !!d.electric,
           effect: d.effect ?? (d.electric ? "electric" : undefined),
-          semiSpike: !!d.semiSpike, shieldBonus: d.shieldBonus ?? 0,
+          semiSpike: !!d.semiSpike || (ta === -1 && !!d.angleDownSemiSpike), shieldBonus: d.shieldBonus ?? 0,
           baseKb: tip ? (d.angleTipBaseKb ?? angBase) : angBase,
           growthKb: tip ? (d.angleTipGrowthKb ?? angGrowth) : angGrowth,
           angleDeg,
@@ -9345,6 +9455,9 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
   if (attacker.id !== victim.id) {
     const csMult = customHitDamageMult(state);
     if (csMult !== 1) o = { ...o, damage: o.damage * csMult };
+    // S-2911-NEW315: スロット別被ダメージ倍率 (メタル戦)。
+    const dtMult = victim.damageTakenMult ?? 1;
+    if (dtMult !== 1) o = { ...o, damage: o.damage * dtMult };
   }
   // V-2911-NEW186: チーム攻撃の集計。味方攻撃オンのチーム戦で味方に当てた
   // 場合に数える (オフの場合は上の早期 return で弾かれるためここには来ない)。
@@ -15580,11 +15693,13 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
   }
   if (state.goTimer > 0) state.goTimer = Math.max(0, state.goTimer - STEP);
   state.fightTime += STEP;
-  // S-2911-NEW309: いろいろ乱闘 head=flower / status=curry / body=screw。
-  // flower はセフィロスの花 (fsFlowerT: 0.75 秒ごとに 1%) を常時維持して
-  // 再利用する (暫定値)。curry は接触ダメージ (0.5 秒ごとに 2%・炎属性・
-  // 暫定値)、screw は上昇中の接触ダメージ (0.25 秒ごとに 2.5%・暫定値。
-  // ジャンプ専用化はせず高速上昇中全般に効く近似)。
+  // S-2911-NEW309/318: いろいろ乱闘 head=flower / status=curry /
+  // body=screw・tail。flower はセフィロスの花 (fsFlowerT: 0.75 秒ごとに
+  // 1%) を常時維持して再利用する (暫定値)。curry は接触ダメージ
+  // (0.5 秒ごとに 2%・炎属性・暫定値)、screw はスクリュージャンプ中
+  // (customScrewT > 0) の接触ダメージ (0.25 秒ごとに 2.5%・暫定値)、
+  // tail はしっぽ回転中 (customTailT > 0) の接触ダメージ
+  // (0.15 秒ごとに 3%・暫定値。本家の正確な数値は未確認)。
   if (state.customSmash?.head === "flower") {
     for (const f of state.fighters) {
       if (f.eliminated || f.stocks <= 0 || f.respawn > 0) { f.fsFlowerAcc = 0; continue; }
@@ -15592,19 +15707,23 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
     }
   }
   if ((state.customSmash?.status === "curry" && state.frame % 60 === 0) ||
-      (state.customSmash?.body === "screw" && state.frame % 30 === 0)) {
+      (state.customSmash?.body === "screw" && state.frame % 30 === 0) ||
+      (state.customSmash?.body === "tail" && state.frame % 18 === 0)) {
     const isCurry = state.customSmash?.status === "curry" && state.frame % 60 === 0;
+    const isTail = state.customSmash?.body === "tail" && state.frame % 18 === 0;
     // 全員一律のため同時接触は相打ちになるよう、対象を先に集めてから当てる
     // (先に当たった側のヒットストゥンで後続の接触が消えないようにする)。
     const pending: { a: FighterState; v: FighterState; dx: number }[] = [];
     for (const a of state.fighters) {
       if (a.eliminated || a.stocks <= 0 || a.respawn > 0 || a.hitstun > 0 || a.fsActive) continue;
-      if (!isCurry && (a.grounded || a.vy > -350)) continue; // screw は高速上昇中のみ
+      // S-2911-NEW318: screw はスクリュージャンプ中のみ、tail は回転中のみ。
+      if (isTail && (a.grounded || (a.customTailT ?? 0) <= 0)) continue;
+      if (!isCurry && !isTail && (a.grounded || (a.customScrewT ?? 0) <= 0)) continue;
       for (const v of state.fighters) {
         if (v === a || v.eliminated || v.stocks <= 0 || v.respawn > 0 || v.grabbedBy != null || v.swallowed != null) continue;
         const dx = (v.x + v.w / 2) - (a.x + a.w / 2);
         const dy = (v.y + v.h / 2) - (a.y + a.h / 2);
-        const range = (a.w + v.w) / 2 + (isCurry ? 36 : 30);
+        const range = (a.w + v.w) / 2 + (isCurry ? 36 : isTail ? 44 : 30);
         if (dx * dx + dy * dy > range * range) continue;
         pending.push({ a, v, dx });
       }
@@ -15612,6 +15731,8 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
     for (const { a, v, dx } of pending) {
       applyHit(state, a, v, isCurry
           ? { damage: 2, baseKb: 170, growthKb: 1.2, lift: 60, dir: dx >= 0 ? 1 : -1, x: v.x + v.w / 2, y: v.y + v.h / 2, heavy: false, angleDeg: 45, effect: "flame", noCounter: true }
+          : isTail
+          ? { damage: 3, baseKb: 200, growthKb: 1.4, lift: 80, dir: dx >= 0 ? 1 : -1, x: v.x + v.w / 2, y: v.y + v.h / 2, heavy: false, angleDeg: 45, noCounter: true }
           : { damage: 2.5, baseKb: 240, growthKb: 1.8, lift: 120, dir: dx >= 0 ? 1 : -1, x: v.x + v.w / 2, y: v.y + v.h / 2, heavy: false, angleDeg: 80, noCounter: true });
     }
   }
@@ -18270,6 +18391,9 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         // DK 0.713 / Krool 0.640 / Steve 0.779 / Kazuya 0.816 / Yoshi 0.632、
         // それ以外 0.69。JUMP_HEIGHTS 2026-11-15 §2)。
         f.vy = char.jumpVel * (short ? (char.shortJumpMult ?? 0.69) : 1) * customJumpMult(state); // S-2911-NEW309
+        // S-2911-NEW318: スクリュー装備はジャンプ自体がスクリュージャンプ化
+        // (初速を強め、接触判定タイマーを立てる。数値は暫定値)。
+        if (state.customSmash?.body === "screw") { f.vy = Math.min(f.vy, -720); f.customScrewT = 0.45; }
         // 短ジャンプで離陸したことを覚える (C-2106-NEW13: 短ジャンプ空中攻撃は 0.85 倍)。
         f.shortHopAir = short;
         // ジャンプ初速ブースト (S-M2): 最初の 4F で 0.55×高度まで一気に上昇する。
@@ -18283,9 +18407,15 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         f.jumpBuffer = 0;
         f.fastFall = false;
         if (f.pendingAerial) {
-          // 離陸時の入力で種類を決め直す (押した瞬間の方向ではない)。
-          // 短ジャンプで離陸したときだけ 0.85 倍 (C-2106-NEW13。旧はフルホップでも 0.85 倍だった)。
-          f.attack = { kind: aerialKindFromInput(f, input), t: 0, hits: false, dmgScale: short ? 0.85 : 1 };
+          if (state.customSmash?.body === "tail") {
+            // S-2911-NEW318: しっぽ装備は離陸直後の空中攻撃も回転になる。
+            f.customTailT = 0.35;
+            f.attackCooldown = Math.max(f.attackCooldown, 0.4);
+          } else {
+            // 離陸時の入力で種類を決め直す (押した瞬間の方向ではない)。
+            // 短ジャンプで離陸したときだけ 0.85 倍 (C-2106-NEW13。旧はフルホップでも 0.85 倍だった)。
+            f.attack = { kind: aerialKindFromInput(f, input), t: 0, hits: false, dmgScale: short ? 0.85 : 1 };
+          }
           f.pendingAerial = null;
         }
       }
@@ -18369,6 +18499,8 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
             ? char.doubleJumpVels[Math.min(idx, char.doubleJumpVels.length - 1)]
             : char.doubleJumpVel;
           f.vy = vel * customJumpMult(state); // S-2911-NEW309
+          // S-2911-NEW318: 空中ジャンプもスクリュージャンプ化する。
+          if (state.customSmash?.body === "screw") { f.vy = Math.min(f.vy, -660); f.customScrewT = 0.45; }
           // C-2906-NEW323: 二段ジャンプ開始時刻を記録 (カズヤの2段ジャンプ
           // キャンセルの窓判定用)。カズヤの2段ジャンプ開始時の「少し沈む」
           // 挙動は xcord にはない (残課題。開始直後に沈むのではなく即上昇する)。
@@ -19469,8 +19601,15 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         // S-0306-NEW10: A+B スマッシュは地上専用。空中で A+B を押した場合は
         // 予約を捨て、通常の空中攻撃にする。
         f.abSmashQueued = false;
-        // 短ジャンプ空中攻撃は 0.85 倍 (C-2106-NEW13。遅押しの空中攻撃にも適用)。
-        f.attack = { kind: aerialKindFromInput(f, input), t: 0, hits: false, dmgScale: f.shortHopAir ? 0.85 : 1 };
+        if (state.customSmash?.body === "tail") {
+          // S-2911-NEW318: しっぽ装備は空中攻撃がしっぽ回転になる
+          // (通常の空中攻撃は出ない。接触判定は tickOnce 冒頭)。
+          f.customTailT = 0.35;
+          f.attackCooldown = Math.max(f.attackCooldown, 0.4);
+        } else {
+          // 短ジャンプ空中攻撃は 0.85 倍 (C-2106-NEW13。遅押しの空中攻撃にも適用)。
+          f.attack = { kind: aerialKindFromInput(f, input), t: 0, hits: false, dmgScale: f.shortHopAir ? 0.85 : 1 };
+        }
         if (tumbleAerialCancel) {
           f.hitstun = 0;
           f.tumble = false;
@@ -20003,7 +20142,15 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           if (kind === "upB" && spec.behavior === "devilWings") f.sideBLocked = true;
           // カービィ ストーン (C-2906-NEW433): 変身開始で石 HP を 25 に戻す
           // (空中 F29-46 の Stone protection 用。地上版では消費しない)。
-          if (spec.behavior === "stone" && f.charId === "kirby") f.stoneHp = 25;
+          if (spec.behavior === "stone" && f.charId === "kirby") {
+            f.stoneHp = 25;
+            // V-2911-NEW355: 形態はサーバー (エンジン) 側で決める。matchSeed と
+            // 発動回数のハッシュなのでオンライン全端・リプレイで同じ形態になる。
+            f.stoneCount += 1;
+            let sh = (state.matchSeed ^ Math.imul(f.id + 1, 0x9e3779b1) ^ Math.imul(f.stoneCount, 0x85ebca6b)) >>> 0;
+            sh ^= sh >>> 13; sh = Math.imul(sh, 0xc2b2ae35); sh ^= sh >>> 16;
+            f.stoneForm = (sh >>> 0) % 6;
+          }
           // マルス ダンシングブレイド (NEW_CHARS N3): 段を 1 段目にリセットする。
           if (spec.behavior === "dancingBlade") {
             f.danceStage = 1;
@@ -20334,7 +20481,9 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         // loop 段 (ピカチュウの単発ループ型ジャブ): 最終段でも自分自身へ繋がる。
         // カズヤ 10段目は 10連の〆で終端 (11段目の遅延〆へは 2段目からのみ分岐)。
         const canChain = !!jabStages && f.jabStage >= 1 && (f.jabStage < jabStages.length || cur?.loop === true) && !(f.charId === "kazuya" && f.jabStage === 10);
-        if (canChain && f.attackBuffer > 0) {
+        // C-2906-NEW539: 最終段が loop の単発ループ型 (ピカチュウ) は長押しでも反復する
+        const holdLoop = cur?.loop === true && f.jabStage >= (jabStages?.length ?? 0) && input.attack;
+        if (canChain && (f.attackBuffer > 0 || holdLoop)) {
           const fromF = cur.chainFromF ?? 5;
           // 選択式分岐 (C-2906-NEW443/NEW122): 連打窓が通常の移行窓より
           // 早い段 (ファルコン弱2: 連打F7-9 / 弱3はF8〜) では移行窓の下限を
@@ -22597,7 +22746,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
                 state.steveBench = null;
                 state.steveBenchRespawn = { owner: bench.owner ?? 0, t: 4 };
                 f.steveMats.wood = Math.min(100, f.steveMats.wood + 1);
-                pushSteveMinePop(state, "wood");
+                pushSteveMinePop(state, "wood", f.id);
               }
             }
           }
@@ -22955,6 +23104,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
               // 技全体の tip ではなく段の tip で判定する。isTipDistance は d.tip が
               // null だと常に false のため、段の tip を差し替えた def のコピーを渡す。
               const mhIsTip = h.tip != null && isTipDistance(f, victim, { ...d, tip: h.tip });
+              const mhIsRoot = !mhIsTip && h.rootDamage != null && zoneDist(f, victim, d) < (d.rootFrom ?? 0);
               // ため倍率 (C-L16。本家: ためスマッシュはダメージ 1.4 倍。ジャイアント
               // パンチはダメージに織り込み済みのため掛けない。通常経路と同じ式)。
               // 地上回転斬りのためは spinCharge→dmgScale 経路のため atk.charge は
@@ -22963,7 +23113,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
               // C-2906-NEW460: カービィ空中ハンマーも attackDefOf でため量を hits[] に織り込み済みのため掛けない
               // (旧: 多段経路だけ除外が漏れ、フル 28% が 28×1.4=39.2% になっていた。他3か所と同形)。
               const mhChargeScale = (beh === "chargePunch" || beh === "flareBlade" || beh === "straightLunge" || (beh === "dashHit" && f.charId === "pikachu") || (beh === "hammer" && f.charId === "kirby")) ? 1 : 1 + 0.4 * (atk.charge ?? 0);
-              const mhTip = mhIsTip ? h.tip * mhChargeScale * (atk.dmgScale ?? 1) : h.damage * mhChargeScale * (atk.dmgScale ?? 1);
+              const mhTip = (mhIsTip ? h.tip : mhIsRoot ? h.rootDamage : h.damage) * mhChargeScale * (atk.dmgScale ?? 1);
               // チップ (C-M1): 多段のチップ段も baseKb/growthKb が上がる。
               const mhMult = mhIsTip ? tipperKbMult(f, atk.kind) : null;
               // 段別先端 KB (C-2606-NEW2): h.tipBaseKb/tipGrowthKb があればそれを
@@ -22979,9 +23129,11 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
               const hasTip = h.tip != null;
               const mhTipBaseKb = mhIsTip
                 ? (gaBaseKb ?? (h.tipBaseKb != null ? h.tipBaseKb : (mhMult ? (h.baseKb ?? d.baseKb) * mhMult.base : (h.baseKb ?? d.baseKb))))
+                : mhIsRoot ? (h.rootBaseKb ?? h.baseKb ?? d.baseKb)
                 : (!hasTip && gaBaseKb != null ? gaBaseKb : (h.baseKb ?? d.baseKb));
               const mhTipGrowthKb = mhIsTip
                 ? (gaGrowthKb ?? (h.tipGrowthKb != null ? h.tipGrowthKb : (mhMult ? (h.growthKb ?? d.growthKb) * mhMult.growth : (h.growthKb ?? d.growthKb))))
+                : mhIsRoot ? (h.rootGrowthKb ?? h.growthKb ?? d.growthKb)
                 : (!hasTip && gaGrowthKb != null ? gaGrowthKb : (h.growthKb ?? d.growthKb));
               // C-2806-NEW7/NEW8: 地上/空中別角度・KBは segAngle/segFixedKb で解決する
               // (spikeNow・foxFairMid の定義の後。applyHit の直前)。
@@ -23883,10 +24035,13 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         if (f.charId === "samus" && f.samusBallT > 0) f.vy = Math.min(f.vy, 280);
       }
     }
+    // S-2911-NEW318: しっぽ回転・スクリュージャンプのタイマー減衰。
+    if ((f.customTailT ?? 0) > 0) f.customTailT = Math.max(0, (f.customTailT ?? 0) - STEP);
+    if ((f.customScrewT ?? 0) > 0) f.customScrewT = Math.max(0, (f.customScrewT ?? 0) - STEP);
     // S-2911-NEW309: いろいろ乱闘 body=rocket / tail (暫定値)。rocket は
     // 空中でジャンプ保持で上昇 (燃料 2.5 秒・着地で回復)、tail はジャンプ
     // 保持で緩降下 (落下上限 130px/s)。攻撃・回避・被弾中は効かない。
-    // tail のしっぽ攻撃は空中攻撃の置き換えになるため入れていない。
+    // tail のしっぽ攻撃は空中攻撃入力の置き換えとして実装 (S-2911-NEW318)。
     if (f.grounded) f.customBodyT = 0;
     else if (state.customSmash?.body === "rocket" && input.jump && f.hitstun <= 0 && !f.helpless && !f.ledge && !f.attack && !f.dodge && (f.customBodyT ?? 0) < 2.5) {
       f.vy = approach(f.vy, -460, 2600 * STEP);
@@ -25177,6 +25332,23 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       } else {
         // S-NEW25: 練習モードは無限ストック (撃墜されても 99 に戻して復活する)。
         if (state.training) f.stocks = 99;
+        // S-2911-NEW314: 組み手の敵は復活のたびに次のキャラへ交代する
+        // (試合を分割せず試合内で連続出現させる。2体が重ならないよう
+        // ロースター順に2つ進める。体格も新キャラに合わせる)。
+        if (state.mobRotate && f.team === 1) {
+          const ids = Object.keys(CHARACTERS) as CharacterId[];
+          const cur = ids.indexOf(f.charId);
+          const nextId = ids[(cur + 2) % ids.length];
+          const nextChar = getCharacter(nextId);
+          const cx = f.x + f.w / 2;
+          const bottom = f.y + f.h;
+          f.charId = nextId;
+          f.name = nextChar.name;
+          f.w = nextChar.w;
+          f.h = nextChar.h;
+          f.x = cx - f.w / 2;
+          f.y = bottom - f.h;
+        }
         const spawn = state.matchSpawns?.[f.id - 1] ?? stage.spawns[f.id - 1];
         // S-2911-NEW270: 復帰台はステージ中央上空 (本家 SmashWiki「Revival
         // platform」)。同時復活で重ならないよう人数分だけ横にずらす。
@@ -27202,7 +27374,7 @@ export type ActiveHitbox = {
   /** ハートボックス (ワールド座標・px) */
   hurt: { left: number; right: number; top: number; bottom: number };
 };
-export function getActiveHitboxes(state: MatchState): ActiveHitbox[] {
+export function getActiveHitboxes(state: MatchState, includeObjects = false): ActiveHitbox[] {
   const out: ActiveHitbox[] = [];
   for (const f of state.fighters) {
     if (f.eliminated || f.respawn > 0 || !f.attack) continue;
@@ -27219,6 +27391,19 @@ export function getActiveHitboxes(state: MatchState): ActiveHitbox[] {
     if (!active) continue;
     const c = hitboxCenter(f, def);
     out.push({ fighterId: f.id, kind: f.attack.kind, x: c.x, y: c.y, radius: def.radius, hurt: hurtboxRect(f) });
+  }
+  // V-2911-NEW349: 練習判定表示用に飛び道具・爆風・アイテム・設置物の判定円も返す。
+  // 既定 false (風船割りの内部利用などゲーム判定には影響させない)。
+  if (includeObjects) {
+    const hurt0 = { left: 0, right: 0, top: 0, bottom: 0 };
+    for (const pr of state.projectiles) out.push({ fighterId: pr.owner, kind: "neutralB", x: pr.x, y: pr.y, radius: pr.hitRadius ?? pr.radius, hurt: hurt0 });
+    for (const e of state.explosions) out.push({ fighterId: e.ownerId, kind: "neutralB", x: e.x, y: e.y, radius: e.blastRadius, hurt: hurt0 });
+    for (const it of [...state.crownItems, ...state.gyroItems, ...state.bombItems, ...state.arrowItems])
+      out.push({ fighterId: it.ownerId, kind: "neutralB", x: it.x, y: it.y, radius: 22, hurt: hurt0 });
+    for (const b of state.steveBlocks) out.push({ fighterId: b.owner ?? 0, kind: "neutralB", x: b.x + b.w / 2, y: b.y + b.h / 2, radius: Math.max(b.w, b.h) / 2, hurt: hurt0 });
+    for (const tn of state.steveTnts) out.push({ fighterId: tn.owner, kind: "neutralB", x: tn.x, y: tn.y, radius: 26, hurt: hurt0 });
+    for (const ct of state.steveCarts) out.push({ fighterId: ct.owner ?? 0, kind: "neutralB", x: ct.x, y: ct.y, radius: 34, hurt: hurt0 });
+    if (state.bobOmb) out.push({ fighterId: 0, kind: "neutralB", x: state.bobOmb.x, y: state.bobOmb.y, radius: 26, hurt: hurt0 });
   }
   return out;
 }
