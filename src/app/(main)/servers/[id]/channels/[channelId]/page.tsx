@@ -35,17 +35,24 @@ const GamePanel = dynamic(() => import("@/components/GamePanel"), { ssr: false }
 // (いずれも条件付き描画のため、初期チャンクから外れる)。
 const ReportModal = dynamic(() => import("@/components/ReportModal"), { ssr: false });
 const ForwardMessageModal = dynamic(() => import("@/components/ForwardMessageModal"), { ssr: false });
+
 const ServerSearchModal = dynamic(() => import("@/components/ServerSearchModal"), { ssr: false });
+// 画面種別・明示操作時にだけ使う機能は、通常のテキストチャット初期チャンクから分離する。
+const CallDeviceSettings = dynamic(() => import("@/components/CallDeviceSettings"), { ssr: false });
+const ServerEventsPanel = dynamic(() => import("@/components/ServerEventsPanel"), { ssr: false });
+const SoundboardPanel = dynamic(() => import("@/components/SoundboardPanel"), { ssr: false });
+const ScreenShareView = dynamic(() => import("@/components/ScreenShareView"), { ssr: false });
+const ThreadListModal = dynamic(() => import("@/components/ThreadListModal"), { ssr: false });
+const ForumPanel = dynamic(() => import("@/components/ForumPanel"), { ssr: false });
+const StagePanel = dynamic(() => import("@/components/StagePanel"), { ssr: false });
+const ProfileBadgeShelf = dynamic(() => import("@/components/ProfileBadgeShelf"), { ssr: false });
 import ImageUploadButton from "@/components/ImageUploadButton";
 import VoiceMessageRecorder from "@/components/VoiceMessageRecorder";
 import AttachmentGrid from "@/components/AttachmentGrid";
 import Avatar from "@/components/Avatar";
 import FloatingPanel from "@/components/FloatingPanel";
 import VoiceUserPanel from "@/components/VoiceUserPanel";
-import CallDeviceSettings from "@/components/CallDeviceSettings";
 import ReactionBar, { aggregateReactions } from "@/components/ReactionBar";
-import ServerEventsPanel from "@/components/ServerEventsPanel";
-import SoundboardPanel from "@/components/SoundboardPanel";
 import ChannelWelcome from "@/components/ChannelWelcome";
 import { recordEmojiUse } from "@/lib/recentEmojis";
 import { playUiSound } from "@/lib/uiSounds";
@@ -54,7 +61,6 @@ import { DiscordDateDivider, formatFullTime, formatShortTime, isSameDay } from "
 import { registerEsc } from "@/lib/escStack";
 import { useVoiceCall } from "@/contexts/VoiceCallContext";
 import { useColumnWidth } from "@/hooks/useColumnWidth";
-import ScreenShareView from "@/components/ScreenShareView";
 import VoiceCallEvents from "@/components/VoiceCallEvents";
 import { formatCallDuration } from "@/lib/voiceFormat";
 import { useMicLevel, speakingRingStyle } from "@/hooks/useVoiceActivity";
@@ -89,12 +95,8 @@ import { activityText } from "@/lib/activity";
 import { usePeerVolume } from "@/hooks/usePeerVolume";
 import { useReadStatesCached } from "@/hooks/useSharedData";
 import Tooltip from "@/components/Tooltip";
-import ThreadListModal from "@/components/ThreadListModal";
-import ForumPanel from "@/components/ForumPanel";
-import StagePanel from "@/components/StagePanel";
 import { hasServerPermission, topColorRole, topIconRole, topRolePosition, canSendInChannel, canManageMessagesInChannel } from "@/lib/permissions";
 import { getRoleBadgeStyle, getRoleTextStyle, isGradientRole } from "@/lib/roleStyles";
-import ProfileBadgeShelf from "@/components/ProfileBadgeShelf";
 import RoleIcon from "@/components/RoleIcon";
 import LoadingScreen from "@/components/LoadingScreen";
 
@@ -2540,9 +2542,9 @@ function TextChannelPanel({
   // D4: messages が未取得の間はスケルトンを出す。通信失敗時は
   // SWR の error を見てスケルトンを出しっぱなしにしない。
   const { data: messages, error: messagesLoadError, isValidating: messagesValidating, mutate } = useSWR(`/api/channels/${channelId}/messages`, fetcher, {
-    // Socket.IOを即時更新の主経路にし、HTTPは表示中だけ10秒間隔で補完する。
-    // GETの30回/分制限に十分な余裕を残し、非表示タブでは再検証しない。
-    refreshInterval: 10000,
+    // Socket.IOを即時更新の主経路にし、HTTPは表示中だけ30秒間隔で補完する。
+    // 再接続時にもルーム再参加＋再取得するため、通常時のポーリングを減らす。
+    refreshInterval: 30000,
     refreshWhenHidden: false,
     refreshWhenOffline: false,
     revalidateOnFocus: true,
@@ -4536,9 +4538,9 @@ function VoiceChatSidebar({
   // D4: messages が未取得の間はスケルトンを出す。通信失敗時は
   // SWR の error を見てスケルトンを出しっぱなしにしない。
   const { data: messages, error: messagesLoadError, isValidating: messagesValidating, mutate } = useSWR(`/api/channels/${channelId}/messages`, fetcher, {
-    // Socket.IOを即時更新の主経路にし、HTTPは表示中だけ10秒間隔で補完する。
-    // GETの30回/分制限に十分な余裕を残し、非表示タブでは再検証しない。
-    refreshInterval: 10000,
+    // Socket.IOを即時更新の主経路にし、HTTPは表示中だけ30秒間隔で補完する。
+    // 再接続時にもルーム再参加＋再取得するため、通常時のポーリングを減らす。
+    refreshInterval: 30000,
     refreshWhenHidden: false,
     refreshWhenOffline: false,
     revalidateOnFocus: true,
