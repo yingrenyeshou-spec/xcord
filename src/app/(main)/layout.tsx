@@ -16,11 +16,9 @@ import UiModeApplier from "@/components/UiModeApplier";
 import DbDownBanner from "@/components/DbDownBanner";
 import VoiceStatusBar from "@/components/VoiceStatusBar";
 import VoiceResidentAudio from "@/components/VoiceResidentAudio";
-import QuickSwitcher from "@/components/QuickSwitcher";
-import ShortcutsHelp from "@/components/ShortcutsHelp";
 import GlobalShortcuts from "@/components/GlobalShortcuts";
-import ComposePostModal from "@/components/ComposePostModal";
 import { VoiceCallProvider } from "@/contexts/VoiceCallContext";
+import LazyGlobalOverlays from "@/components/LazyGlobalOverlays";
 
 export default async function MainLayout({ children }: { children: React.ReactNode }) {
   const session = await getServerSession(authOptions);
@@ -81,10 +79,9 @@ export default async function MainLayout({ children }: { children: React.ReactNo
             レイアウト層に置き、ページを移動しても相手の声が聞こえ続ける。
             唯一の再生口（PeerTile 側の <video> は muted）。 */}
         <VoiceResidentAudio />
-        <QuickSwitcher />
-        <ShortcutsHelp />
         <GlobalShortcuts />
-        <ComposePostModal />
+        {/* クイック切替・ヘルプ・投稿モーダルは開いたときだけ使うため遅延読み込み */}
+        <LazyGlobalOverlays />
       </div>
     </VoiceCallProvider>
   );

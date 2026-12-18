@@ -1388,18 +1388,10 @@ function stopQuickplayPingLoop() {
   qpPingInFlight = false;
 }
 
-// N-BGM2: ファイター画面 (FighterOnline) がマウントされているかどうか。
-// RealtimeConnector のグローバルな fighter:start 通知が、画面内にいるときは
-// 黙る (FighterOnline 自身が試合開始を処理するため) ための旗。
-let fighterScreenActive = false;
-/** N-BGM2: ファイター画面の表示状態を登録する (FighterOnline のマウント時に呼ぶ)。 */
-export function setFighterScreenActive(active: boolean) {
-  fighterScreenActive = active;
-}
-/** N-BGM2: ファイター画面が表示中かどうか (グローバル通知の抑止判定用)。 */
-export function isFighterScreenActive(): boolean {
-  return fighterScreenActive;
-}
+// N-BGM2: ファイター画面の表示状態の旗は fighterScreenFlag.ts に切り離した
+// (RealtimeConnector が全ページで fighterNet 全体を読み込まないため)。
+// 既存の import 先を壊さないよう、ここから再exportする。
+export { setFighterScreenActive, isFighterScreenActive } from "@/lib/fighterScreenFlag";
 
 // O-COOP: 協力プレイ (同じ端末の2人目) の入力。サーバーが fighter:start に
 // coop + coopSlot を載せた試合でのみ有効になる (サーバー対応前は常に無効)。

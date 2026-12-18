@@ -13,7 +13,6 @@ import {
   ACHIEVEMENTS, GAME_KEYS, GAME_LABELS, dailyGame, levelFromXp, loadStats, rankTitle, resetServerResults, resetStats,
   subscribeGameResult, subscribeGameStats, type GameKey, type GameStats,
 } from "@/lib/gameStats";
-import { getMusicSong } from "@/lib/musicLibrary";
 import { setActivitySource } from "@/lib/activity";
 import { shouldHandleFighterFullscreenKey, useFullscreen } from "@/lib/useFullscreen";
 import FullscreenButton from "@/components/FullscreenButton";
@@ -415,11 +414,20 @@ export default function GamesHub() {
     }
     let detail: string | undefined;
     if (activeId === "fighter") detail = fighterOnline ? "オンライン対戦" : "CPU・2人対戦";
-    else if (activeId === "rhythm" && rhythmSongId) detail = getMusicSong(rhythmSongId)?.title;
     else if (activeId === "rhythm-versus") detail = "対戦中";
     else if (activeId === "mario" && marioCoop) detail = "協力プレイ";
     setActivitySource("game", { type: "playing", label: g.title, detail });
-    return () => setActivitySource("game", null);
+    // リズムの曲名だけ全曲カタログ (musicLibrary 約317KB) が要るため、
+    // 静的importでハブ初期JSに含めず、必要なときだけ動的に読む。
+    let cancelled = false;
+    if (activeId === "rhythm" && rhythmSongId) {
+      void import("@/lib/musicLibrary").then((m) => {
+        if (cancelled) return;
+        const title = m.getMusicSong(rhythmSongId)?.title;
+        if (title) setActivitySource("game", { type: "playing", label: g.title, detail: title });
+      }).catch(() => {});
+    }
+    return () => { cancelled = true; setActivitySource("game", null); };
   }, [activeId, fighterOnline, rhythmSongId, marioCoop]);
 
   const pushToast = useCallback((text: string, tone: Toast["tone"]) => {

@@ -580,7 +580,7 @@ export default function NotificationsPage() {
             // 2026-12-18: 自動既読化 (上の autoReadAtRef の effect) で n.read が true になっても、
             // この画面を開いた時点で未読だった行 (unreadKeys) は青表示を残す。
             // 画面を離れる／「すべて既読」で消える。
-            className={`notif-row post-enter ${!n.read || unreadKeys?.has(rowKey(n)) ? "is-unread" : ""}`}
+            className={`notif-row post-enter [content-visibility:auto] [contain-intrinsic-size:auto_96px] ${!n.read || unreadKeys?.has(rowKey(n)) ? "is-unread" : ""}`}
             style={{ "--enter-delay": `${Math.min(i, 8) * 30}ms` } as React.CSSProperties}
           >
             <div className={`notif-icon-chip ${n.type}`} aria-hidden>{icon(n.type)}</div>

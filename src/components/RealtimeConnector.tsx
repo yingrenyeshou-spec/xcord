@@ -6,7 +6,7 @@ import { pushBanner, BANNER_EVENTS } from "@/lib/bannerBus";
 import { closeOsNotification, showOsNotification } from "@/lib/osNotify";
 import { setDnd, PRESENCE_STATUS_STORAGE_KEY } from "@/lib/dndState";
 import { playUiSound } from "@/lib/uiSounds";
-import { isFighterScreenActive } from "@/lib/fighterNet";
+import { isFighterScreenActive } from "@/lib/fighterScreenFlag";
 
 // 2026-11-29 連続スイープ 0741 #10: DM相手の「通知を出さない」判定。
 // ミュート中か、DM通知レベルが "none" なら true。相手ごとに 5 分キャッシュする。

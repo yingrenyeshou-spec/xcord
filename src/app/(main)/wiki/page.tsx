@@ -135,7 +135,7 @@ function WikiListPageInner() {
     ? categoriesData.categories
     : [];
 
-  const { data: recentData } = useSWR(filtering ? null : "/api/wiki/recent", wikiFetcher);
+  const { data: recentData } = useSWR(filtering ? null : "/api/wiki/recent?limit=8", wikiFetcher);
   const recent: WikiRecentRevision[] = (
     Array.isArray(recentData?.revisions) ? recentData.revisions : []
   ).slice(0, 8);

@@ -711,7 +711,7 @@ export default function DMListPage() {
                   <Link prefetch={false} key={item.key} href={`/groups/${g.id}`}
                     onMouseEnter={() => router.prefetch(`/groups/${g.id}`)}
                     onFocus={() => router.prefetch(`/groups/${g.id}`)}
-                    className="discord-dm-item group/dmitem relative"
+                    className="discord-dm-item group/dmitem relative [content-visibility:auto] [contain-intrinsic-size:auto_64px]"
                     onContextMenu={(e) => { e.preventDefault(); openMenu(e.clientX, e.clientY, item); }}
                     onTouchStart={(e) => startLongPress(e, item)}
                     onTouchMove={cancelLongPress}
@@ -771,7 +771,7 @@ export default function DMListPage() {
                 <Link prefetch={false} key={item.key} href={`/dm/${c.partner.id}`}
                   onMouseEnter={() => router.prefetch(`/dm/${c.partner.id}`)}
                   onFocus={() => router.prefetch(`/dm/${c.partner.id}`)}
-                  className="discord-dm-item group/dmitem relative"
+                  className="discord-dm-item group/dmitem relative [content-visibility:auto] [contain-intrinsic-size:auto_64px]"
                   onContextMenu={(e) => { e.preventDefault(); openMenu(e.clientX, e.clientY, item); }}
                   onTouchStart={(e) => startLongPress(e, item)}
                   onTouchMove={cancelLongPress}
