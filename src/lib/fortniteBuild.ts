@@ -759,7 +759,7 @@ export const PIECE_HP_INITIAL: Record<BuildMaterial, number> = {
  * ピース種別ごとの初期HP・最大HP（15巡 B-2。Wikiアーカイブ版「Building」表）。
  * 壁：木90/150・レンガ99/300・鉄110/500（従来通り。レンガ壁の表値は100
  * だが現行99との1HP差は別項目にしないため99のまま）。
- * 階段・床・屋根：木84/140・レンガ94/280・鉄104/460。
+ * 階段・床・屋根：木84/140・レンガ93/280・鉄101/460（2026-12-18に出典表へ是正）。
  * 壁と同じ値を使っていた従来の PIECE_HP_INITIAL / MATERIAL_HP は
  * 互換のため残すが、新規のHP決定は pieceHpFor を使うこと。
  */
@@ -774,18 +774,18 @@ export const PIECE_HP: Record<
   },
   stair: {
     wood: { initial: 84, max: 140 },
-    brick: { initial: 94, max: 280 },
-    metal: { initial: 104, max: 460 },
+    brick: { initial: 93, max: 280 },
+    metal: { initial: 101, max: 460 },
   },
   floor: {
     wood: { initial: 84, max: 140 },
-    brick: { initial: 94, max: 280 },
-    metal: { initial: 104, max: 460 },
+    brick: { initial: 93, max: 280 },
+    metal: { initial: 101, max: 460 },
   },
   roof: {
     wood: { initial: 84, max: 140 },
-    brick: { initial: 94, max: 280 },
-    metal: { initial: 104, max: 460 },
+    brick: { initial: 93, max: 280 },
+    metal: { initial: 101, max: 460 },
   },
 };
 
@@ -851,7 +851,7 @@ export function placePiece(
     gz: target.gz,
     level: target.level,
     // B-5：置いた瞬間は初期HP。stepPieceHpRamp で回復する。
-    // 15巡 B-2：階段・床・屋根は壁より低い（木84/レンガ94/鉄104）。
+    // 15巡 B-2：階段・床・屋根は壁より低い（木84/レンガ93/鉄101）。
     hp: hpDef.initial,
     maxHp,
     ownerId: owner.id,
