@@ -64,14 +64,11 @@ function cameraCapture() {
   return id ? { ...CAMERA_CAPTURE, deviceId: id } : CAMERA_CAPTURE;
 }
 const CAMERA_PUBLISH = {
-  simulcast: true,
+  // 1080p30 の単一エンコードにして、3層同時エンコードによるCPU/GPU負荷を抑える。
+  // 視聴側の解像度選択は受信側の設定に任せ、配信元での多重エンコードを避ける。
+  simulcast: false,
   videoCodec: "h264" as const,
-  videoEncoding: { maxBitrate: 4_500_000, maxFramerate: 30, priority: "high" as const },
-  videoSimulcastLayers: [
-    new VideoPreset(640, 360, 600_000, 30),
-    new VideoPreset(1280, 720, 2_200_000, 30),
-    new VideoPreset(1920, 1080, 4_000_000, 30),
-  ],
+  videoEncoding: { maxBitrate: 3_500_000, maxFramerate: 30, priority: "high" as const },
   degradationPreference: "balanced" as const,
 };
 const SCREEN_CAPTURE = {
@@ -79,14 +76,11 @@ const SCREEN_CAPTURE = {
   contentHint: "motion" as const,
 };
 const SCREEN_PUBLISH = {
-  simulcast: true,
+  // 画面共有も多層同時エンコードをやめ、1080p60の単一ストリームにする。
+  // OBS Ingress の画質設定には影響せず、ブラウザ画面共有時だけ適用される。
+  simulcast: false,
   videoCodec: "h264" as const,
-  screenShareEncoding: { maxBitrate: 8_000_000, maxFramerate: 60, priority: "high" as const },
-  screenShareSimulcastLayers: [
-    new VideoPreset(640, 360, 800_000, 30),
-    new VideoPreset(1280, 720, 3_000_000, 60),
-    new VideoPreset(1920, 1080, 7_000_000, 60),
-  ],
+  screenShareEncoding: { maxBitrate: 6_000_000, maxFramerate: 60, priority: "high" as const },
   degradationPreference: "maintain-resolution" as const,
 };
 
