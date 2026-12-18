@@ -7,7 +7,7 @@ import type { Metadata, Viewport } from "next";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import Providers from "@/components/Providers";
-import IllitBgmPlayer from "@/components/IllitBgmPlayer";
+import IllitBgmPlayerLazy from "@/components/IllitBgmPlayerLazy";
 // LIGHT-2 (2026-11-24): ミニプレイヤーは遅延読み込み (GlobalMusicMiniPlayerLazy
 // 経由の next/dynamic)。本体ファイルは音楽ボタン班が編集中のため触らない。
 // BGM プレイヤー (IllitBgmPlayer) は自動再生の開始が遅れるため静的のまま。
@@ -67,7 +67,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
               push-files で送れないため。詳細は src/lib/ggSansFontLoader.ts）。 */}
           <GgSansFontLoader />
           {children}
-          {session?.user ? <IllitBgmPlayer /> : null}
+          {session?.user ? <IllitBgmPlayerLazy /> : null}
           {/* どこでも音楽を操作できるミニプレイヤー (/music・ゲーム中も常駐)。
               LIGHT-2: 遅延読み込み (初回はハイドレーション直後にチャンクを読む)。 */}
           {session?.user ? <GlobalMusicMiniPlayerLazy /> : null}
