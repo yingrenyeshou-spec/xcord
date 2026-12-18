@@ -1331,10 +1331,16 @@ export default function DMChatPage() {
       // 統一する。従来の <120px では 120〜160px の帯で既読化とピル加算が
       // 両方起きる矛盾があった。
       const near = distance < 160;
+      const wasNear = wasNearBottomRef.current;
       wasNearBottomRef.current = near;
       setIsNearBottom(near);
-      // 最下部まで戻ったら新着ピルを消す。
-      if (near) setNewMessageCount(0);
+      // 最下部まで戻ったら新着ピルを消し、未読メッセージも既読化する。
+      // 過去位置から手動で最新まで戻った場合、従来はボタン経由でしか
+      // markRead() が呼ばれず、画面で読んでも赤バッジが残っていた。
+      if (near) {
+        setNewMessageCount(0);
+        if (!wasNear) markRead();
+      }
       // 2026-12-14 連続スイープ 1341 次点: 絶対 scrollTop だけ
       // だと窓・高さの変化で未読より上に着地した。表示中の
       // アンカーメッセージIDとオフセットも保存する。
