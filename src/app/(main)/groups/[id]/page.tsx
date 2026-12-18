@@ -185,7 +185,13 @@ function GroupChatPageInner() {
   const meName = session?.user?.name || "";
 
   const { data: group, mutate: mutateGroup } = useSWR(groupId ? `/api/groups/${groupId}` : null, fetcher);
-  const { data: messages, error: messagesLoadError, mutate, isValidating } = useSWR(groupId ? `/api/groups/${groupId}/messages` : null, fetcher, { refreshInterval: 30000 });
+  const { data: messages, error: messagesLoadError, mutate, isValidating } = useSWR(groupId ? `/api/groups/${groupId}/messages` : null, fetcher, {
+    // グループの新着はSocket.IOで即時反映。HTTPは表示中のみ10秒間隔で補完。
+    refreshInterval: () => (typeof document !== "undefined" && document.visibilityState === "visible" && document.hasFocus() ? 10000 : 0),
+    refreshWhenHidden: false,
+    refreshWhenOffline: false,
+    revalidateOnFocus: true,
+  });
   // 2026-11-22 05:41 #1 (DM と同じ問題がグループにもあるため同様に修正):
   // 消えるメッセージは開いたままの画面でも期限で消す。サーバーは取得時にしか
   // 期限切れを除外しないため、描画側で expiresAt を見て除外し、次に期限が来る
@@ -1312,7 +1318,14 @@ function GroupChatPageInner() {
     // 2026-12-04 1341 #1: 再接続時に join:group も再送する。送らないと
     // group:<id> 部屋から外れたままになり、group:new／edited／deleted／
     // reaction／typing／call-state 等のライブ更新が一切届かなくなる。
-    const onReconnect = () => { if (s.connected) s.emit("join:group", groupId); void refreshOlderMessages(); };
+    const onReconnect = () => {
+      if (s.connected) s.emit("join:group", groupId);
+      // 再参加と同時に最新50件・過去ログの補助情報を同期する。
+      if (document.visibilityState === "visible" && document.hasFocus()) {
+        void mutate();
+        void refreshOlderMessages();
+      }
+    };
     // 2026-12-13 連続スイープ 0541 #29: join:group のレート制限超過時は
     // サーバーが room:denied (rate-limited) を返す。少し待って再参加する
     // (従来は無言でライブ更新が止まったままだった)。
@@ -1354,8 +1367,16 @@ function GroupChatPageInner() {
   // 証する。ソケット再接続だけでは、接続が切れずにフォーカスだけ外れていた
   // 場合の編集・削除を取りこぼすため。30 秒スロットルは関数内で行う。
   useEffect(() => {
-    const onFocus = () => { void refreshOlderMessages(); };
-    const onVisible = () => { if (document.visibilityState === "visible") void refreshOlderMessages(); };
+    const onFocus = () => {
+      if (!document.hasFocus()) return;
+      void mutate();
+      void refreshOlderMessages();
+    };
+    const onVisible = () => {
+      if (document.visibilityState !== "visible" || !document.hasFocus()) return;
+      void mutate();
+      void refreshOlderMessages();
+    };
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onVisible);
     return () => {
