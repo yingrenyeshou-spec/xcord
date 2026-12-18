@@ -303,7 +303,7 @@ function NavItem({ href, onClick, icon, label, active, badge = 0, live = false, 
       onMouseEnter={prefetchTarget}
       onFocus={prefetchTarget}
       onTouchStart={prefetchTarget}
-      aria-current={active ? "page" : undefined>
+      aria-current={active ? "page" : undefined}>
       aria-label={accessibleLabel}
       title={label}
       className={className}
@@ -551,7 +551,7 @@ function MobileNavItem({ href, icon, label, active, badge = 0, live = false, onL
       onMouseEnter={prefetchTarget}
       onFocus={prefetchTarget}
       onTouchStart={prefetchTarget}
-      aria-current={active ? "page" : undefined>
+      aria-current={active ? "page" : undefined}>
       aria-label={accessibleLabel}
       title={longPressHint}
       className={`mobile-nav-item ${active ? "is-active" : ""}`}
