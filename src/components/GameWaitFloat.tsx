@@ -4,9 +4,10 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Gamepad2 } from "lucide-react";
+import { Gamepad2, X } from "lucide-react";
 import {
   getGameWait,
+  stopGameWait,
   subscribeGameWait,
   onGameWaitStarted,
   restoreGameWait,
@@ -60,6 +61,7 @@ export default function GameWaitFloat() {
 
   if (!wait) return null;
   return (
+    <div className="fixed right-4 bottom-20 z-40 flex items-center gap-1.5">
     <button
       type="button"
       onClick={() => openGame(wait)}
@@ -73,7 +75,7 @@ export default function GameWaitFloat() {
       // 右下に残るため誤判定になる。常時ずらしなら表示の有無に関わらず
       // 重ならず、通話ボタンが無いときも表示は崩れない (80px 上に浮く
       // だけ)。モバイルも同じ bottom-20 で FAB (48px) と 20px 空く。
-      className="fixed right-4 bottom-20 z-40 flex items-center gap-2 rounded-full px-4 py-3 font-black text-sm text-white shadow-xl transition-transform hover:scale-[1.03] active:scale-95"
+      className="flex items-center gap-2 rounded-full px-4 py-3 font-black text-sm text-white shadow-xl transition-transform hover:scale-[1.03] active:scale-95"
       style={{ background: "linear-gradient(135deg,#7c5cff,#ff5c8a)" }}
       title="タップで伝言ゲームのロビーに戻る"
     >
@@ -84,5 +86,15 @@ export default function GameWaitFloat() {
       <Gamepad2 size={18} />
       伝言ゲーム待機中
     </button>
+    <button
+      type="button"
+      onClick={() => stopGameWait()}
+      aria-label="待機をやめる"
+      title="待機をやめる（ゲームからは抜けません）"
+      className="flex h-9 w-9 items-center justify-center rounded-full bg-black/55 text-white shadow-xl transition-transform hover:scale-105 active:scale-95"
+    >
+      <X size={16} />
+    </button>
+    </div>
   );
 }

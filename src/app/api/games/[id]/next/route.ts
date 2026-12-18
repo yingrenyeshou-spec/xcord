@@ -19,8 +19,10 @@ export async function POST(_req: Request, context: { params: Promise<{ id: strin
   if (typeof fn !== "function") return NextResponse.json({ error: "failed" }, { status: 500 });
   const res = await fn(id, session.user.id);
   if (res?.ok) return NextResponse.json(res);
+  // 2026-12-18 日次 #17: advanceGameReveal のチャンネル権限チェック
+  // (denied) も 403 で返す。
   const status = res?.error === "not-found" ? 404
-    : res?.error === "not-host" ? 403
+    : res?.error === "not-host" || res?.error === "denied" ? 403
     : 409;
   return NextResponse.json({ error: res?.error || "failed" }, { status });
 }

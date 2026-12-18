@@ -14,11 +14,20 @@ export function useGameResume<T>(gameId: string, getSnapshot: () => T | null, in
   getRef.current = getSnapshot;
 
   useEffect(() => {
+    // このマウントで一度も途中状態 (非 null) を出していない間は、既存の
+    // 途中保存を消さない。通常カードで開いてすぐ戻るだけで「つづきから」が
+    // 消えていたため。開始済み (非 null を保存した) 後に null になった
+    // とき (ゲームオーバー等) は従来どおり消す。
+    let seenSnapshot = false;
     const save = () => {
       try {
         const snap = getRef.current();
-        if (snap === null || snap === undefined) clearResume(gameId);
-        else saveResume(gameId, snap);
+        if (snap === null || snap === undefined) {
+          if (seenSnapshot) clearResume(gameId);
+        } else {
+          seenSnapshot = true;
+          saveResume(gameId, snap);
+        }
       } catch {
         /* 保存できなくても遊べる */
       }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { pickTicTacToeMove, type CpuLevel } from "@/lib/gameAi";
 import { reportGameResult } from "@/lib/gameStats";
 // サイトの工夫ラウンド B班 (2026-11-26 再開): 人間のプレイヤーが勝ったときだけ紙吹雪。
@@ -74,6 +74,8 @@ export default function TicTacToe() {
   // 直前に置かれたマス (ポップインアニメーション用) とホバー中のマス (ゴースト表示用)。
   const [lastPlaced, setLastPlaced] = useState<number | null>(null);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  // undo / ヒントを使った局は「つよい勝利」実績に数えない (五目並べと同じ)。
+  const assistedRef = useRef(false);
 
   const { winner, line } = getWinner(board);
   const over = winner !== null;
@@ -95,7 +97,7 @@ export default function TicTacToe() {
         setScores((s) =>
           r.winner === "draw" ? { ...s, draws: s.draws + 1 } : { ...s, second: s.second + 1 },
         );
-        reportGameResult("tictactoe", r.winner === "draw" ? "draw" : "lose", { cpuHard: level === "hard" });
+        reportGameResult("tictactoe", r.winner === "draw" ? "draw" : "lose", { cpuHard: level === "hard" && !assistedRef.current });
       } else {
         setTurn("○");
       }
@@ -123,7 +125,7 @@ export default function TicTacToe() {
       );
       // CPU 対戦のときだけ戦績に記録する (2人対戦は XP 稼ぎに使えないよう記録しない)
       if (mode === "cpu") {
-        reportGameResult("tictactoe", r.winner === "draw" ? "draw" : "win", { cpuHard: level === "hard" });
+        reportGameResult("tictactoe", r.winner === "draw" ? "draw" : "win", { cpuHard: level === "hard" && !assistedRef.current });
       }
     } else {
       setTurn(turn === "○" ? "×" : "○");
@@ -139,6 +141,7 @@ export default function TicTacToe() {
 
   const restart = () => {
     reportAbandon();
+    assistedRef.current = false;
     setBoard(EMPTY_BOARD);
     setTurn("○");
     setLastPlaced(null);
@@ -150,6 +153,7 @@ export default function TicTacToe() {
   /** 1手もどる。CPU戦では自分の手＋CPUの返しをまとめて取り消す。終局後は使えない。 */
   const undo = () => {
     if (over || history.length === 0) return;
+    assistedRef.current = true;
     const prev = history[history.length - 1];
     setHistory(history.slice(0, -1));
     setBoard(prev.board);
@@ -165,11 +169,13 @@ export default function TicTacToe() {
     if (over) return;
     if (mode === "cpu" && turn !== "○") return;
     const i = pickTicTacToeMove(board, turn, turn === "○" ? "×" : "○", "hard");
-    if (i >= 0) setHint(i);
+    if (i >= 0) { assistedRef.current = true; setHint(i); }
   };
 
   const changeLevel = (l: CpuLevel) => {
+    if (l === level) return;
     reportAbandon();
+    assistedRef.current = false;
     setLevel(l);
     setBoard(EMPTY_BOARD);
     setTurn("○");
@@ -181,7 +187,9 @@ export default function TicTacToe() {
   };
 
   const changeMode = (m: Mode) => {
+    if (m === mode) return;
     reportAbandon();
+    assistedRef.current = false;
     setMode(m);
     setBoard(EMPTY_BOARD);
     setTurn("○");

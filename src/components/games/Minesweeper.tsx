@@ -505,6 +505,10 @@ export default function Minesweeper({ resumeFromSave = false }: { resumeFromSave
                 onClick={() => onCellClick(i)}
                 onContextMenu={(e) => {
                   e.preventDefault();
+                  // 長押しで既に旗をトグル済みの端末では contextmenu でも
+                  // 発火し二重トグルで相殺されるため、その場合はスキップする
+                  // (longPressed の解除は直後の click 側で行う)。
+                  if (longPressed.current) return;
                   toggleFlag(i);
                 }}
                 onPointerDown={(e) => {

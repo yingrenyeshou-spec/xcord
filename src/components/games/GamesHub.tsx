@@ -161,7 +161,7 @@ function parseHash(): { tab: Tab; game: GameKey | null; online: boolean; rhythmS
   const h = window.location.hash.replace(/^#/, "");
   if (h === "ranking" || h === "matome" || h === "leaderboard") return { tab: h, game: null, online: false, rhythmSongId: null, fighterTitle: false };
   // #fighter / #fighter-online はどちらもタイトル画面を開く (モード選択はタイトル画面に任せる)。
-  if (h === "fighter-online") return { tab: "play", game: "fighter", online: true, rhythmSongId: null, fighterTitle: true };
+  if (h === "fighter-online") return { tab: "play", game: "fighter", online: true, rhythmSongId: null, fighterTitle: false };
   // アーティストページからの深リンク: #rhythm/<曲ID> でその曲を選んだ状態で開く。
   if (h.startsWith("rhythm/")) {
     const songId = h.slice("rhythm/".length);
@@ -269,15 +269,17 @@ export default function GamesHub() {
     useFullscreen(hubGameRef, { enableFKey: false });
   const showHubFullscreen = activeId !== null && HUB_FULLSCREEN_GAME_IDS.includes(activeId);
   // 2026-12-15: ハブ担当ゲームでも F / Alt+Enter で全画面を切り替える
-  // (ボタンだけだとキー操作中に手が止まる)。F を操作に使うゲームは
-  // HUB 一覧に無い (リズム単体・フォートナイト等は自前処理) ため競合しない。
+  // (ボタンだけだとキー操作中に手が止まる)。
+  // 2026-12-18 日次 #1: リズム対戦はレーンキー D/F/G/H/J を使うため F 切替は
+  // 無効化し、Alt+Enter とボタンのみにする (F レーンのたびに全画面が
+  // 切り替わって遊べなかった)。
   useEffect(() => {
     if (!showHubFullscreen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.repeat || e.ctrlKey || e.metaKey) return;
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
-      const isF = !e.altKey && (e.key === "f" || e.key === "F");
+      const isF = activeId !== "rhythm-versus" && !e.altKey && (e.key === "f" || e.key === "F");
       const isAltEnter = e.altKey && (e.code === "Enter" || e.code === "NumpadEnter");
       if (isF || isAltEnter) {
         e.preventDefault();
@@ -286,7 +288,7 @@ export default function GamesHub() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [showHubFullscreen, toggleHubFullscreen]);
+  }, [showHubFullscreen, toggleHubFullscreen, activeId]);
   // ファイター全画面: 対象はこの外枠 (hubGameRef)。タイトル→キャラ
   // セレクト→試合→オンラインを行き来しても解除されない。内側の
   // ボタンも同じ外枠を対象にする (toggleFullscreenFrom)。
@@ -468,9 +470,9 @@ export default function GamesHub() {
     // タイルから開くときは曲指定を消す (ハッシュの #rhythm/<曲ID> は使わない)。
     setRhythmSongId(null);
     if (id === "fighter") {
-      // スマッシュ対戦はタイル / オンライン対戦ボタンのどちらからでも、
-      // まずタイトル画面 (モード選択) を開く。ハッシュは #fighter。
-      setFighterTitle(true);
+      // タイルからはタイトル画面 (モード選択)、「オンライン対戦」ボタン
+      // からはタイトルを挟まず直接オンライン画面を開く。
+      setFighterTitle(!online);
       setFighterInitialMode(null);
       setHash("fighter", true);
     } else {

@@ -136,6 +136,20 @@ export default function Breakout() {
     setHud({ score: 0, lives: 3, stage: 1, status: "ready", best: readBest(), newBest: false });
   }, []);
 
+  // 進行中ランのリスタート。開始済みなら放棄敗北として記録してから戻す
+  // (負け逃げ防止。未開始・終了後はそのまま)。
+  const requestRestart = () => {
+    const g = gameRef.current;
+    const inProgress = (g.status === "playing" || g.status === "paused") && (g.score > 0 || g.stage > 1 || g.lives < 3 || !g.ball.stuck);
+    if (inProgress && !window.confirm("いまのランをやめて最初からやり直しますか？（敗北として記録されます）")) return;
+    if (inProgress && !reportedRef.current) {
+      reportedRef.current = true;
+      reportLocalGameResult("breakout", "lose", { record: { key: "breakout:score", value: g.score } });
+    }
+    restart();
+  };
+
+
   useEffect(() => {
     setHud((h) => ({ ...h, best: readBest() }));
   }, []);
@@ -381,6 +395,9 @@ export default function Breakout() {
 
     const onBlur = () => {
       const g = gameRef.current;
+      // blur 中に keyup を取りこぼすと移動キーが張り付くため必ず解除する。
+      g.keys.left = false;
+      g.keys.right = false;
       if (g.status === "playing" && !g.ball.stuck) {
         g.status = "paused";
         sync();
@@ -434,6 +451,15 @@ export default function Breakout() {
         <span className="rounded-xl bg-white/10 px-3 py-1.5" aria-label={`ライフ ${hud.lives}`}>{"♥".repeat(Math.max(0, hud.lives)) || "—"}</span>
         <button
           type="button"
+          onClick={requestRestart}
+          aria-label="最初からやり直す"
+          title="最初からやり直す"
+          className="game-btn-ghost rounded-xl p-2"
+        >
+          <RotateCcw size={16} />
+        </button>
+        <button
+          type="button"
           onClick={togglePause}
           disabled={hud.status === "over" || hud.status === "cleared" || hud.status === "ready"}
           aria-label={hud.status === "paused" ? "再開" : "一時停止"}
@@ -468,6 +494,9 @@ export default function Breakout() {
               <>
                 <p className="text-2xl font-black text-white">一時停止</p>
                 <button type="button" onClick={launch} className="game-btn-primary rounded-xl px-6 py-2.5 text-sm font-black">つづける</button>
+                <button type="button" onClick={requestRestart} className="game-btn-ghost inline-flex items-center gap-1.5 rounded-xl px-5 py-2 text-sm font-black">
+                  <RotateCcw size={15} /> 最初からやり直す
+                </button>
               </>
             )}
             {(hud.status === "over" || hud.status === "cleared") && (

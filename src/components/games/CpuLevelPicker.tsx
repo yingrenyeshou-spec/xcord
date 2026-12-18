@@ -16,7 +16,7 @@ export default function CpuLevelPicker({ level, onChange }: { level: CpuLevel; o
             type="button"
             role="radio"
             aria-checked={level === l.id}
-            onClick={() => onChange(l.id)}
+            onClick={() => { if (l.id !== level) onChange(l.id); }}
             className={`rounded-xl px-2 py-2 text-sm font-black transition-colors ${
               level === l.id ? "game-btn-primary ring-2 ring-white/70" : "bg-white/10 text-white/80 hover:bg-white/20"
             }`}

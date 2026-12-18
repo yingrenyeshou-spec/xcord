@@ -26,19 +26,34 @@ export async function POST(_req: Request, context: { params: Promise<{ id: strin
   if (!me || me.leftAt) {
     return NextResponse.json({ game: serializeGameForViewer(game, userId) });
   }
-  await prisma.gamePlayer.update({ where: { id: me.id }, data: { leftAt: new Date() } });
+  // 2026-12-18 日次 #2: leftAt 更新は Game 行ロックの中で行い、開始
+  // トランザクションと直列化する (server.js の applyGameLeave と同一)。
+  const left = await prisma.$transaction(async (tx) => {
+    const locked = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "Game" WHERE id = ${game.id} FOR UPDATE`;
+    if (!locked || locked.length === 0) return false;
+    const current = await tx.gamePlayer.findUnique({ where: { gameId_userId: { gameId: game.id, userId } } });
+    if (!current || current.leftAt) return false;
+    await tx.gamePlayer.update({ where: { id: current.id }, data: { leftAt: new Date() } });
+    return true;
+  });
+  if (!left) {
+    const current = await loadGame(game.id);
+    return NextResponse.json({ game: serializeGameForViewer(current ?? game, userId) });
+  }
   // 2026-11-27 日次 #7: 明示の離脱では切断猶予タイマーも解除する
   // (発火時の applyGameLeave は leftAt 済みで no-op になるが、掃除のため)。
   try { (global as any)._cancelGameDisconnectTimer?.(game.id, userId); } catch { /* noop */ }
   let fresh = await loadGame(game.id);
   if (!fresh) return NextResponse.json({ error: "ゲームが見つかりません" }, { status: 404 });
   const active = (fresh.players ?? []).filter((p: any) => !p.leftAt);
-  if (active.length === 0) {
+  // 2026-12-18 日次 #20: 終了済み (finished) / 中止済み (cancelled) は
+  // 全員 leave しても cancelled に戻さない (cancelGameServer 側でも弾く)。
+  if (active.length === 0 && fresh.status !== "finished" && fresh.status !== "cancelled") {
     // 最後の 1 人: server.js の cancelGame 経由で中止し、タイマー・発表
     // index・観戦登録の後始末もする (2026-11-20 日次 #5)。
     await cancelGameServer(game.id, "all-left");
     fresh = await loadGame(game.id);
-  } else if (me.isHost) {
+  } else if (active.length > 0 && me.isHost) {
     // ホスト交代: 参加順で次の在籍プレイヤーへ。
     const nextHost = [...active].sort(
       (a: any, b: any) => new Date(a.joinedAt).getTime() - new Date(b.joinedAt).getTime(),

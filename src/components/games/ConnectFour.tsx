@@ -101,6 +101,8 @@ export default function ConnectFour() {
   // 直前に落としたコマ (落下アニメーション用)。
   const [lastMove, setLastMove] = useState<number | null>(null);
   const cpuTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // undo を使った局は「つよい勝利」実績に数えない (五目並べと同じ)。
+  const assistedRef = useRef(false);
 
   const winCells = useMemo(() => findWin(board), [board]);
   const winner: Cell = winCells ? board[winCells[0]] : EMPTY;
@@ -126,6 +128,7 @@ export default function ConnectFour() {
   /** 1手もどる。CPU戦では自分の手＋CPUの返しをまとめて取り消す。終局後は使えない。 */
   const undo = () => {
     if (gameOver || history.length === 0) return;
+    assistedRef.current = true;
     if (cpuTimer.current) clearTimeout(cpuTimer.current);
     const prev = history[history.length - 1];
     setHistory(history.slice(0, -1));
@@ -142,7 +145,7 @@ export default function ConnectFour() {
     if (!gameOver || scoredRef.current) return;
     scoredRef.current = true;
     if (mode === "cpu") {
-      reportGameResult("connectfour", winner === P1 ? "win" : winner === P2 ? "lose" : "draw", { cpuHard: level === "hard" });
+      reportGameResult("connectfour", winner === P1 ? "win" : winner === P2 ? "lose" : "draw", { cpuHard: level === "hard" && !assistedRef.current });
     }
     setScore((s) =>
       winner === P1 ? { ...s, p1: s.p1 + 1 } : winner === P2 ? { ...s, p2: s.p2 + 1 } : { ...s, draws: s.draws + 1 }
@@ -177,6 +180,7 @@ export default function ConnectFour() {
 
   const restart = () => {
     reportAbandon();
+    assistedRef.current = false;
     if (cpuTimer.current) clearTimeout(cpuTimer.current);
     scoredRef.current = false;
     setBoard(emptyBoard());
@@ -187,7 +191,9 @@ export default function ConnectFour() {
   };
 
   const changeLevel = (l: CpuLevel) => {
+    if (l === level) return;
     reportAbandon();
+    assistedRef.current = false;
     if (cpuTimer.current) clearTimeout(cpuTimer.current);
     scoredRef.current = false;
     setLevel(l);
@@ -201,6 +207,7 @@ export default function ConnectFour() {
   const switchMode = (m: Mode) => {
     if (m === mode) return;
     reportAbandon();
+    assistedRef.current = false;
     if (cpuTimer.current) clearTimeout(cpuTimer.current);
     scoredRef.current = false;
     setMode(m);

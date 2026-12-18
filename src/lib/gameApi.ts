@@ -220,7 +220,13 @@ export async function cancelEmptyLobby(game: LoadedGame): Promise<LoadedGame> {
   if (game.status !== "lobby") return game;
   const active = (game.players ?? []).filter((p: any) => !p.leftAt);
   if (active.length > 0) return game;
-  await prisma.game.update({ where: { id: game.id }, data: { status: "cancelled", stepEndsAt: null } }).catch(() => null);
+  // 2026-12-18 日次 #20 関連: 読み取り後に参加・開始されていたゲームを
+  // 中止しないよう、status="lobby" の条件付き更新にする。
+  const updated = await prisma.game.updateMany({ where: { id: game.id, status: "lobby" }, data: { status: "cancelled", stepEndsAt: null } }).catch(() => null);
+  if (!updated || updated.count === 0) {
+    const fresh = await loadGame(game.id);
+    return fresh ?? game;
+  }
   // 2026-11-21 B2 (daily #4): キャンセルしたゲームの開催通知は残さない。
   await prisma.notification.deleteMany({ where: { type: "game_hosted", entityId: game.id } }).catch(() => null);
   const fresh = await loadGame(game.id);
@@ -254,16 +260,38 @@ export function getGameAssignment(game: LoadedGame, userId: string): GameAssignm
 
 /**
  * 開始トランザクションの本体 (REST 開始用。ソケット開始は server.js に同じ処理がある)。
- * チェーン作成 + カスタムお題の step 0 事前配布を、status 更新と 1 トランザクションにする。
- * buildGameStartPlan で作った plan を渡すこと。開始の二重実行は updateMany の count で防ぐ。
+ * 2026-12-18 日次 #2/#7/#17: Game 行ロックの中でゲームとプレイヤーを
+ * 読み直し、ホスト・status・開始人数 (solo は 1 人ちょうど) を再確認して
+ * 在籍者だけで order を確定し、leftAt 済み行を削除してからチェーン作成 +
+ * カスタムお題の step 0 事前配布を status 更新と 1 トランザクションにする。
+ * 割り当ては players 全員の順序で計算するため、ロビー離脱・キック者の行が
+ * 残るとチェーン本数と人数がずれて assignment=null の人が出ていた。
+ * join / leave / kick も同じロックを取るので開始と競合してもずれない。
  */
-export async function applyGameStart(tx: any, gameId: string, order: any[], plan: GameStartPlan): Promise<boolean> {
-  if (order.length === 0) return false;
+export async function applyGameStart(
+  tx: any,
+  gameId: string,
+  userId: string,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const locked = await tx.$queryRaw`SELECT id FROM "Game" WHERE id = ${gameId} FOR UPDATE`;
+  if (!locked || locked.length === 0) return { ok: false, error: "not-found" };
+  const current = await tx.game.findUnique({ where: { id: gameId } });
+  if (!current) return { ok: false, error: "not-found" };
+  if (current.hostId !== userId) return { ok: false, error: "not-host" };
+  if (current.status !== "lobby") return { ok: false, error: "already-started" };
+  const players = await tx.gamePlayer.findMany({ where: { gameId }, orderBy: { joinedAt: "asc" } });
+  const order = players.filter((p: any) => !p.leftAt);
+  const mode = normalizeGarticMode(current.mode);
+  const minPlayers = mode === "solo" ? 1 : mode === "crowd" ? 9 : 2;
+  if (order.length < minPlayers) return { ok: false, error: "need-players" };
+  if (mode === "solo" && order.length > 1) return { ok: false, error: "too-many-players" };
+  const plan: GameStartPlan = buildGameStartPlan(current, order.length);
   const updated = await tx.game.updateMany({
     where: { id: gameId, status: "lobby" },
     data: { status: plan.status, currentStep: plan.currentStep, stepEndsAt: plan.stepEndsAt },
   });
-  if (updated.count === 0) return false;
+  if (updated.count === 0) return { ok: false, error: "already-started" };
+  await tx.gamePlayer.deleteMany({ where: { gameId, leftAt: { not: null } } });
   // G-08 / Solo: plan.chainCount 本のチェーンを作る (sandwich → 2N、solo → 6)。
   // position i の origin は order[i % order.length] で巡回する。
   // 余ったチェーン (sandwich の position N〜2N-1、solo の position 1〜5) は
@@ -289,7 +317,7 @@ export async function applyGameStart(tx: any, gameId: string, order: any[], plan
       await tx.gameStep.createMany({ data: prefillRows, skipDuplicates: true });
     }
   }
-  return true;
+  return { ok: true };
 }
 
 /** REST 経由の提出 (お題・推測文・絵)。server.js の submitGameText /
@@ -357,21 +385,44 @@ export async function submitGameStep(opts: {
   // 2026-11-27 日次 #36: 並行する2つの提出で後勝ちにならないよう create 専用に
   // する。片方が先に作ればもう片方は P2002 になり already-submitted を返す
   // (upsert の update はやめる。ソケット側と同一の方針)。
+  // 2026-12-18 日次 #17: create は Game 行ロックの中で行い、status /
+  // currentStep が割り当て判定時と一致すること・提出者が在籍中であることを
+  // 再確認する。読み取りと create の間にステップが進んだ・発表/終了へ
+  // 遷移した場合は wrong-step で弾く (server.js の createGameStepChecked と同一)。
+  const stepData =
+    kind === "drawing"
+      ? {
+          chainId: assignment.chainId,
+          stepIndex: assignment.stepIndex,
+          kind: "drawing",
+          authorId: userId,
+          imageUrl,
+          // G-07: Knock-Off の step 0 は描くお題 (文) も一緒に残す。
+          // G-05: Animation はフレーム JSON を text に残す (imageUrl には frames[0])。
+          text: animationFramesText ?? (mode === "knockoff" && assignment.stepIndex === 0 ? (assignment.sourceText ?? null) : null),
+        }
+      : {
+          chainId: assignment.chainId,
+          stepIndex: assignment.stepIndex,
+          kind: gameStepDbKind(assignment.stepIndex, mode),
+          authorId: userId,
+          text,
+        };
+  const expectedStatus = game.status;
   try {
-    if (kind === "drawing") {
-      // G-07: Knock-Off の step 0 は描くお題 (文) も一緒に残す。発表で「何を描いたか」、
-      // Score の「最初のお題」として使う。s>=1 の絵には文は付けない。
-      // G-05: Animation はフレーム JSON を text に残す (imageUrl には frames[0])。
-      const subjectText =
-        animationFramesText ?? (mode === "knockoff" && assignment.stepIndex === 0 ? (assignment.sourceText ?? null) : null);
-      await prisma.gameStep.create({
-        data: { chainId: assignment.chainId, stepIndex: assignment.stepIndex, kind: "drawing", authorId: userId, imageUrl, text: subjectText },
-      });
-    } else {
-      await prisma.gameStep.create({
-        data: { chainId: assignment.chainId, stepIndex: assignment.stepIndex, kind: gameStepDbKind(assignment.stepIndex, mode), authorId: userId, text },
-      });
-    }
+    const created = await prisma.$transaction(async (tx) => {
+      const locked = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "Game" WHERE id = ${gameId} FOR UPDATE`;
+      if (!locked || locked.length === 0) return { ok: false, error: "not-found" };
+      const current = await tx.game.findUnique({ where: { id: gameId }, select: { status: true, currentStep: true } });
+      if (!current || current.status !== expectedStatus || current.currentStep !== assignment.stepIndex) {
+        return { ok: false, error: "wrong-step" };
+      }
+      const me = await tx.gamePlayer.findUnique({ where: { gameId_userId: { gameId, userId } } });
+      if (!me || me.leftAt) return { ok: false, error: "not-player" };
+      await tx.gameStep.create({ data: stepData });
+      return { ok: true };
+    });
+    if (!created.ok) return created;
   } catch (e: any) {
     if (e?.code === "P2002") return { ok: false, error: "already-submitted" };
     throw e;
@@ -410,7 +461,13 @@ export async function cancelGameServer(gameId: string, reason: string): Promise<
       console.error("[game] cancelGame failed", err);
     }
   }
-  await prisma.game.update({ where: { id: gameId }, data: { status: "cancelled", stepEndsAt: null } }).catch(() => null);
+  // 2026-12-18 日次 #20: 終了済み (finished) / 中止済み (cancelled) は
+  // 中止に戻さない (server.js の cancelGame と同一)。
+  const updated = await prisma.game.updateMany({
+    where: { id: gameId, status: { notIn: ["finished", "cancelled"] } },
+    data: { status: "cancelled", stepEndsAt: null },
+  }).catch(() => null);
+  if (!updated || updated.count === 0) return;
   // 2026-11-21 B2 (daily #4): キャンセルしたゲームの開催通知は残さない。
   await prisma.notification.deleteMany({ where: { type: "game_hosted", entityId: gameId } }).catch(() => null);
   const fresh = await loadGame(gameId);
@@ -437,7 +494,11 @@ export function serializeGameForViewer(game: LoadedGame, viewerId: string) {
   // 発表は参加者 + 観戦者、終了後の結果はチャンネルメンバー (viewer は ensureChannelMember 済み) も見られる。
   if (game.status === "reveal" && (wasPlayer || isSpectator)) {
     chains = buildGameChainViews(game.chains ?? [], order, authorNames, total, { hideAuthors: authorsHidden, mode });
-    if (authorsHidden) chains = shuffleWithSeed(chains, `secret:${game.id}`);
+    // 2026-12-18 日次 #17: Secret 発表中は position もシャッフル後の
+    // 連番に付け替える。元の position は開始時のプレイヤー順序そのもの
+    // なので、そのまま出すと公開 players 順から作者が特定できてしまう
+    // (server.js の buildRevealChains と同一)。
+    if (authorsHidden) chains = shuffleWithSeed(chains, `secret:${game.id}`).map((chain, i) => ({ ...chain, position: i }));
   } else if (game.status === "finished") {
     chains = buildGameChainViews(game.chains ?? [], order, authorNames, total, { mode });
   } else if (game.status === "cancelled") {

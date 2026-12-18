@@ -234,18 +234,29 @@ export default function Gomoku() {
     playGameSfx("tap");
   };
 
+  // 開始済み・未完了の CPU 戦をやめるときは敗北として記録する (負け逃げ防止)。
+  const reportAbandon = () => {
+    if (mode === "cpu" && !over && moves.length > 0 && reportedRef.current !== gameIdRef.current) {
+      reportedRef.current = gameIdRef.current;
+      reportLocalGameResult("gomoku", "lose");
+    }
+  };
+
   const changeMode = (m: Mode) => {
     if (m === mode) return;
+    reportAbandon();
     setMode(m);
     newGame();
   };
   const changeSide = (black: boolean) => {
     if (black === humanBlack) return;
+    reportAbandon();
     setHumanBlack(black);
     newGame();
   };
   const changeLevel = (l: CpuLevel) => {
     if (l === level) return;
+    reportAbandon();
     setLevel(l);
     newGame();
   };
@@ -433,7 +444,7 @@ export default function Gomoku() {
         >
           <Undo2 size={16} /> もどす
         </button>
-        <button type="button" onClick={() => { playGameSfx("tap"); newGame(); }} className="game-btn-primary inline-flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-sm font-black">
+        <button type="button" onClick={() => { playGameSfx("tap"); reportAbandon(); newGame(); }} className="game-btn-primary inline-flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-sm font-black">
           <RotateCcw size={16} /> {over ? "もう一局" : "最初からやり直す"}
         </button>
       </div>

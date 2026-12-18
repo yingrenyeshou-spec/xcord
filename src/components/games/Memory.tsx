@@ -138,6 +138,9 @@ export default function Memory({ resumeFromSave = false }: { resumeFromSave?: bo
   const doneRef = useRef(done);
   doneRef.current = done;
   const lock = useRef(false);
+  // 最終ペア成立から勝利確定 (350ms 後) までの間にリセットされても、
+  // 勝ちが敗北に化けないよう確定待ちの勝利を保持する。
+  const pendingWinRef = useRef<{ final: number; moves: number; difficulty: Difficulty } | null>(null);
   const timeouts = useRef<ReturnType<typeof setTimeout>[]>([]);
 
   const clearTimeouts = () => {
@@ -233,7 +236,14 @@ export default function Memory({ resumeFromSave = false }: { resumeFromSave?: bo
     // 100% になるのを防ぐ。未開始 (1 枚もめくっていない) やクリア済みは
     // 数えない。難易度切替もこの reset 経由のため、未開始での切替は
     // 報告されない。
-    if (startedRef.current && !doneRef.current) {
+    if (pendingWinRef.current) {
+      const pw = pendingWinRef.current;
+      pendingWinRef.current = null;
+      reportGameResult("memory", "win", {
+        record: { key: `memory:${pw.difficulty}:time`, value: Math.max(1, pw.final), lowerIsBetter: true },
+        extraRecords: [{ key: `memory:${pw.difficulty}:moves`, value: pw.moves, lowerIsBetter: true }],
+      });
+    } else if (startedRef.current && !doneRef.current) {
       reportGameResult("memory", "lose");
     }
     // 新しい山札を始めたら途中保存は破棄する (古い山札に戻らないように)。
@@ -289,7 +299,16 @@ export default function Memory({ resumeFromSave = false }: { resumeFromSave?: bo
       setJustMatched([a, b]);
       const pop = setTimeout(() => setJustMatched([]), 600);
       timeouts.current.push(pop);
+      // 最終ペアなら勝利確定待ちとして保持する (350ms 内のリセット対策)。
+      if (deck.every((c) => c.matched || c.id === a || c.id === b)) {
+        pendingWinRef.current = {
+          final: startedAt.current ? Math.floor((Date.now() - startedAt.current) / 1000) : seconds,
+          moves: newMoves,
+          difficulty,
+        };
+      }
       const t = setTimeout(() => {
+        pendingWinRef.current = null;
         const nextDeck = deck.map((c) => (c.id === a || c.id === b ? { ...c, matched: true } : c));
         setDeck(nextDeck);
         setFlipped([]);

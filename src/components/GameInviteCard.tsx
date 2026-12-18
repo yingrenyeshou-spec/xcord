@@ -28,12 +28,24 @@ export default function GameInviteCard({
   const { data, mutate } = useSWR(`/api/games/${gameId}`, fetcher, { refreshInterval: 60000 });
   // ライブの公開 state (参加人数・ステップ・提出数がリアルタイムで変わる)。
   const [live, setLive] = useState<any | null>(null);
-  const game = live ?? data?.game ?? null;
+  // live と REST のどちらが新しいかでマージ順を決める。以前は live が一度
+  // 入ると REST (60 秒再取得・終了時の mutate) を永久に使わず、ソケット
+  // 切断後は古い状態のまま固まっていた。
+  const [liveAt, setLiveAt] = useState(0);
+  const [restAt, setRestAt] = useState(0);
+  useEffect(() => {
+    if (data?.game) setRestAt(Date.now());
+  }, [data]);
+  const rest = data?.game ?? null;
+  const game = live && rest ? (liveAt >= restAt ? { ...rest, ...live } : { ...live, ...rest }) : (live ?? rest);
 
   useEffect(() => {
     const socket = getSocket();
     const onState = (state: any) => {
-      if (state?.id === gameId) setLive((cur: any) => (cur ? { ...cur, ...state } : state));
+      if (state?.id === gameId) {
+        setLiveAt(Date.now());
+        setLive((cur: any) => (cur ? { ...cur, ...state } : state));
+      }
     };
     const onEnded = (payload: any) => {
       if (payload?.gameId === gameId) mutate();

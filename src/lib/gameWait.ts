@@ -79,6 +79,15 @@ function persist() {
 
 function handleState(state: any) {
   if (!wait || !state || state.id !== wait.gameId) return;
+  // ロビー中にキック/離脱した場合も待機を解除する (以前は lobby で
+  // 早期 return していたためフロートが残り続けていた)。
+  if (wait.meId) {
+    const me = (state.players || []).find((p: any) => p.userId === wait.meId);
+    if (me?.leftAt) {
+      stopGameWait();
+      return;
+    }
+  }
   if (state.status === "lobby") return;
   const info = wait;
   // 終わった (finished/cancelled) 場合は待機だけ解除し、画面は戻さない。
@@ -121,12 +130,17 @@ function handleConnect() {
   }
 }
 
+function handleKicked(payload: any) {
+  if (wait && payload?.gameId === wait.gameId) stopGameWait();
+}
+
 function ensureSocketWired() {
   if (socketWired) return;
   socketWired = true;
   try {
     const socket = getSocket();
     socket.on("game:state", handleState);
+    socket.on("game:kicked", handleKicked);
     socket.on("game:starting", handleStarting);
     socket.on("connect", handleConnect);
   } catch {

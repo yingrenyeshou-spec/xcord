@@ -3,7 +3,7 @@
 // 置ける場所にドットを表示し、挟んだ石を全8方向にひっくり返す。
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { pickReversiMove, type CpuLevel } from "@/lib/gameAi";
 import { reportGameResult } from "@/lib/gameStats";
 import CpuLevelPicker from "./CpuLevelPicker";
@@ -134,6 +134,10 @@ export default function Reversi() {
   const [history, setHistory] = useState<{ board: Board; turn: Player; moveSeq: number; lastMove: [number, number] | null }[]>([]);
   const [showHints, setShowHints] = useState(true);
   const [hint, setHint] = useState<{ key: string; flips: number } | null>(null);
+  // undo で初期盤面まで戻しても放棄敗北が消えないよう「着手済み」を保持する。
+  // undo / ヒントを使った局は「つよい勝利」実績にも数えない。
+  const startedRef = useRef(false);
+  const assistedRef = useRef(false);
 
   const counts = useMemo(() => countDiscs(board), [board]);
   const moves = useMemo(() => (over ? new Map<string, Array<[number, number]>>() : validMoves(board, turn)), [board, turn, over]);
@@ -154,7 +158,7 @@ export default function Reversi() {
       w === BLACK ? { ...s, black: s.black + 1 } : w === WHITE ? { ...s, white: s.white + 1 } : { ...s, draws: s.draws + 1 },
     );
     if (mode === "cpu") {
-      reportGameResult("reversi", w === BLACK ? "win" : w === WHITE ? "lose" : "draw", { cpuHard: level === "hard" });
+      reportGameResult("reversi", w === BLACK ? "win" : w === WHITE ? "lose" : "draw", { cpuHard: level === "hard" && !assistedRef.current });
     }
     setNotice(w === 0 ? `引き分け！（黒 ${black} ・ 白 ${white}）` : `${playerName(w)}の勝ち！（黒 ${black} ・ 白 ${white}）`);
   };
@@ -227,11 +231,13 @@ export default function Reversi() {
     setHoverCell(null);
     setHistory([]);
     setHint(null);
+    startedRef.current = false;
+    assistedRef.current = false;
   };
 
   /** 開始済み・未完了の CPU 戦をやめるときは敗北として記録する (負け逃げ防止。ソリティアのギブアップと同じ)。 */
   const reportAbandon = () => {
-    if (mode === "cpu" && !over && moveCount > 0) {
+    if (mode === "cpu" && !over && (moveCount > 0 || startedRef.current)) {
       reportGameResult("reversi", "lose", { cpuHard: level === "hard" });
     }
   };
@@ -242,6 +248,7 @@ export default function Reversi() {
   };
 
   const changeLevel = (l: CpuLevel) => {
+    if (l === level) return;
     reportAbandon();
     setLevel(l);
     resetBoard();
@@ -257,6 +264,7 @@ export default function Reversi() {
   const onCell = (r: number, c: number) => {
     if (over || cpuThinking || !humanTurn) return;
     if (!moves.has(`${r},${c}`)) return;
+    if (mode === "cpu") startedRef.current = true;
     setHistory((h) => [...h, { board: board.map((row) => [...row]), turn, moveSeq, lastMove }]);
     setHint(null);
     commitMove(r, c, turn);
@@ -265,6 +273,7 @@ export default function Reversi() {
   /** 1手もどる。CPU戦では自分の手＋CPUの返しをまとめて取り消す。終局後・CPU思考中は使えない。 */
   const undo = () => {
     if (over || cpuThinking || history.length === 0) return;
+    assistedRef.current = true;
     const prev = history[history.length - 1];
     setHistory(history.slice(0, -1));
     setBoard(prev.board);
@@ -295,7 +304,7 @@ export default function Reversi() {
         best = { key, diff, flips: flips.length };
       }
     }
-    if (best) setHint(best);
+    if (best) { assistedRef.current = true; setHint(best); }
   };
 
   const hintLabel = useMemo(() => {

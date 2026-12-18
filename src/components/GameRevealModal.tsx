@@ -4,7 +4,7 @@
 // 全員の表示が一緒に進む。あとから結果を見るモード (isLocal=true):
 // 終了済みゲームの全チェーンをローカルでめくる。
 "use client";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { optimizedImageUrl, isAllowedGameDrawingUrl } from "@/lib/imagekitUrl";
 import { X, ChevronLeft, ChevronRight, BookOpen, ArrowDown } from "lucide-react";
 import Avatar from "@/components/Avatar";
@@ -173,9 +173,9 @@ export default function GameRevealModal({
   /** G-06: Secret モードのとき作者名を伏せる。 */
   isSecret?: boolean;
   /** サーバー駆動モードでホストが「次へ」を押したとき。 */
-  onNext: () => void;
+  onNext: () => void | Promise<void>;
   /** 最後のチェーンでホストが「終了する」を押したとき。 */
-  onFinish: () => void;
+  onFinish: () => void | Promise<void>;
   onClose: () => void;
 }) {
   // G-08: sandwich/solo では空チェーン (全ステップ missing) を表示から
@@ -219,11 +219,32 @@ export default function GameRevealModal({
   const showScores = scoredRows.length > 0;
   const sortedScores = showScores ? [...scoredRows].sort((a, b) => (a.rank as number) - (b.rank as number)) : [];
 
+  // 発表「次へ」連打でチェーンが飛ばないよう、送信中はボタンを止める。
+  // 解除は index が実際に進んだとき (ack だけ先に返って表示が未更新の間に
+  // 再クリックされると 2 つ進むため)。進まない場合の安全弁として 3 秒でも解除。
+  const [nextPending, setNextPending] = useState(false);
+  const nextTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    setNextPending(false);
+    if (nextTimerRef.current) clearTimeout(nextTimerRef.current);
+  }, [displayStartIndex]);
+  useEffect(() => () => { if (nextTimerRef.current) clearTimeout(nextTimerRef.current); }, []);
+  const sendNext = (fn: () => void | Promise<void>) => {
+    if (nextPending) return;
+    setNextPending(true);
+    if (nextTimerRef.current) clearTimeout(nextTimerRef.current);
+    nextTimerRef.current = setTimeout(() => setNextPending(false), 3000);
+    // 失敗時はすぐ再試行できるよう解除する (成功時は index 変化で解除)。
+    Promise.resolve()
+      .then(fn)
+      .catch(() => setNextPending(false));
+  };
+
   const goNext = () => {
     if (isLocal) {
       if (!isLast) setIndex((i) => i + 1);
     } else {
-      onNext();
+      sendNext(onNext);
     }
   };
 
@@ -420,13 +441,13 @@ export default function GameRevealModal({
           isLocal ? (
             <button onClick={onClose} className="game-btn-primary px-5 py-2.5 rounded-2xl font-black">閉じる</button>
           ) : isHost ? (
-            <button onClick={onFinish} className="game-btn-primary px-5 py-2.5 rounded-2xl font-black">発表を終える</button>
+            <button onClick={() => sendNext(onFinish)} disabled={nextPending} className="game-btn-primary px-5 py-2.5 rounded-2xl font-black disabled:opacity-50">{nextPending ? "送信中…" : "発表を終える"}</button>
           ) : (
             <span className="text-white/70 text-sm">ホストが発表を終えるのを待っています…</span>
           )
         ) : isLocal || isHost ? (
-          <button onClick={goNext} className="game-btn-primary px-5 py-2.5 rounded-2xl font-black flex items-center gap-1">
-            次のアルバム <ChevronRight size={16} />
+          <button onClick={goNext} disabled={!isLocal && nextPending} className="game-btn-primary px-5 py-2.5 rounded-2xl font-black flex items-center gap-1 disabled:opacity-50">
+            {!isLocal && nextPending ? "送信中…" : <>次のアルバム <ChevronRight size={16} /></>}
           </button>
         ) : (
           <span className="text-white/70 text-sm">ホストが次のアルバムへ進めるのを待っています…</span>

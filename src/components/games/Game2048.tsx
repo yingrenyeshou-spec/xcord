@@ -243,6 +243,12 @@ export default function Game2048({ resumeFromSave = false }: { resumeFromSave?: 
   const [tiles, setTiles] = useState<Tile[]>(() => (saved ? saved.tiles : startTiles(() => idRef.current++)));
   const [score, setScore] = useState(saved?.score ?? 0);
   const [best, setBest] = useState(0);
+  // 2026-12-18 日次 #3: best の読み込みが終わるまで保存 effect を止める。
+  // best 初期値 0 のまま初回コミットで保存 effect が走ると、途中再開の
+  // スコア (>0) で保存済みベストを上書きして消してしまう。
+  const [bestLoaded, setBestLoaded] = useState(false);
+  // 再開直後のスコアは既に達成済みの記録なので「新記録！」は出さない。
+  const initialScoreRef = useRef(saved?.score ?? 0);
   const [newBest, setNewBest] = useState(false);
   const [won, setWon] = useState(saved?.won ?? false);
   const [keepPlaying, setKeepPlaying] = useState(saved?.keepPlaying ?? false);
@@ -306,13 +312,16 @@ export default function Game2048({ resumeFromSave = false }: { resumeFromSave?: 
       if (Number.isFinite(saved) && saved > 0) setBest(saved);
     } catch {
       /* localStorage が使えなくても遊べる */
+    } finally {
+      setBestLoaded(true);
     }
   }, []);
 
-  // スコアがベストを超えたら保存する
+  // スコアがベストを超えたら保存する (best 読み込み完了後だけ)
   useEffect(() => {
+    if (!bestLoaded) return;
     if (score > best) {
-      setNewBest(true);
+      if (score > initialScoreRef.current) setNewBest(true);
       setBest(score);
       try {
         localStorage.setItem(BEST_KEY, String(score));
@@ -320,7 +329,7 @@ export default function Game2048({ resumeFromSave = false }: { resumeFromSave?: 
         /* 保存できなくても遊べる */
       }
     }
-  }, [score, best]);
+  }, [score, best, bestLoaded]);
 
   // アンマウント時に確認タイマーを解除
   useEffect(() => {

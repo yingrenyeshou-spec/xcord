@@ -3,7 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
-import { cancelGameServer, loadGame, maybeAdvanceGame, pushGameState } from "@/lib/gameApi";
+import { cancelGameServer, ensureChannelMember, loadGame, maybeAdvanceGame, pushGameState } from "@/lib/gameApi";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 // キックの REST 版。ソケット (game:kick) が切れているときでもロビーから
@@ -26,13 +26,29 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const targetId = typeof body.userId === "string" ? body.userId : "";
   const game = await loadGame(id);
   if (!game) return NextResponse.json({ error: "not-found" }, { status: 404 });
+  // 2026-12-18 日次 #17: 除名・退出したホストがキックできないよう
+  // チャンネル参加権限も確認する (ensureChannelMember は canJoinChannel の REST 版)。
+  const access = await ensureChannelMember(game.channelId, userId);
+  if (!access.ok) return NextResponse.json({ error: "denied" }, { status: 403 });
   if (game.hostId !== userId) return NextResponse.json({ error: "not-host" }, { status: 403 });
   // INPUT #12: キックの連打防止 (ホスト単位 10回/分)。
   if (isRateLimited(`game:kick:${userId}`, 10, 60_000)) return NextResponse.json({ error: "キック回数が多すぎます" }, { status: 429 });
   if (game.status !== "lobby") return NextResponse.json({ error: "not-lobby" }, { status: 409 });
   const target = (game.players ?? []).find((p: any) => p.userId === targetId);
   if (!target || target.leftAt || targetId === userId) return NextResponse.json({ error: "invalid-target" }, { status: 409 });
-  await prisma.gamePlayer.update({ where: { id: target.id }, data: { leftAt: new Date(), kickedAt: new Date() } });
+  // 2026-12-18 日次 #2: leftAt 更新は Game 行ロックの中で行い、開始
+  // トランザクションと直列化する (ロビー限定・ホスト・対象在籍も再確認)。
+  const kicked = await prisma.$transaction(async (tx) => {
+    const locked = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "Game" WHERE id = ${id} FOR UPDATE`;
+    if (!locked || locked.length === 0) return false;
+    const current = await tx.game.findUnique({ where: { id }, select: { hostId: true, status: true } });
+    if (!current || current.hostId !== userId || current.status !== "lobby") return false;
+    const currentTarget = await tx.gamePlayer.findUnique({ where: { gameId_userId: { gameId: id, userId: targetId } } });
+    if (!currentTarget || currentTarget.leftAt) return false;
+    await tx.gamePlayer.update({ where: { id: currentTarget.id }, data: { leftAt: new Date(), kickedAt: new Date() } });
+    return true;
+  });
+  if (!kicked) return NextResponse.json({ error: "invalid-target" }, { status: 409 });
   // キックされた人に game:kicked を送る (ソケット側と同じ)。
   try {
     const io = (global as any)._io;

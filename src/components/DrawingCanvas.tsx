@@ -84,6 +84,10 @@ export default function DrawingCanvas({
   // img.onload は非同期のため、高速な undo / コマ切替で古い塗りが
   // 新しい状態に上書きされないよう、復元ごとに世代を進める。
   const fillGenRef = useRef(0);
+  // 塗りレイヤーの PNG スナップショットキャッシュ。snapshot() はストローク
+  // ごとに呼ばれるため、塗りが変わっていない間は toDataURL を再実行しない。
+  const fillSnapshotCacheRef = useRef<string | null>(null);
+  const fillDirtyRef = useRef(true);
   const strokesRef = useRef<Stroke[]>([]);
   /** 裏技 G2 用：このターンで★スタンプを押したか（1ターン1回まで。描画ステップごとに再マウントされるため自然にリセットされる）。 */
   const stampUsedRef = useRef(false);
@@ -138,14 +142,17 @@ export default function DrawingCanvas({
 
   const drawStrokePath = (ctx: CanvasRenderingContext2D, stroke: Stroke, alphaMul = 1) => {
     ctx.save();
-    ctx.globalCompositeOperation = stroke.eraser ? "destination-out" : "source-over";
-    // G-10: 不透明度。消しゴム (destination-out) は不透明度を引き継ぐと
-    // 低不透明度で半分しか消えずゴースト線が残るため、alpha は 1 にする
+    // 消しゴムは白の source-over。destination-out だと透明ピクセルが
+    // 焼き込まれ、消した場所への塗りつぶし (flood fill の境界判定) が
+    // 効かなくなる。背景は白固定なので見た目は同じ。
+    ctx.globalCompositeOperation = "source-over";
+    // G-10: 不透明度。消しゴムは不透明度を引き継ぐと低不透明度で半分しか
+    // 消えずゴースト線が残るため、alpha は 1 にする
     // (2026-11-27 日次スイープ #32)。オニオンスキン表示の alphaMul (0.35)
     // だけは消しゴムにも掛ける (前コマのプレビューを薄くするため)。
     ctx.globalAlpha = stroke.eraser ? alphaMul : (stroke.opacity ?? 1) * alphaMul;
-    ctx.strokeStyle = stroke.color;
-    ctx.fillStyle = stroke.color;
+    ctx.strokeStyle = stroke.eraser ? "#ffffff" : stroke.color;
+    ctx.fillStyle = stroke.eraser ? "#ffffff" : stroke.color;
     ctx.lineWidth = stroke.width;
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
@@ -223,10 +230,19 @@ export default function DrawingCanvas({
 
   useEffect(() => { redraw(); }, [redraw]);
 
-  const snapshot = useCallback((): HistoryEntry => {
+  const fillSnapshotUrl = useCallback((): string | null => {
     const fillLayer = fillLayerRef.current;
-    return { strokes: [...strokesRef.current], fillSnapshot: fillLayer ? fillLayer.toDataURL("image/png") : null };
+    if (!fillLayer) return null;
+    if (fillDirtyRef.current || fillSnapshotCacheRef.current === null) {
+      fillSnapshotCacheRef.current = fillLayer.toDataURL("image/png");
+      fillDirtyRef.current = false;
+    }
+    return fillSnapshotCacheRef.current;
   }, []);
+
+  const snapshot = useCallback((): HistoryEntry => {
+    return { strokes: [...strokesRef.current], fillSnapshot: fillSnapshotUrl() };
+  }, [fillSnapshotUrl]);
 
   const pushHistory = useCallback(() => {
     historyRef.current = [...historyRef.current.slice(-29), snapshot()];
@@ -241,6 +257,7 @@ export default function DrawingCanvas({
     const fillLayer = getFillLayer();
     const fctx = fillLayer.getContext("2d");
     fctx?.clearRect(0, 0, CANVAS_W, CANVAS_H);
+    fillDirtyRef.current = true;
     if (entry.fillSnapshot) {
       // #8: 世代を捕捉し、陳腐化した onload は無視する。
       const gen = (fillGenRef.current += 1);
@@ -288,6 +305,7 @@ export default function DrawingCanvas({
     setStrokeCount(0);
     const fillLayer = getFillLayer();
     fillLayer.getContext("2d")?.clearRect(0, 0, CANVAS_W, CANVAS_H);
+    fillDirtyRef.current = true;
     redraw();
   }, [pushHistory, redraw]);
 
@@ -304,7 +322,7 @@ export default function DrawingCanvas({
     const cur = framesRef.current[activeFrame];
     if (cur) {
       cur.strokes = [...strokesRef.current];
-      cur.fillSnapshot = fillLayerRef.current ? fillLayerRef.current.toDataURL("image/png") : null;
+      cur.fillSnapshot = fillSnapshotUrl();
     }
     // 現在のコマの履歴を保存し、切り替え先のコマの履歴を復元する。
     const histories = frameHistoriesRef.current;
@@ -318,6 +336,7 @@ export default function DrawingCanvas({
     const fillLayer = getFillLayer();
     const fctx = fillLayer.getContext("2d");
     fctx?.clearRect(0, 0, CANVAS_W, CANVAS_H);
+    fillDirtyRef.current = true;
     if (entry?.fillSnapshot) {
       // #8: 世代ガード (restoreHistory と共有)。
       const gen = (fillGenRef.current += 1);
@@ -450,6 +469,7 @@ export default function DrawingCanvas({
     maskCanvas.getContext("2d")?.putImageData(mask, 0, 0);
     const fillLayer = getFillLayer();
     fillLayer.getContext("2d")?.drawImage(maskCanvas, 0, 0);
+    fillDirtyRef.current = true;
     redraw();
   }, [redraw, opacity]);
 
@@ -508,13 +528,21 @@ export default function DrawingCanvas({
       drawShapePreview(tool, shapeStartRef.current, p);
       return;
     }
+    const prevPoint = currentRef.current.points[currentRef.current.points.length - 1];
     currentRef.current.points.push(p);
-    redraw();
-    // 未確定のストロークも描く (redraw 後に現在のストローク全体を重ねる)。
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext("2d");
-    if (canvas && ctx && currentRef.current.points.length > 1) {
-      drawStrokePath(ctx, currentRef.current);
+    if (canvas && ctx && (currentRef.current.eraser || (currentRef.current.opacity ?? 1) >= 1)) {
+      // 不透明なペン/消しゴムは新しい区間だけを描く。全ストローク再描画は
+      // 線が増えるほど重くなっていた (表示中のキャンバスには確定分＋
+      // ここまでの未確定分が既に描かれている)。
+      drawStrokePath(ctx, { ...currentRef.current, points: [prevPoint, p] });
+    } else {
+      // 半透明は区間ごとに重ねると継ぎ目が濃くなるため従来どおり全描画。
+      redraw();
+      if (canvas && ctx && currentRef.current.points.length > 1) {
+        drawStrokePath(ctx, currentRef.current);
+      }
     }
   };
   const onPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -621,7 +649,7 @@ export default function DrawingCanvas({
     const cur = framesRef.current[activeFrame];
     if (cur) {
       cur.strokes = [...strokesRef.current];
-      cur.fillSnapshot = fillLayerRef.current ? fillLayerRef.current.toDataURL("image/png") : null;
+      cur.fillSnapshot = fillSnapshotUrl();
     }
     const blobs: Blob[] = [];
     for (let i = 0; i < ANIMATION_FRAMES; i++) {

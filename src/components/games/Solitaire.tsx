@@ -307,6 +307,10 @@ export default function Solitaire() {
   // ヒントで「山札をめくるしかない」ときに山札を光らせる (Google ソリティアのヒントと同じ)。
   const [hintStock, setHintStock] = useState(false);
   const reportedRef = useRef(false);
+  // 離脱 (pagehide / アンマウント) 時の放棄敗北を 1 局につき 1 回だけ報告する。
+  const abandonReportedRef = useRef(false);
+  const abandonStateRef = useRef({ started: false, phase: "playing" as Phase });
+  abandonStateRef.current = { started, phase };
   const dragSelRef = useRef<Selection | null>(null);
   // タイマーの開始時刻 (実経過で計測するため Date.now() を保持する)。
   const startedAtRef = useRef<number | null>(null);
@@ -412,6 +416,23 @@ export default function Solitaire() {
     return () => document.removeEventListener("visibilitychange", onVisibility);
   }, []);
 
+  // 画面を離れる・閉じる場合も進行中のゲームは放棄敗北として 1 回だけ報告する
+  // (newGame 経由でしか報告されず、負け盤面は離れるだけで無記録だった)。
+  useEffect(() => {
+    const reportAbandon = () => {
+      const s = abandonStateRef.current;
+      if (s.started && s.phase === "playing" && !abandonReportedRef.current) {
+        abandonReportedRef.current = true;
+        reportGameResult("solitaire", "lose");
+      }
+    };
+    window.addEventListener("pagehide", reportAbandon);
+    return () => {
+      window.removeEventListener("pagehide", reportAbandon);
+      reportAbandon();
+    };
+  }, []);
+
   // お知らせは数秒で消す
   useEffect(() => {
     if (!notice) return;
@@ -459,8 +480,9 @@ export default function Solitaire() {
 
   const newGame = (draw: DrawCount) => {
     // 進行中のゲームをやめる場合は敗戦としてハブにも送る (未着手・クリア済みは数えない)。
-    // これで画面内の勝率とハブの戦績タブが一致する。
-    if (started && phase === "playing") reportGameResult("solitaire", "lose");
+    // これで画面内の勝率とハブの戦績タブが一致する。pagehide で既に報告済みなら二重に送らない。
+    if (started && phase === "playing" && !abandonReportedRef.current) reportGameResult("solitaire", "lose");
+    abandonReportedRef.current = false;
     setDrawCount(draw);
     setGame(dealGame());
     setScore(0);

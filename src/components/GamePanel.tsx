@@ -192,7 +192,7 @@ function AnimationPlayer({
   if (safeFrames.length === 0) {
     if (!sourceImageUrl) {
       return (
-        <div className="rounded-2xl bg-gray-100 p-4 mb-4 text-sm text-gray-500 text-center">
+        <div className="rounded-2xl bg-gray-100 p-4 mb-4 text-sm text-muted text-center">
           前の人の絵がありませんでした。何が描かれていたと思うか、自由に書いてください。
         </div>
       );
@@ -215,7 +215,7 @@ function AnimationPlayer({
         >
           {playing ? "⏸ 停止" : "▶ 再生"}
         </button>
-        <span className="text-xs font-bold text-gray-500 tabular-nums">コマ {(frameIdx % safeFrames.length) + 1} / {safeFrames.length}</span>
+        <span className="text-xs font-bold text-muted tabular-nums">コマ {(frameIdx % safeFrames.length) + 1} / {safeFrames.length}</span>
       </div>
     </div>
   );
@@ -233,7 +233,7 @@ function SafeGameImage({ src, alt, className }: { src: string; alt: string; clas
   if (failed || !isAllowedGameDrawingUrl(src)) {
     return (
       <div className="rounded-2xl border-4 border-white shadow-lg bg-white p-6 mb-4 text-center">
-        <div className="text-sm font-bold text-gray-500">絵を読み込めませんでした</div>
+        <div className="text-sm font-bold text-muted">絵を読み込めませんでした</div>
         <button
           type="button"
           onClick={() => { setFailed(false); setReloadKey((k) => k + 1); }}
@@ -423,9 +423,11 @@ export default function GamePanel({
       return data.game;
     } catch (e) {
       if (seq !== fetchStateSeqRef.current) return null;
-      if (!quiet) {
+      // quiet でも「まだゲームを一度も読み込めていない」初回失敗は
+      // 無限スピナーにせずリトライ表示にする。再接続時の quiet 再取得
+      // (既に game がある) の失敗は表示中のゲームを壊さないため黙る。
+      if (!quiet || !gameRef.current) {
         setError(e instanceof Error ? e.message : "ゲームの取得に失敗しました");
-        // #29: 読み込み失敗はスピナーで固まらせず、リトライ表示にする。
         setLoadFailed(true);
       }
       return null;
@@ -721,14 +723,12 @@ export default function GamePanel({
     });
   };
 
-  // #8 (2026-11-27 日次スイープ): ヘッダーの ✕ は最小化と同じ扱いにする。
-  // 参加中のゲーム (ロビー/進行中) なら onMinimize 経由で待機登録して閉じる
-  // (親が startGameWait し、フロート表示＋開始時の自動復帰。game:leave は
-  // 送らないのでゲームに残り続ける)。参加していない・ゲームが無い・
-  // 終了/中止済みなら素の onClose (待機登録しない)。離脱 (leaveGame) は
-  // 別経路で、こちらは待機登録しない。
+  // ヘッダーの ✕: 最小化 (待機登録＋開始時の自動復帰) はロビーのときだけ。
+  // 進行中に待機登録すると gameWait が「始まった」とみなして sync 応答で
+  // 即座に自動復帰し、✕ で閉じられなくなっていた。進行中・参加していない・
+  // 終了/中止済みは素の onClose (ゲームからは抜けない。離脱は leaveGame)。
   const handleClose = () => {
-    if (gameId && amActivePlayer && game && !["finished", "cancelled"].includes(game.status) && onMinimize) {
+    if (gameId && amActivePlayer && game && game.status === "lobby" && onMinimize) {
       onMinimize(gameId);
       return;
     }
@@ -966,7 +966,19 @@ export default function GamePanel({
     }
   };
 
+  const nextPendingRef = useRef(false);
   const nextReveal = async () => {
+    // 連打でチェーンが飛ばないよう送信中は再入を止める。
+    if (nextPendingRef.current) return;
+    nextPendingRef.current = true;
+    try {
+      await nextRevealInner();
+    } finally {
+      nextPendingRef.current = false;
+    }
+  };
+
+  const nextRevealInner = async () => {
     if (!gameId) return;
     // G-08: 空チェーンの自動スキップ送付中は、手動の「次へ」と競合して
     // 2つ進んでしまうため送らない (自動送付の ack か 10 秒の安全弁で戻る)。
@@ -1186,7 +1198,7 @@ export default function GamePanel({
               <div className="text-center">
                 <div className="text-4xl mb-2" aria-hidden>🎨</div>
                 <h2 className="text-2xl sm:text-3xl font-black tracking-tight">みんなで伝言ゲーム！</h2>
-                <p className="text-gray-500 text-sm mt-2">
+                <p className="text-muted text-sm mt-2">
                   お題を書いて、絵を描いて、絵を言葉にする。ぐるっと一周したら発表タイム。
                   どんどんヘンな伝言になっていくのが楽しいよ。
                 </p>
@@ -1204,7 +1216,7 @@ export default function GamePanel({
                       {s.icon}
                     </div>
                     <div className="font-black text-sm">{i + 1}. {s.title}</div>
-                    <div className="text-[11px] text-gray-500 mt-0.5 leading-tight">{s.desc}</div>
+                    <div className="text-[11px] text-muted mt-0.5 leading-tight">{s.desc}</div>
                   </div>
                 ))}
               </div>
@@ -1222,13 +1234,13 @@ export default function GamePanel({
                       className={`rounded-2xl p-3 text-left transition-all ${mode === m.value ? "ring-2 ring-emerald-500 bg-emerald-50" : "bg-gray-100 hover:bg-gray-200"}`}
                     >
                       <div className="font-black text-sm">{m.label}{mode === m.value ? " ✓" : ""}</div>
-                      <div className="text-[11px] text-gray-500 mt-0.5 leading-snug">{m.desc}</div>
+                      <div className="text-[11px] text-muted mt-0.5 leading-snug">{m.desc}</div>
                     </button>
                   ))}
                   {GARTIC_COMING_SOON_MODES.map((m) => (
                     <div key={m.label} className="rounded-2xl p-3 bg-gray-100 opacity-60">
                       <div className="font-black text-sm">{m.label}</div>
-                      <div className="text-[11px] text-gray-500 mt-0.5 leading-snug">{m.desc} · 近日公開</div>
+                      <div className="text-[11px] text-muted mt-0.5 leading-snug">{m.desc} · 近日公開</div>
                     </div>
                   ))}
                 </div>
@@ -1236,7 +1248,7 @@ export default function GamePanel({
 
               {/* カスタムお題 (G-02: ホストがお題を決められる。1行1お題) */}
               <div>
-                <div className="font-black text-sm mb-2 flex items-center gap-1.5"><PenLine size={15} /> カスタムお題 <span className="text-xs font-bold text-gray-500">(任意)</span></div>
+                <div className="font-black text-sm mb-2 flex items-center gap-1.5"><PenLine size={15} /> カスタムお題 <span className="text-xs font-bold text-muted">(任意)</span></div>
                 <textarea
                   value={customPrompts}
                   onChange={(e) => setCustomPrompts(e.target.value)}
@@ -1244,7 +1256,7 @@ export default function GamePanel({
                   className="w-full rounded-2xl border-2 border-gray-200 focus:border-[#7c5cff] focus:outline-none p-3 text-sm font-bold"
                   placeholder={"例:\n宇宙でラーメンを食べる猫\n先生のヒミツの趣味"}
                 />
-                <div className="text-[11px] text-gray-500 mt-1">
+                <div className="text-[11px] text-muted mt-1">
                   1行に1つずつ書いてください (最大50件)。空のままなら約150件の固定お題リストから出題します。
                 </div>
               </div>
@@ -1257,12 +1269,12 @@ export default function GamePanel({
                     <button type="button" onClick={() => setMaxPlayers((v) => Math.max(2, v - 1))} disabled={maxPlayers <= 2} className="w-10 h-10 rounded-full bg-gray-100 hover:bg-gray-200 disabled:opacity-40 flex items-center justify-center font-black" aria-label="人数を減らす">
                       <Minus size={16} />
                     </button>
-                    <span className="flex-1 text-center font-black text-xl tabular-nums">{maxPlayers} <span className="text-sm text-gray-500 font-bold">人まで</span></span>
+                    <span className="flex-1 text-center font-black text-xl tabular-nums">{maxPlayers} <span className="text-sm text-muted font-bold">人まで</span></span>
                     <button type="button" onClick={() => setMaxPlayers((v) => Math.min(30, v + 1))} disabled={maxPlayers >= 30} className="w-10 h-10 rounded-full bg-gray-100 hover:bg-gray-200 disabled:opacity-40 flex items-center justify-center font-black" aria-label="人数を増やす">
                       <Plus size={16} />
                     </button>
                   </div>
-                  <div className="text-[11px] text-gray-500 mt-1">2〜30人。開始するには {garticMinPlayers(mode)} 人以上が必要です。</div>
+                  <div className="text-[11px] text-muted mt-1">2〜30人。開始するには {garticMinPlayers(mode)} 人以上が必要です。</div>
                 </div>
                 {/* G-09: フェーズ別タイマー (描画・推測を別々に。既定は従来通り 60 秒) */}
                 <div>
@@ -1273,7 +1285,7 @@ export default function GamePanel({
                       { label: "推測する時間", value: guessSeconds, set: setGuessSeconds },
                     ] as const).map((row) => (
                       <div key={row.label} className="flex items-center gap-2">
-                        <span className="text-xs font-bold text-gray-500 w-24 shrink-0">{row.label}</span>
+                        <span className="text-xs font-bold text-muted w-24 shrink-0">{row.label}</span>
                         <div className="flex gap-2 flex-1">
                           {ROUND_LENGTHS.map((s) => (
                             <button key={s} type="button" onClick={() => row.set(s)} className={`flex-1 py-2 rounded-2xl text-sm font-black transition-all ${row.value === s ? "text-white shadow" : "bg-gray-100 text-gray-600 hover:bg-gray-200"}`} style={row.value === s ? { background: "linear-gradient(135deg,#7c5cff,#ff5c8a)" } : undefined}>
@@ -1284,7 +1296,7 @@ export default function GamePanel({
                       </div>
                     ))}
                   </div>
-                  <div className="text-[11px] text-gray-500 mt-1">時間切れで次のステップへ進みます。お題を書く時間は描く時間と同じです。</div>
+                  <div className="text-[11px] text-muted mt-1">時間切れで次のステップへ進みます。お題を書く時間は描く時間と同じです。</div>
                 </div>
               </div>
 
@@ -1299,7 +1311,7 @@ export default function GamePanel({
                   進行中のゲームを開く →
                 </button>
               )}
-              <p className="text-center text-xs text-gray-500">参加できるのはこのサーバーのメンバーだけ。作った人がホストになります。</p>
+              <p className="text-center text-xs text-muted">参加できるのはこのサーバーのメンバーだけ。作った人がホストになります。</p>
             </div>
           )}
 
@@ -1309,7 +1321,7 @@ export default function GamePanel({
                 <>
                   <div className="text-3xl mb-3">😢</div>
                   <div className="font-black text-lg">ゲームを読み込めませんでした</div>
-                  <p className="text-sm text-gray-500 mt-1">{error ?? "通信に失敗しました。もう一度お試しください。"}</p>
+                  <p className="text-sm text-muted mt-1">{error ?? "通信に失敗しました。もう一度お試しください。"}</p>
                   <button onClick={retryLoad} className="game-btn-primary px-6 py-3 rounded-2xl font-black mt-4">
                     もう一度読み込む
                   </button>
@@ -1331,11 +1343,11 @@ export default function GamePanel({
                   <Sparkles size={13} /> ロビー · {garticModeLabel(gameMode)} · 描く {game.drawSeconds ?? game.roundLength} 秒 / 推測 {game.guessSeconds ?? game.roundLength} 秒 · 最大 {game.maxPlayers} 人
                 </div>
                 <h2 className="text-2xl font-black mt-3">みんな集まったらスタート！</h2>
-                <p className="text-gray-500 text-sm mt-1">開始後は途中参加できません。開始するには {minPlayersToStart} 人以上必要です。</p>
+                <p className="text-muted text-sm mt-1">開始後は途中参加できません。開始するには {minPlayersToStart} 人以上必要です。</p>
               </div>
 
               <div>
-                <div className="font-black text-sm mb-2 text-center text-gray-500">
+                <div className="font-black text-sm mb-2 text-center text-muted">
                   参加者 {activePlayers.length} / {game.maxPlayers}人
                 </div>
                 <div className="flex flex-wrap justify-center gap-3">
@@ -1350,30 +1362,30 @@ export default function GamePanel({
                         )}
                       </div>
                       <span className="text-xs font-bold mt-1.5 max-w-full truncate">{p.displayName}</span>
-                      {p.isHost && <span className="text-[11px] font-black text-amber-500">ホスト</span>}
+                      {p.isHost && <span className="text-[10px] font-black text-amber-500">ホスト</span>}
                       {isHost && p.userId !== meId && (
-                        <button onClick={() => kickPlayer(p.userId)} className="text-[11px] text-red-400 hover:underline inline-flex items-center gap-0.5 mt-0.5" title="キック">
+                        <button onClick={() => kickPlayer(p.userId)} className="text-[10px] text-red-400 hover:underline inline-flex items-center gap-0.5 mt-0.5" title="キック">
                           <UserX size={11} /> キック
                         </button>
                       )}
                     </div>
                   ))}
                   {activePlayers.length === 0 && (
-                    <div className="text-sm text-gray-500">まだ誰もいません。</div>
+                    <div className="text-sm text-muted">まだ誰もいません。</div>
                   )}
                   {/* 空き席 (本家のロビーと同じく EMPTY 行で見せる。多いと
                       開始ボタンが下へ押し出されるため、表示は 8 個までに
                       して残りは文言で出す) */}
                   {Array.from({ length: Math.min(8, emptySeats) }).map((_, i) => (
                     <div key={`empty-${i}`} className="flex flex-col items-center w-[72px] opacity-50">
-                      <div className="w-14 h-14 rounded-full border-2 border-dashed border-gray-300 bg-gray-50 flex items-center justify-center text-gray-300 font-black text-[11px]">
+                      <div className="w-14 h-14 rounded-full border-2 border-dashed border-gray-300 bg-gray-50 flex items-center justify-center text-gray-300 font-black text-[10px]">
                         EMPTY
                       </div>
-                      <span className="text-[11px] font-bold mt-1.5 text-gray-500">空き</span>
+                      <span className="text-[10px] font-bold mt-1.5 text-muted">空き</span>
                     </div>
                   ))}
                   {emptySeats > 8 && (
-                    <div className="w-full text-center text-xs font-bold text-gray-500">他 {emptySeats - 8} 席空き</div>
+                    <div className="w-full text-center text-xs font-bold text-muted">他 {emptySeats - 8} 席空き</div>
                   )}
                 </div>
               </div>
@@ -1407,15 +1419,15 @@ export default function GamePanel({
                 )}
               </div>
               {amActivePlayer && activePlayers.length < minPlayersToStart && (
-                <p className="text-center text-xs text-gray-500">あと {minPlayersToStart - activePlayers.length} 人集まるとスタートできます。</p>
+                <p className="text-center text-xs text-muted">あと {minPlayersToStart - activePlayers.length} 人集まるとスタートできます。</p>
               )}
               {amActivePlayer && onMinimize && (
-                <p className="text-center text-xs text-gray-500">「投稿を見る」は待機します（ゲームからは抜けません）。始まったら自動でゲームに戻ります。</p>
+                <p className="text-center text-xs text-muted">「投稿を見る」は待機します（ゲームからは抜けません）。始まったら自動でゲームに戻ります。</p>
               )}
               {/* 2026-11-20 日次スイープ #14: ホスト以外は開始ボタンが
                   無効な理由が分からなかったため、文言で示す。 */}
               {amActivePlayer && !isHost && activePlayers.length >= minPlayersToStart && (
-                <p className="text-center text-xs text-gray-500">ホストが開始します。開始されるのを待っています。</p>
+                <p className="text-center text-xs text-muted">ホストが開始します。開始されるのを待っています。</p>
               )}
             </div>
           )}
@@ -1428,15 +1440,15 @@ export default function GamePanel({
                   {spectating ? (
                     <>
                       <div className="font-black inline-flex items-center gap-1.5"><Eye size={16} /> 観戦中</div>
-                      <p className="text-sm text-gray-500 mt-1">
+                      <p className="text-sm text-muted mt-1">
                         提出はできません。お題・絵の内容は発表まで見られません。
                       </p>
-                      <p className="text-sm text-gray-500 mt-1">
+                      <p className="text-sm text-muted mt-1">
                         このステップの残り時間: 約 {remainingSec ?? "?"} 秒 · 提出済み {submittedIds.length}/{activePlayers.length}人
                       </p>
                     </>
                   ) : (
-                    <p className="text-sm text-gray-500">あなたはこのゲームに参加していません。開始後の途中参加はできません。</p>
+                    <p className="text-sm text-muted">あなたはこのゲームに参加していません。開始後の途中参加はできません。</p>
                   )}
                 </div>
               )}
@@ -1473,9 +1485,9 @@ export default function GamePanel({
                         >
                           <Dices size={14} /> ランダムなお題
                         </button>
-                        <div className="text-xs text-gray-500">{text.length}/{GAME_TEXT_MAX}</div>
+                        <div className="text-xs text-muted">{text.length}/{GAME_TEXT_MAX}</div>
                       </div>
-                      <div className="mt-1 text-xs text-gray-500">{GARTIC_SECRET_HINT}</div>
+                      <div className="mt-1 text-xs text-muted">{GARTIC_SECRET_HINT}</div>
                       <button onClick={() => submitText("game:submit-prompt")} disabled={!text.trim() || submitting || remainingSec === 0} className="game-btn-primary w-full py-3.5 rounded-2xl font-black text-lg mt-2">
                         {submitting ? "送信中…" : "お題を提出する"}
                       </button>
@@ -1497,7 +1509,7 @@ export default function GamePanel({
                           <div className="font-black text-xl break-words mt-0.5">「{assignment.sourceText}」</div>
                         </div>
                       ) : (
-                        <div className="game-card p-4 mb-3 text-sm text-gray-500 text-center">
+                        <div className="game-card p-4 mb-3 text-sm text-muted text-center">
                           前の人の提出がありませんでした。自由に描いてください。
                         </div>
                       )}
@@ -1517,7 +1529,7 @@ export default function GamePanel({
                       ) : assignment.sourceImageUrl ? (
                         <SafeGameImage src={assignment.sourceImageUrl} alt="前の人が描いた絵" className="w-full rounded-2xl border-4 border-white shadow-lg bg-white mb-4" />
                       ) : (
-                        <div className="rounded-2xl bg-gray-100 p-4 mb-4 text-sm text-gray-500 text-center">
+                        <div className="rounded-2xl bg-gray-100 p-4 mb-4 text-sm text-muted text-center">
                           前の人の絵がありませんでした。何が描かれていたと思うか、自由に書いてください。
                         </div>
                       )}
@@ -1529,7 +1541,7 @@ export default function GamePanel({
                         placeholder="例: 宇宙でラーメンを食べる猫"
                         autoFocus
                       />
-                      <div className="text-xs text-gray-500 text-right mt-1">{text.length}/{GAME_TEXT_MAX}</div>
+                      <div className="text-xs text-muted text-right mt-1">{text.length}/{GAME_TEXT_MAX}</div>
                       <button onClick={() => submitText("game:submit-guess")} disabled={!text.trim() || submitting || remainingSec === 0} className="game-btn-primary w-full py-3.5 rounded-2xl font-black text-lg mt-2">
                         {submitting ? "送信中…" : "推測を提出する"}
                       </button>
@@ -1542,7 +1554,7 @@ export default function GamePanel({
                 <div className="game-card p-6 text-center">
                   <div className="text-3xl mb-2">✅</div>
                   <div className="font-black text-lg">提出ずみ！</div>
-                  <p className="text-sm text-gray-500 mt-1">
+                  <p className="text-sm text-muted mt-1">
                     他のプレイヤーを待っています… ({submittedIds.length}/{activePlayers.length}人)
                   </p>
                   {/* 196V: あと1人だけになると、その人の名前を出して待つ楽しみにする。
@@ -1558,7 +1570,7 @@ export default function GamePanel({
               )}
 
               {amActivePlayer && !assignment && (
-                <div className="game-card p-5 text-sm text-gray-500 text-center">
+                <div className="game-card p-5 text-sm text-muted text-center">
                   このステップの課題がありません (離脱したためスキップされました)。
                 </div>
               )}
@@ -1606,7 +1618,7 @@ export default function GamePanel({
             <div className="game-card p-6 sm:p-8 text-center space-y-4 game-pop">
               <div className="text-4xl">🎉</div>
               <h2 className="text-2xl font-black">一周おつかれさま！</h2>
-              <p className="text-gray-500 text-sm">全員の一周が終わりました。どんな伝言になったか、発表を見ましょう。</p>
+              <p className="text-muted text-sm">全員の一周が終わりました。どんな伝言になったか、発表を見ましょう。</p>
               {amActivePlayer || game.wasPlayer || spectating || game.isSpectator ? (
                 <button
                   onClick={openReveal}
@@ -1615,7 +1627,7 @@ export default function GamePanel({
                   <Eye size={20} /> 発表を見る
                 </button>
               ) : (
-                <p className="text-sm text-gray-500">発表は参加者と観戦者だけが見られます。</p>
+                <p className="text-sm text-muted">発表は参加者と観戦者だけが見られます。</p>
               )}
             </div>
           )}
@@ -1624,11 +1636,11 @@ export default function GamePanel({
             <div className="game-card p-6 sm:p-8 text-center space-y-4 game-pop">
               <div className="text-4xl">📖</div>
               <h2 className="text-2xl font-black">ゲーム終了！</h2>
-              <p className="text-gray-500 text-sm">伝言アルバムができました。もう一度ゆっくり見返せます。</p>
+              <p className="text-muted text-sm">伝言アルバムができました。もう一度ゆっくり見返せます。</p>
               <button onClick={openResults} className="game-btn-primary w-full py-4 rounded-2xl font-black text-lg inline-flex items-center justify-center gap-2">
                 <Eye size={20} /> アルバムを見る
               </button>
-              {!game.chains?.length && <p className="text-sm text-gray-500">結果がまだ読み込めていません。上のボタンで読み込み直せます。</p>}
+              {!game.chains?.length && <p className="text-sm text-muted">結果がまだ読み込めていません。上のボタンで読み込み直せます。</p>}
               <button onClick={playAgain} className="w-full py-3.5 rounded-2xl font-black bg-gray-100 hover:bg-gray-200 text-gray-700 inline-flex items-center justify-center gap-2">
                 <Play size={18} /> もう一度遊ぶ
               </button>
@@ -1637,14 +1649,14 @@ export default function GamePanel({
 
           {game && game.status === "cancelled" && (
             <div className="game-card p-6 sm:p-8 text-center space-y-4 game-pop">
-              <div className="text-sm text-gray-500">
+              <div className="text-sm text-muted">
                 このゲームは中止されました (全員が離脱したか、サーバーが再起動されました)。
               </div>
               {/* 196V (P2-18): 中止されても途中までのチェーンが残っていれば
                   アルバムとして見られる (サーバー側で cancelled の chains を返す)。 */}
               {game.chains?.length ? (
                 <>
-                  <p className="text-sm text-gray-500">途中までの伝言アルバムが残っています。</p>
+                  <p className="text-sm text-muted">途中までの伝言アルバムが残っています。</p>
                   <button onClick={openResults} className="game-btn-primary w-full py-4 rounded-2xl font-black text-lg inline-flex items-center justify-center gap-2">
                     <Eye size={20} /> アルバムを見る
                   </button>

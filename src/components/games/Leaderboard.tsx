@@ -46,14 +46,9 @@ type LeaderboardData = {
   period: string;
   difficulty?: string;
   versus: boolean;
+  friends?: boolean;
   entries: Entry[];
   me: Entry | null;
-  /** Team B の API が返す先週の上位 3 件 (1〜3 位)。配列。
-   * 先週データ無しなら []。未実装の古い API では undefined。 */
-  prevWeekTop?: Entry[];
-  /** Team B の API が返す自分の前週の順位とベストスコア (me があるときだけ)。
-   * 先週未プレイ・圏外なら { rank: null, bestScore: null }。 */
-  prevWeek?: { rank: number | null; bestScore: number | null } | null;
   /** Team B が API に追加予定 (未実装なら undefined)。自分が圏外のときの 1 つ上の人。 */
   rival?: Entry | null;
 };
@@ -191,13 +186,24 @@ export default function Leaderboard() {
   // 2026-12-06 日次 #22: keepPreviousData を付け、ゲーム/期間の切替時に
   // 前の一覧を残す (既定ではキー変更時に data が undefined になり
   // 「読み込み中…」で一覧全体が消える)。
-  const { data, error, isLoading, mutate } = useSWR<LeaderboardData>(
+  const { data: rawData, error, isLoading, mutate } = useSWR<LeaderboardData>(
     `/api/games/leaderboard?game=${game}&period=${period}${game === "minesweeper" ? `&difficulty=${difficulty}` : ""}${friendsOnly ? "&friends=1" : ""}`,
     fetcher,
     // 2026-12-15: ベスト更新直後に開いても古い順位が出ないよう、キャッシュを
     // 使わず毎回取り直す (表示中も 30 秒ごとに更新)。
     { keepPreviousData: true, dedupingInterval: 0, revalidateOnMount: true, revalidateOnFocus: true, refreshInterval: 30_000 },
   );
+  // keepPreviousData の旧データは、選択中のゲーム/期間/難易度/フレンド条件と
+  // 一致するときだけ描画・順位監視に使う (切替直後に前ゲームの順位を
+  // 新ゲーム名で表示したり監視キーへ誤記録したりしない)。
+  const data =
+    rawData &&
+    rawData.game === game &&
+    rawData.period === period &&
+    (game !== "minesweeper" || (rawData.difficulty ?? "all") === difficulty) &&
+    (rawData.friends ?? false) === friendsOnly
+      ? rawData
+      : undefined;
   const versus = VERSUS_GAMES.includes(game);
   // 未送信キュー (送信失敗したベスト等) を先に送ってから取り直す。
   // 送信成功イベントでも再取得し、更新したベストがすぐ順位に反映される。
@@ -389,7 +395,7 @@ export default function Leaderboard() {
         </div>
       )}
 
-      {isLoading && <div className="py-16 text-center text-sm text-muted animate-pulse">読み込み中…</div>}
+      {(isLoading || (!data && !error)) && <div className="py-16 text-center text-sm text-muted animate-pulse">読み込み中…</div>}
       {error && (
         <div className="card text-sm text-red-400 flex items-center justify-between gap-3">
           <span>ランキングを読み込めませんでした。しばらくしてからもう一度お試しください。</span>

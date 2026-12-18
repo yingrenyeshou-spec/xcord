@@ -31,6 +31,7 @@ const {
   TETRIS_RATING_HISTORY_WINDOW,
   hasRepeatedTetrisDisconnect,
   applyTetrisDisconnectPenalty,
+  tetrisHistoryReason,
   tetrisRatingHistoryKey,
 } = require("./src/lib/tetrisDisconnectPolicy");
 
@@ -896,7 +897,8 @@ app.prepare().then(() => {
         return now - lastActive > 24 * 60 * 60 * 1000;
       }).map((g) => g.id);
       if (zombieIds.length === 0) return;
-      await prisma.game.updateMany({ where: { id: { in: zombieIds } }, data: { status: "cancelled", stepEndsAt: null } });
+      // 2026-12-18 日次 #20 関連: 読み取り後に開始されていたら中止しない。
+      await prisma.game.updateMany({ where: { id: { in: zombieIds }, status: "lobby" }, data: { status: "cancelled", stepEndsAt: null } });
       process.stdout.write(`[info] cancelled ${zombieIds.length} empty lobb(y/ies) on startup\n`);
     })
     .catch((err) => process.stderr.write(`[error] failed to heal empty lobbies on startup: ${err instanceof Error ? err.message : String(err)}\n`));
@@ -3822,7 +3824,12 @@ app.prepare().then(() => {
       return { chainId: chain.id, position: chain.position, originUserId: hideAuthors ? "" : chain.originUserId, originName: hideAuthors ? null : (names.get(chain.originUserId) || null), steps };
     });
     // G-06: Secret の発表中はチェーンの並び順も決定的にシャッフルする (再送でも同じ並び)。
-    return hideAuthors ? shuffleWithSeed(chains, `secret:${game.id}`) : chains;
+    // 2026-12-18 日次 #17: position もシャッフル後の連番に付け替える。
+    // 元の position は開始時のプレイヤー順序そのものなので、そのまま出すと
+    // 公開 players 順から担当者 (作者) が一意に特定できてしまう。
+    return hideAuthors
+      ? shuffleWithSeed(chains, `secret:${game.id}`).map((chain, i) => ({ ...chain, position: i }))
+      : chains;
   }
   function emitGameState(game) {
     // 公開 state はゲームルームだけでなく、チャンネルルームにも送る。
@@ -3902,7 +3909,9 @@ app.prepare().then(() => {
           scheduleGameStepTimer(g);
           return;
         }
-        advanceGameStep(gameId).then((result) => {
+        // 2026-12-18 日次 #5: ここでも確認したステップを渡し、読み取り後に
+        // 提出で進んでいたステップを重ねて進めない。
+        advanceGameStep(gameId, g.currentStep).then((result) => {
           if (result === "failed") retryGameStepTimer(gameId, attempt + 1);
         }).catch((e) => {
           process.stderr.write(`[error] advanceGameStep retry failed: ${e instanceof Error ? e.message : String(e)}\n`);
@@ -3983,7 +3992,10 @@ app.prepare().then(() => {
   async function maybeAdvanceGame(gameId) {
     const game = await loadGameFull(gameId);
     if (!game || !GAME_ACTIVE.has(game.status)) return;
-    if (await allSubmitted(game)) await advanceGameStep(gameId);
+    // 2026-12-18 日次 #5: 全員提出を確認したステップを expectedStep として
+    // 渡す。確認と進行の間にタイマーが進めていたら、advanceGameStep は
+    // 何もしない (誰も提出していない次のステップまで飛ばさない)。
+    if (await allSubmitted(game)) await advanceGameStep(gameId, game.currentStep);
   }
   // REST ルート（Next.js API）からも呼べるよう global に出す（D-7）。
   // game:leave はソケット側で maybeAdvanceGame を呼ぶが、REST 離脱は server.js の
@@ -4020,7 +4032,14 @@ app.prepare().then(() => {
       const updated = await prisma.game.updateMany({ where: { id: gameId, status: expectedStatus }, data: { status: "cancelled", stepEndsAt: null } });
       if (updated.count === 0) return;
     } else {
-      await prisma.game.update({ where: { id: gameId }, data: { status: "cancelled", stepEndsAt: null } }).catch(() => null);
+      // 2026-12-18 日次 #20: 終了済み (finished) / 中止済み (cancelled) は
+      // 中止に戻さない。全員 leave した終了済みゲームが cancelled に戻り、
+      // 結果アルバムの扱いが変わっていた。条件付き更新で原子的に弾く。
+      const updated = await prisma.game.updateMany({
+        where: { id: gameId, status: { notIn: ["finished", "cancelled"] } },
+        data: { status: "cancelled", stepEndsAt: null },
+      }).catch(() => null);
+      if (!updated || updated.count === 0) return;
     }
     clearGameTimer(gameId);
     gameRevealIndex.delete(gameId);
@@ -4036,7 +4055,13 @@ app.prepare().then(() => {
     const fresh = await loadGameFull(game.id);
     if (!fresh) return null;
     const active = gameOrderOf(fresh).filter((p) => !p.leftAt);
-    if (active.length === 0) { await cancelGame(game.id, "all-left"); return null; }
+    if (active.length === 0) {
+      // 2026-12-18 日次 #20: 終了済みゲームは全員 leave しても cancelled に
+      // 戻さない (cancelGame 側でも弾くが、ここで state 配信のため fresh を返す)。
+      if (fresh.status === "finished" || fresh.status === "cancelled") return fresh;
+      await cancelGame(game.id, "all-left");
+      return null;
+    }
     const hostActive = active.some((p) => p.userId === fresh.hostId);
     if (hostActive) return fresh;
     const nextHost = active[0];
@@ -4054,7 +4079,18 @@ app.prepare().then(() => {
     if (!game) return false;
     const me = (game.players || []).find((p) => p.userId === userId);
     if (!me || me.leftAt) return false;
-    await prisma.gamePlayer.update({ where: { id: me.id }, data: { leftAt: new Date() } });
+    // 2026-12-18 日次 #2/#7: leftAt 更新は Game 行ロックの中で行い、開始
+    // トランザクションと直列化する。開始が先なら leftAt 行は残り (通常の
+    // 進行中離脱)、離脱が先なら開始側が leftAt 行を除外・削除できる。
+    const left = await prisma.$transaction(async (tx) => {
+      const locked = await tx.$queryRaw`SELECT id FROM "Game" WHERE id = ${gameId} FOR UPDATE`;
+      if (!locked || locked.length === 0) return false;
+      const current = await tx.gamePlayer.findUnique({ where: { gameId_userId: { gameId, userId } } });
+      if (!current || current.leftAt) return false;
+      await tx.gamePlayer.update({ where: { id: current.id }, data: { leftAt: new Date() } });
+      return true;
+    });
+    if (!left) return false;
     const after = await transferGameHost(game);
     if (after) {
       if (GAME_ACTIVE.has(after.status)) {
@@ -4075,6 +4111,9 @@ app.prepare().then(() => {
   async function advanceGameReveal(gameId, userId) {
     const game = await loadGameFull(gameId);
     if (!game) return { ok: false, error: "not-found" };
+    // 2026-12-18 日次 #17: サーバーから除名・退出したホストが発表を
+    // 進められないよう、チャンネル参加権限も確認する (socket / REST 共通)。
+    if (!(await canJoinChannel(userId, game.channelId))) return { ok: false, error: "denied" };
     if (game.hostId !== userId) return { ok: false, error: "not-host" };
     if (game.status !== "reveal") return { ok: false, error: "not-reveal" };
     const total = gameTotalStepsOf(game);
@@ -4407,11 +4446,15 @@ app.prepare().then(() => {
   const FIGHTER_SPEC_PREDICTION_TTL_MS = 10 * 60 * 1000;
   setInterval(() => {
     const now = Date.now();
+    // O-NEW213: 有効期限は再生時間に合わせた expiresAt を優先する
+    // (長いリプレイ・一時停止でも10分で消えない。旧レコードは従来TTL)。
     for (const [key, pred] of fighterSpecPredictions) {
-      if (pred && typeof pred.at === "number" && now - pred.at > FIGHTER_SPEC_PREDICTION_TTL_MS) fighterSpecPredictions.delete(key);
+      const exp = pred && typeof pred.expiresAt === "number" ? pred.expiresAt : (pred && typeof pred.at === "number" ? pred.at + FIGHTER_SPEC_PREDICTION_TTL_MS : 0);
+      if (exp && now > exp) fighterSpecPredictions.delete(key);
     }
     for (const [key, issued] of fighterSpecIssued) {
-      if (issued && typeof issued.at === "number" && now - issued.at > FIGHTER_SPEC_PREDICTION_TTL_MS) fighterSpecIssued.delete(key);
+      const exp = issued && typeof issued.expiresAt === "number" ? issued.expiresAt : (issued && typeof issued.at === "number" ? issued.at + FIGHTER_SPEC_PREDICTION_TTL_MS : 0);
+      if (exp && now > exp) fighterSpecIssued.delete(key);
     }
   }, 10 * 60 * 1000).unref();
 
@@ -5588,12 +5631,13 @@ app.prepare().then(() => {
   function fighterArenaVoiceClear(arenaId) {
     const room = fighterArenaVoiceRooms.get(arenaId);
     if (!room) return;
+    // O-NEW211: 解散通知は leave より前に送る (後だと空ルーム宛てで届かない)。
+    try { io.to("fighter-voice:" + arenaId).emit("fighter:arena-voice-peers", { arenaId, peers: [], dissolved: true }); } catch { /* noop */ }
     for (const sid of [...room.keys()]) {
       const s = io.sockets.sockets.get(sid);
       if (s) { try { s.leave("fighter-voice:" + arenaId); } catch { /* noop */ } }
     }
     fighterArenaVoiceRooms.delete(arenaId);
-    try { io.to("fighter-voice:" + arenaId).emit("fighter:arena-voice-peers", { arenaId, peers: [] }); } catch { /* noop */ }
   }
   // N-0706-NEW7: ソケット切断時に通話ルームから外す (残りへ peers を再配信)。
   function fighterArenaVoiceDisconnectCleanup(socket) {
@@ -5779,6 +5823,10 @@ app.prepare().then(() => {
   function fighterQueueCandidateMovedOn(match, userId) {
     if (!userId) return true;
     if (fighterQuickplayQueue.has(userId)) return true;
+    // O-NEW218: 同じアリーナのリングに既にいる人は待機列から昇格させない
+    // (重複エントリの2件目が別スロットへ入り、協力でないのに同一
+    // ユーザーが2スロットを占有するのを防ぐ)。
+    if (match && Array.isArray(match.players) && match.players.some((pp) => pp && pp.userId === userId)) return true;
     for (const m of fighterMatches.values()) {
       if (m === match) continue;
       if (Array.isArray(m.players) && m.players.some((pp) => pp && pp.userId === userId)) return true;
@@ -5930,6 +5978,7 @@ app.prepare().then(() => {
     match.pauseCount = [0, 0];
     match.pauseTick = -1;
     match.pauseUntilMs = 0;
+    match.userPausedBy = null; match.disconnectPausedSlots = []; // O-NEW216
     match.tickCount = 0;
     match.lastNonEmptyInputAt = Array.from({ length: n }, () => Date.now());
     match.maxIdleMs = Array.from({ length: n }, () => 0);
@@ -6165,6 +6214,8 @@ app.prepare().then(() => {
         // DB エラー時はゲートを通す (切断セッション確認と同じ fail-open)。
         let gate = null;
         try { gate = await fighterCheckPlayGate(cand.userId); } catch { gate = null; }
+        // O-NEW218: await 中にリング入り・他所属へ移っていたら入れない。
+        if (fighterQueueCandidateMovedOn(match, cand.userId)) continue;
         if (gate && gate.blocked) {
           try { io.to(cand.socketId).emit("fighter:arena-queue-blocked", { matchId: match.id, error: gate.suspendReason === "grief" ? "suspended-grief" : "suspended", suspendedUntil: gate.suspendedUntil || null }); } catch { /* noop */ }
           continue;
@@ -6351,6 +6402,49 @@ app.prepare().then(() => {
     if (!match || !Array.isArray(match.disconnectInfos)) return;
     match.disconnectInfos = match.disconnectInfos.filter((d) => !d || d.slot !== slot);
   }
+  // O-NEW216: ポーズの原因を分離する。ユーザーポーズ (userPausedBy) と
+  // 切断ポーズ (disconnectPausedSlots) は独立に積み上がり、status は
+  // どちらか残っている間だけ "paused" になる。従来は同じ status を
+  // 共用していたため、ユーザーポーズ中の相手切断→CPU代打再開で
+  // ポーズメニューが残り続け、逆に切断ポーズを resume ビットで
+  // 解除して不在の相手を殴れた。
+  function fighterDisconnectPausedSlots(match) {
+    if (!Array.isArray(match.disconnectPausedSlots)) match.disconnectPausedSlots = [];
+    return match.disconnectPausedSlots;
+  }
+  function fighterSyncPauseStatus(match) {
+    if (!match || (match.status !== "fighting" && match.status !== "paused")) return false;
+    const paused = match.userPausedBy != null || fighterDisconnectPausedSlots(match).length > 0;
+    const next = paused ? "paused" : "fighting";
+    const changed = match.status !== next;
+    match.status = next;
+    return changed;
+  }
+  function fighterClearUserPause(match) {
+    if (!match) return;
+    match.userPausedBy = null;
+    match.pauseUntilMs = 0;
+    if (match.pauseTimer) { clearTimeout(match.pauseTimer); match.pauseTimer = null; }
+  }
+  function fighterResetPauseCauses(match) {
+    if (!match) return;
+    fighterClearUserPause(match);
+    match.disconnectPausedSlots = [];
+  }
+  // 切断ポーズの原因を外し、試合が実際に再開したら fighter:resumed を
+  // 送る (ポーズメニュー・再接続バナーの固着防止)。ユーザーポーズが
+  // 残っている間は再開しない (メニューもそのまま)。
+  function fighterReleaseDisconnectPause(match, slots) {
+    if (!match) return;
+    const causes = fighterDisconnectPausedSlots(match);
+    for (const sl of slots) {
+      const i = causes.indexOf(sl);
+      if (i >= 0) causes.splice(i, 1);
+    }
+    if (fighterSyncPauseStatus(match) && match.status === "fighting") {
+      try { io.to("fighter:" + match.id).emit("fighter:resumed", { matchId: match.id, tick: match.simTick || 0, auto: true }); } catch { /* noop */ }
+    }
+  }
   function fighterScheduleCpuTakeover(match, slot) {
     if (!match || !match.players || !match.players[slot]) return;
     if (!match.cpuTakeoverTimers) match.cpuTakeoverTimers = Array.from({ length: match.players.length }, () => null);
@@ -6366,7 +6460,9 @@ app.prepare().then(() => {
       if (!anyHuman) { fighterEndMatch(match, 0, "disconnect-both"); return; }
       match.cpuSlots[slot] = true;
       fighterRecordDisconnect(match, slot); // O-NEW134
-      if (match.status === "paused") match.status = "fighting";
+      // O-NEW216: 外すのは切断ポーズの原因だけ。ユーザーポーズが
+      // 残っていれば試合は止まったまま (メニューから再開できる)。
+      fighterReleaseDisconnectPause(match, [slot]);
       match.lastActive = Date.now();
       try { io.to("fighter:" + match.id).emit("fighter:cpu-takeover", { matchId: match.id, slot: slot + 1, name: p.name }); } catch { /* noop */ }
       try { io.to("fighter-spec:" + match.id).emit("fighter:cpu-takeover", { matchId: match.id, slot: slot + 1, name: p.name }); } catch { /* noop */ }
@@ -6549,6 +6645,9 @@ app.prepare().then(() => {
       fightStartedAt: match.fightStartedAt || 0,
       disconnectStartedAt: match.disconnectStartedAt || [0, 0],
       disconnectInfos: Array.isArray(match.disconnectInfos) ? match.disconnectInfos : [], // O-NEW134
+      // O-NEW216: ポーズ原因も保存する (復元後に原因が混線しないように)。
+      userPausedBy: typeof match.userPausedBy === "number" ? match.userPausedBy : null,
+      disconnectPausedSlots: Array.isArray(match.disconnectPausedSlots) ? [...match.disconnectPausedSlots] : [],
       restoreGraceUntil: match.restoreGraceUntil || 0,
       endInfo: match.endInfo || null,
       rematchExpiresAt: match.endInfo ? match.endInfo.rematchExpiresAt : 0,
@@ -6799,6 +6898,12 @@ app.prepare().then(() => {
         fightStartedAt: data.fightStartedAt || 0,
         disconnectStartedAt: Array.isArray(data.disconnectStartedAt) ? data.disconnectStartedAt : Array.from({ length: nRestore }, () => 0),
         disconnectInfos: Array.isArray(data.disconnectInfos) ? data.disconnectInfos.filter((d) => d && typeof d.slot === "number") : [], // O-NEW134
+        // O-NEW216: 復元時は全員未接続のため、保存分に加えて全スロットを
+        // 切断ポーズ原因にする (片方が戻っても相手不在で再開しない)。
+        // ユーザーポーズは復元しない (メニューを出した本人がいないため)。
+        userPausedBy: null,
+        disconnectPausedSlots: data.status === "over" ? [] : data.players.map((pp, i) => (pp ? i : -1)).filter((i) => i >= 0),
+        pauseTimer: null, pauseCount: [0, 0], pauseTick: -1, pauseUntilMs: 0,
         tickHistory: [],
         lastNonEmptyInputAt: Array.isArray(data.lastNonEmptyInputAt) ? data.lastNonEmptyInputAt : null,
         maxIdleMs: Array.isArray(data.maxIdleMs) ? data.maxIdleMs : Array.from({ length: nRestore }, () => 0),
@@ -7523,16 +7628,26 @@ app.prepare().then(() => {
         ? (match.state.fighters[slotIdx].team ?? -1) : -1);
       // O-NEW134: 切断スロットの集合 (disconnectInfos + CPU 代打スロット)。
       const disconnectInfos = Array.isArray(match.disconnectInfos) ? match.disconnectInfos : [];
-      const disconnectedSlots = new Set(disconnectInfos.map((d) => d.slot));
-      if (Array.isArray(match.cpuSlots)) match.cpuSlots.forEach((v, idx) => { if (v) disconnectedSlots.add(idx); });
+      // O-NEW220: 3人以上で「脱落済み」の退出・切断は決着後 ragequit
+      // ではない。試合は続いており、本人は既に負けが確定しているため、
+      // 凍結解除・追加ペナルティ・CPU代打の敗北上書きの対象から外す
+      // (チーム戦でチームが勝てば脱落済み切断者も勝利扱い)。1v1 では
+      // 脱落＝決着なので従来通り ragequit として扱う。
+      const eliminatedDisconnectSlots = new Set(
+        entries.length > 2
+          ? disconnectInfos.filter((d) => d && d.loserEliminated).map((d) => d.slot)
+          : []);
+      const meaningfulDisconnectInfos = disconnectInfos.filter((d) => d && !eliminatedDisconnectSlots.has(d.slot));
+      const disconnectedSlots = new Set(meaningfulDisconnectInfos.map((d) => d.slot));
+      if (Array.isArray(match.cpuSlots)) match.cpuSlots.forEach((v, idx) => { if (v && !eliminatedDisconnectSlots.has(idx)) disconnectedSlots.add(idx); });
       const anyDisconnect = disconnectedSlots.size > 0;
-      const ragequit = disconnectInfos.some((d) => d && (d.stateOver || d.loserEliminated));
+      const ragequit = meaningfulDisconnectInfos.some((d) => d && (d.stateOver || d.loserEliminated));
       // 短時間試合の無効化: 開始 (fightStartedAt、カウントダウン含む) から
       // 8 秒以内の切断・退出・desync 終了は事故として全員凍結する。切断は
       // 10 秒の復帰猶予後に終了するため、終了時刻ではなく最初の切断記録
       // 時刻で判定する。KO・タイムアップ決着は対象外 (短くても正規決着)。
       const fightStart = match.fightStartedAt || match.createdAt || 0;
-      const firstDisconnectAt = disconnectInfos.reduce(
+      const firstDisconnectAt = meaningfulDisconnectInfos.reduce(
         (min, d) => (d && typeof d.at === "number" && d.at > 0 ? Math.min(min, d.at) : min), Infinity);
       const shortMatch = fightStart > 0 && reason !== "ko" && reason !== "timeout"
         && Math.min(Date.now(), firstDisconnectAt) - fightStart < FIGHTER_VOID_MS;
@@ -7554,7 +7669,7 @@ app.prepare().then(() => {
         if (desyncFault >= 0 && i === desyncFault) score = 0;
         // O-NEW134: CPU 代打スロットは切断者本人のスロット。切断者は
         // 敗北として下げる (score 0)。両者切断は上の 0.5 のまま。
-        if (reason !== "disconnect-both" && match.cpuSlots && match.cpuSlots[i]) score = 0;
+        if (reason !== "disconnect-both" && match.cpuSlots && match.cpuSlots[i] && !eliminatedDisconnectSlots.has(i)) score = 0;
         // N-FFA-ONLINE: 3〜8人乱闘は各対戦相手との期待勝率の平均を使う。
         // 1v1 では相手が1人のため従来の値と同一。
         // N-TEAM-WIN: チーム戦では相手チームのメンバーとの期待勝率の平均
@@ -7606,9 +7721,21 @@ app.prepare().then(() => {
           if (score === 0) delta = Math.min(-1, delta);
           // 連勝ボーナス: 3連勝目から +2 ずつ最大 +8。切断絡みの試合
           // (ragequit 勝ち含む) では付かない。streak は符号付き (負=連敗中)。
+          // O-NEW219: 連戦減衰を掛ける (従来はボーナスだけ減衰を迂回し、
+          // 同じ相手から毎試合 最大+8 を稼ぎ続けられた)。FFA/チーム戦は
+          // 相手全員とのペア減衰の最小値を使う (下の記録と対)。
           const winStreakAfter = streakBefore > 0 ? streakBefore + 1 : 1;
           if (score === 1 && !anyDisconnect && winStreakAfter >= 3) {
-            streakBonus = Math.min(8, (winStreakAfter - 2) * 2);
+            let streakDecay = decayMult;
+            if (entries.length > 2) {
+              streakDecay = 1;
+              for (let j = 0; j < entries.length; j++) {
+                if (j === i || entries[j].userId === e.userId) continue;
+                if (winningTeam >= 0 && teamOfSlot(j) === teamOfSlot(i)) continue;
+                streakDecay = Math.min(streakDecay, fighterPairDecayMult(e.userId, entries[j].userId, now));
+              }
+            }
+            streakBonus = Math.round(Math.min(8, (winStreakAfter - 2) * 2) * streakDecay);
             delta += streakBonus;
           }
           // 波 (2026-12-15、テトリスと同式・src/lib/ratingFun.ts):
@@ -7726,6 +7853,16 @@ app.prepare().then(() => {
       // (無効・凍結のみの試合で減衰が進むと正規の再戦が痩せるため)。
       if (entries.length === 2 && ratedSomeone) {
         fighterPairRecord(entries[0].userId, entries[1].userId, now);
+      } else if (entries.length > 2 && ratedSomeone) {
+        // O-NEW219: FFA/チーム戦も対戦相手ペアを記録し、次回の連勝
+        // ボーナス減衰に使う (味方同士・同一ユーザーは除く)。
+        for (let a = 0; a < entries.length; a++) {
+          for (let b = a + 1; b < entries.length; b++) {
+            if (entries[a].userId === entries[b].userId) continue;
+            if (winningTeam >= 0 && teamOfSlot(a) === teamOfSlot(b)) continue;
+            fighterPairRecord(entries[a].userId, entries[b].userId, now);
+          }
+        }
       }
       return out;
     } catch (e) {
@@ -7947,6 +8084,7 @@ app.prepare().then(() => {
       qpMode, stocks, timeLimit, staminaHp, fsMeterOn, itemsOn, launchRate, hazardsOn, handicaps, underdogBoost, pausing: false, // O-NEW84: オンライン対戦ではポーズ不可。
       // V-2417-NEW1: ポーズの状態 (クイックプレイも部屋主ルールと同じ扱い)。
       pauseCount: [0, 0], pauseTick: -1, pauseTimer: null, pauseUntilMs: 0,
+      userPausedBy: null, disconnectPausedSlots: [], // O-NEW216
       // O-NEW109: 各自の操作設定を渡す。O-NEW107: クイックプレイは
       // 味方攻撃を常にオフにする (本家通り。teamAttack を渡さない)。
       state: fighterCreateMatchState({ stageId, p1Name: nameA, p2Name: nameB, p1Char: entryA.charId, p2Char: entryB.charId, stocks, timeLimit, staminaHp, fsMeterOn, itemsOn, launchRate, hazardsOn, handicaps, underdogBoost, p1Ctl: entryA.ctl, p2Ctl: entryB.ctl }),
@@ -8717,8 +8855,9 @@ app.prepare().then(() => {
   // 確定したら最終スナップショットを送ってから fighter:paused を送る
   // (両クライアントが同じティックの同じ状態で止まる)。
   function fighterHandlePause(match, slot, socket) {
-    if (match.status === "paused") return; // 既にポーズ中 (二重要求は無視)
-    if (match.status !== "fighting") {
+    if (match.userPausedBy != null) return; // 既にユーザーポーズ中 (二重要求は無視)
+    // O-NEW216: 切断ポーズ中でもユーザーポーズは積める (原因分離)。
+    if (match.status !== "fighting" && match.status !== "paused") {
       io.to(socket.id).emit("fighter:pause-rejected", { matchId: match.id, reason: "not-fighting" });
       return;
     }
@@ -8742,7 +8881,8 @@ app.prepare().then(() => {
       io.to(socket.id).emit("fighter:pause-rejected", { matchId: match.id, reason: "limit" });
       return;
     }
-    match.status = "paused";
+    match.userPausedBy = slot; // O-NEW216
+    fighterSyncPauseStatus(match);
     match.pauseTick = match.simTick || 0;
     if (!match.pauseCount) match.pauseCount = [0, 0];
     match.pauseCount[slot] = (match.pauseCount[slot] || 0) + 1;
@@ -8756,19 +8896,26 @@ app.prepare().then(() => {
     if (match.pauseTimer) clearTimeout(match.pauseTimer);
     match.pauseTimer = setTimeout(() => {
       match.pauseTimer = null;
-      if (match.status !== "paused") return;
-      match.status = "fighting";
-      io.to("fighter:" + match.id).emit("fighter:resumed", { matchId: match.id, tick: match.simTick || 0, auto: true });
+      if (match.userPausedBy == null) return;
+      // O-NEW216: 外すのはユーザーポーズだけ。切断ポーズが残れば
+      // 試合は止まったまま、メニューだけ閉じる (stillPaused)。
+      match.userPausedBy = null;
+      match.pauseUntilMs = 0;
+      fighterSyncPauseStatus(match);
+      io.to("fighter:" + match.id).emit("fighter:resumed", { matchId: match.id, tick: match.simTick || 0, auto: true, stillPaused: match.status === "paused" });
     }, FIGHTER_PAUSE_MAX_MS);
     if (match.pauseTimer.unref) match.pauseTimer.unref();
   }
 
   // V-2417-NEW1: 再開要求の処理 (ポーズした側・相手側のどちらでも送れる)。
   function fighterHandleResume(match, slot) {
-    if (match.status !== "paused") return;
-    if (match.pauseTimer) { clearTimeout(match.pauseTimer); match.pauseTimer = null; }
-    match.status = "fighting";
-    io.to("fighter:" + match.id).emit("fighter:resumed", { matchId: match.id, tick: match.simTick || 0, by: slot + 1, auto: false });
+    // O-NEW216: resume ビットで解けるのはユーザーポーズだけ。
+    // 切断ポーズは復帰・CPU代打・猶予切れでしか解けない
+    // (不在の相手を一方的に殴る経路を閉じる)。
+    if (match.userPausedBy == null) return;
+    fighterClearUserPause(match);
+    fighterSyncPauseStatus(match);
+    io.to("fighter:" + match.id).emit("fighter:resumed", { matchId: match.id, tick: match.simTick || 0, by: slot + 1, auto: false, stillPaused: match.status === "paused" });
   }
 
   function fighterBroadcast(match) {
@@ -8887,7 +9034,9 @@ app.prepare().then(() => {
   // 除名する (呼び出し側で fighter:kicked を送る)。待機列に人がいれば空き
   // スロットへ入れ、観戦者はそのまま残る。終了済みスナップショットも消す
   // (無効化した試合が fighter:recover で復元されないようにする)。
-  function fighterArenaKickReturnToLobby(match, kickedSlot) {
+  function fighterArenaKickReturnToLobby(match, kickedSlotOrSlots) {
+    // O-NEW217: 協力参加者は同一ユーザーの全スロットを空ける。
+    const kickedSlots = Array.isArray(kickedSlotOrSlots) ? kickedSlotOrSlots : [kickedSlotOrSlots];
     if (!match) return;
     if (match.interval) { clearInterval(match.interval); match.interval = null; }
     fighterStopNetLoop(match);
@@ -8903,7 +9052,9 @@ app.prepare().then(() => {
     match.readyAt = Array.from({ length: match.players.length }, () => 0);
     match.rematchRequests = Array.from({ length: match.players.length }, () => null);
     match.endInfo = null;
-    if (match.players[kickedSlot]) {
+    fighterResetPauseCauses(match); // O-NEW216
+    for (const kickedSlot of kickedSlots) {
+      if (!match.players[kickedSlot]) continue;
       const s = match.players[kickedSlot].socketId ? io.sockets.sockets.get(match.players[kickedSlot].socketId) : null;
       if (s) {
         if (s.data && s.data.fighterMatchId === match.id) s.data.fighterMatchId = null;
@@ -8911,11 +9062,12 @@ app.prepare().then(() => {
       }
       match.players[kickedSlot] = null;
       if (match.colors) match.colors[kickedSlot] = 0;
+      if (Array.isArray(match.cpuSlots)) match.cpuSlots[kickedSlot] = false;
     }
     match.status = "waiting";
     match.lastActive = Date.now();
     // 待機列の先頭を空きスロットへ入れる (キックで空いた分も含む)。
-    fighterArenaPromoteQueueToSlot(match, kickedSlot);
+    for (const kickedSlot of kickedSlots) fighterArenaPromoteQueueToSlot(match, kickedSlot);
     // 試合状態を現在のメンバーで作り直す (ストック・% は振り出しに戻る)。
     fighterArenaRebuildState(match);
     fighterDeletePersistedMatch(match.id);
@@ -9641,7 +9793,9 @@ app.prepare().then(() => {
         return;
       }
       // 2 人以上残る: 残りに抜けたことを知らせ、止まっていたら再開する。
-      if (match.status === "paused" && liveSockets.length > 0) match.status = "fighting";
+      // O-NEW216: 外すのは抜けた人の切断ポーズ原因だけ (ユーザーポーズ
+      // が残れば止まったまま)。明示退出でも原因が残っていれば外す。
+      if (liveSockets.length > 0) fighterReleaseDisconnectPause(match, [goneSlot]);
       io.to("fighter:" + match.id).emit("fighter:player-left", { matchId: match.id, slot: goneSlot + 1 });
       return;
     }
@@ -9654,7 +9808,7 @@ app.prepare().then(() => {
       fighterEndMatch(match, liveFighters.length === 1 ? liveFighters[0].i + 1 : 0, "disconnect");
       return;
     }
-    if (match.status === "paused" && liveSockets.length > 0) match.status = "fighting";
+    if (liveSockets.length > 0) fighterReleaseDisconnectPause(match, [goneSlot]); // O-NEW216
   }
 
   // ソケットが対戦から抜ける。reason: "leave" (明示) / "disconnect" (切断)。
@@ -9761,6 +9915,7 @@ app.prepare().then(() => {
         match.endInfo = null; match.desyncFaultSlot = -1; // O-NEW176/185: 前試合の終了情報を残さない
         match.disconnectInfos = []; // O-NEW134: 新しい試合の切断記録は振り出し
         match.tauntSent = {}; // O-NEW133
+        fighterResetPauseCauses(match); // O-NEW216: 前試合のポーズ原因を残さない
         match.status = "fighting";
         match.lastActive = Date.now();
         // P0-H: 試合開始時刻を残す (N-GRACE10-EXEMPT: 10秒免除は撤廃したため
@@ -10101,13 +10256,29 @@ app.prepare().then(() => {
     if (coopSlot >= 0) match.disconnectStartedAt[coopSlot] = Date.now();
     // P0-4: 切断中は試合を一時停止する (ティックは status !== "fighting" で止まる)。
     // 切れた側の最後の入力が押されっぱなしになるのも防ぐため入力を空にする。
-    if (match.status === "fighting") {
-      // O-GRIEF: 一時停止中の時間は放置に数えない (停止直前までを確定させる)。
-      fighterSnapshotGriefIdle(match);
-      match.status = "paused";
+    // O-NEW216: ユーザーポーズ中でも切断原因を積んで通知する (従来は
+    // status==="fighting" のときだけだったため、CPU代打再開時に
+    // ポーズメニューが固着した)。
+    // O-NEW220: 脱落済みスロットの切断では試合を止めない (FFAで残りの
+    // 対戦を凍結しない)。相方が生きていれば相方分だけ止める。
+    {
+      const fighterAlive = (idx) => {
+        const f = match.state && match.state.fighters ? match.state.fighters[idx] : null;
+        return !f || (!f.eliminated && (f.stocks || 0) > 0);
+      };
+      const pauseSlots = [slot, ...(coopSlot >= 0 ? [coopSlot] : [])].filter(fighterAlive);
+      if (match.status === "fighting" && pauseSlots.length > 0) {
+        // O-GRIEF: 一時停止中の時間は放置に数えない (停止直前までを確定させる)。
+        fighterSnapshotGriefIdle(match);
+      }
+      const causes = fighterDisconnectPausedSlots(match);
+      for (const idx of pauseSlots) if (!causes.includes(idx)) causes.push(idx);
+      fighterSyncPauseStatus(match);
       match.inputs[slot] = { ...FIGHTER_EMPTY_INPUT };
       if (coopSlot >= 0) match.inputs[coopSlot] = { ...FIGHTER_EMPTY_INPUT };
-      io.to("fighter:" + match.id).emit("fighter:opponent-disconnected", { matchId: match.id, slot: slot + 1 });
+      if (pauseSlots.length > 0) {
+        io.to("fighter:" + match.id).emit("fighter:opponent-disconnected", { matchId: match.id, slot: slot + 1 });
+      }
     }
     // P-D2: 一時停止した試合をすぐ保存する (再起動しても復元できるように)。
     fighterPersistMatch(match);
@@ -10148,8 +10319,16 @@ app.prepare().then(() => {
     // N-2306-NEW8: 切断者の CPU 交代 (本家「Quickplay」: 切断者の代わりに
     // CPU が入るまで「数秒」かかる。その間は試合を止めたままにする)。
     // 3秒経っても戻らなければ CPU が代打で操作し、試合を再開する。
-    fighterScheduleCpuTakeover(match, slot);
-    if (coopSlot >= 0) fighterScheduleCpuTakeover(match, coopSlot);
+    // O-NEW220: 脱落済みスロットにCPU代打は付けない (代打が脱落済み
+    // ファイターを操作する意味がなく、敗北上書きの材料にもなる)。
+    {
+      const fighterAlive2 = (idx) => {
+        const f = match.state && match.state.fighters ? match.state.fighters[idx] : null;
+        return !f || (!f.eliminated && (f.stocks || 0) > 0);
+      };
+      if (fighterAlive2(slot)) fighterScheduleCpuTakeover(match, slot);
+      if (coopSlot >= 0 && fighterAlive2(coopSlot)) fighterScheduleCpuTakeover(match, coopSlot);
+    }
   }
 
   // N-FFA-UI: 3〜4人乱闘のリマッチ (B9)。2人専用の再構築とは別経路にする
@@ -10312,6 +10491,7 @@ app.prepare().then(() => {
     match.pauseCount = [0, 0];
     match.pauseTick = -1;
     match.pauseUntilMs = 0;
+    match.userPausedBy = null; match.disconnectPausedSlots = []; // O-NEW216
     match.inputQueue = Array.from({ length: n }, () => []);
     match.lastApplied = Array.from({ length: n }, () => ({ ...FIGHTER_EMPTY_INPUT }));
     match.dropCount = Array.from({ length: n }, () => 0);
@@ -10460,7 +10640,8 @@ app.prepare().then(() => {
 const TETRIS_PROTOCOL_VERSION = 1;
 const TETRIS_CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // fighter と同じ (0/O・1/I 除外)
 const TETRIS_GARBAGE_DELAY_MS = 600; // ガベージ到着までの遅延 (契約 §4)
-const TETRIS_DISCONNECT_GRACE_MS = 3000; // 切断時の再接続猶予 (契約 §8)
+const TETRIS_DISCONNECT_GRACE_MS = 8000; // 切断時の再接続猶予 (2026-12-17: モバイル回線の瞬断で負けにしないため3秒→8秒)
+const TETRIS_STATE_TIMEOUT_MS = 25 * 1000; // 接続中なのにスナップショットが止まった側を負けにするまでの時間
 const TETRIS_STATE_MIN_INTERVAL_MS = 100; // スナップショット中継は 10Hz 上限
 const TETRIS_GARBAGE_MIN_INTERVAL_MS = 120; // ガベージ受理の最小間隔
 const TETRIS_MAX_SCORE = 100_000_000; // /api/games/results の tetris 上限と同じ (2026-12-09: 旧 10_000_000 では正規のマラソン記録が弾かれていたため引き上げ)
@@ -10864,7 +11045,7 @@ function tetrisMaybeStart(match) {
   if (!match.players[0].ready || !match.players[1].ready) return false;
   match.status = "playing";
   match.startedAt = Date.now();
-  for (const p of match.players) if (p) p.activity = tetrisNewActivity();
+  for (const p of match.players) if (p) { p.activity = tetrisNewActivity(); p.lastStateAt = match.startedAt; }
   const startsAt = Date.now() + 3000; // 3 秒のカウントダウン表示用
   for (let i = 0; i < 2; i++) {
     const p = match.players[i];
@@ -10915,9 +11096,35 @@ function tetrisFinishMatch(match, winnerUserId, loserUserId, reason) {
   return true;
 }
 
+// 戦闘力更新の直列化 (2026-12-17): 2タブ・連続試合で同じユーザーの
+// 更新が並行すると、古い値を読んだ側が新しい値を上書きしてしまう。
+// ユーザー単位で順番待ちにする (両者分をまとめて確保し、デッドロック回避)。
+const tetrisRatingChains = new Map(); // userId -> Promise (末尾)
+function tetrisApplyRating(match, winnerUserId, loserUserId, reason) {
+  // 終了時刻・開始時刻・リマッチ回数は直列化前に確保する
+  // (待っている間に再戦が始まって match 側が書き換わっても影響を受けない)。
+  const snapshot = {
+    finishedAt: match.finishedAt || Date.now(),
+    startedAt: match.startedAt || 0,
+    rematchCount: match.rematchCount || 0,
+  };
+  const keys = [winnerUserId, loserUserId];
+  const prevs = keys.map((k) => tetrisRatingChains.get(k) || Promise.resolve());
+  const run = Promise.all(prevs).then(
+    () => tetrisApplyRatingInner(match, winnerUserId, loserUserId, reason, snapshot),
+    () => tetrisApplyRatingInner(match, winnerUserId, loserUserId, reason, snapshot),
+  );
+  const tail = run.catch(() => {});
+  for (const k of keys) tetrisRatingChains.set(k, tail);
+  tail.then(() => {
+    for (const k of keys) if (tetrisRatingChains.get(k) === tail) tetrisRatingChains.delete(k);
+  });
+  return run;
+}
+
 // オンライン対戦の結果を戦闘力へ反映し、両者へ tetris:rating を送る。
 // ゲストもログイン済みもサーバー側で確定し、クライアント申告では動かせない。
-async function tetrisApplyRating(match, winnerUserId, loserUserId, reason) {
+async function tetrisApplyRatingInner(match, winnerUserId, loserUserId, reason, snapshot) {
   if (!match || match.ranked !== true || !tetrisMatchRanked(match.players)) return;
   const winnerPlayer = match.players.find((p) => p && p.userId === winnerUserId);
   const loserPlayer = match.players.find((p) => p && p.userId === loserUserId);
@@ -10933,12 +11140,12 @@ async function tetrisApplyRating(match, winnerUserId, loserUserId, reason) {
       ipHash: loserPlayer && loserPlayer.ipHash,
     }),
   ]);
-  const durationMs = Math.max(0, (match.finishedAt || Date.now()) - (match.startedAt || match.finishedAt || Date.now()));
+  const durationMs = Math.max(0, snapshot.finishedAt - (snapshot.startedAt || snapshot.finishedAt));
   const guestInvolved = w.isGuest === true || l.isGuest === true;
   // サブ垢対策: 同じ相手との連戦はリマッチでなくても減衰させる
   // (ゲスト/登録・単独版/xcord版で共通。減衰率は tetrisComputeDeltas)。
   const pairRecent = tetrisPairRecentCount(winnerUserId, loserUserId, Date.now());
-  const effectiveRematch = Math.max(match.rematchCount || 0, pairRecent);
+  const effectiveRematch = Math.max(snapshot.rematchCount || 0, pairRecent);
   // 2026-12-17: ゲストだけ変動が小さい問題の修正。新規ゲスト相手の
   // 勝者ゲイン半減 (同一IPで1/4) と、同一IPの追加減衰を廃止した。
   // ゲスト対ゲスト/ゲスト対登録/登録対登録で同じ計算にする。
@@ -11050,8 +11257,8 @@ async function tetrisApplyRating(match, winnerUserId, loserUserId, reason) {
       makeUpsert(loserPlayer, l, lAfter, false, lStreak),
       prisma.tetrisRatingHistory.createMany({
         data: [
-          { matchId: match.id, ratingUserKey: winnerHistoryKey, reason },
-          { matchId: match.id, ratingUserKey: loserHistoryKey, reason },
+          { matchId: match.id, ratingUserKey: winnerHistoryKey, reason: tetrisHistoryReason(reason, true) },
+          { matchId: match.id, ratingUserKey: loserHistoryKey, reason: tetrisHistoryReason(reason, false) },
         ],
         skipDuplicates: true,
       }),
@@ -11060,8 +11267,8 @@ async function tetrisApplyRating(match, winnerUserId, loserUserId, reason) {
     // 無効試合でも切断履歴は残す (反復切断判定のため)。
     await prisma.tetrisRatingHistory.createMany({
       data: [
-        { matchId: match.id, ratingUserKey: winnerHistoryKey, reason },
-        { matchId: match.id, ratingUserKey: loserHistoryKey, reason },
+        { matchId: match.id, ratingUserKey: winnerHistoryKey, reason: tetrisHistoryReason(reason, true) },
+        { matchId: match.id, ratingUserKey: loserHistoryKey, reason: tetrisHistoryReason(reason, false) },
       ],
       skipDuplicates: true,
     }).catch(() => {});
@@ -11200,7 +11407,7 @@ setInterval(() => {
   try { if (tetrisQueue.length >= 2) tetrisTryMatchQueue(); } catch { /* noop */ }
 }, 2000).unref();
 
-// 切断時の処理。キューからは即外す。試合中は 3 秒の再接続猶予を設け、
+// 切断時の処理。キューからは即外す。試合中は 8 秒の再接続猶予を設け,
 // 猶予切れで切断側の負け (playing) / 試合破棄 (waiting・ready)。
 function tetrisHandleDisconnect(socket) {
   const userId = socket.data ? socket.data.userId : null;
@@ -11241,6 +11448,30 @@ function tetrisHandleDisconnect(socket) {
   if (timer.unref) timer.unref();
   match.disconnectTimers[userId] = timer;
 }
+
+// 無通信監視 (2026-12-17): 接続中なのにスナップショットを止めた側
+// (負けそうになって通信を止め、試合を終わらせない手口) を 25 秒で負けにする。
+// 切断済みの場合は切断猶予 (8秒) 側が先に処理するので対象外。
+setInterval(() => {
+  try {
+    const now = Date.now();
+    for (const m of tetrisMatches.values()) {
+      if (m.status !== "playing") continue;
+      for (const p of m.players) {
+        if (!p) continue;
+        const lastAt = p.lastStateAt || m.startedAt || now;
+        if (now - lastAt < TETRIS_STATE_TIMEOUT_MS) continue;
+        if (!io.sockets.sockets.has(p.socketId)) continue; // 切断側は猶予タイマー担当
+        const winner = tetrisOtherPlayer(m, p.userId);
+        if (winner) {
+          tetrisFinishMatch(m, winner.userId, p.userId, "disconnect");
+          io.to(winner.socketId).emit("tetris:opponent-left", { matchId: m.id, reason: "disconnect" });
+        }
+        break;
+      }
+    }
+  } catch { /* noop */ }
+}, 5000).unref();
 
 // 終了済み・放置された試合の掃除 (1 分ごと)。
 setInterval(() => {
@@ -11689,9 +11920,13 @@ setInterval(() => {
         if (channelId.length > 128) return reply({ ok: false, error: "denied" });
         if (gameRateLimited(`game:create:${userId}`, 5, 60 * 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
         const roundLength = [30, 60, 90].includes(payload?.roundLength) ? payload.roundLength : 60;
-        const maxPlayers = Number.isInteger(payload?.maxPlayers) ? Math.min(30, Math.max(2, payload.maxPlayers)) : 10;
         // G-01/G-02/G-09: モード・カスタムお題・フェーズ別秒数。未知値は normal・空・null に寄せる。
         const modeOpts = sanitizeGameCreateOptions(payload);
+        // 2026-12-18 日次 #17: Solo は総ステップ固定 6 で 1 人専用。
+        // maxPlayers を 1 に強制し、7 人以上で割り当てが壊れるのを防ぐ。
+        const maxPlayers = modeOpts.mode === "solo"
+          ? 1
+          : (Number.isInteger(payload?.maxPlayers) ? Math.min(30, Math.max(2, payload.maxPlayers)) : 10);
         if (!channelId || !(await canJoinChannel(userId, channelId))) return reply({ ok: false, error: "denied" });
         const channel = await prisma.channel.findUnique({ where: { id: channelId }, select: { serverId: true } });
         if (!channel) return reply({ ok: false, error: "not-found" });
@@ -11749,19 +11984,33 @@ setInterval(() => {
         const game = await loadGameFull(gameId);
         if (!game) return reply({ ok: false, error: "not-found" });
         if (!(await canJoinChannel(userId, game.channelId))) return reply({ ok: false, error: "denied" });
-        if (game.status !== "lobby") return reply({ ok: false, error: "already-started" });
-        const existing = (game.players || []).find((p) => p.userId === userId);
-        const activeCount = (game.players || []).filter((p) => !p.leftAt).length;
-        if (!existing && activeCount >= game.maxPlayers) return reply({ ok: false, error: "full" });
-        // 2026-11-20 日次スイープ #7: キックされたプレイヤーは再参加できない。
-        if (existing?.kickedAt) return reply({ ok: false, error: "kicked" });
-        // 並行して呼ばれても安全なよう upsert にする (REST 参加と同時実行される)。
-        // 既存なら復帰 (leftAt を消す)、無ければ新規作成。@@unique([gameId, userId])。
-        await prisma.gamePlayer.upsert({
-          where: { gameId_userId: { gameId, userId } },
-          update: { leftAt: null },
-          create: { gameId, userId },
+        // 2026-12-18 日次 #7: 判定→upsert を Game 行ロックのトランザクションで
+        // 直列化し、status / 定員をロックの中で再確認する。開始・他参加と
+        // 競合しても開始後参加・定員超過にならない。離脱済み既存者の復帰も
+        // 定員チェックの対象にする (従来は素通りしていた)。
+        const joined = await prisma.$transaction(async (tx) => {
+          const locked = await tx.$queryRaw`SELECT id FROM "Game" WHERE id = ${gameId} FOR UPDATE`;
+          if (!locked || locked.length === 0) return { ok: false, error: "not-found" };
+          const current = await tx.game.findUnique({ where: { id: gameId }, include: { players: true } });
+          if (!current) return { ok: false, error: "not-found" };
+          if (current.status !== "lobby") return { ok: false, error: "already-started" };
+          const existing = (current.players || []).find((p) => p.userId === userId);
+          // 2026-11-20 日次スイープ #7: キックされたプレイヤーは再参加できない。
+          if (existing?.kickedAt) return { ok: false, error: "kicked" };
+          if (existing && !existing.leftAt) return { ok: true };
+          const activeCount = (current.players || []).filter((p) => !p.leftAt).length;
+          // 2026-12-18 日次 #17: Solo は作成前からあるゲームでも上限 1。
+          const cap = normalizeGarticMode(current.mode) === "solo" ? 1 : current.maxPlayers;
+          if (activeCount >= cap) return { ok: false, error: "full" };
+          // 既存なら復帰 (leftAt を消す)、無ければ新規作成。@@unique([gameId, userId])。
+          await tx.gamePlayer.upsert({
+            where: { gameId_userId: { gameId, userId } },
+            update: { leftAt: null },
+            create: { gameId, userId },
+          });
+          return { ok: true };
         });
+        if (!joined.ok) return reply(joined);
         socket.join(`game:${gameId}`);
         const fresh = await loadGameFull(gameId);
         if (fresh) emitGameState(fresh);
@@ -11812,10 +12061,25 @@ setInterval(() => {
         if (gameRateLimited(`game:kick:${userId}`, 10, 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
         const game = await loadGameFull(gameId);
         if (!game) return reply({ ok: false, error: "not-found" });
+        // 2026-12-18 日次 #17: 除名・退出したホストがキックできないよう
+        // チャンネル参加権限も確認する。
+        if (!(await canJoinChannel(userId, game.channelId))) return reply({ ok: false, error: "denied" });
         if (game.hostId !== userId) return reply({ ok: false, error: "not-host" });
         const target = (game.players || []).find((p) => p.userId === targetId);
         if (!target || target.leftAt || targetId === userId) return reply({ ok: false, error: "invalid-target" });
-        await prisma.gamePlayer.update({ where: { id: target.id }, data: { leftAt: new Date(), kickedAt: new Date() } });
+        // 2026-12-18 日次 #2: leftAt 更新は Game 行ロックの中で行い、開始
+        // トランザクションと直列化する (applyGameLeave と同じ理由)。
+        const kicked = await prisma.$transaction(async (tx) => {
+          const locked = await tx.$queryRaw`SELECT id FROM "Game" WHERE id = ${gameId} FOR UPDATE`;
+          if (!locked || locked.length === 0) return false;
+          const current = await tx.game.findUnique({ where: { id: gameId }, select: { hostId: true } });
+          if (!current || current.hostId !== userId) return false;
+          const currentTarget = await tx.gamePlayer.findUnique({ where: { gameId_userId: { gameId, userId: targetId } } });
+          if (!currentTarget || currentTarget.leftAt) return false;
+          await tx.gamePlayer.update({ where: { id: currentTarget.id }, data: { leftAt: new Date(), kickedAt: new Date() } });
+          return true;
+        });
+        if (!kicked) return reply({ ok: false, error: "invalid-target" });
         // キックされた人のソケットを game ルームから外す。
         try {
           const sockets = await io.in(`game:${gameId}`).fetchSockets();
@@ -11857,6 +12121,9 @@ setInterval(() => {
         if (gameRateLimited(`game:start:${userId}`, 10, 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
         const game = await loadGameFull(gameId);
         if (!game) return reply({ ok: false, error: "not-found" });
+        // 2026-12-18 日次 #17: 除名・退出したホストが開始できないよう
+        // チャンネル参加権限も確認する。
+        if (!(await canJoinChannel(userId, game.channelId))) return reply({ ok: false, error: "denied" });
         if (game.hostId !== userId) return reply({ ok: false, error: "not-host" });
         if (game.status !== "lobby") return reply({ ok: false, error: "already-started" });
         const order = gameOrderOf(game).filter((p) => !p.leftAt);
@@ -11864,6 +12131,9 @@ setInterval(() => {
         // solo → 1 人以上で可、crowd → 9 人以上が必要、それ以外は 2 人以上。
         const minPlayers = gameMinPlayersFor(game.mode);
         if (order.length < minPlayers) return reply({ ok: false, error: "need-players" });
+        // 2026-12-18 日次 #17: Solo は 1 人ちょうどでだけ開始できる
+        // (上限強制前に作られた複数人ロビーもここで止める)。
+        if (normalizeGarticMode(game.mode) === "solo" && order.length > 1) return reply({ ok: false, error: "too-many-players" });
         // ロビーのメンバーに「開始中…」を見せる (ホストの開始ボタンと同じ
         // タイミング)。game:state が届くか失敗して state が送られるまで表示する。
         io.to(`game:${gameId}`).emit("game:starting", { gameId });
@@ -11881,13 +12151,30 @@ setInterval(() => {
         // G-01/G-02/G-09: 開始プラン (モード別の初回 status・currentStep・締め切りと、
         // カスタムお題の step 0 事前配布) は buildGameStartPlan が決める。
         // REST 開始 (src/app/api/games/[id]/start/route.ts) と同一。
-        const plan = buildGameStartPlan(game, order.length);
+        // 2026-12-18 日次 #2/#7: Game 行ロックの中でプレイヤーを読み直し、
+        // 在籍者だけで order を確定してから leftAt 済み行を削除する。
+        // 割り当て (assignmentOf) は players 全員の順序で計算するため、
+        // ロビー離脱・キック者の行が残るとチェーン本数と人数がずれて
+        // assignment=null の人が出ていた。join / leave / kick も同じ
+        // ロックを取るので、開始との競合で order がずれることはない。
         const started = await prisma.$transaction(async (tx) => {
+          const locked = await tx.$queryRaw`SELECT id FROM "Game" WHERE id = ${gameId} FOR UPDATE`;
+          if (!locked || locked.length === 0) return { ok: false, error: "not-found" };
+          const current = await tx.game.findUnique({ where: { id: gameId } });
+          if (!current) return { ok: false, error: "not-found" };
+          if (current.hostId !== userId) return { ok: false, error: "not-host" };
+          if (current.status !== "lobby") return { ok: false, error: "already-started" };
+          const players = await tx.gamePlayer.findMany({ where: { gameId }, orderBy: { joinedAt: "asc" } });
+          const order = players.filter((p) => !p.leftAt);
+          if (order.length < gameMinPlayersFor(current.mode)) return { ok: false, error: "need-players" };
+          if (normalizeGarticMode(current.mode) === "solo" && order.length > 1) return { ok: false, error: "too-many-players" };
+          const plan = buildGameStartPlan(current, order.length);
           const updated = await tx.game.updateMany({
             where: { id: gameId, status: "lobby" },
             data: { status: plan.status, currentStep: plan.currentStep, stepEndsAt: plan.stepEndsAt },
           });
-          if (updated.count === 0) return false;
+          if (updated.count === 0) return { ok: false, error: "already-started" };
+          await tx.gamePlayer.deleteMany({ where: { gameId, leftAt: { not: null } } });
           const chainCount = plan.chainCount ?? order.length;
           await tx.gameChain.createMany({
             data: Array.from({ length: chainCount }, (_, i) => ({ gameId, originUserId: order[i % order.length].userId, position: i })),
@@ -11909,9 +12196,14 @@ setInterval(() => {
               await tx.gameStep.createMany({ data: prefillRows, skipDuplicates: true });
             }
           }
-          return true;
+          return { ok: true };
         });
-        if (!started) return reply({ ok: false, error: "already-started" });
+        if (!started.ok) {
+          // 「開始中…」表示を現在の state で消してからエラーを返す。
+          const f = await loadGameFull(gameId).catch(() => null);
+          if (f) emitGameState(f);
+          return reply(started);
+        }
         const fresh = await loadGameFull(gameId);
         if (!fresh) return reply({ ok: false, error: "failed" });
         emitGameState(fresh);
@@ -11927,6 +12219,32 @@ setInterval(() => {
         reply({ ok: false, error: "failed" });
       }
     });
+
+    // 2026-12-18 日次 #17: 提出の create を Game 行ロックの中で行い、
+    // status / currentStep が割り当て判定時と一致すること・提出者が
+    // 在籍中であることを再確認する。読み取りと create の間にステップが
+    // 進んだ・発表/終了へ遷移した場合は wrong-step で弾き、遅延提出の
+    // 行が遷移後に追加されないようにする (advanceGameStep の更新も
+    // Game 行をロックするため直列化される)。REST 版は gameApi.ts。
+    async function createGameStepChecked(game, assignment, userId, data) {
+      try {
+        return await prisma.$transaction(async (tx) => {
+          const locked = await tx.$queryRaw`SELECT id FROM "Game" WHERE id = ${game.id} FOR UPDATE`;
+          if (!locked || locked.length === 0) return { ok: false, error: "not-found" };
+          const current = await tx.game.findUnique({ where: { id: game.id }, select: { status: true, currentStep: true } });
+          if (!current || current.status !== game.status || current.currentStep !== assignment.stepIndex) {
+            return { ok: false, error: "wrong-step" };
+          }
+          const me = await tx.gamePlayer.findUnique({ where: { gameId_userId: { gameId: game.id, userId } } });
+          if (!me || me.leftAt) return { ok: false, error: "not-player" };
+          await tx.gameStep.create({ data });
+          return { ok: true };
+        });
+      } catch (e) {
+        if (e && e.code === "P2002") return { ok: false, error: "already-submitted" };
+        throw e;
+      }
+    }
 
     async function submitGameText(socket, payload, acknowledge, expectedKind) {
       const reply = typeof acknowledge === "function" ? acknowledge : () => {};
@@ -11957,14 +12275,10 @@ setInterval(() => {
         // 専用にする。片方が先に作ればもう片方は P2002 になり
         // already-submitted を返す (upsert の update はやめる。REST 側と同一の方針)。
         const submitMode = normalizeGarticMode(game.mode);
-        try {
-          await prisma.gameStep.create({
-            data: { chainId: assignment.chainId, stepIndex: assignment.stepIndex, kind: gameStepDbKind(assignment.stepIndex, submitMode), authorId: userId, text },
-          });
-        } catch (e) {
-          if (e && e.code === "P2002") return reply({ ok: false, error: "already-submitted" });
-          throw e;
-        }
+        const created = await createGameStepChecked(game, assignment, userId, {
+          chainId: assignment.chainId, stepIndex: assignment.stepIndex, kind: gameStepDbKind(assignment.stepIndex, submitMode), authorId: userId, text,
+        });
+        if (!created.ok) return reply(created);
         const fresh = await loadGameFull(gameId);
         if (fresh) emitGameState(fresh);
         reply({ ok: true, gameId, submitted: true });
@@ -12011,14 +12325,10 @@ setInterval(() => {
         // Score の「最初のお題」として使う。s>=1 の絵には文は付けない。
         const drawMode = normalizeGarticMode(game.mode);
         const subjectText = drawMode === "knockoff" && assignment.stepIndex === 0 ? (assignment.sourceText ?? null) : null;
-        try {
-          await prisma.gameStep.create({
-            data: { chainId: assignment.chainId, stepIndex: assignment.stepIndex, kind: "drawing", authorId: userId, imageUrl, text: subjectText },
-          });
-        } catch (e) {
-          if (e && e.code === "P2002") return reply({ ok: false, error: "already-submitted" });
-          throw e;
-        }
+        const created = await createGameStepChecked(game, assignment, userId, {
+          chainId: assignment.chainId, stepIndex: assignment.stepIndex, kind: "drawing", authorId: userId, imageUrl, text: subjectText,
+        });
+        if (!created.ok) return reply(created);
         const fresh = await loadGameFull(gameId);
         if (fresh) emitGameState(fresh);
         reply({ ok: true, gameId, submitted: true });
@@ -12061,6 +12371,9 @@ setInterval(() => {
         if (gameRateLimited(`game:reveal:${socket.data.userId}`, 10, 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
         const game = await loadGameFull(gameId);
         if (!game) return reply({ ok: false, error: "not-found" });
+        // 2026-12-18 日次 #17: 除名・退出したプレイヤーが全チェーンを
+        // 取得できないよう、チャンネル参加権限も確認する。
+        if (!(await canJoinChannel(socket.data.userId, game.channelId))) return reply({ ok: false, error: "denied" });
         if (game.status !== "reveal") return reply({ ok: false, error: "not-reveal" });
         const isPlayer = (game.players || []).some((p) => p.userId === socket.data.userId);
         const isSpectator = !isPlayer && !!gameSpectators.get(gameId)?.has(socket.data.userId);
@@ -12287,6 +12600,7 @@ setInterval(() => {
           firstTo, handicaps, underdogBoost,
           // V-2417-NEW1: ポーズの状態 (pauseCount は試合ごとの回数)。
           pauseCount: [0, 0], pauseTick: -1, pauseTimer: null, pauseUntilMs: 0,
+          userPausedBy: null, disconnectPausedSlots: [], // O-NEW216
           // N-FFA-ONLINE: 乱闘の人数 (2 = 従来の 1v1)。
           maxPlayers, stageMode, stagePicks, fsMeterOn, itemsOn, teamMode, teamAttack, launchRate, hazardsOn, teams, coop: !!coopCharId,
           // N-ARENA: アリーナ情報 (非アリーナでも値は入るが、挙動は変わらない)。
@@ -12437,9 +12751,14 @@ setInterval(() => {
           if (match.status === "paused") {
             // N-FFA-ONLINE: 自分以外に生きているソケットがあれば再開する
             // (1v1 では従来の相手スロット判定と同一)。
-            const anyOtherLive = match.players.some((p, i) => i !== existingSlot && p && p.socketId);
+            // O-NEW216: 外すのは自分の切断ポーズ原因だけ。ユーザーポーズ
+            // や他人の切断原因が残れば試合は止まったままにする。
+            const anyOtherLive = match.players.some((p, i) => i !== existingSlot && p && (p.socketId || (match.cpuSlots && match.cpuSlots[i])));
+            // 先に戻っていた人の原因も一緒に外す (その人は戻った時点で
+            // 相手不在だったため原因が残っている)。CPU代打中の原因も外す。
+            const liveSlots = match.players.map((p, i) => (p && (p.socketId || (match.cpuSlots && match.cpuSlots[i])) ? i : -1)).filter((i) => i >= 0);
             if (anyOtherLive) {
-              match.status = "fighting";
+              fighterReleaseDisconnectPause(match, liveSlots);
               io.to("fighter:" + match.id).emit("fighter:opponent-reconnected", { matchId: match.id, slot: existingSlot + 1 });
             } else {
               io.to(socket.id).emit("fighter:opponent-disconnected", { matchId: match.id });
@@ -13269,6 +13588,9 @@ setInterval(() => {
         // 失敗した試行も数える (不正ペイロードの連投も制限するため)。
         if (gameRateLimited("fighter:replay-upload:" + socket.data.userId, 10, 60 * 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
         const data = payload && payload.data;
+        // O-NEW212: タイトルはホワイトリスト化前に取り出す (data.title は落ちる)。
+        const replayTitleRaw = payload && typeof payload.title === "string" ? payload.title : (data && typeof data.title === "string" ? data.title : "");
+        const replayTitle = replayTitleRaw.trim() ? replayTitleRaw.trim().slice(0, 100) : null;
         if (!data || typeof data !== "object" || !Array.isArray(data.frames) || data.frames.length === 0) return reply({ ok: false, error: "failed" });
         const size = Buffer.byteLength(JSON.stringify(data), "utf8");
         if (size > 2 * 1024 * 1024) return reply({ ok: false, error: "too-large" });
@@ -13375,7 +13697,7 @@ setInterval(() => {
           if (c >= 20) return null;
           return prisma.fighterReplay.create({ data: {
             userId: socket.data.userId,
-            title: typeof data.title === "string" ? data.title.slice(0, 100) : null,
+            title: replayTitle, // O-NEW212
             stageId: data.stageId,
             playerCount: data.players.length,
             data,
@@ -13581,7 +13903,10 @@ setInterval(() => {
         let row = null;
         for (let attempt = 0; attempt < 3 && !row; attempt++) {
           const seenIds = [...new Set([...dbSeenIds, ...fighterSpecSeenIds(socket.data.userId)])];
-          const specWhere = { userId: { not: socket.data.userId }, ...(seenIds.length ? { id: { notIn: seenIds } } : {}) };
+          // O-NEW221: タイトル付きリプレイは抽選対象から外す。タイトルは
+          // 自由文で勝者を書けるため、一覧で見たタイトルから結果が
+          // 分かる形にしない (一覧・検索・再生自体は従来通り)。
+          const specWhere = { userId: { not: socket.data.userId }, OR: [{ title: null }, { title: "" }], ...(seenIds.length ? { id: { notIn: seenIds } } : {}) };
           const count = await prisma.fighterReplay.count({ where: specWhere });
           if (!count) return reply({ ok: false, error: "no-replay" });
           const skip = Math.floor(Math.random() * count);
@@ -13605,8 +13930,11 @@ setInterval(() => {
         const specTotalTicks = row.data && typeof row.data === "object" && typeof row.data.total === "number" ? row.data.total : 0;
         const predictWindowMs = Math.round(Math.max(30, Math.min(180, (specTotalTicks / 120) * 0.25)) * 1000);
         const predictDeadlineAt = Date.now() + predictWindowMs;
-        fighterSpecIssued.set(socket.data.userId + "\n" + row.id, { at: Date.now(), predictDeadlineAt });
-        return reply({ ok: true, id: row.id, title: row.title, stageId: row.stageId, playerCount: row.playerCount, createdAt: row.createdAt.getTime(), predictDeadlineAt, data: fighterStripReplayResult(row.data) });
+        // O-NEW213: 照合期限は再生時間＋30分 (最低30分・最大6時間)。
+        const specExpiresAt = Date.now() + Math.min(6 * 60 * 60 * 1000, Math.max(30 * 60 * 1000, (specTotalTicks / 120) * 1000 + 30 * 60 * 1000));
+        fighterSpecIssued.set(socket.data.userId + "\n" + row.id, { at: Date.now(), predictDeadlineAt, expiresAt: specExpiresAt });
+        // O-NEW221: ack にタイトルを含めない (予想の答え漏洩経路)。
+        return reply({ ok: true, id: row.id, stageId: row.stageId, playerCount: row.playerCount, createdAt: row.createdAt.getTime(), predictDeadlineAt, data: fighterStripReplayResult(row.data) });
       } catch { return reply({ ok: false, error: "failed" }); }
     });
     // N-0706-NEW8: 勝者予想の記録 (1ユーザー1リプレイにつき1件。O-NEW129:
@@ -13660,6 +13988,7 @@ setInterval(() => {
           winner: nextWinner,
           secondPlace: nextSecond,
           at: Date.now(),
+          expiresAt: issuedRec.expiresAt, // O-NEW213
         });
         fighterSpecMarkSeen(socket.data.userId, replayId); // O-NEW199
         return reply({ ok: true, replayId, winner: nextWinner, secondPlace: nextSecond });
@@ -14117,15 +14446,36 @@ setInterval(() => {
           }
         }
         if (kickedKinds.length > 0) fighterEmitArenaUpdate(match);
-        const slot = match.players.findIndex((p) => p && p.userId === targetUserId);
+        // O-NEW217: 協力参加者は同一ユーザーの全スロットが対象
+        // (最初の1つだけ空けると相方が残って除名が効かなかった)。
+        const targetSlots = match.players.map((p, i) => (p && p.userId === targetUserId ? i : -1)).filter((i) => i >= 0);
+        const slot = targetSlots.length > 0 ? targetSlots[0] : -1;
         if (slot < 0) {
           if (kickedKinds.length === 0) return reply({ ok: false, error: "not-found" });
           // O-NEW175/188: 全所属を外したのでボイス在籍も外す。
           fighterArenaVoiceRemoveUser(match, targetUserId, true);
           return reply({ ok: true, kicked: kickedKinds[0], kickedKinds });
         }
-        const targetSocket = match.players[slot].socketId ? io.sockets.sockets.get(match.players[slot].socketId) : null;
-        if (!targetSocket) return reply({ ok: false, error: "opponent-gone" });
+        const targetSocket = targetSlots.map((i) => match.players[i].socketId).filter(Boolean)
+          .map((sid) => io.sockets.sockets.get(sid)).find(Boolean) || null;
+        // O-NEW214: 切断猶予中・CPU代打中 (ソケット不在) でもスロット単位で
+        // キックを進める。試合中アリーナは下の無効化経路がソケット不在でも
+        // 動く。待機中・終了後はスロットを空けて除名を確定させる
+        // (部分除名だけ先に確定する形にしない)。
+        if (!targetSocket && !(match.arena && (match.status === "fighting" || match.status === "paused"))) {
+          for (const i of targetSlots) {
+            match.players[i] = null;
+            if (match.colors) match.colors[i] = 0;
+            if (Array.isArray(match.cpuSlots)) match.cpuSlots[i] = false;
+          }
+          fighterArenaVoiceRemoveUser(match, targetUserId, true);
+          if (match.status === "waiting") {
+            for (const i of targetSlots) fighterArenaPromoteQueueToSlot(match, i);
+            fighterEmitLobby(match);
+          }
+          if (fighterMatches.has(match.id)) fighterEmitArenaUpdate(match);
+          return reply({ ok: true, kicked: "player" });
+        }
         // N-0706-NEW4: アリーナで試合中のプレイヤーキックは「全員をアリーナへ
         // 戻す」扱いにする (本家 SmashWiki「Battle Arena」)。試合は無かったことに
         // なり、キックされた側の敗北・切断ペナルティ記録は付けない (fighterEndMatch /
@@ -14133,7 +14483,7 @@ setInterval(() => {
         // 非アリーナのキックは従来通り leave 経路 (不戦敗扱い)。
         if (match.arena && (match.status === "fighting" || match.status === "paused")) {
           const kickedName = match.players[slot] ? match.players[slot].name : "";
-          notifyKicked(match.players[slot].socketId); // O-NEW188: 二重通知を避ける
+          for (const i of targetSlots) notifyKicked(match.players[i] ? match.players[i].socketId : null); // O-NEW188/217
           // O-NEW89: 試合中のプレイヤーキックでは、キックされた userId を
           // このアリーナ (match オブジェクト) に記録し、同じアリーナへの
           // 再入場を拒否する (fighter:join / fighter:spectate /
@@ -14151,7 +14501,7 @@ setInterval(() => {
           match.kickedUserIds.add(targetUserId);
           // O-NEW175: 試合中キックでもボイス在籍を外す (再入場禁止と対)。
           fighterArenaVoiceRemoveUser(match, targetUserId, true);
-          fighterArenaKickReturnToLobby(match, slot);
+          fighterArenaKickReturnToLobby(match, targetSlots); // O-NEW217
           fighterArenaLogPush(match, "kick", `${kickedName} をキックしたため試合を中断しアリーナに戻りました`, socket.data.displayName || "ホスト");
           fighterEmitToArenaMembers(match, "fighter:arena-match-voided", { matchId: match.id, kickedUserId: targetUserId, kickedName });
           fighterEmitLobby(match);
@@ -14822,6 +15172,16 @@ setInterval(() => {
         if (otherMatchQueueCommit && (otherMatchQueueCommit.status === "fighting" || otherMatchQueueCommit.status === "paused")) {
           return reply({ ok: false, error: "in-match" });
         }
+        // O-NEW218: 確定直前に重複を再確認する。2タブ同時参加では
+        // 両方とも冒頭の重複チェックを通過し、await の間に片方が
+        // 登録を終えるため、ここで見直さないと2件入る。
+        if (match.kickedUserIds instanceof Set && match.kickedUserIds.has(userId)) return reply({ ok: false, error: "kicked" });
+        if (match.players.some((p) => p && p.userId === userId)) return reply({ ok: false, error: "in-match" });
+        if (match.waitingQueue.some((q) => q.userId === userId)) {
+          fighterClearOtherAffiliations(socket, match, { keepQueueInKeep: true, keepPendingInKeep: true });
+          fighterArenaRebindQueue(match, socket);
+          return reply({ ok: true, action: "already-queued", position: match.waitingQueue.findIndex((q) => q.userId === userId) + 1 });
+        }
         fighterClearOtherAffiliations(socket, match, { keepQueueInKeep: true, keepPendingInKeep: true });
         const charId = typeof payload?.charId === "string" && Object.hasOwn(FIGHTER_CHARACTERS, payload.charId) ? payload.charId : "mario";
         const name = socket.data.displayName || "参加者";
@@ -15276,6 +15636,7 @@ setInterval(() => {
           match.pauseCount = [0, 0];
           match.pauseTick = -1;
           match.pauseUntilMs = 0;
+          match.userPausedBy = null; match.disconnectPausedSlots = []; // O-NEW216
           match.inputQueue = [[], []];
           match.lastApplied = [{ ...FIGHTER_EMPTY_INPUT }, { ...FIGHTER_EMPTY_INPUT }];
           match.dropCount = [0, 0];
@@ -18391,7 +18752,7 @@ setInterval(() => {
           const aY = rawActive.y;
           if (typeof aKind !== "string" || !/^[IOTSZJL]$/.test(aKind)) return invalidState();
           if (!Number.isInteger(aRot) || aRot < 0 || aRot > 3) return invalidState();
-          if (!Number.isInteger(aX) || aX < 0 || aX > 9) return invalidState();
+          if (!Number.isInteger(aX) || aX < -3 || aX > 9) return invalidState(); // 形状枠の左上座標のため壁際では負になる
           if (!Number.isInteger(aY) || aY < 0 || aY > 21) return invalidState();
           active = { kind: aKind, rot: aRot, x: aX, y: aY };
         }
@@ -18562,6 +18923,8 @@ setInterval(() => {
         if (match.status !== "finished") return reply({ ok: false, error: "not-finished" });
         const other = tetrisOtherPlayer(match, userId);
         if (!other) return reply({ ok: false, error: "not-playing" });
+        // 相手が切断済みなら再戦を始めない (2026-12-17)。
+        if (!io.sockets.sockets.has(other.socketId)) return reply({ ok: false, error: "opponent-disconnected" });
         const accept = payload?.accept;
         if (accept === true) {
           if (match.rematchFrom !== other.userId) return reply({ ok: false, error: "no-request" });
@@ -18578,7 +18941,7 @@ setInterval(() => {
             if (!p) continue;
             p.ready = true;
             p.lastStateSeq = 0;
-            p.lastStateAt = 0;
+            p.lastStateAt = match.startedAt;
             p.lastState = null;
             p.lastGarbageSeq = 0;
             p.lastGarbageAt = 0;

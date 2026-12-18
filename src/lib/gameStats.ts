@@ -226,6 +226,9 @@ function saveStats(stats: GameStats) {
 
 export function resetStats() {
   saveStats(defaultStats());
+  // 未送信キューと送信済みスコアも消す。残すとリセット後に旧記録が
+  // 再投稿されて復活したり、旧ベスト未満の新記録が二度と送られなくなる。
+  clearResultQueueAndSynced();
 }
 
 // ---- レベル ----
@@ -468,15 +471,21 @@ export function updateScoreRecord(key: string, value: number) {
     // クリッカーの累計は 2.1B をすぐに超え、ランキングが上限に張り付いていた)。
     const syncGame = SCORE_SYNC_GAMES[key];
     const effective = Math.max(value, stats.records[key] ?? 0);
-    if (syncGame && effective > loadSyncedScores()[key]) {
+    // synced スコアはアカウント別。現在のユーザーが分からない/未ログイン
+    // なら送らない (別アカウントの記録にしない)。
+    void (async () => {
+      const userId = await resolveCurrentUserId();
+      if (!userId) return;
+      if (syncGame && effective > loadSyncedScores(userId)[key]) {
       // 2026-12-11 日次スイープ #2/#19: ベストスコアの同期は「score」行で送る。
       // 以前の "draw" 行は reportGameResult の win/loss 行と別行になり、
       // played が 2 回数えられていた。score 行は集計で played に数えず、
       // _max.score にだけ寄与する (leaderboard / my-ranks 側で対応済み)。
-      syncResultToServer(syncGame, "score", {
-        record: { key, value: Math.min(effective, 1e300) },
-      });
-    }
+        syncResultToServer(syncGame, "score", {
+          record: { key, value: Math.min(effective, 1e300) },
+        }, userId);
+      }
+    })();
   }
 }
 
@@ -484,6 +493,7 @@ export function updateScoreRecord(key: string, value: number) {
  * 失敗してもローカルのリセットは止めない (呼び出し側で void で呼ぶこと)。 */
 export async function resetServerResults(): Promise<boolean> {
   if (typeof window === "undefined" || typeof fetch !== "function") return false;
+  clearResultQueueAndSynced();
   try {
     const res = await fetch("/api/games/results", { method: "DELETE" });
     return res.ok;
@@ -539,17 +549,50 @@ type QueuedResult = {
   /** updateScoreRecord の記録キー (送信成功時に synced へ記録。サーバーへは送らない)。 */
   syncKey?: string;
   queuedAt?: number;
+  /** 記録したアカウント。送信時に現在のユーザーと不一致なら捨てる。 */
+  userId?: string;
 };
 
-/** 記録キーごとに「最後にサーバー送信成功した値」。未送信は -Infinity 扱い。 */
-function loadSyncedScores(): Record<string, number> {
+// 現在のユーザー ID の解決 (NextAuth セッション)。null = 未ログイン、
+// undefined = 判定できない (通信失敗)。短時間キャッシュするが、
+// キュー送信 (flush) では強制的に取り直す (アカウント切替対策)。
+let cachedUserId: { id: string | null; at: number } | null = null;
+async function resolveCurrentUserId(force = false): Promise<string | null | undefined> {
+  if (typeof window === "undefined" || typeof fetch !== "function") return undefined;
+  if (!force && cachedUserId && Date.now() - cachedUserId.at < 30_000) return cachedUserId.id;
+  try {
+    const res = await fetch("/api/auth/session");
+    if (!res.ok) return undefined;
+    const data = await res.json().catch(() => null);
+    const id = typeof data?.user?.id === "string" && data.user.id ? data.user.id : null;
+    cachedUserId = { id, at: Date.now() };
+    return id;
+  } catch {
+    return undefined;
+  }
+}
+
+/** 戦績リセット用: 送信キューと送信済みスコアを両方消す。 */
+function clearResultQueueAndSynced() {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(RESULT_QUEUE_KEY);
+    window.localStorage.removeItem(SYNCED_SCORES_KEY);
+  } catch {
+    /* noop */
+  }
+}
+
+/** 記録キーごとに「最後にサーバー送信成功した値」。未送信は -Infinity 扱い。
+ * 保存形式は { userId, scores } で、別アカウント (旧形式含む) の値は使わない。 */
+function loadSyncedScores(userId: string): Record<string, number> {
   if (typeof window === "undefined") return {};
   try {
     const raw = window.localStorage.getItem(SYNCED_SCORES_KEY);
     const parsed = raw ? JSON.parse(raw) : null;
     const out: Record<string, number> = {};
-    if (parsed && typeof parsed === "object") {
-      for (const [k, v] of Object.entries(parsed)) {
+    if (parsed && typeof parsed === "object" && parsed.userId === userId && parsed.scores && typeof parsed.scores === "object") {
+      for (const [k, v] of Object.entries(parsed.scores)) {
         if (typeof v === "number" && Number.isFinite(v)) out[k] = v;
       }
     }
@@ -559,20 +602,20 @@ function loadSyncedScores(): Record<string, number> {
   }
 }
 
-function markScoreSynced(key: string, value: number) {
-  if (typeof window === "undefined") return;
+function markScoreSynced(key: string, value: number, userId: string | undefined) {
+  if (typeof window === "undefined" || !userId) return;
   try {
     const cur: Record<string, number> = {};
     const raw = window.localStorage.getItem(SYNCED_SCORES_KEY);
     const parsed = raw ? JSON.parse(raw) : null;
-    if (parsed && typeof parsed === "object") {
-      for (const [k, v] of Object.entries(parsed)) {
+    if (parsed && typeof parsed === "object" && parsed.userId === userId && parsed.scores && typeof parsed.scores === "object") {
+      for (const [k, v] of Object.entries(parsed.scores)) {
         if (typeof v === "number" && Number.isFinite(v)) cur[k] = v;
       }
     }
     if (value > (cur[key] ?? -Infinity)) {
       cur[key] = value;
-      window.localStorage.setItem(SYNCED_SCORES_KEY, JSON.stringify(cur));
+      window.localStorage.setItem(SYNCED_SCORES_KEY, JSON.stringify({ userId, scores: cur }));
     }
   } catch {
     /* noop */
@@ -616,12 +659,15 @@ function saveResultQueue(queue: QueuedResult[]) {
 /** 失敗分をキューへ。score 行は同一ゲームで最大値だけ残す (古い小さい値で
  * レート制限を食わない)。 */
 function enqueueResult(body: QueuedResult) {
+  // アカウント不明の記録はキューに入れない (次にログインした別人の
+  // 記録になってしまうため)。
+  if (!body.userId) return;
   let queue = loadResultQueue();
   if (body.result === "score" && typeof body.score === "number") {
     queue = queue.filter(
-      (e) => !(e.result === "score" && e.game === body.game && (e.score ?? -Infinity) <= body.score!),
+      (e) => !(e.result === "score" && e.game === body.game && e.userId === body.userId && (e.score ?? -Infinity) <= body.score!),
     );
-    if (queue.some((e) => e.result === "score" && e.game === body.game && (e.score ?? -Infinity) > body.score!)) {
+    if (queue.some((e) => e.result === "score" && e.game === body.game && e.userId === body.userId && (e.score ?? -Infinity) > body.score!)) {
       saveResultQueue(queue);
       return;
     }
@@ -634,7 +680,7 @@ function enqueueResult(body: QueuedResult) {
 // 再送されて 30回/分のレート制限を食い、新しいベストまで 429 で
 // 弾かれてランキングが更新されなかった。429/5xx/通信失敗だけ再試行する。
 async function postGameResultOnce(body: QueuedResult): Promise<"ok" | "drop" | "retry"> {
-  const { syncKey, queuedAt: _q, ...payload } = body;
+  const { syncKey, queuedAt: _q, userId: _u, ...payload } = body;
   try {
     const res = await fetch("/api/games/results", {
       method: "POST",
@@ -642,7 +688,7 @@ async function postGameResultOnce(body: QueuedResult): Promise<"ok" | "drop" | "
       body: JSON.stringify(payload),
     });
     if (res.ok) {
-      if (syncKey && typeof body.score === "number") markScoreSynced(syncKey, body.score);
+      if (syncKey && typeof body.score === "number") markScoreSynced(syncKey, body.score, body.userId);
       try {
         window.dispatchEvent(new CustomEvent(RESULT_SYNCED_EVENT, { detail: { game: body.game } }));
       } catch {
@@ -660,11 +706,19 @@ async function postGameResultOnce(body: QueuedResult): Promise<"ok" | "drop" | "
 
 function postGameResult(body: QueuedResult, attempt = 0): void {
   if (typeof window === "undefined" || typeof fetch !== "function") return;
-  void postGameResultOnce(body).then((r) => {
+  void (async () => {
+    // 記録したアカウントと現在のログインが一致するときだけ送る。
+    // 未ログイン (null) の記録は捨てる。判定不能 (undefined) でも
+    // 既に userId が刻まれていれば送る (サーバー側セッションが正)。
+    const current = await resolveCurrentUserId();
+    if (current === null) return;
+    if (current && body.userId && body.userId !== current) return;
+    const stamped: QueuedResult = body.userId ? body : current ? { ...body, userId: current } : body;
+    const r = await postGameResultOnce(stamped);
     if (r !== "retry") return;
-    if (attempt === 0) setTimeout(() => postGameResult(body, 1), 3000);
-    else enqueueResult(body);
-  });
+    if (attempt === 0) setTimeout(() => postGameResult(stamped, 1), 3000);
+    else enqueueResult(stamped);
+  })();
 }
 
 let flushingQueue = false;
@@ -673,8 +727,17 @@ let flushingQueue = false;
  * 残りはキューに戻す。 */
 export async function flushGameResultQueue(): Promise<void> {
   if (typeof window === "undefined" || typeof fetch !== "function" || flushingQueue) return;
-  const queue = loadResultQueue();
-  if (queue.length === 0) return;
+  const all = loadResultQueue();
+  if (all.length === 0) return;
+  // 現在のアカウントの記録だけ送る。別アカウント・旧形式 (userId 無し) は
+  // 捨てる。判定不能ならキューを残して次回に回す。
+  const current = await resolveCurrentUserId(true);
+  if (current === undefined) return;
+  const queue = current ? all.filter((e) => e.userId === current) : [];
+  if (queue.length === 0) {
+    saveResultQueue([]);
+    return;
+  }
   flushingQueue = true;
   saveResultQueue([]);
   const remain: QueuedResult[] = [];
@@ -697,7 +760,7 @@ function flushResultQueue(): void {
   void flushGameResultQueue();
 }
 
-function syncResultToServer(game: GameKey, result: ServerResult, options: RecordOptions) {
+function syncResultToServer(game: GameKey, result: ServerResult, options: RecordOptions, userId?: string) {
   if (typeof window === "undefined" || typeof fetch !== "function") return;
   const resultForServer = result === "lose" ? "loss" : result;
   const post = (score: number | undefined) => {
@@ -711,6 +774,7 @@ function syncResultToServer(game: GameKey, result: ServerResult, options: Record
       ...(game === "minesweeper" && options.difficulty ? { difficulty: options.difficulty } : {}),
       ...(options.opponentId ? { opponentId: options.opponentId } : {}),
       ...(resultForServer === "score" && rec?.key ? { syncKey: rec.key } : {}),
+      ...(userId ? { userId } : {}),
     });
   };
   let score: number | undefined;

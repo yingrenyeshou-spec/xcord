@@ -31,6 +31,7 @@ import { updateScoreRecord, resetClickerRecord } from "@/lib/gameStats";
 import { flushPendingSaves, loadProgress, saveProgress } from "@/lib/accountSync";
 import {
   CLICKER_SERVER_SAVE_MS,
+  SAVE_KEY,
   SAVE_VERSION,
   emptySave,
   hasValidClickerSave,
@@ -115,6 +116,74 @@ const SOUND_KEY = "xcord.clicker.sound";
 /** 演出設定 (しっかり/控えめ) の保存キー。ゲームのセーブとは別キー。 */
 const EFFECTS_KEY = "xcord.clicker.effects";
 const TICK_MS = 100;
+
+/** 勝負の状態 (賭け金は開始時に所持金から引かれる)。 */
+type Wager = { bet: number; endsAt: number; clicks: number; rate: number };
+/** ローカルセーブ (SAVE_KEY) の持ち主 (ユーザーID or "guest") を記録するキー。 */
+const SAVE_OWNER_KEY = "xcord.clicker.save.owner";
+const saveStashKey = (owner: string) => `xcord.clicker.save.${owner}`;
+const wagerStorageKey = (owner: string) => `xcord.clicker.wager.${owner}`;
+
+/**
+ * 2026-12-18 日次 #4: ローカルセーブは1枠しかないため、持ち主が変わったら
+ * 前の持ち主のセーブを退避し、新しい持ち主の退避分 (あれば) を戻す。
+ * これをしないと A→B 切替で A の進捗が B の候補になり、B のサーバー
+ * セーブへ上書きされる。未ログイン ("guest") → ログイン時は、その端末で
+ * 遊んだ進捗を引き継ぐ (そのアカウントの退避分がある場合を除く)。
+ */
+function prepareLocalSaveForOwner(owner: string): void {
+  try {
+    const prevOwner = window.localStorage.getItem(SAVE_OWNER_KEY);
+    if (prevOwner && prevOwner !== owner) {
+      const adoptPrev =
+        (prevOwner === "guest" || prevOwner === "auth") &&
+        owner !== "guest" &&
+        !window.localStorage.getItem(saveStashKey(owner));
+      if (!adoptPrev) {
+        const raw = window.localStorage.getItem(SAVE_KEY);
+        if (raw) window.localStorage.setItem(saveStashKey(prevOwner), raw);
+        const stash = window.localStorage.getItem(saveStashKey(owner));
+        if (stash) window.localStorage.setItem(SAVE_KEY, stash);
+        else window.localStorage.removeItem(SAVE_KEY);
+      }
+    }
+    window.localStorage.setItem(SAVE_OWNER_KEY, owner);
+  } catch {
+    /* localStorage が使えなくても遊べる */
+  }
+}
+
+/**
+ * 2026-12-18 日次 #20: 勝負中に閉じても賭け金が没収されないよう、
+ * 勝負の状態を持ち主ごとに保存する。再開時に残り時間があれば続行し、
+ * 切れていれば賭け金を返金する (閉じている間はクリックできないため)。
+ */
+function persistWager(owner: string | null, w: Wager | null): void {
+  if (!owner) return;
+  try {
+    if (w) window.localStorage.setItem(wagerStorageKey(owner), JSON.stringify(w));
+    else window.localStorage.removeItem(wagerStorageKey(owner));
+  } catch {
+    /* 保存できなくても遊べる */
+  }
+}
+
+function readWager(owner: string): Wager | null {
+  try {
+    const raw = window.localStorage.getItem(wagerStorageKey(owner));
+    if (!raw) return null;
+    const w = JSON.parse(raw) as Partial<Wager>;
+    if (
+      typeof w.bet !== "number" || !Number.isFinite(w.bet) || w.bet <= 0 ||
+      typeof w.endsAt !== "number" || !Number.isFinite(w.endsAt) ||
+      typeof w.clicks !== "number" || !Number.isFinite(w.clicks) || w.clicks < 0 ||
+      typeof w.rate !== "number" || !Number.isFinite(w.rate)
+    ) return null;
+    return { bet: w.bet, endsAt: w.endsAt, clicks: Math.floor(w.clicks), rate: w.rate };
+  } catch {
+    return null;
+  }
+}
 /** コンボが続く猶予 (この間隔以内にクリックするとコンボ継続) */
 const COMBO_WINDOW_MS = 1500;
 /** コンボブースト中の猶予倍率 */
@@ -280,8 +349,6 @@ export function formatNumber(n: number): string {
     v /= 1000;
     i += 1;
   }
-  // 単位表の末尾 (Td) を超えたときは桁あふれ表示を避けて指数表記へ。
-  if (v >= 1000) return n.toExponential(2);
   return `${v.toFixed(v < 10 ? 2 : v < 100 ? 1 : 0)}${units[i]}`;
 }
 
@@ -1108,7 +1175,12 @@ export default function ClickerGame() {
   const [state, setState] = useState<Save>(emptySave);
   const [loaded, setLoaded] = useState(false);
   /** アカウント同期用のセッション状態 (未ログイン時はサーバーへ送らない)。 */
-  const { status: sessionStatus } = useSession();
+  const { data: session, status: sessionStatus } = useSession();
+  // 2026-12-18 日次 #4: 読み込み・同期はユーザーIDキーで行う。セッション
+  // 確定前は null、未ログインは "guest"。ID が変わったら再ロードする。
+  const sessionUserId = (session?.user as { id?: string } | undefined)?.id ?? null;
+  const sessionKey =
+    sessionStatus === "loading" ? null : sessionStatus === "authenticated" ? (sessionUserId ?? "auth") : "guest";
   const [buyAmount, setBuyAmount] = useState<1 | 10 | 100>(1);
   const [tab, setTab] = useState<Tab>("play");
   /** 転生時に切り替えるプレイスタイルの予約 (null = 変更なし)。 */
@@ -1135,7 +1207,7 @@ export default function ClickerGame() {
   const [comboBoostUntil, setComboBoostUntil] = useState(0);
   const [golden, setGolden] = useState<{ id: number; x: number; y: number; expiresAt: number; spawnedAt: number; type: GoldenType } | null>(null);
   /** 勝負 (60 秒間クリックしてゲージをためる。運だけではなく行動で結果が決まる)。 */
-  const [wager, setWager] = useState<{ bet: number; endsAt: number; clicks: number; rate: number } | null>(null);
+  const [wager, setWager] = useState<Wager | null>(null);
   /** 勝負で選んだ賭け率 (所持金の 1% / 5% / 10%)。 */
   const [wagerRate, setWagerRate] = useState<0.01 | 0.05 | 0.1>(0.05);
   /** 生産ブースト (勝負の成功報酬・おかえりブースト・再出発ブーストで共通利用。セッション限定)。 */
@@ -1164,10 +1236,18 @@ export default function ClickerGame() {
   const effectsRef = useRef<"full" | "calm">("full");
   const popId = useRef(0);
   const stateRef = useRef<Save>(state);
-  /** マウント時のサーバー読み込みが済んだか (済むまでサーバーへ送らない)。 */
+  /** サーバー読み込みが済んだか (済むまでサーバーへ送らない)。 */
   const serverSyncedRef = useRef(false);
-  /** マウント時の読み込みを 1 回だけ走らせるためのガード。 */
-  const mountDoneRef = useRef(false);
+  /** 今の state を読み込んだ持ち主キー (ユーザーID / "guest")。 */
+  const loadedForRef = useRef<string | null>(null);
+  /** 読み込みが完了した持ち主キー (途中でセッションが変わって中断された
+   * 読み込みを、同じキーに戻ったときにやり直せるように分ける)。 */
+  const loadCompletedForRef = useRef<string | null>(null);
+  /** 現在のセッションキー。保存系のガード判定に使う (レンダー中に更新し、
+   * アカウント切替時の effect クリーンアップ保存が新アカウントへ
+   * 旧 state を送らないようにする)。 */
+  const sessionKeyRef = useRef<string | null>(null);
+  sessionKeyRef.current = sessionKey;
   /** 最後にサーバーへ送った時刻 (30秒スロットル用)。 */
   const lastServerSaveRef = useRef(0);
   const comboRef = useRef(0);
@@ -1188,7 +1268,7 @@ export default function ClickerGame() {
   const chainRef = useRef(false);
   const soundRef = useRef(true);
   const goldenRef = useRef<{ id: number; x: number; y: number; expiresAt: number; spawnedAt: number; type: GoldenType } | null>(null);
-  const wagerRef = useRef<{ bet: number; endsAt: number; clicks: number; rate: number } | null>(null);
+  const wagerRef = useRef<Wager | null>(null);
   const boostRef = useRef<{ until: number; mult: number; label: string } | null>(null);
   const nextGoldenAtRef = useRef(0);
   const multsRef = useRef<Mults>(computeMults(emptySave()));
@@ -1198,6 +1278,10 @@ export default function ClickerGame() {
   /** 生産ループで溜めた未反映の生産 (500ms ごとに state へ反映) */
   const pendingRef = useRef({ coins: 0, earned: 0, earnedRun: 0, playSeconds: 0, bestPerSecond: 0 });
   const tickCountRef = useRef(0);
+  /** 生産ループが最後に回った時刻 (タブ非表示・スリープの検出用)。 */
+  const lastTickWallRef = useRef(0);
+  /** 離席補填済みの時刻 (visibilitychange と大 dt の二重補填防止)。 */
+  const awayCompensatedUntilRef = useRef(0);
 
   useEffect(() => {
     stateRef.current = state;
@@ -1332,67 +1416,120 @@ export default function ClickerGame() {
   }, []);
 
   // 読み込み + オフライン収入 + デイリーボーナスの確認
-  // アカウント同期: マウント時にサーバー側の進捗も読み、lastSeen が新しい方を採用する
-  // (同値・古い・不正な場合はローカル維持)。セッション確定 (loading 終了) を待ってから
-  // 1 回だけ走らせる。読み込みが終わるまで loaded にならないため、保存との競合は起きない。
+  // アカウント同期: サーバー側の進捗も読み、lastSeen が新しい方を採用する
+  // (同値・古い・不正な場合はローカル維持)。
+  // 2026-12-18 日次 #4: ユーザーIDキーで読み込み、ID が変わるたびに同期
+  // 状態をリセットして再ロードする (未ログインで開いて後からログインした
+  // 場合・A→B 切替で他人の進捗を上書きする場合の両方を防ぐ)。読み込み中
+  // にセッションが変わったら古い読み込みは破棄し、try/finally で
+  // 「読み込み中…」固着を防ぐ。
   useEffect(() => {
-    if (mountDoneRef.current) return;
-    if (sessionStatus === "loading") return;
-    mountDoneRef.current = true;
+    if (!sessionKey) return;
+    if (loadCompletedForRef.current === sessionKey) return;
+    const owner = sessionKey;
+    // 同期状態のリセット (前の持ち主の state を新しい持ち主へ送らない)。
+    loadedForRef.current = owner;
+    serverSyncedRef.current = false;
+    lastServerSaveRef.current = 0;
+    pendingRef.current = { coins: 0, earned: 0, earnedRun: 0, playSeconds: 0, bestPerSecond: 0 };
+    wagerRef.current = null;
+    setWager(null);
+    boostRef.current = null;
+    setBoost(null);
+    goldenRef.current = null;
+    setGolden(null);
+    comboRef.current = 0;
+    setCombo(0);
+    setWelcomeBack(null);
+    setDailyAvailable(false);
+    setLoaded(false);
     let alive = true;
     (async () => {
-      let s = loadClickerSave();
-      if (sessionStatus === "authenticated") {
-        const serverData = await loadProgress("clicker", { allowCache: false });
-        const serverSave = pickClickerSave(s, serverData, hasValidClickerSave());
-        if (serverSave) {
-          s = serverSave;
-          saveClickerSave(s);
+      let s: Save = emptySave();
+      try {
+        prepareLocalSaveForOwner(owner);
+        s = loadClickerSave();
+        if (owner !== "guest") {
+          const serverData = await loadProgress("clicker", { allowCache: false });
+          if (!alive) return;
+          const serverSave = pickClickerSave(s, serverData, hasValidClickerSave());
+          if (serverSave) {
+            s = serverSave;
+            saveClickerSave(s);
+          }
+          serverSyncedRef.current = true;
+          // ローカルのティアがサーバーより大きい場合は、ローカルをサーバーへ即送信する
+          // (超越後に別端末でティア 0 がサーバーへ書かれていた場合の復旧。1 秒間隔の
+          // 定期保存でもいずれ送られるが、タブをすぐ閉じると届かないためここで送る)。
+          const serverParsed = parseClickerSave(serverData);
+          if (serverParsed && s.tier > serverParsed.tier) pushClickerProgress(s, true);
         }
-        serverSyncedRef.current = true;
-        // ローカルのティアがサーバーより大きい場合は、ローカルをサーバーへ即送信する
-        // (超越後に別端末でティア 0 がサーバーへ書かれていた場合の復旧。1 秒間隔の
-        // 定期保存でもいずれ送られるが、タブをすぐ閉じると届かないためここで送る)。
-        const serverParsed = parseClickerSave(serverData);
-        if (serverParsed && s.tier > serverParsed.tier) pushClickerProgress(s, true);
-      }
-      if (!alive) return;
-      const m = computeMults(s);
-      const rate = computePerSecond(s, m.prodMult, null);
-      const elapsed = Math.max(0, (Date.now() - s.lastSeen) / 1000);
-      if (elapsed > 60 && rate > 0) {
-        const capped = Math.min(elapsed, m.offlineCapHours * 3600);
-        const gained = rate * capped;
-        s.coins += gained;
-        s.totalEarned += gained;
-        s.totalEarnedRun += gained;
-        // 復帰時の「おかえり」表示 (カードで分かりやすく)。4 時間以上ぶりならおかえりブースト付き。
-        const boosted = elapsed >= RETURN_BOOST_HOURS * 3600;
-        setWelcomeBack({ gained, minutes: Math.floor(capped / 60), boosted });
-        if (boosted) applyBoost(RETURN_BOOST_MULT, RETURN_BOOST_SECONDS, "おかえりブースト");
-        // オフライン収入はトーストで知らせる (バナーはコインの位置を動かしてしまうため)。
-        // ただしオフライン分で目標が達成される場合は、そちらのトーストを優先する。
-        const hitMilestone = MILESTONES.some(
-          (mi) => s.totalEarned - gained < mi.target && s.totalEarned >= mi.target && !s.milestones.includes(mi.id),
-        );
-        if (!hitMilestone) {
-          setToast({
-            id: Date.now(),
-            text: `🌙 おかえり！ オフライン収入 +${formatNumber(gained)} コイン（${Math.floor(capped / 60)}分ぶん）`,
-          });
+        if (!alive) return;
+        const m = computeMults(s);
+        const rate = computePerSecond(s, m.prodMult, null);
+        const elapsed = Math.max(0, (Date.now() - s.lastSeen) / 1000);
+        if (elapsed > 60 && rate > 0) {
+          const capped = Math.min(elapsed, m.offlineCapHours * 3600);
+          const gained = rate * capped;
+          s.coins += gained;
+          s.totalEarned += gained;
+          s.totalEarnedRun += gained;
+          // 復帰時の「おかえり」表示 (カードで分かりやすく)。4 時間以上ぶりならおかえりブースト付き。
+          const boosted = elapsed >= RETURN_BOOST_HOURS * 3600;
+          setWelcomeBack({ gained, minutes: Math.floor(capped / 60), boosted });
+          if (boosted) applyBoost(RETURN_BOOST_MULT, RETURN_BOOST_SECONDS, "おかえりブースト");
+          // オフライン収入はトーストで知らせる (バナーはコインの位置を動かしてしまうため)。
+          // ただしオフライン分で目標が達成される場合は、そちらのトーストを優先する。
+          const hitMilestone = MILESTONES.some(
+            (mi) => s.totalEarned - gained < mi.target && s.totalEarned >= mi.target && !s.milestones.includes(mi.id),
+          );
+          if (!hitMilestone) {
+            setToast({
+              id: Date.now(),
+              text: `🌙 おかえり！ オフライン収入 +${formatNumber(gained)} コイン（${Math.floor(capped / 60)}分ぶん）`,
+            });
+          }
+        }
+        // 2026-12-18 日次 #20: 勝負中に閉じていた場合は、残り時間があれば
+        // 勝負を再開し、切れていれば賭け金を返金する (没収しない)。
+        const storedWager = readWager(owner);
+        if (storedWager) {
+          if (storedWager.endsAt > Date.now()) {
+            wagerRef.current = storedWager;
+            setWager(storedWager);
+          } else {
+            persistWager(owner, null);
+            s.coins += storedWager.bet;
+            setToast({
+              id: Date.now(),
+              text: `🎲 勝負の途中で閉じたため、賭け金 ${formatNumber(storedWager.bet)} コインを返金したよ`,
+            });
+          }
+        }
+        if (s.lastDaily !== new Date().toDateString()) setDailyAvailable(true);
+        setState(s);
+        stateRef.current = s;
+        setShopSnap({ coins: s.coins, totalEarned: s.totalEarned });
+        nextGoldenAtRef.current = Date.now() + (60 + Math.random() * 60) * 1000;
+      } catch {
+        // 読み込み失敗時もローカル分で遊べるようにする (固着防止)。
+        if (alive) {
+          setState(s);
+          stateRef.current = s;
+          setShopSnap({ coins: s.coins, totalEarned: s.totalEarned });
+        }
+      } finally {
+        if (alive && sessionKeyRef.current === owner) {
+          loadCompletedForRef.current = owner;
+          setLoaded(true);
         }
       }
-      if (s.lastDaily !== new Date().toDateString()) setDailyAvailable(true);
-      setState(s);
-      setShopSnap({ coins: s.coins, totalEarned: s.totalEarned });
-      setLoaded(true);
-      nextGoldenAtRef.current = Date.now() + (60 + Math.random() * 60) * 1000;
     })();
     return () => {
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionStatus]);
+  }, [sessionKey]);
 
   /** 溜めた生産を state に反映し、ショップ表示用スナップショットも更新する (500ms ごと)。 */
   const flushPending = useCallback(() => {
@@ -1416,19 +1553,23 @@ export default function ClickerGame() {
    * 未ログイン時・マウント時の読み込みが済んでいない間は送らない。 */
   const pushClickerProgress = useCallback(
     (snap: Save, force = false) => {
-      if (sessionStatus !== "authenticated" || !serverSyncedRef.current) return;
+      // 持ち主が現在のセッションと一致するときだけ送る (切替直後の
+      // クリーンアップ保存が新アカウントへ旧 state を送るのを防ぐ)。
+      if (!sessionKey || sessionKey === "guest" || loadedForRef.current !== sessionKey || sessionKeyRef.current !== sessionKey || !serverSyncedRef.current) return;
       const nowMs = Date.now();
       if (!force && nowMs - lastServerSaveRef.current < CLICKER_SERVER_SAVE_MS) return;
       lastServerSaveRef.current = nowMs;
       saveProgress("clicker", { ...snap, v: SAVE_VERSION, lastSeen: nowMs });
       if (force) flushPendingSaves();
     },
-    [sessionStatus],
+    [sessionKey],
   );
 
   /** 未反映の生産も含めて今すぐ保存する (離脱時用)。 */
   const saveNow = useCallback(
     (forceServer = false) => {
+      // 読み込んだ持ち主と現在のセッションが違う間は保存しない。
+      if (!loadedForRef.current || loadedForRef.current !== sessionKeyRef.current) return;
       const s = stateRef.current;
       const p = pendingRef.current;
       const snap: Save = {
@@ -1440,6 +1581,13 @@ export default function ClickerGame() {
         bestPerSecond: Math.max(s.bestPerSecond, p.bestPerSecond),
       };
       saveClickerSave(snap);
+      try {
+        window.localStorage.setItem(SAVE_OWNER_KEY, loadedForRef.current);
+      } catch {
+        /* 保存できなくても遊べる */
+      }
+      // 勝負中なら賭け金・クリック数を一緒に保存する (#20)。
+      persistWager(loadedForRef.current, wagerRef.current);
       pushClickerProgress(snap, forceServer);
     },
     [pushClickerProgress],
@@ -1482,16 +1630,67 @@ export default function ClickerGame() {
     };
   }, [loaded]);
 
+  /**
+   * 2026-12-18 日次 #15: タブ非表示 (集中スロットリング) やスリープで
+   * 生産ループが止まっていた時間を、オフライン収入と同じ上限で補填する。
+   * 閉じた場合だけ得になる状態をなくす。補填は基礎生産レートのみ
+   * (フィーバー等の倍率は離席中は効かない)。
+   */
+  const compensateAway = useCallback((awaySec: number, periodEndMs: number) => {
+    if (awaySec <= 2) return;
+    const m = multsRef.current;
+    const rate = computePerSecond(stateRef.current, m.prodMult, null);
+    if (rate <= 0) return;
+    const capped = Math.min(awaySec, m.offlineCapHours * 3600);
+    const gained = rate * capped;
+    const pd = pendingRef.current;
+    pd.coins += gained;
+    pd.earned += gained;
+    pd.earnedRun += gained;
+    awayCompensatedUntilRef.current = Math.max(awayCompensatedUntilRef.current, periodEndMs);
+    if (awaySec > 60) {
+      setToast({
+        id: Date.now(),
+        text: `🌙 おかえり！ 離れていた間の生産 +${formatNumber(gained)} コイン（${Math.floor(capped / 60)}分ぶん）`,
+      });
+    }
+  }, []);
+
+  // タブ復帰時: 生産ループが止まっていた分だけ補填する (ループが回って
+  // いた分は二重に数えないよう、最後のティックからの空白だけを見る)。
+  useEffect(() => {
+    if (!loaded) return;
+    const onVisible = () => {
+      if (document.hidden) return;
+      const nowMs = Date.now();
+      const gapSec = (nowMs - lastTickWallRef.current) / 1000;
+      // 直後の通常ティックが 1 秒ぶん生産するため、その分を差し引く。
+      if (gapSec > 2) compensateAway(gapSec - 1, nowMs);
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [loaded, compensateAway]);
+
   // 生産ループ (100ms): 生産・コンボ減衰・金のボーナスの出現/消滅
   useEffect(() => {
     if (!loaded) return;
     let last = performance.now();
+    lastTickWallRef.current = Date.now();
     const t = setInterval(() => {
       const nowMs = Date.now();
       setNow(nowMs);
       const perf = performance.now();
-      const dt = Math.min(1, (perf - last) / 1000);
+      const rawDt = (perf - last) / 1000;
+      const dt = Math.min(1, rawDt);
       last = perf;
+      // 大きな dt (スリープ復帰・非表示スロットリング) はオフライン上限で
+      // 補填する (#15)。visibilitychange 側で補填済みの分は除く。
+      if (rawDt > 2) {
+        const uncompensatedSec =
+          (nowMs - Math.max(nowMs - rawDt * 1000, awayCompensatedUntilRef.current)) / 1000;
+        compensateAway(uncompensatedSec - dt, nowMs);
+      }
+      lastTickWallRef.current = nowMs;
       // コンボは切れてもいきなり 0 にならず、毎秒 30 ずつゆっくり減る (猶予が残る)。
       if (comboRef.current > 0 && nowMs - lastClickRef.current > COMBO_WINDOW_MS) {
         comboRef.current = Math.max(0, comboRef.current - COMBO_DECAY_PER_SEC * dt);
@@ -1557,7 +1756,7 @@ export default function ClickerGame() {
       if (tickCountRef.current % 5 === 0) flushPending();
     }, TICK_MS);
     return () => clearInterval(t);
-  }, [loaded, flushPending]);
+  }, [loaded, flushPending, compensateAway]);
 
   // マイルストーンの自動達成 (累計獲得が目標を超えたら即座に付与)
   useEffect(() => {
@@ -1894,7 +2093,13 @@ export default function ClickerGame() {
     const w = { bet, endsAt: Date.now() + WAGER_SECONDS * 1000, clicks: 0, rate: wagerRate };
     wagerRef.current = w;
     setWager(w);
+    // 勝負中に閉じても賭け金が消えないよう即保存する (#20)。
+    // 所持金からの引き落としも定期保存を待たずに保存する。
+    persistWager(loadedForRef.current, w);
     setState((s) => ({ ...s, coins: s.coins - bet }));
+    // 引き落とし後の所持金をその場で保存する (定期保存前に閉じると
+    // 賭け金未払いのまま勝負だけ再開できてしまうため)。
+    saveClickerSave({ ...stateRef.current, coins: stateRef.current.coins - bet });
     setToast({ id: Date.now(), text: `🎲 勝負スタート！ ${formatNumber(bet)} コインを賭けたよ。60秒間たくさんクリックしてね（60回で大成功！）` });
   };
 
@@ -1904,6 +2109,7 @@ export default function ClickerGame() {
     if (!w) return;
     wagerRef.current = null;
     setWager(null);
+    persistWager(loadedForRef.current, null);
     const clicks = w.clicks;
     let ret = 0;
     let label = "";
@@ -1921,11 +2127,14 @@ export default function ClickerGame() {
     } else {
       label = `💦 勝負失敗…（${clicks}回）。賭け金 ${formatNumber(w.bet)} コインは没収。生産は止まらないから大丈夫！`;
     }
+    // 2026-12-18 日次 #8: 累計獲得には利益分だけ加算する (払い戻し全額を
+    // 加算すると賭け金の往復でマイルストーン・転生条件を水増しできる)。
+    const profit = Math.max(0, ret - w.bet);
     setState((s) => ({
       ...s,
       coins: s.coins + ret,
-      totalEarned: s.totalEarned + ret,
-      totalEarnedRun: s.totalEarnedRun + ret,
+      totalEarned: s.totalEarned + profit,
+      totalEarnedRun: s.totalEarnedRun + profit,
       wagersPlayed: s.wagersPlayed + 1,
       wagersWon: s.wagersWon + (clicks >= WAGER_CLICKS_WIN ? 1 : 0),
     }));
@@ -2151,6 +2360,7 @@ export default function ClickerGame() {
     // 勝負・ブーストもリセット (賭け金はコインと一緒に消える)。
     wagerRef.current = null;
     setWager(null);
+    persistWager(loadedForRef.current, null);
     boostRef.current = null;
     setBoost(null);
     // 転生後のセーブをその場で作り、state・ローカル・サーバーへ即反映する。
@@ -2237,6 +2447,7 @@ export default function ClickerGame() {
     // 勝負・ブーストもリセット (賭け金はコインと一緒に消える)。
     wagerRef.current = null;
     setWager(null);
+    persistWager(loadedForRef.current, null);
     boostRef.current = null;
     setBoost(null);
     // 覚醒後のセーブをその場で作り、state・ローカル・サーバーへ即反映する。
@@ -2323,6 +2534,7 @@ export default function ClickerGame() {
     setBuildingFrenzy(null);
     wagerRef.current = null;
     setWager(null);
+    persistWager(loadedForRef.current, null);
     boostRef.current = null;
     setBoost(null);
     // 超越したセーブをその場で作り、state・ローカル・サーバーへ即反映する。
@@ -2406,6 +2618,7 @@ export default function ClickerGame() {
     setBuildingFrenzy(null);
     wagerRef.current = null;
     setWager(null);
+    persistWager(loadedForRef.current, null);
     boostRef.current = null;
     setBoost(null);
     // 金のボーナス・未反映の生産・連鎖・クリック履歴も消す。

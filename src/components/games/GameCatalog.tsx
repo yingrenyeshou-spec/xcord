@@ -4,7 +4,7 @@
 // - 検索 + カテゴリの絞り込み (対戦 / パズル / アクション / リズム / のんびり)
 // - 「つづきから」(途中保存のあるゲーム)・旗艦ゲームの大型カード・ミニゲームの一覧
 // - お気に入り (☆・並べ替え) は従来どおり。お気に入りは各セクションの先頭に来る
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { CalendarCheck, ChevronDown, ChevronUp, Flame, Play, Search, Star, Trophy, User, Users, type LucideIcon } from "lucide-react";
 import type { GameStats } from "@/lib/gameStats";
 import { moveFavoriteId, sortByFavorites, toggleFavoriteId } from "@/lib/gameFavorites";
@@ -37,7 +37,7 @@ const CATS: { id: "all" | CatalogCategory; label: string }[] = [
   { id: "casual", label: "のんびり" },
 ];
 
-/** ピックアップの表示順。お気に入り順より優先して主要作を先頭に置く。 */
+/** ピックアップの既定表示順 (お気に入りが無い旗艦同士の並び)。 */
 const FEATURED_ORDER = ["fighter", "fortnite", "tetris", "rhythm", "mario3"];
 
 type Props = {
@@ -168,9 +168,18 @@ function GameCard({
   );
 }
 
+// ゲームを開いて戻っても検索・カテゴリが残るようモジュールレベルで保持する
+// (カタログはゲーム表示中にアンマウントされるため state だけでは消える)。
+// SSR との hydration 不一致を避けるため初期値は既定のまま、再マウント時に
+// キャッシュから復元する。
+let catalogUiCache: { cat: "all" | CatalogCategory; query: string } | null = null;
+
 export default function GameCatalog(p: Props) {
-  const [cat, setCat] = useState<"all" | CatalogCategory>("all");
-  const [query, setQuery] = useState("");
+  const [cat, setCat] = useState<"all" | CatalogCategory>(() => catalogUiCache?.cat ?? "all");
+  const [query, setQuery] = useState(() => catalogUiCache?.query ?? "");
+  useEffect(() => {
+    catalogUiCache = { cat, query };
+  }, [cat, query]);
 
   const q = query.trim().toLowerCase();
   const filtered = useMemo(
@@ -182,7 +191,18 @@ export default function GameCatalog(p: Props) {
     [p.games, p.favoriteIds, cat, q],
   );
   const showSections = cat === "all" && !q;
-  const flagships = showSections ? filtered.filter((g) => g.flagship).sort((a, b) => FEATURED_ORDER.indexOf(a.id) - FEATURED_ORDER.indexOf(b.id)) : [];
+  // ピックアップでもお気に入り並べ替えを効かせる: お気に入り同士は
+  // お気に入り順、それ以外は既定順で後ろに置く。
+  const flagships = showSections
+    ? filtered
+        .filter((g) => g.flagship)
+        .sort((a, b) => {
+          const fa = p.favoriteIds.indexOf(a.id);
+          const fb = p.favoriteIds.indexOf(b.id);
+          if (fa >= 0 || fb >= 0) return (fa >= 0 ? fa : Number.MAX_SAFE_INTEGER) - (fb >= 0 ? fb : Number.MAX_SAFE_INTEGER);
+          return FEATURED_ORDER.indexOf(a.id) - FEATURED_ORDER.indexOf(b.id);
+        })
+    : [];
   const rest = showSections ? filtered.filter((g) => !g.flagship) : filtered;
   const resumeGames = showSections ? p.games.filter((g) => p.resumableIds.includes(g.id) && p.resumes.some((r) => r.gameId === g.id)) : [];
   const dailyGame = p.games.find((g) => g.id === p.dailyId);

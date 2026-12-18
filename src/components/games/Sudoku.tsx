@@ -157,6 +157,9 @@ export default function Sudoku({ resumeFromSave = false }: { resumeFromSave?: bo
   const [busy, setBusy] = useState(false);
   const [newBest, setNewBest] = useState(false);
   const history = useRef<Snapshot[]>([]);
+  // 通常カードで開いた未入力の新規盤面で既存の途中保存を上書きしないための
+  // フラグ。再開時は最初から true (秒数の更新保存を許可する)。
+  const dirtyRef = useRef(saved !== null);
   const reported = useRef(false);
   const startTimer = useRef<number | null>(null);
   const recordTimer = useRef<number | null>(null);
@@ -180,6 +183,7 @@ export default function Sudoku({ resumeFromSave = false }: { resumeFromSave?: bo
       const { puzzle: p, solution: s } = generatePuzzle(clues);
       history.current = [];
       reported.current = false;
+      dirtyRef.current = false;
       setDifficulty(d);
       setPuzzle(p);
       setSolution(s);
@@ -213,15 +217,39 @@ export default function Sudoku({ resumeFromSave = false }: { resumeFromSave?: bo
 
   // 途中保存 (入力・メモが変わったとき)。クリアしたら消す。
   useEffect(() => {
-    if (!puzzle || cells.length !== 81) return;
+    if (!puzzle || cells.length !== 81 || !dirtyRef.current) return;
     if (won) {
       clearResume("sudoku");
       return;
     }
     saveResume<Save>("sudoku", { difficulty, puzzle, solution, cells, notes, seconds, mistakes, hints });
-    // seconds は含めない (毎秒の書き込みを避ける)。入力の変化ごとに保存される時間で十分。
+    // seconds は含めない (毎秒の書き込みを避ける)。代わりに下の
+    // visibilitychange / pagehide / アンマウントで最新秒数を保存する。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cells, notes, won, mistakes, hints]);
+
+  // 考えている間 (入力なし) の経過時間も消えないよう、離脱時に現在秒数で
+  // 保存し直す。最新状態は ref 経由で読む。
+  const saveRef = useRef<Save | null>(null);
+  saveRef.current =
+    puzzle && cells.length === 81 && !won && dirtyRef.current
+      ? { difficulty, puzzle, solution, cells, notes, seconds, mistakes, hints }
+      : null;
+  useEffect(() => {
+    const saveNow = () => {
+      if (saveRef.current) saveResume<Save>("sudoku", saveRef.current);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") saveNow();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", saveNow);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", saveNow);
+      saveNow();
+    };
+  }, []);
 
   const given = useCallback((i: number) => !!puzzle && puzzle[i] !== 0, [puzzle]);
 
@@ -267,6 +295,7 @@ export default function Sudoku({ resumeFromSave = false }: { resumeFromSave?: bo
 
   const enter = (n: number) => {
     if (selected === null || !puzzle || won || given(selected)) return;
+    dirtyRef.current = true;
     if (noteMode) {
       if (cells[selected]) return;
       push();
@@ -293,6 +322,7 @@ export default function Sudoku({ resumeFromSave = false }: { resumeFromSave?: bo
   const erase = () => {
     if (selected === null || won || given(selected)) return;
     if (!cells[selected] && !notes[selected]) return;
+    dirtyRef.current = true;
     push();
     setCells((arr) => arr.map((v, i) => (i === selected ? 0 : v)));
     setNotes((arr) => arr.map((v, i) => (i === selected ? 0 : v)));
@@ -302,6 +332,7 @@ export default function Sudoku({ resumeFromSave = false }: { resumeFromSave?: bo
   const undo = () => {
     const snap = history.current.pop();
     if (!snap || won) return;
+    dirtyRef.current = true;
     setCells(snap.cells);
     setNotes(snap.notes);
     playGameSfx("tap");
@@ -312,19 +343,27 @@ export default function Sudoku({ resumeFromSave = false }: { resumeFromSave?: bo
     // 選択中のマスが未入力か間違いならそこ、そうでなければ最初の未入力マスを教える。
     const target = selected !== null && !given(selected) && cells[selected] !== solution[selected] ? selected : cells.findIndex((v, i) => v !== solution[i]);
     if (target < 0) return;
+    dirtyRef.current = true;
     push();
     const next = cells.slice();
     next[target] = solution[target];
     setCells(next);
-    setNotes((arr) => arr.map((m, i) => (i === target ? 0 : m)));
+    // 通常入力と同じく、同じ行・列・ブロックのメモからもその数字を消す。
+    setNotes((arr) =>
+      arr.map((m, i) =>
+        i === target ? 0 : rowOf(i) === rowOf(target) || colOf(i) === colOf(target) || boxOf(i) === boxOf(target) ? m & ~(1 << solution[target]) : m,
+      ),
+    );
     setSelected(target);
     setHints((h) => h + 1);
     playGameSfx("pop");
     finishIfSolved(next, hints + 1);
   };
 
-  const onKeyDown = (e: React.KeyboardEvent) => {
+  const onKeyDown = (e: KeyboardEvent) => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const target = e.target as HTMLElement | null;
+    if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) return;
     if (/^[1-9]$/.test(e.key)) {
       e.preventDefault();
       enter(Number(e.key));
@@ -346,6 +385,17 @@ export default function Sudoku({ resumeFromSave = false }: { resumeFromSave?: bo
     }
   };
 
+  // キーボードはフォーカス位置に依らず効かせる (盤面 div の tabIndex=-1 は
+  // クリックしないとフォーカスされず、実質キーボード操作ができなかった)。
+  // 最新の onKeyDown を ref 経由で呼ぶ。
+  const keyHandlerRef = useRef(onKeyDown);
+  keyHandlerRef.current = onKeyDown;
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => keyHandlerRef.current(e);
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, []);
+
   const selValue = selected !== null ? cells[selected] : 0;
 
   if (!puzzle || cells.length !== 81) {
@@ -353,7 +403,7 @@ export default function Sudoku({ resumeFromSave = false }: { resumeFromSave?: bo
   }
 
   return (
-    <div className="mx-auto w-full max-w-[560px] select-none space-y-3" onKeyDown={onKeyDown} tabIndex={-1}>
+    <div className="mx-auto w-full max-w-[560px] select-none space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="inline-flex rounded-xl bg-white/10 p-1" role="radiogroup" aria-label="難易度">
           {LEVELS.map((l) => (

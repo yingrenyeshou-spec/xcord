@@ -79,6 +79,9 @@ export async function POST(req: Request) {
   // G-01/G-02/G-09: モード・カスタムお題・フェーズ別秒数 (gameCreateSchema には無いので
   // 生 body から消毒して読む。未知値は normal・空・null に寄せる)。
   const modeOpts = sanitizeGameCreateOptions(body);
+  // 2026-12-18 日次 #17: Solo は総ステップ固定 6 で 1 人専用。
+  // maxPlayers を 1 に強制する (ソケット作成と同一)。
+  const effectiveMaxPlayers = modeOpts.mode === "solo" ? 1 : maxPlayers;
   const access = await ensureChannelMember(channelId, userId);
   if (!access.ok) return NextResponse.json({ error: "このチャンネルへのアクセス権がありません" }, { status: 403 });
   // 進行中のゲームが既にあるチャンネルでは新規作成しない (ロビーの分散を防ぐ)。
@@ -110,7 +113,7 @@ export async function POST(req: Request) {
         hostId: userId,
         status: "lobby",
         roundLength,
-        maxPlayers,
+        maxPlayers: effectiveMaxPlayers,
         mode: modeOpts.mode,
         customPrompts: modeOpts.customPrompts,
         drawSeconds: modeOpts.drawSeconds,

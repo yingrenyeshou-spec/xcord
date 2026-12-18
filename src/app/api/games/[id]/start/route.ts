@@ -3,8 +3,8 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
-import { gameOrder, loadGame, pushGameStarting, pushGameState, serializeGameForViewer, applyGameStart } from "@/lib/gameApi";
-import { buildGameStartPlan, normalizeGarticMode } from "@/lib/gameState";
+import { ensureChannelMember, gameOrder, loadGame, pushGameStarting, pushGameState, serializeGameForViewer, applyGameStart } from "@/lib/gameApi";
+import { normalizeGarticMode } from "@/lib/gameState";
 
 // ゲームの開始 (REST 版)。開始はソケット (game:start) 専用だったが、
 // ソケットが切れている・遅いときに開始が永久にできなくなるため、
@@ -19,6 +19,10 @@ export async function POST(_req: Request, context: { params: Promise<{ id: strin
   const params = await context.params;
   const game = await loadGame(params.id);
   if (!game) return NextResponse.json({ error: "not-found" }, { status: 404 });
+  // 2026-12-18 日次 #17: 除名・退出したホストが開始できないよう
+  // チャンネル参加権限も確認する (ensureChannelMember は canJoinChannel の REST 版)。
+  const access = await ensureChannelMember(game.channelId, userId);
+  if (!access.ok) return NextResponse.json({ error: "denied" }, { status: 403 });
   if (game.hostId !== userId) return NextResponse.json({ error: "not-host" }, { status: 403 });
   // INPUT #12: 開始の連打防止 (ホスト単位 10回/分)。
   if (isRateLimited(`game:start:${userId}`, 10, 60_000)) return NextResponse.json({ error: "開始回数が多すぎます" }, { status: 429 });
@@ -29,16 +33,23 @@ export async function POST(_req: Request, context: { params: Promise<{ id: strin
   const startMode = normalizeGarticMode(game.mode);
   const minPlayers = startMode === "solo" ? 1 : startMode === "crowd" ? 9 : 2;
   if (order.length < minPlayers) return NextResponse.json({ error: "need-players" }, { status: 409 });
+  // 2026-12-18 日次 #17: Solo は 1 人ちょうどでだけ開始できる。
+  if (startMode === "solo" && order.length > 1) return NextResponse.json({ error: "too-many-players" }, { status: 409 });
   // ロビーのメンバーに「開始中…」を見せる (ホストの開始ボタンと同じタイミング)。
   pushGameStarting(game);
   try {
-    // G-01/G-02/G-09: 開始プラン (モード別の初回 status・currentStep・締め切りと、
-    // カスタムお題の step 0 事前配布) は gameState.ts の buildGameStartPlan が決める。
-    // ソケット開始 (server.js) と同一。開始の二重実行は applyGameStart 内の
-    // updateMany (status: "lobby") の count で防ぐ。
-    const plan = buildGameStartPlan(game, order.length);
-    const started = await prisma.$transaction(async (tx) => applyGameStart(tx, game.id, order, plan));
-    if (!started) return NextResponse.json({ error: "already-started" }, { status: 409 });
+    // 2026-12-18 日次 #2/#7: applyGameStart が Game 行ロックの中で
+    // プレイヤーを読み直し、leftAt 済み行を削除してから開始する
+    // (ソケット開始と同一)。ここでの事前判定はエラー表示用の高速経路。
+    const started: { ok: true } | { ok: false; error: string } = await prisma.$transaction(async (tx) => applyGameStart(tx, game.id, userId));
+    if (!started.ok) {
+      const startError = (started as { error: string }).error;
+      // 開始中の表示を今の状態で消す。
+      const current = await loadGame(game.id);
+      pushGameState(current ?? game);
+      const status = startError === "not-found" ? 404 : startError === "not-host" ? 403 : 409;
+      return NextResponse.json({ error: startError }, { status });
+    }
   } catch (e) {
     console.error("[error] game start (REST) failed", e);
     // 開始中の表示を今の状態で消す (失敗してもロビーに戻る)。

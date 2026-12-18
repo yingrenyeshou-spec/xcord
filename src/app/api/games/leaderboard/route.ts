@@ -19,8 +19,6 @@ import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 // 派生フィールド (2026-11-26 ランキング工夫 Team B。集計ロジックは不変):
 // - season: 今週シーズン { id, label, endsAt }。週定義は rankWatch.ts の
 //   mondayKeyJST と同じ (JST 月曜 0:00 始まり)。
-// - prevWeek: me があるときだけ。先週ウィンドウでの自分の順位とベストスコア。
-// - prevWeekTop: 先週の上位 3 件 (先週の王者)。先週データ無しなら []。
 // - rival: 自分がトップ 20 圏外のときだけ、自分の 1 つ上の順位の Entry。
 // - ?friends=1: フレンドだけのランキング (Friendship 両方向 + 自分)。
 
@@ -204,43 +202,27 @@ export async function GET(req: Request) {
     where.userId = { in: [...allowed] };
   }
 
-  // 先週ウィンドウ [先週月曜, 今週月曜)。period=week のときも period=all の
-  // ときも同じく先週 1 週間 (「先々週」ではない)。ゲーム・難易度・フレンド
-  // 絞り込みは今週と同一条件にするため where を引き継ぎ、createdAt だけ置き換える。
-  const prevMonday = new Date(monday.getTime() - WEEK_MS);
-  const prevWhere: any = { ...where, createdAt: { gte: prevMonday, lt: monday } };
 
-  // groupBy は今週 (period=all なら全期間) と先週の 2 回だけ。
+  // groupBy は対象期間 (period=all なら全期間) の 1 回だけ。
   const grouped = await prisma.gameResult.groupBy({
     by: ["userId", "result"],
     where,
     _count: { _all: true },
     _max: { score: true },
   });
-  const prevGrouped = await prisma.gameResult.groupBy({
-    by: ["userId", "result"],
-    where: prevWhere,
-    _count: { _all: true },
-    _max: { score: true },
-  });
 
   const rows = rowsFromAgg(aggregateGrouped(grouped), versus);
-  const prevRows = rowsFromAgg(aggregateGrouped(prevGrouped), versus);
 
   const meIndex = rows.findIndex((r) => r.userId === meId);
   const meRow = meIndex >= 0 ? rows[meIndex] : null;
-  const prevMeIndex = prevRows.findIndex((r) => r.userId === meId);
-  const prevMeRow = prevMeIndex >= 0 ? prevRows[prevMeIndex] : null;
   // rival: 自分がトップ 20 圏外のときだけ、自分の 1 つ上の順位。
   // 圏内 (リスト内に既にいる) とき・me 無しは null。
   const rivalRow = meRow && meIndex >= TOP_N ? rows[meIndex - 1] : null;
-  const prevTopRows = prevRows.slice(0, 3);
 
   const topIds = rows.slice(0, TOP_N).map((r) => r.userId);
   const ids = new Set<string>(topIds);
   if (meRow && !ids.has(meId)) ids.add(meId);
   if (rivalRow) ids.add(rivalRow.userId);
-  for (const r of prevTopRows) ids.add(r.userId);
   const users = await prisma.user.findMany({
     where: { id: { in: [...ids] } },
     select: { id: true, username: true, displayName: true, avatarUrl: true },
@@ -266,15 +248,9 @@ export async function GET(req: Request) {
   };
   const entries = rows.slice(0, TOP_N).map((r, i) => toEntry(r, i + 1));
   const me = meRow ? toEntry(meRow, meIndex + 1) : null;
-  const prevWeekTop = prevTopRows.map((r, i) => toEntry(r, i + 1));
   const rival = rivalRow ? toEntry(rivalRow, meIndex) : null;
-  const body: Record<string, unknown> = { game, period, difficulty, versus, entries, me, season, prevWeekTop, rival };
-  // prevWeek は me があるときだけ付ける。先週未プレイ・圏外 (対戦 3 戦未満を
-  // 含む) は rank / bestScore ともに null。
-  if (meRow) {
-    body.prevWeek = prevMeRow
-      ? { rank: prevMeIndex + 1, bestScore: prevMeRow.bestScore }
-      : { rank: null, bestScore: null };
-  }
+  // friends はクライアントが keepPreviousData の旧データと現在の絞り込み
+  // 条件を照合するために返す。
+  const body: Record<string, unknown> = { game, period, difficulty, versus, friends: friendsOnly, entries, me, season, rival };
   return NextResponse.json(body, { headers: { "Cache-Control": "no-store" } });
 }
