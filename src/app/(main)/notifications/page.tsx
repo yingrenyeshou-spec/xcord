@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, Fragment } from "react";
 import useSWR from "swr";
 import Link from "next/link";
 import { Heart, Repeat2, UserPlus, MessageCircle, Mail, AtSign, Smile, Hash, Megaphone, Bell, Gamepad2, Shield, Users, Crown, Flag, ChevronDown, Phone, BadgeCheck, KeyRound, Trash2 } from "lucide-react";
+import ExperiencePageHeader from "@/components/ExperiencePageHeader";
 import { timeAgo } from "@/lib/utils";
 import Avatar from "@/components/Avatar";
 import UserBadge from "@/components/UserBadge";
@@ -471,17 +472,21 @@ export default function NotificationsPage() {
         html[data-ui-mode="discord"] .notif-row.notif-row:hover,
         html[data-ui-mode="hybrid"] .notif-row.notif-row:hover { background: var(--bg-tertiary) !important; }
       `}</style>
-      <header className="notif-header flex items-center justify-between gap-2">
-        <span>通知</span>
+      <ExperiencePageHeader
+        eyebrow="YOUR ACTIVITY"
+        title="通知"
+        description="リアクション、返信、フォローなど、コミュニティの最新アクティビティ。"
+        icon={<Bell size={21} />}
+      >
         <button
           type="button"
           onClick={markAllRead}
           disabled={markingRead || !data}
-          className="shrink-0 rounded-full px-3 py-1.5 text-sm font-bold text-accent transition-colors hover:bg-secondary/50 disabled:opacity-50"
+          className="xc-experience-hero__action"
         >
           {markingRead ? "既読にしています…" : "すべて既読"}
         </button>
-      </header>
+      </ExperiencePageHeader>
       {/* 2026-11-27 AI-UI第3波 3-4 (D-U9): タブは3つ（すべて／メンション／
           未読のみ）に集約。種類（いいね・返信・フォロー）の絞り込みは
           右端の「種類」メニューへ移した（第2波の折り返し表示は維持）。
