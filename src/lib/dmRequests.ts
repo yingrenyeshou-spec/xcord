@@ -272,6 +272,22 @@ async function hiddenPartnerSets(userId: string): Promise<{ declined: Set<string
   return { declined, cancelledIncoming };
 }
 
+/**
+ * DM一覧用: 却下・取消で隠す相手の集合を1回のDB読取から返す。
+ * 既存の declinedHiddenPartnerIds / cancelledHiddenPartnerIds と同じ判定を共有し、
+ * 一覧APIで同一の DMRequest を2回読む重複を避ける。
+ */
+export async function hiddenDmPartnerIdSets(userId: string): Promise<{
+  declinedHidden: string[];
+  cancelledHidden: string[];
+}> {
+  const { declined, cancelledIncoming } = await hiddenPartnerSets(userId);
+  return {
+    declinedHidden: [...new Set([...declined, ...cancelledIncoming])],
+    cancelledHidden: [...cancelledIncoming],
+  };
+}
+
 export async function declinedHiddenPartnerIds(userId: string): Promise<string[]> {
   const { declined, cancelledIncoming } = await hiddenPartnerSets(userId);
   return [...new Set([...declined, ...cancelledIncoming])];
