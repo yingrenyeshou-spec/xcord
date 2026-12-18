@@ -1911,30 +1911,9 @@ export async function GET(req: Request) {
     // のまま返すため、欠落・重複は起きない (過去に offset ランキングで
     // 欠落した問題の再発防止)。アナウンスのブースト分は先頭固定。
     const boostedCount = Math.min(visibleBoosted.length, page.length);
-    const scoreOf = (p: any) => {
-      const likes = (p.reactions || []).find((r: any) => r.emoji === "❤️")?.count || 0;
-      const engagement = likes + (p._count?.reposts || 0) * 2 + (p._count?.replies || 0) * 1.5;
-      const ageHours = Math.max(0, (Date.now() - new Date(p._sortAt || p.createdAt).getTime()) / 3_600_000);
-      // 6時間で半減する減衰 × log エンゲージメント (新しさ優位を保つ)。
-      // 2026-12-15: 投稿直後ボーナス (1時間で半減・最大+1.5)。
-      // 無いと新着 (スコア1) が数時間前の反応付き投稿の下に埋まり、
-      // 投稿しても見える範囲に出てこなかった。
-      const freshBonus = 1.5 * Math.pow(0.5, ageHours / 1);
-      // 2026-12-15 再修正: 自分の直近の投稿はおすすめでも先頭付近に
-      // 残す。freshBonus だけでは反応の付いた数時間前の投稿群
-      // (スコア3〜5) の下に沈み、投稿直後・再読込・更新のたびに
-      // 「投稿したのにタイムラインに出ない」になっていた。
-      // 投稿直後 +20、2時間で半減し、半日でほぼ消える。
-      const ownBonus =
-        meId && p.authorId === meId && !p.repostedBy
-          ? 20 * Math.pow(0.5, ageHours / 2)
-          : 0;
-      return Math.pow(0.5, ageHours / 6) * (1 + Math.log1p(engagement)) + freshBonus + ownBonus;
-    };
-    const sortedPage = [
-      ...page.slice(0, boostedCount),
-      ...page.slice(boostedCount).sort((a, b) => scoreOf(b) - scoreOf(a)),
-    ];
+    // おすすめは反応数による順位変動をやめ、取得済みの新着順をそのまま表示する。
+    // ページング用カーソルも同じ時系列なので、更新のたびの並び替えによる重複・欠落を防ぐ。
+    const sortedPage = page;
     return NextResponse.json({
       items: sortedPage.map((p) => shape(p)),
       // 2026-12-09 連続スイープ 1941 #1: 5 バッチで打ち切られても未枯渇なら
