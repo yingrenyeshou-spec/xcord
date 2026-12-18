@@ -1249,7 +1249,7 @@ export default function DMChatPage() {
     // reaction／typing 等のライブ更新が一切届かなくなる。
     const onReconnect = () => {
       if (s.connected) s.emit("join:dm", { a: meId, b: otherId });
-      // 切断中に届いた最新メッセージを、30秒ポーリングを待たずに補完する。
+      // 切断中に届いた最新メッセージを、次の定期同期を待たずに補完する。
       if (document.visibilityState === "visible" && document.hasFocus()) {
         void mutate();
         void refreshOlderMessages();
