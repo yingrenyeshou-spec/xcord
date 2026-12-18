@@ -19,7 +19,6 @@ import MentionText from "@/components/MentionText";
 import MentionInput, { type MentionInputHandle } from "@/components/MentionInput";
 import { uploadAttachments } from "@/lib/upload";
 import ChannelGameButton from "@/components/ChannelGameButton";
-import GameInviteCard from "@/components/GameInviteCard";
 import dynamic from "next/dynamic";
 // P1-6: 重い・まれにしか開かないコンポーネントは遅延読み込みにする。
 // ServerSettingsModal (49KB)・ServerInviteModal は開くときだけ、
@@ -46,9 +45,11 @@ const ThreadListModal = dynamic(() => import("@/components/ThreadListModal"), { 
 const ForumPanel = dynamic(() => import("@/components/ForumPanel"), { ssr: false });
 const StagePanel = dynamic(() => import("@/components/StagePanel"), { ssr: false });
 const ProfileBadgeShelf = dynamic(() => import("@/components/ProfileBadgeShelf"), { ssr: false });
+const GameInviteCard = dynamic(() => import("@/components/GameInviteCard"), { ssr: false });
+const AttachmentGrid = dynamic(() => import("@/components/AttachmentGrid"), { ssr: false });
+const VoiceCallEvents = dynamic(() => import("@/components/VoiceCallEvents"), { ssr: false });
 import ImageUploadButton from "@/components/ImageUploadButton";
 import VoiceMessageRecorder from "@/components/VoiceMessageRecorder";
-import AttachmentGrid from "@/components/AttachmentGrid";
 import Avatar from "@/components/Avatar";
 import FloatingPanel from "@/components/FloatingPanel";
 import VoiceUserPanel from "@/components/VoiceUserPanel";
@@ -61,7 +62,6 @@ import { DiscordDateDivider, formatFullTime, formatShortTime, isSameDay } from "
 import { registerEsc } from "@/lib/escStack";
 import { useVoiceCall } from "@/contexts/VoiceCallContext";
 import { useColumnWidth } from "@/hooks/useColumnWidth";
-import VoiceCallEvents from "@/components/VoiceCallEvents";
 import { formatCallDuration } from "@/lib/voiceFormat";
 import { useMicLevel, speakingRingStyle } from "@/hooks/useVoiceActivity";
 import { runChatCommand } from "@/lib/chatCommands";
