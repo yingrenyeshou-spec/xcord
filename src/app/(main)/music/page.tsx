@@ -1,6 +1,5 @@
 "use client";
 // ILLIT ミュージック (/music)。Spotify 風の音楽ページ。
-// ILLIT の全曲 (シンセ再現) を一覧・再生し、プレイリストの作成・編集もできる。
 // 再生そのものはグローバルプレイヤー (IllitBgmPlayer / illitBgm.ts) が担い、
 // このページは UI だけ。ページ遷移しても音は途切れない。
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -11,6 +10,7 @@ import {
   ChevronUp, ChevronDown, ChevronLeft, ChevronRight, X, ListMusic, Heart, Sparkles,
   ScrollText, RotateCcw, Dices, ListPlus, LayoutGrid, List, MoreHorizontal, Clapperboard, ArrowUpRight, Gamepad2, Copy, Check, Library,
 } from "lucide-react";
+import Link from "next/link";
 import {
   ALL_MUSIC_SONGS,
   MUSIC_ARTISTS,
@@ -67,10 +67,8 @@ import {
 import { jacketStyle, CoverImage } from "@/components/SongCover";
 import PlayerBarSongInfo, { useLastPlayedSongId } from "@/components/PlayerBarSongInfo";
 import LyricsFloat, { loadLyricsFloatOpen, saveLyricsFloatOpen } from "@/components/LyricsFloat";
-const MvPlayer = dynamic(() => import("@/components/MvPlayer"), { ssr: false });
 import { getMvSongs } from "@/lib/mvSongs";
 import MusicKeyboardSeek from "@/components/MusicKeyboardSeek";
-import Link from "next/link";
 import { hasMv } from "@/lib/mvLibrary";
 import {
   buildRecommendations,
@@ -96,17 +94,14 @@ import {
   type RhythmDifficultyId,
 } from "@/lib/musicDiscovery";
 import { groupSongsByMood } from "@/lib/musicMood";
-import { formatAlbumDuration, getMusicAlbum, getPopularMusicAlbums, type MusicAlbum } from "@/lib/albumLibrary";
+import { getMusicAlbum, getPopularMusicAlbums, type MusicAlbum } from "@/lib/albumLibrary";
 import { loadMusicQueueSnapshot } from "@/lib/musicQueue";
 import {
   EMPTY_MUSIC_FILTERS,
   hasMusicFilters,
   matchesMusicFilters,
   type MusicFilters,
-  type MusicLengthFilter,
 } from "@/lib/musicFilters";
-const AlbumGrid = dynamic(() => import("@/components/AlbumGrid"), { ssr: false });
-const MusicQueuePanel = dynamic(() => import("@/components/MusicQueuePanel"), { ssr: false });
 import {
   buildArtistRadioQueue,
   buildRadioQueue,
@@ -118,27 +113,25 @@ import {
   type RadioStation,
 } from "@/lib/musicRadio";
 import { MusicRadioStation, RadioArtistButton, RadioSongButton, RadioSongButtonWide } from "@/components/MusicRadio";
-const MusicMixes = dynamic(() => import("@/components/MusicMixes"), { ssr: false });
 import MusicHero from "@/components/MusicHero";
 import { EqualizerBars, ListenStreakStrip, MusicEmptyState, pickMusicQuip } from "@/components/MusicCraft";
 import type { NowPlayingMode } from "@/components/MusicNowPlaying";
-const MusicNowPlaying = dynamic(() => import("@/components/MusicNowPlaying"), { ssr: false });
-const MvShelf = dynamic(() => import("@/components/MvShelf"), { ssr: false });
 import DeferredMount from "@/components/DeferredMount";
+
+// 大型・補助UIは必要な場所で初めてロードする。スクロール棚は DeferredMount と組み合わせる。
+const MvPlayer = dynamic(() => import("@/components/MvPlayer"), { ssr: false });
+const MvShelf = dynamic(() => import("@/components/MvShelf"), { ssr: false });
+const AlbumGrid = dynamic(() => import("@/components/AlbumGrid"), { ssr: false });
+const MusicQueuePanel = dynamic(() => import("@/components/MusicQueuePanel"), { ssr: false });
+const MusicMixes = dynamic(() => import("@/components/MusicMixes"), { ssr: false });
+const MusicNowPlaying = dynamic(() => import("@/components/MusicNowPlaying"), { ssr: false });
+
 // Amazon Music ダウンロード＋ダウンロード済み曲の再生 (2026-12-16)。
-// ページ本体を重くしないよう遅延読み込みする。
-const AmazonMusicDownloader = dynamic(() => import("@/components/AmazonMusicDownloader"), {
-  ssr: false,
-});
-const DownloadedTracks = dynamic(() => import("@/components/DownloadedTracks"), {
-  ssr: false,
-});
+const AmazonMusicDownloader = dynamic(() => import("@/components/AmazonMusicDownloader"), { ssr: false });
+const DownloadedTracks = dynamic(() => import("@/components/DownloadedTracks"), { ssr: false });
 const MusicWrapped = dynamic(() => import("@/components/MusicWrapped"), { ssr: false });
 const MusicLyricsSearch = dynamic(() => import("@/components/MusicLyricsSearch"), { ssr: false });
 const MusicPlaybackSettings = dynamic(() => import("@/components/MusicPlaybackSettings"), { ssr: false });
-const MusicNowPlaying = dynamic(() => import("@/components/MusicNowPlaying"), {
-  ssr: false,
-});
 
 function formatDuration(sec?: number): string {
   if (sec === undefined || sec === null) return "";
