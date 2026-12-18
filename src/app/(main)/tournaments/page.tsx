@@ -134,11 +134,24 @@ export default function TournamentListPage() {
                 href={`/tournaments/${t.id}`}
                 className="flex h-full flex-col rounded-xl border border-app bg-secondary p-4 hover:bg-tertiary transition-colors"
               >
-                <span className="flex items-center gap-1.5 text-xs font-bold text-muted">
-                  {t.status === "running" && <span className="h-2 w-2 animate-pulse rounded-full bg-red-500" aria-hidden />}
-                  <span className={t.status === "running" ? "text-error" : t.status === "collecting" ? "text-ok" : ""}>
-                    {TOURNAMENT_STATUS_LABEL[t.status] ?? t.status}
-                  </span>
+                <span
+                  className={`inline-flex w-fit items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-black tracking-wide shadow-sm ${
+                    t.status === "running"
+                      ? "bg-rose-600 text-white shadow-rose-600/25"
+                      : t.status === "collecting"
+                        ? "border border-emerald-500/25 bg-emerald-500/10 text-emerald-600"
+                        : t.status === "ready"
+                          ? "border border-indigo-500/25 bg-indigo-500/10 text-indigo-500"
+                          : "border border-app bg-tertiary text-muted"
+                  }`}
+                >
+                  {t.status === "running" && (
+                    <span className="relative flex h-2 w-2" aria-hidden="true">
+                      <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-white opacity-75" />
+                      <span className="relative inline-flex h-2 w-2 rounded-full bg-white" />
+                    </span>
+                  )}
+                  {TOURNAMENT_STATUS_LABEL[t.status] ?? t.status}
                 </span>
                 <span className="mt-1 block text-base font-bold break-words">{t.title}</span>
                 {t.description && <span className="mt-1 block text-xs text-muted line-clamp-2">{t.description}</span>}
