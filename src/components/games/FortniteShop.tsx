@@ -1025,14 +1025,14 @@ export default function FortniteShop(): React.JSX.Element {
         </div>
       ) : null}
 
-      {/* ジャムトラック（2026-12-18 N-44）。Winterfest 期間限定2曲。
+      {/* ジャムトラック（2026-12-18 N-44／N-45）。
           実音源が未確保のため価格・期限の枠だけ出し、購入はできない。
           音源を入れたら fortniteJamTracks.ts の audioUrl で販売になる。 */}
       {jamTrackItems.length > 0 ? (
         <div style={{ marginBottom: 20 }}>
           <h3 style={{ margin: "0 0 8px", fontSize: 16 }}>ジャムトラック</h3>
           <p style={{ margin: "0 0 12px", color: "#b9c0d0", fontSize: 13 }}>
-            Winterfest 期間限定。12月24日まで。
+            期間限定。実音源の準備ができ次第、購入できるようになります。
           </p>
           <div
             style={{
@@ -1060,6 +1060,9 @@ export default function FortniteShop(): React.JSX.Element {
                   {track.price !== null
                     ? `${track.price.toLocaleString()} Vコイン`
                     : "価格未発表"}
+                  {track.shopUntil
+                    ? `・${track.shopUntil.slice(5).replace("-", "/")}まで`
+                    : ""}
                 </div>
                 <button
                   type="button"

@@ -1,4 +1,4 @@
-// フォートナイトのジャムトラック（N-33／N-44・2026-12-18 0502）。
+// フォートナイトのジャムトラック（N-33／N-44・2026-12-18 0502、N-45・2026-12-18 1502）。
 // 本家には Jam Track 種別があり、エモートホイールの Jam Tracks タブや
 // ロッカーで再生できる。xcord には種別自体が無かったため、まず
 // レジストリ（曲目・価格・期限・音源の有無）を置く。
@@ -32,9 +32,11 @@ export interface JamTrackDef {
  * - Naughty List／Milk N Cookies：2026-12-17 ショップ投入、各500
  *   V-Bucks、12月24日まで（hubnite／locker.gg のショップ集計。
  *   Epic 公式の価格発表は未確認）。
+ * - ACELERADA：2026-12-18 のショップ集計複数で掲載確定（500
+ *   V-Bucks、sma$her & MXZI）。正確な掲載終了日と Epic 公式の価格
+ *   発表は未確認のため shopUntil は null（推測で埋めない）。
  * - Deck The Wall：Winterfest プレゼント報酬（fortniteWinterfest.ts
  *   index 13、held）。価格・期限はショップ品ではないため null。
- * 「Acelerada」は再販扱いの報道のみで掲載有無が未確認のため入れない。
  */
 export const JAM_TRACKS: readonly JamTrackDef[] = [
   {
@@ -54,6 +56,16 @@ export const JAM_TRACKS: readonly JamTrackDef[] = [
     price: 500,
     shopFrom: "2026-12-17",
     shopUntil: "2026-12-24",
+    audioUrl: null,
+    note: null,
+  },
+  {
+    id: "acelerada",
+    name: "ACELERADA",
+    artist: "sma$her & MXZI",
+    price: 500,
+    shopFrom: "2026-12-18",
+    shopUntil: null,
     audioUrl: null,
     note: null,
   },
