@@ -238,6 +238,11 @@ export async function middleware(req: NextRequest) {
     const isPublicTetrisApi =
       ((req.method === "GET" || req.method === "HEAD") &&
         pathname === "/api/games/tetris-rank") ||
+      // ジャムトラック音源の有無確認 (2026-12-18): 取得済み音源 URL は
+      // 公開情報で、未ログインでも試聴・購入判定に使う。取得 (POST) は
+      // UserTrack の持ち主が必要なためログイン必須のまま。
+      ((req.method === "GET" || req.method === "HEAD") &&
+        pathname === "/api/games/fortnite-jamtrack") ||
       (req.method === "POST" && CSRF_EXEMPT_TETRIS_PATHS.includes(pathname)) ||
       // claim-guest の Bearer 経路はルート側で認証する (上記コメント)。
       isBearerTetrisClaimPost;

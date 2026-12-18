@@ -505,7 +505,11 @@ export default function FortniteShop(): React.JSX.Element {
           error?: string;
         } | null;
         if (!res.ok || !data?.audioUrl) {
-          setMessage(data?.error ?? "音源をミュージックから取得できませんでした");
+          setMessage(
+            res.status === 401
+              ? "音源の取得にはログインが必要です"
+              : (data?.error ?? "音源をミュージックから取得できませんでした"),
+          );
           return null;
         }
         const url = data.audioUrl;
