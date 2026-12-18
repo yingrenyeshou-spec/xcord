@@ -2155,15 +2155,15 @@ function drawSteveWorld(ctx: Ctx, m: MatchState) {
     steveBlocks?: SteveBlockEnt[];
     steveTnts?: SteveTntEnt[];
     steveCarts?: SteveCartEnt[];
-    steveBench?: SteveBenchEnt | null;
-    steveBenchRespawn?: { owner: number; t: number } | null;
+    steveBenches?: SteveBenchEnt[];
+    steveBenchRespawns?: { owner: number; t: number }[];
   };
   // 作業台 (中心座標。HP 30、本家)。マイクラの作業台 (クラフトテーブル) を描く。
   // エンジンの判定矩形は 54×40 (STEVE_BENCH_W/H) なので、描画も同じ 54×40 の
   // 箱に合わせる (旧: 平たい 56×20 の板で作業台に見えなかった)。天板に 3×3 の
   // クラフト枠、正面に木目とクラフト枠の紋章を入れる。
-  const bench = s.steveBench;
-  if (bench) {
+  // S-2911-NEW329: 作業台はスティーブごとに描く。
+  for (const bench of s.steveBenches ?? []) {
     ctx.save();
     // 影 (地面)
     ctx.fillStyle = "rgba(0,0,0,0.25)";
