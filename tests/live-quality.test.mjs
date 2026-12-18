@@ -16,7 +16,8 @@ new Function("module", "exports", compiled)(moduleRef, moduleRef.exports);
 const quality = moduleRef.exports;
 
 test("auto quality requests 1080p for fullscreen-height playback", () => {
-  assert.deepEqual(quality.autoQualityDimensions(1920, 900, 1), { width: 1920, height: 1080 });
+  assert.deepEqual(quality.autoQualityDimensions(1920, 960, 1), { width: 1920, height: 1080 });
+  assert.deepEqual(quality.autoQualityDimensions(1920, 900, 1), { width: 1280, height: 720 });
 });
 
 test("auto quality rounds a normal player up to a real simulcast layer", () => {
@@ -24,7 +25,8 @@ test("auto quality rounds a normal player up to a real simulcast layer", () => {
 });
 
 test("auto quality respects high-DPI mobile displays without exceeding 1080p", () => {
-  assert.deepEqual(quality.autoQualityDimensions(390, 220, 3), { width: 1280, height: 720 });
+  // DPR は帯域節約のため 1.25 倍で頭打ち (以前は最大2倍)。
+  assert.deepEqual(quality.autoQualityDimensions(390, 220, 3), { width: 640, height: 360 });
   assert.deepEqual(quality.autoQualityDimensions(1920, 1400, 3), { width: 1920, height: 1080 });
 });
 

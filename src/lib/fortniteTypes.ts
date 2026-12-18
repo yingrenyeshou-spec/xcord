@@ -120,7 +120,10 @@ export type HealKind =
   // 60秒速度ブースト）、shieldkeg＝シールドケグ（レア・樽設置型の持続回復）。
   | "chugsplash"
   | "chilichugsplash"
-  | "shieldkeg";
+  | "shieldkeg"
+  // D-67（v44.10）：投げられる Holiday Present。着弾で通常ルートを
+  // 抽選して出す（中身・出現率は未確認のため設計値）。
+  | "present";
 export interface HealDef {
   id: HealKind;
   name: string;

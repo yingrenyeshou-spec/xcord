@@ -349,6 +349,9 @@ export function formatNumber(n: number): string {
     v /= 1000;
     i += 1;
   }
+  // 単位の上限 (Td) を超えたら指数表記にフォールバックする。
+  // 以前は 50000Td のように桁が溢れて読めない表示になっていた。
+  if (v >= 1000) return n.toExponential(2);
   return `${v.toFixed(v < 10 ? 2 : v < 100 ? 1 : 0)}${units[i]}`;
 }
 

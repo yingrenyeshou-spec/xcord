@@ -57,10 +57,11 @@ test("prune drops expired text and speakers, keeps live ones, stable reference w
   let st = s.applyCaptionPacket([], { speakerId: "u1", name: "A", final: "あ", interim: "" }, 0, ms);
   st = s.applyCaptionPacket(st, { speakerId: "u2", name: "B", final: "", interim: "い" }, 0, ms);
   assert.equal(s.pruneCaptionSpeakers(st, 1000), st);
-  const later = s.pruneCaptionSpeakers(st, 2000);
-  assert.deepEqual(later.map((x) => x.id), ["u1"]);
-  assert.equal(s.pruneCaptionSpeakers(st, 3500).length, 0);
-  assert.equal(s.nextCaptionExpiry(st), 1800);
+  // 確定字幕は 3000ms、途中字幕は CAPTION_INTERIM_MS (3500ms) まで保持する。
+  assert.equal(s.pruneCaptionSpeakers(st, 2000), st);
+  assert.deepEqual(s.pruneCaptionSpeakers(st, 3200).map((x) => x.id), ["u2"]);
+  assert.equal(s.pruneCaptionSpeakers(st, 3600).length, 0);
+  assert.equal(s.nextCaptionExpiry(st), 3000);
   assert.equal(s.nextCaptionExpiry([]), null);
 });
 

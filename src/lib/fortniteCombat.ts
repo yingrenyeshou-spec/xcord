@@ -1093,6 +1093,10 @@ export const HEALS: HealDef[] = [
   { id: "chugsplash", name: "チャグスプラッシュ", amount: 20, useTime: 1, target: "effective", maxStack: 6, delivery: "splash" },
   { id: "chilichugsplash", name: "チリチャグスプラッシュ", amount: 20, useTime: 1, target: "effective", maxStack: 6, delivery: "splash" },
   { id: "shieldkeg", name: "シールドケグ", amount: 120, useTime: 1, target: "shield", maxStack: 2, delivery: "keg" },
+  // D-67（v44.10・Winterfest 2026）：投げられる Holiday Present。
+  // 中身・出現率は未確認。着弾時に通常ルート抽選を 3 点出す設計値
+  // （エンジンの applySplashHeal が処理。THROWABLE_PRESENT.lootCount）。
+  { id: "present", name: "プレゼント", amount: 0, useTime: 1, target: "effective", maxStack: 1, delivery: "splash" },
 ];
 
 // ---- D-9：スラープジュースの持続回復（2026-11-28 27巡） ----
@@ -1177,6 +1181,7 @@ export function healUseSoundForKind(kind: HealKind): SoundName {
     case "chugsplash":
     case "chilichugsplash":
     case "shieldkeg":
+    case "present":
       return "heal-drink";
   }
 }

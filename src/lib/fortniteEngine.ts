@@ -22,6 +22,7 @@ import { createWorld } from "./fortniteTerrain";
 import {
   CHEST_WEAPON_RARITY_WEIGHTS_V4410,
   FLOOR_RARITY_WEIGHTS_V4410,
+  THROWABLE_PRESENT,
 } from "./fortniteV4410";
 /** 裏技 F2（Team C）：隠し宝箱の座標・中身。 */
 import {
@@ -2068,6 +2069,8 @@ const HEAL_AMOUNTS: Record<HealKind, number> = {
   chugsplash: 2,
   chilichugsplash: 2,
   shieldkeg: 1,
+  // D-67：落ちていたプレゼントは1個ずつ。投げると着弾でルートを出す。
+  present: 1,
   // D-11（2026-11-28 27巡）：野菜・果物は野菜ボックスから2種×各2個
   // （本家 Wiki「Produce Box」）。床ルート・宝箱等の一般抽選には
   // 入れない（野菜ボックス専用）。
@@ -7040,6 +7043,21 @@ function applySplashHeal(
   kind: HealKind,
   center: Vec3,
 ): void {
+  // D-67（v44.10）：Throwable Present は着弾地点のまわりに通常ルート抽選を
+  // THROWABLE_PRESENT.lootCount 点出す（中身・出現率は未確認の設計値）。
+  if (kind === "present") {
+    const rng = mulberry32((state.seed + state.nextId * 2654435761) >>> 0);
+    for (let i = 0; i < THROWABLE_PRESENT.lootCount; i++) {
+      const angle = (i / THROWABLE_PRESENT.lootCount) * Math.PI * 2 + rng() * 0.6;
+      const r = 1.2 + rng() * 1.8;
+      const x = center.x + Math.cos(angle) * r;
+      const z = center.z + Math.sin(angle) * r;
+      const y = state.world.heightAt(x, z);
+      state.loot.push(makeLootForSpot(state, { x, y, z }, rng, false));
+    }
+    emitSound(state, "pickup", center);
+    return;
+  }
   if (kind !== "chugsplash" && kind !== "chilichugsplash") return;
   const def = getHealDef(kind);
   for (const other of allFighters(state)) {
@@ -7202,7 +7220,7 @@ function stepThrownHeals(state: GameState, dt: number): void {
           if (th.kind === "shieldkeg") {
             placeShieldKeg(state, th.owner, { ...th.pos });
             done = true;
-          } else if (isThrownHealKind(th.kind)) {
+          } else if (th.kind === "present" || isThrownHealKind(th.kind)) {
             applySplashHeal(state, th.owner, th.kind, { ...th.pos });
             done = true;
           } else if (grantThrownHeal(state, th, other)) {
@@ -7216,7 +7234,7 @@ function stepThrownHeals(state: GameState, dt: number): void {
       if (th.pos.y <= state.world.heightAt(th.pos.x, th.pos.z)) {
         if (th.kind === "shieldkeg") {
           placeShieldKeg(state, th.owner, { ...th.pos });
-        } else if (isThrownHealKind(th.kind)) {
+        } else if (th.kind === "present" || isThrownHealKind(th.kind)) {
           applySplashHeal(state, th.owner, th.kind, { ...th.pos });
         } else {
           dropThrownHealAsLoot(state, th);

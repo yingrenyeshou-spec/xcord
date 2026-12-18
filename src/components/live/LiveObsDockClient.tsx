@@ -63,6 +63,23 @@ function Avatar({ user, streamer = false, size = 28 }: { user: UserLite; streame
 
 // OBSカスタムブラウザドック専用の読み取り専用チャット。
 // ナビなし・暗い背景・細い幅でも読める表示。送信欄は付けない。
+// 経過時間だけを小さな子コンポーネントに閉じ込める。
+// 以前はドック全体を毎秒再描画していた（チャット一覧・アラートまで再描画）。
+// 裏のタブではタイマーを止め、表示に戻ったときだけ更新する。
+function DockElapsed({ startedAt }: { startedAt: string | null }) {
+  useEffect(() => {
+    const tick = () => { if (!document.hidden) setNow(Date.now()); };
+    const timer = window.setInterval(tick, 1000);
+    const onVisibility = () => tick();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
+  return <span className="tabular-nums">{formatLiveElapsed(startedAt, now)}</span>;
+}
+
 export default function LiveObsDockClient({ streamId }: { streamId: string }) {
   const [stream, setStream] = useState<DockStream | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
@@ -72,7 +89,6 @@ export default function LiveObsDockClient({ streamId }: { streamId: string }) {
   const [loading, setLoading] = useState(true);
   const [fontSize, setFontSize] = useState<number>(16);
   const [newCount, setNewCount] = useState(0);
-  const [now, setNow] = useState(() => Date.now());
   const [connected, setConnected] = useState(false);
 
   const tokenRef = useRef<string | null>(null);
@@ -83,14 +99,13 @@ export default function LiveObsDockClient({ streamId }: { streamId: string }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const pinnedRef = useRef(true);
   const pollCountRef = useRef(0);
+  const pollInFlightRef = useRef(false);
   const socketRef = useRef<Socket | null>(null);
   const connectedRef = useRef(false);
 
   useEffect(() => {
     const saved = Number(window.localStorage.getItem("xcord-live-dock-font-size"));
     if ((FONT_SIZES as readonly number[]).includes(saved)) setFontSize(saved);
-    const tick = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(tick);
   }, []);
 
   const scrollToBottom = useCallback(() => {
@@ -102,7 +117,9 @@ export default function LiveObsDockClient({ streamId }: { streamId: string }) {
   }, []);
 
   const load = useCallback(async (fullSync: boolean) => {
-    if (stoppedRef.current) return;
+    if (stoppedRef.current || pollInFlightRef.current) return;
+    pollInFlightRef.current = true;
+    try {
     if (!tokenRef.current) {
       tokenRef.current = new URLSearchParams(window.location.search).get("token");
     }
@@ -179,6 +196,9 @@ export default function LiveObsDockClient({ streamId }: { streamId: string }) {
     setError("");
     setLoading(false);
     if (data.stream?.status === "ended") stoppedRef.current = true;
+    } finally {
+      pollInFlightRef.current = false;
+    }
   }, [streamId]);
 
   // リアルタイム受信 (2026-12-17): ドックトークンで Socket.IO に繋ぎ、
@@ -214,6 +234,7 @@ export default function LiveObsDockClient({ streamId }: { streamId: string }) {
       if (fallbackTimer !== null || stoppedRef.current) return;
       pollCountRef.current = 0;
       fallbackTimer = window.setInterval(() => {
+        if (document.hidden || pollInFlightRef.current) return;
         pollCountRef.current += 1;
         // 削除されたコメントも反映できるよう、約30秒ごとに全体を合わせ直す。
         void runLoad(pollCountRef.current % 15 === 0);
@@ -306,6 +327,7 @@ export default function LiveObsDockClient({ streamId }: { streamId: string }) {
     // 接続できるまでは従来通り2秒ポーリングで表示を止めない。
     startFallback();
     resyncTimer = window.setInterval(() => {
+      if (document.hidden) return;
       if (connectedRef.current && !stoppedRef.current) void runLoad(true);
     }, 30_000);
 
@@ -394,7 +416,7 @@ export default function LiveObsDockClient({ streamId }: { streamId: string }) {
           <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-extrabold text-white/70">
             <span className="inline-flex items-center gap-1"><Eye size={12} className="text-rose-400" />{stream.viewerCount}人</span>
             {stream.startedAt && stream.status !== "ended" && (
-              <span className="tabular-nums">{formatLiveElapsed(stream.startedAt, now)}</span>
+              <DockElapsed startedAt={stream.startedAt} />
             )}
             <span className="inline-flex items-center gap-1"><Heart size={12} className="text-rose-400" />{stream.likeCount}</span>
             <span className="inline-flex items-center gap-1"><Users size={12} className="text-rose-400" />フォロワー{stream.followerCount}人</span>

@@ -69,6 +69,10 @@ export default function LiveIndex() {
   const [error, setError] = useState("");
   const [missingEnv, setMissingEnv] = useState<string[]>([]);
   const refreshInFlightRef = useRef(false);
+  // 配信中が無いときは一覧の再取得を間隔をあける (重い /api/live/rooms を
+  // 開きっぱなしの全タブが叩き続けるのを抑える)。配信中があれば従来どおり30秒。
+  const lastRefreshAtRef = useRef(0);
+  const hasLiveRef = useRef(false);
 
   const refresh = useCallback(async () => {
     if (refreshInFlightRef.current) return;
@@ -80,7 +84,10 @@ export default function LiveIndex() {
       const response = await fetch("/api/live/rooms", { cache: "no-store", signal: controller.signal });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error || "配信一覧を取得できませんでした。しばらくしてからもう一度お試しください");
-      setStreams(data.streams || []); setMissingEnv(data.missingEnv || []); setError("");
+      const nextStreams = data.streams || [];
+      setStreams(nextStreams); setMissingEnv(data.missingEnv || []); setError("");
+      hasLiveRef.current = nextStreams.some((s: Stream) => s.status === "live");
+      lastRefreshAtRef.current = Date.now();
     } catch (e) {
       setError(controller.signal.aborted ? "配信一覧の取得に時間がかかっています。もう一度更新してください" : e instanceof Error ? e.message : "通信に失敗しました");
     } finally {
@@ -93,8 +100,11 @@ export default function LiveIndex() {
   useEffect(() => {
     void refresh();
     const timer = window.setInterval(() => {
-      if (!document.hidden) void refresh();
-    }, 30000);
+      if (document.hidden) return;
+      const minGap = hasLiveRef.current ? 30_000 : 90_000;
+      if (Date.now() - lastRefreshAtRef.current < minGap) return;
+      void refresh();
+    }, 15_000);
     // タブに戻った・回線が復帰したときは、次のポーリングを待たずにすぐ最新化する
     const onVisible = () => { if (!document.hidden) void refresh(); };
     const onOnline = () => { void refresh(); };

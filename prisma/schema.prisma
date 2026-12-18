@@ -2422,6 +2422,9 @@ model LiveStream {
 
   @@index([status, createdAt])
   @@index([creatorId, status])
+  // 2026-12-18: アーカイブ一覧 (creatorId+status+endedAt) と照合 (status+archiveStatus) 用。
+  @@index([creatorId, status, endedAt])
+  @@index([status, archiveStatus])
 }
 
 model LiveStreamMessage {

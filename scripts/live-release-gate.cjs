@@ -301,11 +301,13 @@ section("画質プリセット (OBS高画質入力を落とさない)");
   ok("OBS Ingress トランスコード有効", /enableTranscoding:\s*true/.test(server));
 
   ok("カメラ取得 1920x1080@30", /CAMERA_CAPTURE = \{ resolution: \{ width: 1920, height: 1080, frameRate: 30 \} \}/.test(room));
-  ok("カメラ publish >= 4.5Mbps・1080p layerあり",
-    /videoEncoding: \{ maxBitrate: 4_500_000/.test(room) && /new VideoPreset\(1920, 1080, 4_000_000, 30\)/.test(room));
+  // 2026-12-18 軽量化: カメラ/画面共有は単一エンコードへ（多層同時エンコードの
+  // CPU/GPU負荷を抑える）。1080p30カメラ3.5Mbps・1080p60画面共有6Mbpsを下限として守る。
+  ok("カメラ publish >= 3.5Mbps・1080p30 単一エンコード",
+    /videoEncoding: \{ maxBitrate: 3_500_000, maxFramerate: 30/.test(room) && /simulcast: false/.test(room));
   ok("画面共有取得 1920x1080@60", /SCREEN_CAPTURE = \{\s*\n?\s*resolution: \{ width: 1920, height: 1080, frameRate: 60 \}/.test(room));
-  ok("画面共有 publish >= 8Mbps・1080p60 layerあり",
-    /screenShareEncoding: \{ maxBitrate: 8_000_000, maxFramerate: 60/.test(room) && /new VideoPreset\(1920, 1080, 7_000_000, 60\)/.test(room));
+  ok("画面共有 publish >= 6Mbps・1080p60 単一エンコード",
+    /screenShareEncoding: \{ maxBitrate: 6_000_000, maxFramerate: 60/.test(room) && /degradationPreference: "maintain-resolution"/.test(room));
   ok("dynacast 有効 (見られてない層を止める)", /dynacast: true/.test(room));
   ok("adaptiveStream 有効", /adaptiveStream:/.test(room));
   // 視聴側で60fps入力を30fpsに潰していないこと (OBS 1080p60対応の要)
@@ -381,8 +383,10 @@ section("Grok API 可視化");
     /Response ID/.test(ui) && /m\.usage\.totalTokens/.test(ui) && /m\.sources\.map/.test(ui));
   ok("APIキーを返さない管理者向け接続テスト",
     /requireAdminSession/.test(admin) && /admin-xai-test/.test(admin) && !/apiKey:/.test(admin));
-  ok("管理画面からGrok接続テストを実行可能",
-    /xai-test/.test(adminUi) && /runXaiConnectionTest/.test(adminUi));
+  // 2026-12-17 日次 #20: 課金が発生する接続テストはUIから外し、APIは
+  // 管理者専用・1時間5回上限のまま残す（誤タップでの課金を避ける）。
+  ok("xAI接続テストは管理者専用APIのみ（管理画面UIからは実行しない）",
+    /requireAdminSession/.test(admin) && /5, 60 \* 60_000/.test(admin) && !/xai-test/.test(adminUi));
 }
 
 /* ---------- 4. 視聴者画質選択ロジック ---------- */
@@ -554,7 +558,9 @@ section("外部・上位モデル");
   ok("外部モデルidがUIと一致", ids.every((id) => ui.includes(`id: "${id}"`)), ids.join(","));
   ok("弱い/未検証モデルを含めない", !/Stheno|free-ai|uncensored-llm-70b/.test(ids.join(",")));
   ok("検閲なし表記あり", (ai.match(/検閲なし/g) || []).length >= ids.length && (ui.match(/検閲なし/g) || []).length >= ids.length);
-  ok("UIに提供元名AI Hordeなし", !/AI Horde/.test(ui));
+  // 2026-12-18: 外部モデルは提供元名（AI Horde）を表示する方針に変更。
+  // 表示するのは external エントリのラベルだけで、内部IDやキーは出さない。
+  ok("外部モデルの提供元名はラベルのみ表示", /Qwen3\.8 Flash Next（AI Horde）/.test(ui) && !/aihorde\.net/.test(ui));
   ok("UIにキー未設定表示なし", !/キー必要|キー未設定の場合は使えません/.test(ui));
   ok("キー未設定モデルは非表示", /listAvailableChatModelIds/.test(ai) && /isChatModelAvailable/.test(ai) && /listAvailableChatModelIds/.test(modelsRoute) && /visibleModelOptions/.test(ui) && /requiresKey/.test(ui));
   ok("選択済み不可モデルは既定へ戻す", /availableModelIds/.test(ui) && /model: "auto"/.test(ui));
