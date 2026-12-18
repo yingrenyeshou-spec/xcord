@@ -47,7 +47,9 @@ import {
 } from "@/lib/fortniteSecrets";
 import { getVCoinBalance } from "@/lib/fortniteCurrency";
 import {
+  claimDoomDropLogin,
   isDoomsdayAvailable,
+  isDoubleXpActive,
   loadDoomsdayFaction,
   saveDoomsdayFaction,
   winterfestPhase,
@@ -56,6 +58,7 @@ import {
 // シーズン表示（1902 #1）：ロビー上部にシーズン名・テーマ＋終了日を出す。
 import { getSeasonDisplay, type FortniteSeasonDisplay } from "@/lib/fortniteSeason";
 import { useFullscreen } from "@/lib/useFullscreen";
+import { useFortniteMenuNav } from "./useFortniteMenuNav";
 import FullscreenButton from "@/components/FullscreenButton";
 import {
   LOBBY_BGM_TRACKS,
@@ -722,6 +725,29 @@ export default function FortniteLobby({
   const [faction, setFaction] = useState<DoomsdayFaction>(() => loadDoomsdayFaction());
   const doomsdayAvailable = isDoomsdayAvailable();
   const winterfestVisible = winterfestPhase() !== "ended";
+  const doubleXpActive = isDoubleXpActive();
+  // L-55：ロビー／ロッカー／ショップ／バトルパス等のパッド操作。
+  // 左スティック／D-padでフォーカス移動、A決定、B戻る（パネルを閉じる／
+  // プレイタブへ戻る）、LB/RBでタブ切替。パッド未接続なら無影響。
+  const cycleLobbyTab = (step: 1 | -1) => {
+    const visible = TABS.filter((t) => t.id !== "winterfest" || winterfestVisible);
+    const idx = visible.findIndex((t) => t.id === tab);
+    const next = visible[(idx + step + visible.length) % visible.length];
+    if (next) setTab(next.id);
+  };
+  useFortniteMenuNav(lobbyRef, {
+    onTabPrev: () => cycleLobbyTab(-1),
+    onTabNext: () => cycleLobbyTab(1),
+    onBack: () => {
+      if (wheelOpen) setWheelOpen(false);
+      else if (spritePanelOpen) setSpritePanelOpen(false);
+      else if (tab !== "play") setTab("play");
+    },
+  });
+  // L-53：Doom Drop のログイン配布（12/17〜19）はロビーを開いた時点で受け取る。
+  useEffect(() => {
+    claimDoomDropLogin();
+  }, []);
   /** 1v1 の設定（先取・ライバルのレベル・サイフォン。既定は先取5・Lv7・オン）。 */
   const [duelFirstTo, setDuelFirstTo] = useState<DuelFirstTo>(5);
   const [duelBotLevel, setDuelBotLevel] = useState<DuelBotLevel>(7);
@@ -1076,6 +1102,8 @@ export default function FortniteLobby({
         flexDirection: "column",
       }}
     >
+      {/* L-55：パッド操作のハイライト（フォーカス追従）。 */}
+      <style>{`[data-fortnite-menu-nav] :focus-visible { outline: 3px solid #ffd54f !important; outline-offset: 2px; }`}</style>
       {/* ===== ヘッダー：タイトル＋Vコイン残高 ===== */}
       <div
         style={{
@@ -1213,6 +1241,29 @@ export default function FortniteLobby({
           シーズン終了：{season.endLabel}まであと{season.daysLeft}日
         </span>
       </div>
+
+      {/* ===== Double XP Day（BP-53。12/19 23:00〜12/20 23:00 JST） ===== */}
+      {doubleXpActive && (
+      <div
+        data-testid="fortnite-lobby-double-xp"
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
+          margin: "10px 18px 0",
+          padding: "10px 14px",
+          borderRadius: 12,
+          background: "rgba(255,213,79,0.22)",
+          border: "1px solid rgba(255,213,79,0.7)",
+          fontSize: 14,
+          fontWeight: 800,
+          flexWrap: "wrap",
+        }}
+      >
+        <span>Double XP 開催中</span>
+        <span style={{ fontWeight: 600 }}>試合XP2倍・12月20日23:00まで</span>
+      </div>
+      )}
 
       {/* ===== ワンピースコラボ（チケット2）：本家 Treasure Hunters
           （2026-11-01〜）ではゴーイングメリー号がバトルバスになる。 ===== */}

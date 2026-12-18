@@ -66,6 +66,8 @@ export interface EmoteDef {
    * ロッカー購入の対象外。コスメ側の passOnly と同じ流儀。
    */
   eventOnly?: boolean;
+  /** 期間限定販売の終了時刻（epoch ms。スキンの limitedUntil と同じ流儀）。 */
+  limitedUntil?: number;
 }
 
 /** ループしないエモートの自動終了までの秒数。 */
@@ -257,6 +259,21 @@ export const EMOTES: EmoteDef[] = [
     description: "Infinite Progression Track の報酬エモート。",
     eventOnly: true,
   },
+  {
+    // L-54（2026-12-18）：Avengers: Doomsday コラボ。300 Vコイン、
+    // 販売は 2027-01-01 19:00 ET（＝01-02 00:00 UTC）まで。
+    // モーションは既存の taunt を流用（公式モーションは未確認）。
+    id: "stormbreaker-block",
+    name: "Stormbreaker Block",
+    rarity: "rare",
+    price: 300,
+    motion: "taunt",
+    loop: false,
+    traversal: false,
+    music: null,
+    description: "ストームブレイカーを受け止めるポーズのエモート。",
+    limitedUntil: Date.UTC(2027, 0, 2, 0, 0, 0),
+  },
 ];
 
 /**
@@ -405,6 +422,8 @@ interface EmotesSave {
   recentEmote?: string;
   /** お気に入りエモート（第2ホイール用。1902 #3。旧セーブには無いため optional）。 */
   favorites?: string[];
+  /** ホイール並び替え（E-44。旧セーブには無いため optional）。 */
+  wheelSort?: EmoteWheelSort;
 }
 
 /**
@@ -466,7 +485,8 @@ function loadSave(): EmotesSave {
           (id): id is string => typeof id === "string" && owned.includes(id),
         )
       : [];
-    return { owned, equipped, wheel, recentEmote, favorites };
+    const wheelSort = normalizeEmoteWheelSort(parsed.wheelSort);
+    return { owned, equipped, wheel, recentEmote, favorites, wheelSort };
   } catch {
     return fallback;
   }
@@ -809,7 +829,9 @@ export function getFavoriteWheel(): (string | null)[] {
  * getFavoriteWheelPageCount() でページ数を取って切り替えること。
  */
 export function getFavoriteWheelPage(page: number): (string | null)[] {
-  const favorites = getFavoriteEmoteIds();
+  // E-44：並び替え設定を試合中の第2ホイールにも適用する
+  // （v44.10 で本家が直した「試合中に並び替えが効かない」不具合の裏返し）。
+  const favorites = getSortedFavoriteEmoteIds();
   const start = Math.max(0, Math.floor(page)) * EMOTE_WHEEL_SIZE;
   const slice = favorites.slice(start, start + EMOTE_WHEEL_SIZE);
   const out: (string | null)[] = [...slice];
@@ -823,6 +845,110 @@ export function getFavoriteWheelPage(page: number): (string | null)[] {
  */
 export function getFavoriteWheelPageCount(): number {
   return Math.max(1, Math.ceil(getFavoriteEmoteIds().length / EMOTE_WHEEL_SIZE));
+}
+
+// ---- ホイール並び替え（E-44・2026-12-18 0502） ----
+// 本家 v44.10「Fixed an issue where the Emote Wheel sorting options
+// wouldn't apply correctly during a match」＝ホイールに並び替え
+// オプションがあり、試合中にも適用される。選択肢の具体名は
+// ロッカー側 Sort Filter（Latest Acquired／A-Z／Series／Season 等、
+// Fortnite Wiki「Locker」）と、レアリティ・最新入手順の並び替えが
+// 確認できた範囲で、xcord のデータで再現できるものだけ置く。
+// シリーズ・シーズンはエモート定義に該当データが無いため置かない
+// （推測で埋めない）。カスタム枠6つは自分で置いた位置そのものなので
+// 並び替え対象にせず、お気に入り第2ホイールとロッカー一覧に適用する。
+
+/** ホイール並び替えの種類。custom は登録順（従来どおり）。 */
+export type EmoteWheelSort = "custom" | "name" | "rarity" | "latest";
+
+/** 並び替え選択肢（表示順）。 */
+export const EMOTE_WHEEL_SORT_OPTIONS: readonly {
+  id: EmoteWheelSort;
+  label: string;
+}[] = [
+  { id: "custom", label: "登録順" },
+  { id: "name", label: "名前順" },
+  { id: "rarity", label: "レアリティ順" },
+  { id: "latest", label: "入手順（新しい順）" },
+];
+
+/** 不正な保存値を custom に倒す。 */
+export function normalizeEmoteWheelSort(value: unknown): EmoteWheelSort {
+  return value === "name" || value === "rarity" || value === "latest"
+    ? value
+    : "custom";
+}
+
+const RARITY_RANK: Record<Rarity, number> = {
+  common: 0,
+  uncommon: 1,
+  rare: 2,
+  epic: 3,
+  legendary: 4,
+};
+
+/**
+ * エモート id 一覧を並び替える（純粋関数・元の配列は変えない）。
+ * ownedOrder は所持順（getOwnedEmoteIds()）で、latest の判定に使う。
+ * 未所持（ownedOrder に無いもの）は latest では後ろに回る。
+ * 同順位は元の順序を保つ（安定ソート）。
+ */
+export function sortEmoteIds(
+  ids: readonly string[],
+  sort: EmoteWheelSort,
+  ownedOrder: readonly string[] = [],
+): string[] {
+  const out = [...ids];
+  if (sort === "custom") return out;
+  const ownedIndex = new Map(ownedOrder.map((id, i) => [id, i]));
+  return out
+    .map((id, i) => ({ id, i }))
+    .sort((a, b) => {
+      let d = 0;
+      if (sort === "name") {
+        const an = getEmoteById(a.id)?.name ?? a.id;
+        const bn = getEmoteById(b.id)?.name ?? b.id;
+        d = an.localeCompare(bn, "ja");
+      } else if (sort === "rarity") {
+        const ar = RARITY_RANK[getEmoteById(a.id)?.rarity ?? "common"];
+        const br = RARITY_RANK[getEmoteById(b.id)?.rarity ?? "common"];
+        d = br - ar;
+      } else {
+        // latest：入手が新しい（ownedOrder の後ろ）順。未所持は最後。
+        const ai = ownedIndex.get(a.id);
+        const bi = ownedIndex.get(b.id);
+        if (ai === undefined && bi === undefined) d = 0;
+        else if (ai === undefined) d = 1;
+        else if (bi === undefined) d = -1;
+        else d = bi - ai;
+      }
+      return d !== 0 ? d : a.i - b.i;
+    })
+    .map((x) => x.id);
+}
+
+/** 現在の並び替え設定。未設定・不正値は custom。 */
+export function getEmoteWheelSort(): EmoteWheelSort {
+  return normalizeEmoteWheelSort(loadSave().wheelSort);
+}
+
+/** 並び替え設定を保存する。不正値は custom として保存する。 */
+export function setEmoteWheelSort(sort: EmoteWheelSort): EmoteWheelSort {
+  const normalized = normalizeEmoteWheelSort(sort);
+  const save = loadSave();
+  save.wheelSort = normalized;
+  saveSave(save);
+  return normalized;
+}
+
+/** お気に入りを現在の並び替え設定で並べた一覧（第2ホイールの実順序）。 */
+export function getSortedFavoriteEmoteIds(): string[] {
+  const save = loadSave();
+  return sortEmoteIds(
+    save.favorites ?? [],
+    normalizeEmoteWheelSort(save.wheelSort),
+    save.owned,
+  );
 }
 
 // ---- アーカイブ（2026-11-27 0902 #3） ----

@@ -6,9 +6,12 @@
 
 import { mulberry32, type Rarity } from "./fortniteTypes";
 import {
+  DOOMSDAY_SALE_END_MS,
   ONE_PIECE_SIDEKICK_IDS,
   ONE_PIECE_SKIN_IDS,
   SKINS,
+  getBackBlingById,
+  getEquippedBackBlingId,
   getEquippedContrailId,
   getEquippedGliderId,
   getEquippedPickaxeId,
@@ -17,23 +20,27 @@ import {
   getEquippedSprayId,
   getSidekickById,
   getSkinById,
+  isBackBlingOwned,
   isOnePieceSaleActive,
   isSidekickOwned,
   isSidekickPurchasable,
   isSkinOwned,
   isSkinPurchasable,
+  removeBackBling,
   removeContrail,
   removeGlider,
   removePickaxe,
   removeSidekick,
   removeSkin,
   removeSpray,
+  setEquippedBackBlingId,
   setEquippedContrail,
   setEquippedGlider,
   setEquippedPickaxe,
   setEquippedSidekickId,
   setEquippedSkin,
   setEquippedSpray,
+  unlockBackBling,
   unlockSidekick,
   unlockSkin,
 } from "./fortniteCosmetics";
@@ -452,6 +459,282 @@ export function buyDuneWave2ShopItem(
   return { ok: true, purchaseId };
 }
 
+// ---- Family Guy／Winterfest オリジナル欄（2026-12-17 L-52） ----
+// Epic 公式（2026-12-17）で、12月20日に Family Guy がショップ投入され、
+// Classic Peter Griffin（Santa Peter スタイル付き）・Glenn Quagmire が
+// スキン、Stewie Griffin・Brian Griffin（ホリデーセーター）が Sidekick、
+// あわせて Masquerade Montague／Fawna／Elfina が Winterfest 期間中に
+// 順次投入されることだけが確定している。価格・バンドル構成・
+// オリジナル3種の投入日は公式未発表（未確認）。推測で価格を埋めず、
+// price / catalogId は null の「価格未発表／近日登場」枠として出す。
+// 公式確定後は表へ価格・catalogId を入れれば販売に切り替えられる。
+// 購入は Vコイン（ゲーム内獲得のみ）。課金はなし。
+
+/** L-52 欄の枠の種別。 */
+export type WinterfestShopKind = "skin" | "sidekick";
+
+/** L-52 欄の種別の日本語名（表示用）。 */
+export const WINTERFEST_SHOP_KIND_LABELS: Record<WinterfestShopKind, string> = {
+  skin: "スキン",
+  sidekick: "サイドキック",
+};
+
+/** L-52 ショップ枠の1件（未確定項目は null）。 */
+export interface WinterfestShopItem {
+  slotId: string;
+  kind: WinterfestShopKind;
+  /** 公式確定した名前。 */
+  name: string;
+  /** スタイル等の公式確定した補足。なければ null。 */
+  note: string | null;
+  /** 投入日（JST 暦日）。未発表は null。 */
+  releaseDate: string | null;
+  /** 公式確定した Vコイン価格。未発表は null。 */
+  price: number | null;
+  /** 既存カタログの id。未登録は null。 */
+  catalogId: string | null;
+}
+
+/** L-52 の全7枠（Family Guy 4点＋Winterfest オリジナル3点）。 */
+export const WINTERFEST_SHOP_ITEMS: readonly WinterfestShopItem[] = [
+  { slotId: "family-guy-classic-peter-griffin", kind: "skin", name: "Classic Peter Griffin", note: "Santa Peter スタイル付き", releaseDate: "2026-12-20", price: null, catalogId: null },
+  { slotId: "family-guy-glenn-quagmire", kind: "skin", name: "Glenn Quagmire", note: null, releaseDate: "2026-12-20", price: null, catalogId: null },
+  { slotId: "family-guy-stewie-griffin", kind: "sidekick", name: "Stewie Griffin", note: null, releaseDate: "2026-12-20", price: null, catalogId: null },
+  { slotId: "family-guy-brian-griffin", kind: "sidekick", name: "Brian Griffin", note: "ホリデーセーター", releaseDate: "2026-12-20", price: null, catalogId: null },
+  { slotId: "winterfest-masquerade-montague", kind: "skin", name: "Masquerade Montague", note: null, releaseDate: null, price: null, catalogId: null },
+  { slotId: "winterfest-fawna", kind: "skin", name: "Fawna", note: null, releaseDate: null, price: null, catalogId: null },
+  { slotId: "winterfest-elfina", kind: "skin", name: "Elfina", note: null, releaseDate: null, price: null, catalogId: null },
+];
+
+/** L-52 欄の品揃え（全7枠のコピー）。 */
+export function getWinterfestShop(): WinterfestShopItem[] {
+  return WINTERFEST_SHOP_ITEMS.map((item) => ({ ...item }));
+}
+
+/** その枠が今買えるか（価格・カタログ登録が揃うまで false）。 */
+export function isWinterfestShopPurchasable(item: WinterfestShopItem): boolean {
+  return item.price !== null && item.catalogId !== null;
+}
+
+// ---- Avengers: Doomsday 欄（2026-12-18 L-54、価格確定で販売開始） ----
+// Doctor Doom／Cyclops 各 1,500 Vコイン（対応バックブリング付き）、
+// バックブリング単品 各300、Latverian Magic（ツルハシ）800、
+// Sliced Sentinel Arm（ツルハシ）500、Stormbreaker Block（エモート）300、
+// Avengers: Doomsday Bundle 2,400（7点、単品合計4,600）。
+// 販売は 2027-01-01 19:00 ET（＝01-02 00:00 UTC＝09:00 JST）まで。
+// 出典：fortnite-gaps/2026-12-18-1102.md。購入は Vコインのみ。課金なし。
+
+/** L-54 欄の枠の種別。 */
+export type DoomsdayShopKind = "skin" | "backBling" | "pickaxe" | "emote";
+
+/** L-54 欄の種別の日本語名（表示用）。 */
+export const DOOMSDAY_SHOP_KIND_LABELS: Record<DoomsdayShopKind, string> = {
+  skin: "スキン",
+  backBling: "バックブリング",
+  pickaxe: "ツルハシ",
+  emote: "エモート",
+};
+
+/** L-54 ショップ枠の1件。 */
+export interface DoomsdayShopItem {
+  slotId: string;
+  kind: DoomsdayShopKind;
+  /** 公式確定した名前。 */
+  name: string;
+  /** 投入日（JST 暦日）。 */
+  releaseDate: string;
+  /** 公式確定した Vコイン価格。 */
+  price: number;
+  /** 既存カタログの id。 */
+  catalogId: string;
+  /** アウトフィット購入時に付属するバックブリングの catalogId。なければ null。 */
+  includedBackBlingId: string | null;
+}
+
+/** L-54 の全7枠（スキン2・バックブリング2・ツルハシ2・エモート1）。 */
+export const DOOMSDAY_SHOP_ITEMS: readonly DoomsdayShopItem[] = [
+  { slotId: "doomsday-doctor-doom", kind: "skin", name: "Doctor Doom (Avengers: Doomsday)", releaseDate: "2026-12-18", price: 1500, catalogId: "doctor-doom-doomsday", includedBackBlingId: "backbling-doctor-dooms-book-of-spells" },
+  { slotId: "doomsday-cyclops", kind: "skin", name: "Cyclops (Avengers: Doomsday)", releaseDate: "2026-12-18", price: 1500, catalogId: "cyclops-doomsday", includedBackBlingId: "backbling-scorched-sentinel-head" },
+  { slotId: "doomsday-book-of-spells", kind: "backBling", name: "Doctor Doom's Book of Spells", releaseDate: "2026-12-18", price: 300, catalogId: "backbling-doctor-dooms-book-of-spells", includedBackBlingId: null },
+  { slotId: "doomsday-scorched-sentinel-head", kind: "backBling", name: "Scorched Sentinel Head", releaseDate: "2026-12-18", price: 300, catalogId: "backbling-scorched-sentinel-head", includedBackBlingId: null },
+  { slotId: "doomsday-latverian-magic", kind: "pickaxe", name: "Latverian Magic", releaseDate: "2026-12-18", price: 800, catalogId: "pickaxe-latverian-magic", includedBackBlingId: null },
+  { slotId: "doomsday-sliced-sentinel-arm", kind: "pickaxe", name: "Sliced Sentinel Arm", releaseDate: "2026-12-18", price: 500, catalogId: "pickaxe-sliced-sentinel-arm", includedBackBlingId: null },
+  { slotId: "doomsday-stormbreaker-block", kind: "emote", name: "Stormbreaker Block", releaseDate: "2026-12-18", price: 300, catalogId: "stormbreaker-block", includedBackBlingId: null },
+];
+
+/** Avengers: Doomsday Bundle（7点セット。単品合計4,600→2,400）。 */
+export const DOOMSDAY_BUNDLE = {
+  id: "avengers-doomsday-bundle",
+  name: "Avengers: Doomsday Bundle",
+  price: 2400,
+  originalPrice: 4600,
+  /** 販売終了時刻（epoch ms）。 */
+  saleEndMs: DOOMSDAY_SALE_END_MS,
+} as const;
+
+/** L-54 欄の品揃え（全7枠のコピー）。 */
+export function getDoomsdayShop(): DoomsdayShopItem[] {
+  return DOOMSDAY_SHOP_ITEMS.map((item) => ({ ...item }));
+}
+
+/** Doomsday 欄の販売期間中か（終了時刻を含む）。 */
+export function isDoomsdaySaleActive(date: Date = new Date()): boolean {
+  return date.getTime() <= DOOMSDAY_SALE_END_MS;
+}
+
+/** その枠が今買えるか（販売期間内のみ。所持チェックは購入側）。 */
+export function isDoomsdayShopPurchasable(
+  item: DoomsdayShopItem,
+  date: Date = new Date(),
+): boolean {
+  return isDoomsdaySaleActive(date) && item.price > 0 && item.catalogId.length > 0;
+}
+
+/**
+ * Doomsday 欄で買う。アウトフィットは対応バックブリングも付属で解放する
+ * （本家のアウトフィット offer と同じ。購入履歴はアウトフィット分に記録）。
+ * nowMs はテスト用の購入時刻（省略時は Date.now()）。
+ */
+export function buyDoomsdayShopItem(
+  slotId: string,
+  nowMs: number = Date.now(),
+): { ok: boolean; reason?: string; purchaseId?: string } {
+  const item = DOOMSDAY_SHOP_ITEMS.find((i) => i.slotId === slotId);
+  if (!item) return { ok: false, reason: "ショップにありません" };
+  if (!isDoomsdaySaleActive(new Date(nowMs))) {
+    return { ok: false, reason: "販売が終了しています" };
+  }
+  if (isShopItemOwned(item.kind, item.catalogId)) {
+    return { ok: false, reason: "すでに持っています" };
+  }
+  if (getVCoinBalance() < item.price) {
+    return { ok: false, reason: "Vコインが足りません" };
+  }
+  if (!spendVCoins(item.price)) {
+    return { ok: false, reason: "Vコインが足りません" };
+  }
+  if (!unlockShopItem(item.kind, item.catalogId)) {
+    addVCoins(item.price);
+    return { ok: false, reason: "購入できませんでした（すでに持っています）" };
+  }
+  if (item.includedBackBlingId) {
+    // 付属バックブリング（既に単品で持っていればそのまま）。
+    unlockBackBling(item.includedBackBlingId);
+  }
+  const purchaseId = recordPurchase(item.kind, item.catalogId, item.price, nowMs);
+  return { ok: true, purchaseId };
+}
+
+/** Doomsday バンドルの構成品をすべて所持しているか。 */
+export function isDoomsdayBundleOwned(): boolean {
+  return DOOMSDAY_SHOP_ITEMS.every((item) =>
+    isShopItemOwned(item.kind, item.catalogId),
+  );
+}
+
+/**
+ * Avengers: Doomsday Bundle を買う（2,400 Vコインで7点全部）。
+ * 一部所持でも価格は 2,400 のまま（本家の部分所持時の割引は未確認）。
+ * 全部所持・販売終了・残高不足は ok:false。購入履歴は未所持品に均等割り。
+ */
+export function buyDoomsdayBundle(
+  nowMs: number = Date.now(),
+): { ok: boolean; reason?: string; purchaseIds?: string[] } {
+  if (!isDoomsdaySaleActive(new Date(nowMs))) {
+    return { ok: false, reason: "販売が終了しています" };
+  }
+  const unowned = DOOMSDAY_SHOP_ITEMS.filter(
+    (item) => !isShopItemOwned(item.kind, item.catalogId),
+  );
+  if (unowned.length === 0) return { ok: false, reason: "すでに持っています" };
+  if (getVCoinBalance() < DOOMSDAY_BUNDLE.price) {
+    return { ok: false, reason: "Vコインが足りません" };
+  }
+  if (!spendVCoins(DOOMSDAY_BUNDLE.price)) {
+    return { ok: false, reason: "Vコインが足りません" };
+  }
+  const share = Math.floor(DOOMSDAY_BUNDLE.price / unowned.length);
+  const purchaseIds: string[] = [];
+  let failed = false;
+  unowned.forEach((item, i) => {
+    const price =
+      i === unowned.length - 1
+        ? DOOMSDAY_BUNDLE.price - share * (unowned.length - 1)
+        : share;
+    if (!unlockShopItem(item.kind, item.catalogId)) {
+      failed = true;
+      return;
+    }
+    purchaseIds.push(recordPurchase(item.kind, item.catalogId, price, nowMs));
+  });
+  if (failed) {
+    addVCoins(DOOMSDAY_BUNDLE.price);
+    return { ok: false, reason: "購入できませんでした（一部解放できませんでした）" };
+  }
+  return { ok: true, purchaseIds };
+}
+
+// ---- 車コスメ欄（2026-12-18 L-56） ----
+// 12月18日リセットで Lightning McQueen バンドル 2,700 Vコイン
+// （Team Lightning McQueen 車体＋デカール3種＋ホイール3種、各ホイール
+// 単品400、12月31日19:00 ET＝2027-01-01 09:00 JST まで）と
+// Ford Focus RS + hololive バンドル 2,200 Vコイン（12月27日まで）が
+// ショップ投入された。xcord には車コスメの種別（ロッカー装備・試合中
+// 反映）が無いため、価格・期間の枠だけ出して購入はできない
+// （ジャムトラック N-44 と同じ「使えない品は売らない」関門）。
+// 車種別を実装したら purchasable を開ける。購入は Vコインのみ予定。
+
+/** L-56 車コスメ枠の1件。 */
+export interface VehicleShopItem {
+  slotId: string;
+  name: string;
+  /** 構成・補足（公式確定分）。 */
+  note: string;
+  /** 公式確定した Vコイン価格。 */
+  price: number;
+  /** 販売終了（JST 暦日表示用）。 */
+  saleEndLabel: string;
+  /** 販売終了時刻（epoch ms）。 */
+  saleEndMs: number;
+}
+
+/** L-56 の全2枠（車バンドル2種）。 */
+export const VEHICLE_SHOP_ITEMS: readonly VehicleShopItem[] = [
+  {
+    slotId: "vehicle-lightning-mcqueen-bundle",
+    name: "Lightning McQueen バンドル",
+    note: "Team Lightning McQueen 車体＋デカール3種（Rust-eze／Dinoco／Cruisin'）＋ホイール3種（各単品400）",
+    price: 2700,
+    saleEndLabel: "1月1日 9:00まで",
+    // 2026-12-31 19:00 ET ＝ 2027-01-01 00:00 UTC ＝ 09:00 JST。
+    saleEndMs: Date.UTC(2027, 0, 1, 0, 0, 0),
+  },
+  {
+    slotId: "vehicle-ford-focus-rs-hololive-bundle",
+    name: "Ford Focus RS + hololive バンドル",
+    note: "Ford Focus RS 車体＋hololive デカール",
+    price: 2200,
+    saleEndLabel: "12月27日まで",
+    // 終了時刻の詳細は未確認のため 12月27日 09:00 JST（ショップ更新）を仮置き。
+    saleEndMs: Date.UTC(2026, 11, 27, 0, 0, 0),
+  },
+];
+
+/** L-56 欄の品揃え（販売期間内の枠だけ）。 */
+export function getVehicleShop(date: Date = new Date()): VehicleShopItem[] {
+  return VEHICLE_SHOP_ITEMS.filter((item) => date.getTime() <= item.saleEndMs).map(
+    (item) => ({ ...item }),
+  );
+}
+
+/**
+ * その車枠が今買えるか。xcord に車コスメ種別が無い間は常に false
+ * （価格・期間は確定済み。種別実装後に開ける）。
+ */
+export function isVehicleShopPurchasable(_item: VehicleShopItem): boolean {
+  return false;
+}
+
 /**
  * ショップでスキンを買う。成功時は Vコインを引いてスキンを解放し、
  * 購入履歴に記録する（0902 #4）。
@@ -533,7 +816,7 @@ import {
  * ロビーBGM（1902 #2：ショップ経路のトラックをここで売る）。sidekick は
  * サイドキック（2026-12-04 L-35：チョッパー。ワンピース欄・バンドルで扱う。
  * 日替わりコスメ枠には出ない）。 */
-export type CosmeticShopKind = "contrail" | "spray" | "glider" | "pickaxe" | "emote" | "music" | "sidekick";
+export type CosmeticShopKind = "contrail" | "spray" | "glider" | "pickaxe" | "emote" | "music" | "sidekick" | "backBling";
 
 /** 購入履歴・ウィッシュリストで使う全種別（スキン含む）。 */
 export type ShopPurchaseKind = "skin" | CosmeticShopKind;
@@ -593,11 +876,22 @@ export function getDailyCosmeticShop(date: Date = new Date()): CosmeticShopItem[
   ).map((g) => ({ kind: "glider" as const, id: g.id, price: g.price }));
   const pickaxes = pick(
     // 26巡：パス・クエスト専用（passOnly）のツルハシは出さない。
-    PICKAXES.filter((p) => p.id !== "pickaxe-default" && !p.passOnly),
+    PICKAXES.filter(
+      (p) =>
+        p.id !== "pickaxe-default" &&
+        !p.passOnly &&
+        (typeof p.limitedUntil !== "number" || date.getTime() <= p.limitedUntil),
+    ),
     DAILY_COSMETIC_SHOP_PICKAXE_COUNT,
   ).map((p) => ({ kind: "pickaxe" as const, id: p.id, price: p.price }));
   const emotes = pick(
-    EMOTES.filter((e) => e.id !== "wave" && !e.secret && !e.eventOnly),
+    EMOTES.filter(
+      (e) =>
+        e.id !== "wave" &&
+        !e.secret &&
+        !e.eventOnly &&
+        (typeof e.limitedUntil !== "number" || date.getTime() <= e.limitedUntil),
+    ),
     DAILY_COSMETIC_SHOP_EMOTE_COUNT,
   ).map((e) => ({ kind: "emote" as const, id: e.id, price: e.price }));
   // ロビー音楽（1902 #2）：ショップ経路のトラックから2曲。価格は
@@ -650,6 +944,10 @@ export function getCosmeticDef(
       const d = getSidekickById(id);
       return d ? { name: d.name, rarity: d.rarity, price: d.price } : null;
     }
+    case "backBling": {
+      const d = getBackBlingById(id);
+      return d ? { name: d.name, rarity: d.rarity, price: d.price } : null;
+    }
     case "music": {
       const t = LOBBY_BGM_TRACKS.find((x) => x.id === id);
       if (!t) return null;
@@ -676,6 +974,7 @@ export const SHOP_KIND_LABELS: Record<ShopPurchaseKind, string> = {
   emote: "エモート",
   music: "ロビー音楽",
   sidekick: "サイドキック",
+  backBling: "バックブリング",
 };
 
 // ---- ショップの種類フィルター（2026-11-27 0902 #2） ----
@@ -692,6 +991,7 @@ export const SHOP_KIND_FILTERS: { id: ShopKindFilter; label: string }[] = [
   { id: "all", label: "すべて" },
   { id: "skin", label: "スキン" },
   { id: "sidekick", label: "サイドキック" },
+  { id: "backBling", label: "バックブリング" },
   { id: "emote", label: "エモート" },
   { id: "glider", label: "グライダー" },
   { id: "pickaxe", label: "ツルハシ" },
@@ -731,6 +1031,8 @@ function isCosmeticOwned(kind: CosmeticShopKind, id: string): boolean {
       return isLobbyBgmTrackOwned(id);
     case "sidekick":
       return isSidekickOwned(id);
+    case "backBling":
+      return isBackBlingOwned(id);
     default:
       return false;
   }
@@ -752,6 +1054,8 @@ function unlockCosmetic(kind: CosmeticShopKind, id: string): boolean {
       return unlockLobbyBgmTrack(id);
     case "sidekick":
       return unlockSidekick(id);
+    case "backBling":
+      return unlockBackBling(id);
     default:
       return false;
   }
@@ -807,6 +1111,8 @@ export function equipShopItem(kind: ShopPurchaseKind, id: string): boolean {
       return setLobbyBgmTrackId(id);
     case "sidekick":
       return setEquippedSidekickId(id);
+    case "backBling":
+      return setEquippedBackBlingId(id);
     default:
       return false;
   }
@@ -837,6 +1143,7 @@ const SHOP_KINDS: ShopPurchaseKind[] = [
   "emote",
   "music",
   "sidekick",
+  "backBling",
 ];
 
 function wishlistEntryKey(entry: WishlistEntry): string {
@@ -1064,6 +1371,8 @@ export function isShopItemUsed(kind: ShopPurchaseKind, id: string): boolean {
       return getLobbyBgmTrackId() === id;
     case "sidekick":
       return getEquippedSidekickId() === id;
+    case "backBling":
+      return getEquippedBackBlingId() === id;
     default:
       return false;
   }
@@ -1087,6 +1396,8 @@ function removeShopItem(kind: ShopPurchaseKind, id: string): boolean {
       return removeLobbyBgmTrack(id);
     case "sidekick":
       return removeSidekick(id);
+    case "backBling":
+      return removeBackBling(id);
     default:
       return false;
   }
@@ -1699,6 +2010,9 @@ export function claimFreeShopItem(
 
 /** ショップのセクション id。 */
 export type ShopSectionId =
+  | "doomsday"
+  | "vehicle"
+  | "winterfest"
   | "dune"
   | "featured"
   | "daily"
@@ -1721,6 +2035,9 @@ export const SHOP_SECTION_DEFS: {
   label: string;
   description: string;
 }[] = [
+  { id: "doomsday", label: "Avengers: Doomsday", description: "12月18日投入・1月2日9:00まで（バンドル2,400）" },
+  { id: "vehicle", label: "車コスメ", description: "Lightning McQueen／Ford Focus RS + hololive（近日登場）" },
+  { id: "winterfest", label: "Family Guy／Winterfest", description: "12月20日投入予定（価格未発表の品は近日登場）" },
   { id: "dune", label: "Dune: Part Three", description: "コラボ Wave 2（公式発表済みの枠。価格未発表の品は近日登場）" },
   { id: "featured", label: "注目アイテム", description: "48時間滞在の目玉スキン（2日ごとに入れ替わり）" },
   { id: "daily", label: "デイリーコスメ", description: "コントレイル・スプレー・グライダー・ツルハシ・エモート・ロビー音楽（日替わり）" },
@@ -1732,6 +2049,9 @@ export const SHOP_SECTION_DEFS: {
 /** その日のショップのセクション一覧（offers 数付き）。 */
 export function getShopSections(date: Date = new Date()): ShopSectionSummary[] {
   const counts: Record<ShopSectionId, number> = {
+    doomsday: DOOMSDAY_SHOP_ITEMS.length + 1,
+    vehicle: getVehicleShop(date).length,
+    winterfest: WINTERFEST_SHOP_ITEMS.length,
     dune: DUNE_WAVE2_SHOP_ITEMS.length,
     featured: getDailyShop(date).length,
     daily: getDailyCosmeticShop(date).length,

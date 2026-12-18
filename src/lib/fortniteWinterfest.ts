@@ -265,3 +265,140 @@ export function saveDoomsdayFaction(faction: DoomsdayFaction): void {
     // 保存失敗時は無視。
   }
 }
+
+// ---- Doom Drop Gizmo 配布（2026-12-17 L-53） ----
+// 本家：新 Gizmo「Doom Drop」を 12月17・18・19日にログインで各1個、
+// 毎週ウィークリークエスト3セット完了で追加1個配布（v44.10 ノート
+// 転載・二次出典複数で一致。Epic 公式原文は未確認）。Sprite Mastery
+// Track のマイルストーンでも入手可能とされるが詳細未確認のため保留。
+// Gizmo の試合内使用（C-58）は未実装のため、ここでは配布・所持記録
+// だけを先行させる。中身・数値は推測で埋めない。
+
+/** Doom Drop のログイン配布日（JST 暦日）。 */
+export const DOOM_DROP_LOGIN_DATES: readonly string[] = [
+  "2026-12-17",
+  "2026-12-18",
+  "2026-12-19",
+];
+/** ウィークリー配布に必要な、その週のウィークリークエスト完了数。 */
+export const DOOM_DROP_WEEKLY_QUESTS_REQUIRED = 3;
+
+const DOOM_DROP_KEY = "xcord:fortnite:doom-drop";
+
+export interface DoomDropState {
+  /** 所持数（配布記録の合計）。 */
+  count: number;
+  /** ログイン配布を受け取った日（JST 暦日）。 */
+  loginClaims: string[];
+  /** ウィークリー配布を受け取った週キー（月曜 YYYYMMDD）。 */
+  weeklyClaims: number[];
+}
+
+function jstDateString(date: Date): string {
+  const jst = new Date(date.getTime() + JST_OFFSET_MS);
+  const y = jst.getUTCFullYear();
+  const m = String(jst.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(jst.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+/** その日が Doom Drop のログイン配布日か（JST 暦日）。 */
+export function isDoomDropLoginDate(date: Date = new Date()): boolean {
+  return DOOM_DROP_LOGIN_DATES.includes(jstDateString(date));
+}
+
+export function loadDoomDropState(): DoomDropState {
+  const empty: DoomDropState = { count: 0, loginClaims: [], weeklyClaims: [] };
+  try {
+    if (typeof localStorage === "undefined") return empty;
+    const raw = localStorage.getItem(DOOM_DROP_KEY);
+    if (!raw) return empty;
+    const parsed = JSON.parse(raw) as Partial<DoomDropState>;
+    const loginClaims = Array.isArray(parsed.loginClaims)
+      ? parsed.loginClaims.filter((d): d is string => DOOM_DROP_LOGIN_DATES.includes(d as string))
+      : [];
+    const weeklyClaims = Array.isArray(parsed.weeklyClaims)
+      ? parsed.weeklyClaims.filter((n): n is number => typeof n === "number" && Number.isInteger(n))
+      : [];
+    // count は記録から再計算し、改変・不整合でも二重付与しない。
+    return { count: loginClaims.length + weeklyClaims.length, loginClaims, weeklyClaims };
+  } catch {
+    return empty;
+  }
+}
+
+function saveDoomDropState(state: DoomDropState): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.setItem(DOOM_DROP_KEY, JSON.stringify(state));
+  } catch {
+    // 保存失敗時は無視（次回ログインで再判定される）。
+  }
+}
+
+/**
+ * ログイン配布を受け取る。配布日で未受取なら1個付与して true。
+ * ロビーを開いた時点で呼ぶ想定。配布日以外・受取済みは false。
+ */
+export function claimDoomDropLogin(date: Date = new Date()): boolean {
+  const today = jstDateString(date);
+  if (!DOOM_DROP_LOGIN_DATES.includes(today)) return false;
+  const state = loadDoomDropState();
+  if (state.loginClaims.includes(today)) return false;
+  const loginClaims = [...state.loginClaims, today].sort();
+  saveDoomDropState({
+    count: loginClaims.length + state.weeklyClaims.length,
+    loginClaims,
+    weeklyClaims: state.weeklyClaims,
+  });
+  return true;
+}
+
+/**
+ * ウィークリー配布を受け取る。その週のウィークリークエスト完了数が
+ * 3件以上で未受取なら1個付与して true。weekKey は月曜 YYYYMMDD、
+ * completedCount はその週の完了数（fortniteQuests 側で数える）。
+ */
+export function claimDoomDropWeekly(weekKey: number, completedCount: number): boolean {
+  if (!Number.isInteger(weekKey) || completedCount < DOOM_DROP_WEEKLY_QUESTS_REQUIRED) {
+    return false;
+  }
+  const state = loadDoomDropState();
+  if (state.weeklyClaims.includes(weekKey)) return false;
+  const weeklyClaims = [...state.weeklyClaims, weekKey].sort((a, b) => a - b);
+  saveDoomDropState({
+    count: state.loginClaims.length + weeklyClaims.length,
+    loginClaims: state.loginClaims,
+    weeklyClaims,
+  });
+  return true;
+}
+
+// ---- Double XP Day／Infinite Hours（2026-12-17 BP-53） ----
+// 本家：12月19日 9:00 ET〜12月20日 9:00 ET（JST 12月19日23:00〜
+// 12月20日23:00）の24時間、BR／一人称BR／Reload の試合内行動 XP が
+// 2倍。同日 Infinite Hours 2枠ではチェストから Infinite Variant
+// Sprite が出やすくなるが、Sprite 自体が未実装（D-58／L-45）のため
+// 告知のみで効果は保留する。
+
+/** Double XP 開始（JST 2026-12-19 23:00）。 */
+export const DOUBLE_XP_START_MS = Date.UTC(2026, 11, 19, 14, 0, 0);
+/** Double XP 終了（JST 2026-12-20 23:00。この時刻ちょうどは対象外）。 */
+export const DOUBLE_XP_END_MS = Date.UTC(2026, 11, 20, 14, 0, 0);
+/** Infinite Hours の2枠（JST 12月20日04:00〜06:00／11:00〜13:00）。 */
+export const INFINITE_HOURS_WINDOWS: readonly { startMs: number; endMs: number }[] = [
+  { startMs: Date.UTC(2026, 11, 19, 19, 0, 0), endMs: Date.UTC(2026, 11, 19, 21, 0, 0) },
+  { startMs: Date.UTC(2026, 11, 20, 2, 0, 0), endMs: Date.UTC(2026, 11, 20, 4, 0, 0) },
+];
+
+/** Double XP 期間中か。 */
+export function isDoubleXpActive(date: Date = new Date()): boolean {
+  const t = date.getTime();
+  return t >= DOUBLE_XP_START_MS && t < DOUBLE_XP_END_MS;
+}
+
+/** Infinite Hours 期間中か（効果は Sprite 未実装のため告知のみ）。 */
+export function isInfiniteHoursActive(date: Date = new Date()): boolean {
+  const t = date.getTime();
+  return INFINITE_HOURS_WINDOWS.some((w) => t >= w.startMs && t < w.endMs);
+}

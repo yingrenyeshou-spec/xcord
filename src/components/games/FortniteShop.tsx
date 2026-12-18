@@ -36,11 +36,15 @@ import {
 } from "@/lib/fortniteAudio";
 import { getVCoinBalance } from "@/lib/fortniteCurrency";
 import {
+  DOOMSDAY_BUNDLE,
+  DOOMSDAY_SHOP_KIND_LABELS,
   DUNE_WAVE2_KIND_LABELS,
   HOLD_TO_BUY_MS,
   SHOP_KIND_FILTERS,
   SHOP_KIND_LABELS,
   buyCosmeticShopItem,
+  buyDoomsdayBundle,
+  buyDoomsdayShopItem,
   buyLongStayShopItem,
   buyShopBundle,
   buyShopItem,
@@ -51,7 +55,11 @@ import {
   getDailyBundles,
   getDailyCosmeticShop,
   getDailyShop,
+  getDoomsdayShop,
+  getVehicleShop,
   getDuneWave2Shop,
+  getWinterfestShop,
+  WINTERFEST_SHOP_KIND_LABELS,
   getFreeShopItems,
   getLongStayShop,
   getPurchaseHistory,
@@ -62,13 +70,20 @@ import {
   getShopTotalOffers,
   getWishlistEntries,
   getWishlistEntriesInShop,
+  isDoomsdayBundleOwned,
+  isDoomsdayShopPurchasable,
   isFreeShopItemClaimed,
+  isShopItemOwned,
+  isVehicleShopPurchasable,
   isShopItemUsed,
   isWishlisted,
   returnPurchaseWithTicket,
   toggleWishlist,
   type CosmeticShopItem,
+  type DoomsdayShopItem,
   type DuneWave2ShopItem,
+  type VehicleShopItem,
+  type WinterfestShopItem,
   type FreeShopItem,
   type ShopKindFilter,
   type ShopBundle,
@@ -77,6 +92,10 @@ import {
   type ShopPurchaseRecord,
   type WishlistEntry,
 } from "@/lib/fortniteShop";
+import {
+  getJamTrackShopItems,
+  isJamTrackPurchasable,
+} from "@/lib/fortniteJamTracks";
 import FortniteSkinFigure from "./FortniteSkinFigure";
 
 // 0902 #5：本家と同じく購入ボタンは長押し確定。HOLD_TO_BUY_MS だけ
@@ -131,6 +150,7 @@ function HoldToBuyButton({
     <button
       type="button"
       data-testid={testId}
+      data-hold-to-buy="true"
       disabled={disabled}
       onPointerDown={start}
       onPointerUp={stop}
@@ -204,6 +224,9 @@ export default function FortniteShop(): React.JSX.Element {
   const [balance, setBalance] = useState(0);
   const [shop, setShop] = useState<ShopItem[]>([]);
   const [duneItems, setDuneItems] = useState<DuneWave2ShopItem[]>([]);
+  const [winterfestItems, setWinterfestItems] = useState<WinterfestShopItem[]>([]);
+  const [doomsdayItems, setDoomsdayItems] = useState<DoomsdayShopItem[]>([]);
+  const [vehicleItems, setVehicleItems] = useState<VehicleShopItem[]>([]);
   const [owned, setOwned] = useState<Record<string, boolean>>({});
   const [cosmeticShop, setCosmeticShop] = useState<CosmeticShopItem[]>([]);
   const [cosmeticOwned, setCosmeticOwned] = useState<Record<string, boolean>>({});
@@ -380,6 +403,9 @@ export default function FortniteShop(): React.JSX.Element {
     const items = getDailyShop();
     setShop(items);
     setDuneItems(getDuneWave2Shop());
+    setWinterfestItems(getWinterfestShop());
+    setDoomsdayItems(getDoomsdayShop());
+    setVehicleItems(getVehicleShop());
     setBalance(getVCoinBalance());
     const nextOwned: Record<string, boolean> = {};
     for (const item of items) nextOwned[item.skinId] = isSkinOwned(item.skinId);
@@ -463,6 +489,29 @@ export default function FortniteShop(): React.JSX.Element {
     } else {
       setMessage(result.reason ?? "購入できませんでした");
     }
+    refresh();
+  };
+
+  /** Doomsday 欄で買う（L-54。アウトフィットはバックブリング付属）。 */
+  const handleBuyDoomsday = (item: DoomsdayShopItem) => {
+    const result = buyDoomsdayShopItem(item.slotId);
+    if (result.ok) {
+      setLastPurchase({ kind: item.kind, id: item.catalogId, name: item.name });
+      setMessage("購入しました！");
+    } else {
+      setMessage(result.reason ?? "購入できませんでした");
+    }
+    refresh();
+  };
+
+  /** Avengers: Doomsday Bundle を買う（L-54。7点セット2,400）。 */
+  const handleBuyDoomsdayBundle = () => {
+    const result = buyDoomsdayBundle();
+    setMessage(
+      result.ok
+        ? `${DOOMSDAY_BUNDLE.name}を購入しました！`
+        : (result.reason ?? "購入できませんでした"),
+    );
     refresh();
   };
 
@@ -550,7 +599,18 @@ export default function FortniteShop(): React.JSX.Element {
       ((item.kind === "skin" || item.kind === "pickaxe" || item.kind === "emote") &&
         shopKindMatchesFilter(item.kind, kindFilter)),
   );
+  const visibleWinterfestItems = winterfestItems.filter(
+    (item) => kindFilter === "all" || shopKindMatchesFilter(item.kind, kindFilter),
+  );
+  const visibleDoomsdayItems = doomsdayItems.filter(
+    (item) => kindFilter === "all" || shopKindMatchesFilter(item.kind, kindFilter),
+  );
   const showFree = kindFilter === "all" || kindFilter === "free";
+  // ジャムトラック欄（N-44）：掲載期間内の曲だけ。実音源が無い間は
+  // 枠だけ出して購入不可（isJamTrackPurchasable が関門）。
+  const jamTrackItems = kindFilter === "all" ? getJamTrackShopItems() : [];
+  // 車コスメ欄（L-56）：種類フィルターでは「すべて」のときだけ出す。
+  const visibleVehicleItems = kindFilter === "all" ? vehicleItems : [];
 
   return (
     <div
@@ -770,7 +830,261 @@ export default function FortniteShop(): React.JSX.Element {
         </div>
       ) : null}
 
-{/* Dune: Part Three コラボ Wave 2（2026-12-17 L-50）。
+      {/* Avengers: Doomsday（2026-12-18 L-54、価格確定で販売中）。
+          スキン各1,500（バックブリング付属）・単品・バンドル2,400。
+          1月2日9:00まで。購入は長押し確定。 */}
+      {visibleDoomsdayItems.length > 0 ? (
+        <div style={{ marginBottom: 20 }}>
+          <h3 style={{ margin: "0 0 8px", fontSize: 16 }}>Avengers: Doomsday</h3>
+          <p style={{ margin: "0 0 12px", color: "#b9c0d0", fontSize: 13 }}>
+            12月18日投入・1月2日9:00まで。アウトフィットはバックブリング付き。
+          </p>
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))",
+              gap: 12,
+            }}
+          >
+            <div
+              data-testid="fortnite-shop-doomsday-bundle"
+              style={{
+                border: "2px solid #ffd54f",
+                borderRadius: 10,
+                padding: 12,
+                background: "#2a2419",
+              }}
+            >
+              <div style={{ fontWeight: "bold", fontSize: 15 }}>{DOOMSDAY_BUNDLE.name}</div>
+              <div style={{ color: "#ffd54f", fontSize: 13, margin: "2px 0 6px" }}>
+                バンドル・全7点
+              </div>
+              <div style={{ fontSize: 14, marginBottom: 8 }}>
+                🪙 {DOOMSDAY_BUNDLE.price.toLocaleString()} Vコイン
+                <span style={{ color: "#b9c0d0", textDecoration: "line-through", marginLeft: 6 }}>
+                  {DOOMSDAY_BUNDLE.originalPrice.toLocaleString()}
+                </span>
+              </div>
+              <HoldToBuyButton
+                testId="fortnite-shop-doomsday-buy-bundle"
+                disabled={isDoomsdayBundleOwned()}
+                label={isDoomsdayBundleOwned() ? "所持済み" : "長押しで購入"}
+                onConfirm={handleBuyDoomsdayBundle}
+              />
+            </div>
+            {visibleDoomsdayItems.map((item) => {
+              const owned = isShopItemOwned(item.kind, item.catalogId);
+              const purchasable = isDoomsdayShopPurchasable(item) && !owned;
+              return (
+                <div
+                  key={item.slotId}
+                  data-testid={`fortnite-shop-doomsday-${item.slotId}`}
+                  style={{
+                    border: "2px solid #8ce88c",
+                    borderRadius: 10,
+                    padding: 12,
+                    background: "#1d2a1d",
+                  }}
+                >
+                  <div style={{ fontWeight: "bold", fontSize: 15 }}>{item.name}</div>
+                  <div style={{ color: "#8ce88c", fontSize: 13, margin: "2px 0 6px" }}>
+                    {DOOMSDAY_SHOP_KIND_LABELS[item.kind]}
+                    {item.includedBackBlingId ? "・バックブリング付き" : ""}
+                  </div>
+                  <div style={{ fontSize: 14, marginBottom: 8 }}>
+                    🪙 {item.price.toLocaleString()} Vコイン
+                  </div>
+                  <HoldToBuyButton
+                    testId={`fortnite-shop-doomsday-buy-${item.slotId}`}
+                    disabled={!purchasable}
+                    label={owned ? "所持済み" : purchasable ? "長押しで購入" : "販売終了"}
+                    onConfirm={() => handleBuyDoomsday(item)}
+                  />
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+
+      {/* 車コスメ（2026-12-18 L-56）。価格・期間は確定済みだが、
+          xcord に車コスメ種別が無いため枠だけ出して購入はできない。 */}
+      {visibleVehicleItems.length > 0 ? (
+        <div style={{ marginBottom: 20 }}>
+          <h3 style={{ margin: "0 0 8px", fontSize: 16 }}>車コスメ</h3>
+          <p style={{ margin: "0 0 12px", color: "#b9c0d0", fontSize: 13 }}>
+            Lightning McQueen／Ford Focus RS + hololive。車コスメ対応後に買えるようになります。
+          </p>
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))",
+              gap: 12,
+            }}
+          >
+            {visibleVehicleItems.map((item) => (
+              <div
+                key={item.slotId}
+                data-testid={`fortnite-shop-vehicle-${item.slotId}`}
+                style={{
+                  border: "2px solid #e88c8c",
+                  borderRadius: 10,
+                  padding: 12,
+                  background: "#2a1d1d",
+                }}
+              >
+                <div style={{ fontWeight: "bold", fontSize: 15 }}>{item.name}</div>
+                <div style={{ color: "#e88c8c", fontSize: 13, margin: "2px 0 6px" }}>
+                  車バンドル・{item.saleEndLabel}
+                </div>
+                <div style={{ color: "#b9c0d0", fontSize: 12, marginBottom: 6 }}>{item.note}</div>
+                <div style={{ fontSize: 14, marginBottom: 8 }}>
+                  🪙 {item.price.toLocaleString()} Vコイン
+                </div>
+                <button
+                  type="button"
+                  data-testid={`fortnite-shop-vehicle-buy-${item.slotId}`}
+                  disabled={!isVehicleShopPurchasable(item)}
+                  style={{
+                    width: "100%",
+                    padding: "8px 0",
+                    borderRadius: 8,
+                    border: "none",
+                    background: "#555",
+                    color: "#fff",
+                    fontWeight: "bold",
+                    cursor: "not-allowed",
+                  }}
+                >
+                  近日登場
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+{/* Family Guy／Winterfest（2026-12-17 L-52）。公式確定は名前と
+          12月20日投入（Family Guy）だけ。価格は未発表のため
+          「価格未発表／近日登場」で出し、購入はできない。 */}
+      {visibleWinterfestItems.length > 0 ? (
+        <div style={{ marginBottom: 20 }}>
+          <h3 style={{ margin: "0 0 8px", fontSize: 16 }}>Family Guy／Winterfest</h3>
+          <p style={{ margin: "0 0 12px", color: "#b9c0d0", fontSize: 13 }}>
+            Family Guy は12月20日投入予定。価格が発表された品から買えるようになります。
+          </p>
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))",
+              gap: 12,
+            }}
+          >
+            {visibleWinterfestItems.map((item) => (
+              <div
+                key={item.slotId}
+                data-testid={`fortnite-shop-winterfest-${item.slotId}`}
+                style={{
+                  border: "2px solid #7fc8e8",
+                  borderRadius: 10,
+                  padding: 12,
+                  background: "#1d2a38",
+                }}
+              >
+                <div style={{ fontWeight: "bold", fontSize: 15 }}>{item.name}</div>
+                <div style={{ color: "#7fc8e8", fontSize: 13, margin: "2px 0 6px" }}>
+                  {WINTERFEST_SHOP_KIND_LABELS[item.kind]}
+                  {item.note ? `・${item.note}` : ""}
+                  {item.releaseDate ? "・12月20日投入" : "・投入日未発表"}
+                </div>
+                <div style={{ fontSize: 14, marginBottom: 8 }}>
+                  {item.price !== null
+                    ? `🪙 ${item.price.toLocaleString()} Vコイン`
+                    : "価格未発表"}
+                </div>
+                <button
+                  type="button"
+                  data-testid={`fortnite-shop-winterfest-buy-${item.slotId}`}
+                  disabled
+                  style={{
+                    width: "100%",
+                    padding: "8px 0",
+                    borderRadius: 8,
+                    border: "none",
+                    background: "#555",
+                    color: "#fff",
+                    fontWeight: "bold",
+                    cursor: "not-allowed",
+                  }}
+                >
+                  近日登場
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      {/* ジャムトラック（2026-12-18 N-44）。Winterfest 期間限定2曲。
+          実音源が未確保のため価格・期限の枠だけ出し、購入はできない。
+          音源を入れたら fortniteJamTracks.ts の audioUrl で販売になる。 */}
+      {jamTrackItems.length > 0 ? (
+        <div style={{ marginBottom: 20 }}>
+          <h3 style={{ margin: "0 0 8px", fontSize: 16 }}>ジャムトラック</h3>
+          <p style={{ margin: "0 0 12px", color: "#b9c0d0", fontSize: 13 }}>
+            Winterfest 期間限定。12月24日まで。
+          </p>
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))",
+              gap: 12,
+            }}
+          >
+            {jamTrackItems.map((track) => (
+              <div
+                key={track.id}
+                data-testid={`fortnite-shop-jamtrack-${track.id}`}
+                style={{
+                  border: "2px solid #b48ce8",
+                  borderRadius: 10,
+                  padding: 12,
+                  background: "#241d38",
+                }}
+              >
+                <div style={{ fontWeight: "bold", fontSize: 15 }}>{track.name}</div>
+                <div style={{ color: "#b48ce8", fontSize: 13, margin: "2px 0 6px" }}>
+                  ジャムトラック{track.artist ? `・${track.artist}` : ""}
+                </div>
+                <div style={{ fontSize: 14, marginBottom: 8 }}>
+                  {track.price !== null
+                    ? `${track.price.toLocaleString()} Vコイン`
+                    : "価格未発表"}
+                </div>
+                <button
+                  type="button"
+                  data-testid={`fortnite-shop-jamtrack-buy-${track.id}`}
+                  disabled={!isJamTrackPurchasable(track)}
+                  style={{
+                    width: "100%",
+                    padding: "8px 0",
+                    borderRadius: 8,
+                    border: "none",
+                    background: "#555",
+                    color: "#fff",
+                    fontWeight: "bold",
+                    cursor: "not-allowed",
+                  }}
+                >
+                  近日登場
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      {/* Dune: Part Three コラボ Wave 2（2026-12-17 L-50）。
           公式確定はエンペラー・アトレイデスの名前だけ。価格・他7点の
           名前は未発表のため「未発表／近日登場」で出し、購入はできない。
           公式確定後は fortniteShop.ts の表を差し替えるだけで販売になる。 */}

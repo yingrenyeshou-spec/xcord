@@ -88,12 +88,14 @@ import {
 import {
   DEFAULT_EMOTE_ID,
   EMOTE_FAVORITE_MAX,
+  EMOTE_WHEEL_SORT_OPTIONS,
   EMOTE_WHEEL_CUSTOM_COUNT,
   EMOTES,
   getBuiltInEmoteIdForSkin,
   getEmoteById,
   getEmoteWheelSlots,
   getEquippedBuiltInEmoteId,
+  getEmoteWheelSort,
   getEquippedEmoteId,
   getFavoriteEmoteIds,
   getOwnedEmoteIds,
@@ -101,10 +103,13 @@ import {
   isEmoteFavorite,
   setEmoteArchived,
   setEmoteWheelSlot,
+  setEmoteWheelSort,
+  sortEmoteIds,
   setEquippedEmote,
   toggleFavoriteEmote,
   unlockEmote,
   type EmoteDef,
+  type EmoteWheelSort,
 } from "@/lib/fortniteEmotes";
 import {
   LOBBY_BGM_TRACKS,
@@ -472,6 +477,8 @@ export default function FortniteLocker() {
   const [selectedWheelSlot, setSelectedWheelSlot] = useState<number | null>(null);
   /** お気に入りエモート（1902 #3。第2ホイールの中身）。 */
   const [favoriteEmoteIds, setFavoriteEmoteIds] = useState<string[]>(() => getFavoriteEmoteIds());
+  /** ホイール並び替え（E-44。第2ホイールとこの一覧に適用、試合中も同じ順序）。 */
+  const [emoteWheelSort, setEmoteWheelSortState] = useState<EmoteWheelSort>(() => getEmoteWheelSort());
   /** 装備中のロビーBGMトラック。 */
   const [bgmTrackId, setBgmTrackId] = useState<string>(() => getLobbyBgmTrackId());
   /** 所持中のロビーBGMトラック（1902 #2：Default だけ初期解放）。 */
@@ -850,6 +857,17 @@ export default function FortniteLocker() {
       return;
     }
     if (kind === "backBling" && !isBackBlingPurchasable(id)) {
+      setMessage("販売が終了しています");
+      return;
+    }
+    // L-54：期間限定ツルハシ／エモートの販売終了チェック。
+    const limitedUntil =
+      kind === "pickaxe"
+        ? getPickaxeById(id)?.limitedUntil
+        : kind === "emote"
+          ? getEmoteById(id)?.limitedUntil
+          : undefined;
+    if (typeof limitedUntil === "number" && Date.now() > limitedUntil) {
       setMessage("販売が終了しています");
       return;
     }
@@ -2138,9 +2156,43 @@ export default function FortniteLocker() {
               <div style={{ fontSize: 13, color: "#9fb0c3" }}>{equippedEmote.description}</div>
             </div>
           </div>
+          {/* ホイール並び替え（E-44）：お気に入り第2ホイールとこの一覧の順序。
+              試合中のホイールにも同じ並びが適用される。 */}
+          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
+            <span style={{ fontSize: 13, color: "#9fb0c3" }}>並び替え</span>
+            {EMOTE_WHEEL_SORT_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                data-testid={`fortnite-emote-sort-${opt.id}`}
+                onClick={() => setEmoteWheelSortState(setEmoteWheelSort(opt.id))}
+                style={{
+                  padding: "6px 12px",
+                  fontSize: 13,
+                  fontWeight: 700,
+                  borderRadius: 999,
+                  border: "1px solid rgba(255,255,255,0.4)",
+                  cursor: "pointer",
+                  background: emoteWheelSort === opt.id ? "rgba(255,213,79,0.25)" : "transparent",
+                  color: emoteWheelSort === opt.id ? "#ffd54f" : "#fff",
+                }}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))", gap: 12 }}>
             {/* 裏技 F1：隠しエモートは未所持なら一覧に出さない（ショップにも出ない）。 */}
-            {EMOTES.filter((emote: EmoteDef) => !emote.secret || ownedEmoteIds.includes(emote.id)).filter((emote: EmoteDef) => filterArchived("emote", emote.id)).map((emote: EmoteDef) => {
+            {sortEmoteIds(
+              EMOTES.filter((emote: EmoteDef) => !emote.secret || ownedEmoteIds.includes(emote.id))
+                .filter((emote: EmoteDef) => filterArchived("emote", emote.id))
+                .map((emote: EmoteDef) => emote.id),
+              emoteWheelSort,
+              ownedEmoteIds,
+            )
+              .map((id: string) => EMOTES.find((emote: EmoteDef) => emote.id === id))
+              .filter((emote: EmoteDef | undefined): emote is EmoteDef => emote !== undefined)
+              .map((emote: EmoteDef) => {
               const owned = ownedEmoteIds.includes(emote.id);
               const isEquipped = emote.id === equippedEmoteId;
               const canAfford = balance >= emote.price;

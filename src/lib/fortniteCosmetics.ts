@@ -52,6 +52,13 @@ export const DEFAULT_SKIN_ID = "default";
  */
 export const ONE_PIECE_SALE_END_MS = Date.UTC(2026, 11, 5, 23, 59, 59);
 
+/**
+ * Avengers: Doomsday コラボのショップ販売終了時刻（2026-12-18 L-54 確定。
+ * 2027-01-01 19:00 ET ＝ 2027-01-02 00:00 UTC ＝ 09:00 JST）。
+ * スキン／ツルハシ／バックブリングの limitedUntil に使う。
+ */
+export const DOOMSDAY_SALE_END_MS = Date.UTC(2027, 0, 2, 0, 0, 0);
+
 /** ワンピースコラボのショップ販売スキン id（6人。2026-12-04 L-35：
  * チョッパーはスキンからサイドキックに移行したためここから外した。
  * サイドキック版は ONE_PIECE_SIDEKICK_IDS を参照）。 */
@@ -587,6 +594,35 @@ export const SKINS: FortniteSkin[] = [
     price: 0,
     passOnly: true,
   },
+  // ---- 2026-12-18 L-54 Avengers: Doomsday コラボ（価格確定） ----
+  // 各 1,500 Vコイン（対応バックブリング付き販売）。販売は
+  // 2027-01-01 19:00 ET まで。色は xcord の色ブロック方式。
+  {
+    id: "doctor-doom-doomsday",
+    name: "Doctor Doom (Avengers: Doomsday)",
+    description: "緑のマントと金属のマスクのドゥーム。Avengers: Doomsday コラボ。",
+    set: "Avengers: Doomsday",
+    rarity: "legendary",
+    shirtColor: "#2e7d32",
+    pantsColor: "#1b3a24",
+    skinColor: "#9e9e9e",
+    accentColor: "#ffd54f",
+    price: 1500,
+    limitedUntil: DOOMSDAY_SALE_END_MS,
+  },
+  {
+    id: "cyclops-doomsday",
+    name: "Cyclops (Avengers: Doomsday)",
+    description: "紺のスーツに黄色いストラップとバイザーのサイクロップス。",
+    set: "Avengers: Doomsday",
+    rarity: "legendary",
+    shirtColor: "#1a237e",
+    pantsColor: "#0d1440",
+    skinColor: "#f2c89b",
+    accentColor: "#ff5252",
+    price: 1500,
+    limitedUntil: DOOMSDAY_SALE_END_MS,
+  },
 ];
 
 // ---- サイドキック（2026-12-04 L-35） ----
@@ -698,6 +734,8 @@ export interface PickaxeDef {
   colors: { head: string; handle: string };
   /** パス・クエスト専用（グライダーの passOnly と同じ流儀）。日替わりショップには出ない。 */
   passOnly?: boolean;
+  /** 期間限定販売の終了時刻（epoch ms。スキンの limitedUntil と同じ流儀）。 */
+  limitedUntil?: number;
 }
 
 export const GLIDERS: GliderDef[] = [
@@ -946,6 +984,27 @@ export const PICKAXES: PickaxeDef[] = [
     price: 0,
     colors: { head: "#ff80ab", handle: "#311b92" },
     passOnly: true,
+  },
+  // L-54（2026-12-18）：Avengers: Doomsday コラボのツルハシ2種（価格確定）。
+  {
+    id: "pickaxe-latverian-magic",
+    name: "Latverian Magic",
+    description: "緑の炎をまとった両手のツルハシ。ドゥームの魔術。",
+    set: "Avengers: Doomsday",
+    rarity: "epic",
+    price: 800,
+    colors: { head: "#69f0ae", handle: "#1b5e20" },
+    limitedUntil: DOOMSDAY_SALE_END_MS,
+  },
+  {
+    id: "pickaxe-sliced-sentinel-arm",
+    name: "Sliced Sentinel Arm",
+    description: "切り取られたセンチネルの腕のツルハシ。火花が散る。",
+    set: "Avengers: Doomsday",
+    rarity: "rare",
+    price: 500,
+    colors: { head: "#7e57c2", handle: "#37474f" },
+    limitedUntil: DOOMSDAY_SALE_END_MS,
   },
 ];
 
@@ -1570,6 +1629,8 @@ export interface BackBlingDef {
   price: number;
   /** パス・イベント専用。日替わりショップ・ロッカー購入の対象外。 */
   passOnly?: boolean;
+  /** 期間限定販売の終了時刻（epoch ms。スキンの limitedUntil と同じ流儀）。 */
+  limitedUntil?: number;
 }
 
 export const BACK_BLINGS: BackBlingDef[] = [
@@ -1607,6 +1668,30 @@ export const BACK_BLINGS: BackBlingDef[] = [
     colors: { primary: "#ff80ab", secondary: "#311b92" },
     price: 0,
     passOnly: true,
+  },
+  // L-54（2026-12-18）：Avengers: Doomsday コラボ。アウトフィットに
+  // 付属するほか単品 300 Vコインでも販売（価格確定）。
+  {
+    id: "backbling-doctor-dooms-book-of-spells",
+    name: "Doctor Doom's Book of Spells",
+    description: "ルーンと魔法陣の開いた魔導書のバックブリング。",
+    set: "Avengers: Doomsday",
+    rarity: "epic",
+    icon: "📖",
+    colors: { primary: "#2e7d32", secondary: "#ffd54f" },
+    price: 300,
+    limitedUntil: DOOMSDAY_SALE_END_MS,
+  },
+  {
+    id: "backbling-scorched-sentinel-head",
+    name: "Scorched Sentinel Head",
+    description: "光る亀裂の入った紫のセンチネルの頭のバックブリング。",
+    set: "Avengers: Doomsday",
+    rarity: "epic",
+    icon: "🤖",
+    colors: { primary: "#7e57c2", secondary: "#ff5252" },
+    price: 300,
+    limitedUntil: DOOMSDAY_SALE_END_MS,
   },
 ];
 
@@ -2463,10 +2548,14 @@ export function getBackBlingById(id: string): BackBlingDef | undefined {
 }
 
 /** バックブリングが今買えるか。パス・イベント専用（passOnly）は買えない。 */
-export function isBackBlingPurchasable(id: string): boolean {
+export function isBackBlingPurchasable(id: string, date: Date = new Date()): boolean {
   const def = getBackBlingById(id);
   if (!def) return false;
-  return !def.passOnly;
+  if (def.passOnly) return false;
+  if (typeof def.limitedUntil === "number" && date.getTime() > def.limitedUntil) {
+    return false;
+  }
+  return true;
 }
 
 export function getOwnedBackBlingIds(): string[] {

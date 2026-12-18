@@ -6,6 +6,11 @@ import { useEffect, useState } from "react";
 import {
   WINTERFEST_PRESENTS,
   canOpenPresent,
+  claimDoomDropLogin,
+  claimDoomDropWeekly,
+  isDoubleXpActive,
+  isInfiniteHoursActive,
+  loadDoomDropState,
   daysUntilWinterfest,
   loadOpenedPresents,
   openPresent,
@@ -14,15 +19,25 @@ import {
   winterfestUnlockedCount,
   type WinterfestPresent,
 } from "@/lib/fortniteWinterfest";
+import {
+  getCurrentWeekCompletedCount,
+  getCurrentWeekKey,
+} from "@/lib/fortniteQuests";
 
 const BOX_COLORS = ["#c62828", "#1565c0", "#2e7d32", "#6a1b9a", "#ef6c00", "#00838f", "#ad1457"];
 
 export default function FortniteWinterfest() {
   const [opened, setOpened] = useState<number[]>(() => loadOpenedPresents());
   const [justOpened, setJustOpened] = useState<WinterfestPresent | null>(null);
+  const [doomDropCount, setDoomDropCount] = useState<number>(() => loadDoomDropState().count);
   // L-51 遡及：旧仮内訳で開封済みの分にも新内訳のコスメを付与する。
   useEffect(() => {
     syncWinterfestRewards();
+    // L-53：Doom Drop のログイン配布（12/17〜19）とウィークリー配布
+    // （その週のウィークリークエスト3件完了）を開いた時点で受け取る。
+    claimDoomDropLogin();
+    claimDoomDropWeekly(getCurrentWeekKey(), getCurrentWeekCompletedCount());
+    setDoomDropCount(loadDoomDropState().count);
   }, []);
   const now = new Date();
   const phase = winterfestPhase(now);
@@ -106,6 +121,36 @@ export default function FortniteWinterfest() {
           {justOpened.label}
         </div>
       ) : null}
+
+      <div
+        data-testid="fortnite-winterfest-events"
+        style={{
+          position: "relative",
+          marginTop: 14,
+          display: "flex",
+          gap: 8,
+          flexWrap: "wrap",
+          fontSize: 13,
+          fontWeight: 800,
+        }}
+      >
+        <span
+          data-testid="fortnite-doom-drop-count"
+          style={{ background: "rgba(13,43,82,0.55)", borderRadius: 999, padding: "6px 14px" }}
+        >
+          Doom Drop ×{doomDropCount}
+        </span>
+        <span style={{ background: "rgba(13,43,82,0.55)", borderRadius: 999, padding: "6px 14px" }}>
+          {isDoubleXpActive(now)
+            ? "Double XP 開催中（12月20日23:00まで）"
+            : "Double XP 12月19日23:00〜12月20日23:00"}
+        </span>
+        <span style={{ background: "rgba(13,43,82,0.55)", borderRadius: 999, padding: "6px 14px" }}>
+          {isInfiniteHoursActive(now)
+            ? "Infinite Hours 開催中"
+            : "Infinite Hours 12月20日04:00〜06:00／11:00〜13:00"}
+        </span>
+      </div>
 
       <div
         style={{
