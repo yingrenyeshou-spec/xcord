@@ -729,6 +729,23 @@ export function getWeeklyCompletedCount(date: Date = new Date()): number {
 }
 
 /**
+ * 今週のウィークリーボーナス進捗用キー（週の月曜日 YYYYMMDD）。
+ * Doom Drop の週次配布判定と同じ週境界を使う。
+ */
+export function getCurrentWeekKey(date: Date = new Date()): number {
+  return weekKey(date);
+}
+
+/**
+ * 今週のウィークリークエスト完了数。
+ * シーズン通算の getWeeklyCompletedCount とは異なり、
+ * weeklyBonus に保存されている「その週」のカウントを返す。
+ */
+export function getCurrentWeekCompletedCount(date: Date = new Date()): number {
+  return getWeeklyBonusGoals(weekKey(date), date).completedCount;
+}
+
+/**
  * BP-43（2026-12-08 C班・Infinite S1）：その日の初回デイリー完了
  * ボーナスの状態（画面表示用）。基礎 XP は 1件 1,000 XP のまま。
  */
