@@ -585,6 +585,9 @@ interface HudSnap {
   alive: number;
   kills: number;
   ammoInMag: number;
+  /** 2026-12-18: リロード残り秒数と1回分の所要秒数 (0 = リロード中でない)。 */
+  reloadLeft?: number;
+  reloadTotal?: number;
   ammoReserve: number;
   materials: Record<BuildMaterial, number>;
   /** 所持 Bars（マップ #24・2026-11-26 Team B。HUD のリソース欄に表示）。 */
@@ -737,6 +740,8 @@ function emptySnap(): HudSnap {
     alive: 100,
     kills: 0,
     ammoInMag: 0,
+    reloadLeft: 0,
+    reloadTotal: 0,
     ammoReserve: 0,
     materials: { wood: 0, brick: 0, metal: 0 },
     bars: 0,
@@ -2630,9 +2635,37 @@ export default function FortniteGame() {
     });
 
     // ストーム円: 半透明の円筒壁
+    // ストームの壁 (2026-12-18): 上下に薄れるグラデーション付きの壁にする。
+    // 旧版は一様な半透明の円筒で「板」に見えていた。
     const stormMesh = new THREE.Mesh(
       new THREE.CylinderGeometry(1, 1, 220, 48, 1, true),
-      new THREE.MeshBasicMaterial({ color: 0x9c27b0, transparent: true, opacity: 0.16, side: THREE.DoubleSide, depthWrite: false }),
+      new THREE.MeshBasicMaterial({
+        color: 0xb06bff,
+        transparent: true,
+        opacity: 0.55,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        map: (() => {
+          try {
+            const cv = document.createElement("canvas");
+            cv.width = 4; cv.height = 64;
+            const cg = cv.getContext("2d");
+            if (!cg) return null;
+            const grad = cg.createLinearGradient(0, 0, 0, 64);
+            grad.addColorStop(0, "rgba(255,255,255,0.9)");
+            grad.addColorStop(0.55, "rgba(255,255,255,0.45)");
+            grad.addColorStop(1, "rgba(255,255,255,0)");
+            cg.fillStyle = grad;
+            cg.fillRect(0, 0, 4, 64);
+            const tex = new THREE.CanvasTexture(cv);
+            tex.wrapS = THREE.RepeatWrapping;
+            tex.repeat.set(6, 1);
+            return tex;
+          } catch {
+            return null;
+          }
+        })(),
+      }),
     );
     stormMesh.position.set(0, 110, 0);
     scene.add(stormMesh);
@@ -6101,6 +6134,10 @@ export default function FortniteGame() {
       ctx.stormMesh.visible = state.storm.enabled;
       ctx.stormMesh.position.set(state.storm.center.x, 110, state.storm.center.z);
       ctx.stormMesh.scale.set(Math.max(1, state.storm.radius), 1, Math.max(1, state.storm.radius));
+      // ゆっくり回転させて脈打つように見せる (2026-12-18)。
+      ctx.stormMesh.rotation.y += dt * 0.06;
+      const stormMat = ctx.stormMesh.material as unknown as { opacity?: number };
+      if (stormMat) stormMat.opacity = 0.5 + Math.sin(state.time * 1.6) * 0.08;
       // バス（ゴーイングメリー号。チケット2）：船の甲板が乗客の足元に来る
       // よう busPos そのものに置く。旧実装の +40 は船を乗客の頭上 40m に
       // 浮かせ、三人称カメラの画角外にしていた（「バスが無い」の原因）。
@@ -6454,6 +6491,19 @@ export default function FortniteGame() {
         const nearVan =
           teamRebootCards(state, state.player).length > 0 &&
           nearestReadyRebootVan(state, state.player, 2.5) !== null;
+        const curSlotInst = state.player.slots[state.player.currentSlot] ?? null;
+        let reloadLeft = 0;
+        let reloadTotal = 0;
+        if (curSlotInst && curSlotInst.reloadingUntil > state.time) {
+          reloadLeft = Math.max(0, curSlotInst.reloadingUntil - state.time);
+          try {
+            const rDef = getWeapon(curSlotInst.defId);
+            reloadTotal = rDef.reloadPerShell ?? rDef.reloadTime;
+          } catch {
+            reloadTotal = reloadLeft;
+          }
+          if (!(reloadTotal > 0)) reloadTotal = Math.max(0.1, reloadLeft);
+        }
         setHud({
           hp: state.player.hp,
           shield: state.player.shield,
@@ -6477,6 +6527,8 @@ export default function FortniteGame() {
           alive: aliveCountSafe(state),
           kills: state.stats.kills,
           ammoInMag: cur ? cur.ammoInMag : 0,
+          reloadLeft,
+          reloadTotal,
           ammoReserve: cur ? state.player.ammo[weaponAmmoType(cur.defId)] ?? 0 : 0,
           materials: { ...state.player.materials },
           bars: state.player.bars ?? 0,
@@ -8095,6 +8147,20 @@ export default function FortniteGame() {
           {hud.damageArc && hud.time - hud.damageArc.at <= 1.5 && (
             <div data-testid="fortnite-damage-arc" style={{ position: "absolute", left: "50%", top: "50%", width: 140, height: 140, marginLeft: -70, marginTop: -70, borderRadius: "50%", border: "3px solid transparent", borderTopColor: hud.damageArc.shield ? "#2196f3" : "#e53935", transform: `rotate(${hud.damageArc.angle}rad)`, pointerEvents: "none", zIndex: 5 }} />
           )}
+          {/* 被弾時の赤いビネット (2026-12-18)。受けた瞬間に強く、1.5秒で薄れる。 */}
+          {hud.damageArc && hud.time - hud.damageArc.at <= 1.5 && (() => {
+            const k = Math.max(0, 1 - (hud.time - hud.damageArc.at) / 1.5);
+            return (
+              <div
+                data-testid="fortnite-damage-vignette"
+                aria-hidden
+                style={{
+                  position: "absolute", inset: 0, pointerEvents: "none", zIndex: 4,
+                  background: `radial-gradient(ellipse at center, rgba(0,0,0,0) 52%, rgba(229,57,53,${(0.38 * k).toFixed(3)}) 100%)`,
+                }}
+              />
+            );
+          })()}
 
           {/* ダメージ数字とヒットマーカー (2026-12-18)。 */}
           <style>{`@keyframes fnHitPop { 0% { opacity: 1; transform: translate(-50%, -50%) scale(0.75); } 15% { transform: translate(-50%, -50%) scale(1.12); } 100% { opacity: 0; transform: translate(-50%, -180%) scale(1); } } @keyframes fnHitX { 0% { opacity: 1; transform: translate(-50%, -50%) scale(0.6) rotate(0deg); } 100% { opacity: 0; transform: translate(-50%, -50%) scale(1.5) rotate(28deg); } }`}</style>
@@ -8302,6 +8368,16 @@ export default function FortniteGame() {
                 </>
               );
             })()}
+
+          {/* リロード進捗バー (2026-12-18)。クロスヘアのすぐ下に出す。 */}
+          {screen === "playing" && (hud.reloadLeft ?? 0) > 0 && (
+            <div data-testid="fortnite-reload-bar" style={{ position: "absolute", left: "50%", top: "calc(50% + 42px)", transform: "translateX(-50%)", width: 96, textAlign: "center", pointerEvents: "none", zIndex: 6 }}>
+              <div style={{ height: 5, borderRadius: 3, background: "rgba(0,0,0,0.55)", overflow: "hidden", boxShadow: "0 1px 2px rgba(0,0,0,0.6)" }}>
+                <div style={{ height: "100%", width: `${Math.max(0, Math.min(100, (1 - (hud.reloadLeft ?? 0) / Math.max(0.05, hud.reloadTotal ?? 1)) * 100))}%`, background: "#ffd54f", borderRadius: 3 }} />
+              </div>
+              <div style={{ marginTop: 2, fontSize: 10, fontWeight: 800, color: "#fff", textShadow: "0 1px 2px #000" }}>リロード中 {(hud.reloadLeft ?? 0).toFixed(1)}秒</div>
+            </div>
+          )}
 
           {/* 宝箱の開封プログレス（Eキー長押し中） */}
           {screen === "playing" && hud.interactKind === "chest" && hud.interactProgress != null && (

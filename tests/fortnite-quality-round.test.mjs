@@ -34,4 +34,8 @@ test("fortnite visuals: character details, piece textures, terrain detail, keg r
   assert.match(game, /getShieldKegs\(state\)/);
   assert.match(game, /data-testid="fortnite-weapon-specs"/);
   assert.match(game, /ヘッドショット倍率/);
+  assert.match(game, /data-testid="fortnite-reload-bar"/);
+  assert.match(game, /data-testid="fortnite-damage-vignette"/);
+  assert.match(game, /stormMesh\.rotation\.y \+= dt \* 0\.06/);
+  assert.match(game, /createLinearGradient\(0, 0, 0, 64\)/);
 });
