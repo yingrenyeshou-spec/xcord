@@ -1186,15 +1186,24 @@ function computeFighterAnim(f: MatchState["fighters"][number], t: number): Fight
   a.armBackReach = (spIdle.armBackReach ?? 0.1) + Math.sin(t * 2.5 + 1.2 + Math.PI) * 0.08;
   // 瞬き (約 3.7 秒ごとに 0.12 秒。P1/P2 でずらす)。
   a.blink = ((t + f.id * 1.3) % 3.7) < 0.12 ? 1 : 0;
-  // キャラ固有の待機モーション (地上で静止しているとき、5 秒ごとに 0.8 秒)。
-  // 本家は待機ポーズがランダムな間隔で出る (SmashWiki・Dragdown)。5 秒周期は近似。
+  // キャラ固有の待機モーション (地上で静止しているとき、0.8 秒)。
+  // 本家は待機ポーズがランダムな間隔で出る (SmashWiki・Dragdown)。
+  // V-2911-NEW352: 旧は全キャラ 5 秒固定周期だった。区間番号とキャラ・
+  // ファイター id のハッシュで開始時刻を 0〜2.4 秒ずらし、間隔を
+  // 約2.6〜7.4 秒の不規則にする (t から決定的なのでオンラインでも同じ)。
   // 0.8 秒の窓で sin パルス (0→1→0) にして急な出入りをなくす。腕の動きは
   // トレース絵では見えない (絵に焼き込まれている) ため、全身の動き (bobY・
   // lean・scaleY) も付ける。これでフレーム絵でも待機モーションが見える。
   if (f.grounded && speed < 30 && canAct && !f.attack && !f.dodge && !f.shielding && !f.smashCharge && f.respawn <= 0) {
-    const cycle = (t + f.id * 1.7) % 5;
-    if (cycle >= 3.6 && cycle < 4.4) {
-      const p = Math.sin(((cycle - 3.6) / 0.8) * Math.PI);
+    let charSeed = f.id * 131;
+    for (let ci = 0; ci < f.charId.length; ci++) charSeed += f.charId.charCodeAt(ci) * (ci + 7);
+    const seg = Math.floor((t + (charSeed % 17) * 0.37) / 5);
+    let ih = (charSeed ^ Math.imul(seg + 1, 0x9e3779b1)) >>> 0;
+    ih ^= ih >>> 13; ih = Math.imul(ih, 0x85ebca6b); ih ^= ih >>> 16;
+    const idleStart = seg * 5 - (charSeed % 17) * 0.37 + 1.2 + ((ih >>> 0) % 240) / 100;
+    const cycle = t - idleStart;
+    if (cycle >= 0 && cycle < 0.8) {
+      const p = Math.sin((cycle / 0.8) * Math.PI);
       if (f.charId === "mario") { a.armUp = 0.7 * p; a.armReach = 0.2 * p; a.lean += -0.06 * p; a.bobY -= 3 * p; a.scaleY += 0.03 * p; } // 帽子を直す
       else if (f.charId === "link") { a.armReach = 0.5 * p; a.armUp = 0.4 * p; a.lean += 0.1 * p; a.crouch = 0.15 * p; a.bobY -= 2 * p; a.scaleY += 0.02 * p; } // 剣盾を構え直す
       else if (f.charId === "pikachu") { a.armUp = 0.5 * p; a.bobY -= 6 * p; a.scaleY += 0.06 * p; } // ぴょんと跳ねる
@@ -1205,7 +1214,17 @@ function computeFighterAnim(f: MatchState["fighters"][number], t: number): Fight
       else if (f.charId === "kazuya") { a.armReach = 0.6 * p; a.armBackReach = 0.6 * p; a.lean += 0.1 * p; a.bobY -= 2 * p; a.scaleY += 0.03 * p; } // 指の関節を鳴らす
       else if (f.charId === "bowser") { a.bobY -= 3 * p; a.scaleY += 0.05 * p; a.armReach = 0.3 * p; a.lean += 0.03 * p; } // 鼻を鳴らして甲羅を揺らす
       else if (f.charId === "ganondorf") { a.armReach = 0.4 * p; a.armUp = 0.3 * p; a.lean += -0.1 * p; a.bobY -= 2 * p; a.scaleY += 0.03 * p; } // マントを翻して髪をかき上げる
-      else { a.armUp = 0.3 * p; a.lean += 0.08 * p; a.armReach = 0.3 * p; a.bobY -= 2 * p; } // フォックス: 耳をぴくりとさせて構える
+      else if (f.charId === "samus") { a.armReach = 0.55 * p; a.lean += -0.05 * p; a.bobY -= 1 * p; a.scaleY += 0.015 * p; } // アームキャノンを点検して構え直す
+      else if (f.charId === "yoshi") { a.armUp = 0.45 * p; a.bobY -= 5 * p; a.scaleY += 0.05 * p; a.lean += 0.06 * p; } // ぴょこっと跳ねて首をかしげる
+      else if (f.charId === "fox") { a.armUp = 0.3 * p; a.lean += 0.08 * p; a.armReach = 0.3 * p; a.bobY -= 2 * p; } // 耳をぴくりとさせて構える
+      else if (f.charId === "falcon") { a.armUp = 0.65 * p; a.armBackReach = 0.5 * p; a.lean += -0.09 * p; a.bobY -= 2 * p; a.scaleY += 0.04 * p; } // 腕を組んで胸を張る
+      else if (f.charId === "marth") { a.armReach = 0.45 * p; a.lean += 0.07 * p; a.crouch = 0.08 * p; a.bobY -= 1 * p; } // 剣を立てて構えを整える
+      else if (f.charId === "chrom") { a.armReach = 0.35 * p; a.armBackReach = 0.45 * p; a.lean += -0.07 * p; a.crouch = 0.12 * p; a.bobY -= 2 * p; } // 肩を回して剣を構え直す
+      else if (f.charId === "rob") { a.bobY -= 3 * p; a.lean += 0.1 * p; a.armReach = 0.25 * p; a.armBackReach = 0.25 * p; a.scaleY += 0.02 * p; } // 首と腕を回して点検する
+      else if (f.charId === "littlemac") { a.armReach = 0.6 * p; a.armBackReach = 0.3 * p; a.lean += 0.1 * p; a.bobY -= 3 * p; a.crouch = 0.1 * p; } // シャドーボクシングで軽く跳ねる
+      else if (f.charId === "joker") { a.armUp = 0.5 * p; a.lean += -0.11 * p; a.bobY -= 2 * p; a.scaleY += 0.025 * p; } // マスクに手を当てて笑う
+      else if (f.charId === "sephiroth") { a.armUp = 0.35 * p; a.lean += -0.06 * p; a.bobY -= 1 * p; a.scaleY += 0.02 * p; } // 片翼を広げて見下ろす
+      else { a.armUp = 0.3 * p; a.lean += 0.08 * p; a.armReach = 0.3 * p; a.bobY -= 2 * p; }
     }
   }
 
@@ -1912,6 +1931,9 @@ type StageBackdropInfo = {
   windDir?: number;
   /** 風船 (エンジンの state.balloons。G-STAGE-NEW11)。 */
   balloons?: StageBalloon[];
+  /** 終点の開始星雲オフセット秒 (V-2911-NEW356。matchSeed から決めるので
+      オンライン全端で同じ星雲になる。未指定時はモジュール抽選に落とす) */
+  nebulaStart?: number;
 };
 // DRAWP-3: buildStageBackdropInfo は毎フレーム2回呼ばれるため、共有の
 // 1オブジェクトを使い回してアロケーション (オブジェクト + ranks 配列) を
@@ -1938,6 +1960,8 @@ function buildStageBackdropInfo(m: MatchState, stageForm: string | null): StageB
   backdropInfoReuse.transformDisabled = m.transformDisabled;
   backdropInfoReuse.windDir = m.windDir;
   backdropInfoReuse.balloons = m.balloons;
+  // V-2911-NEW356: 開始星雲は試合シード (サーバー決定) から決める。
+  backdropInfoReuse.nebulaStart = ((m.matchSeed % 3) + 3) % 3 * 30;
   return backdropInfoReuse;
 }
 // V-1706-14: すま村の時間帯 (本体の時計に従う。本家 Smashville も内部時計)。
@@ -2794,7 +2818,7 @@ function drawStageBackdrop(ctx: CanvasRenderingContext2D, stageId: string, t: nu
     // 青い雲に部分的に覆われる。各 30 秒で 5 秒のクロスフェード、90 秒周期。
     // 読み込みごとに開始する星雲が異なる。Ω化は通常形態と同一で遷移あり
     // (旧: 銀河→地球＋太陽の 90 秒、Ω化は遷移なし。誤りだった)。
-    const cycle = ((t + FINAL_NEBULA_START) % 90 + 90) % 90;
+    const cycle = ((t + (info?.nebulaStart ?? FINAL_NEBULA_START)) % 90 + 90) % 90; // V-2911-NEW356
     const ramp = (x: number, a: number, b: number) => {
       const s = Math.max(0, Math.min(1, (x - a) / (b - a)));
       return s * s * (3 - 2 * s);
@@ -5408,7 +5432,7 @@ function drawArrowItems(ctx: Ctx, m: MatchState) {
 // ブロックは左上座標 + 幅・高さ、トロッコ・TNT・作業台は中心座標とする。
 type SteveBlockEnt = { x: number; y: number; w: number; h: number; hp: number; material: string };
 type SteveTntEnt = { x: number; y: number; fuseT: number; owner: number };
-type SteveCartEnt = { x: number; y: number; vx: number; hp: number; rider: number | null };
+type SteveCartEnt = { x: number; y: number; vx: number; hp: number; rider: number | null; poweredT?: number; railTrail?: number[]; grounded?: boolean };
 type SteveBenchEnt = { x: number; y: number; hp: number };
 
 const STEVE_BLOCK_COLORS: Record<string, { base: string; dark: string; light: string; maxHp: number }> = {
@@ -5571,6 +5595,32 @@ function drawSteveWorld(ctx: Ctx, m: MatchState) {
   }
   // トロッコ (中心座標。鉄製の荷台。本家は鉄インゴット製の灰色)。
   for (const c of s.steveCarts ?? []) {
+    // V-2911-NEW354: 敷いたレールの跡 (枕木＋2本のレール)。加速レール区間は
+    // 金色＋赤い点灯で描き分け、通常レールは鉄色。旧はレール自体が不可視で
+    // 加速トロッコと通常トロッコが同見た目だった。
+    const trail = c.railTrail ?? [];
+    if (trail.length >= 6) {
+      ctx.save();
+      for (let i = 0; i + 5 < trail.length; i += 3) {
+        const x0 = trail[i], y0 = trail[i + 1], pw = trail[i + 2] > 0 || trail[i + 5] > 0;
+        const x1 = trail[i + 3], y1 = trail[i + 4];
+        if (Math.abs(x1 - x0) > 140 || Math.abs(y1 - y0) > 90) continue; // 段差・ワープ区間は繋がない
+        ctx.strokeStyle = "#6b4a2a";
+        ctx.lineWidth = 3;
+        for (let k = 0; k <= 3; k++) {
+          const sx = x0 + ((x1 - x0) * k) / 3, sy = y0 + ((y1 - y0) * k) / 3;
+          ctx.beginPath(); ctx.moveTo(sx, sy - 1); ctx.lineTo(sx, sy + 4); ctx.stroke();
+        }
+        ctx.strokeStyle = pw ? "#e8b93c" : "#8d9299";
+        ctx.lineWidth = 2.5;
+        ctx.beginPath(); ctx.moveTo(x0, y0 - 2); ctx.lineTo(x1, y1 - 2); ctx.stroke();
+        if (pw) {
+          ctx.fillStyle = Math.sin(m.time * 10 + i) > 0 ? "#ff3b30" : "#ff8a80";
+          circle(ctx, (x0 + x1) / 2, (y0 + y1) / 2 - 4, 2.5);
+        }
+      }
+      ctx.restore();
+    }
     ctx.save();
     ctx.fillStyle = "rgba(0,0,0,0.25)";
     ctx.beginPath();
@@ -5602,6 +5652,14 @@ function drawSteveWorld(ctx: Ctx, m: MatchState) {
     circle(ctx, c.x + 24, c.y - 9, 2);
     circle(ctx, c.x - 24, c.y + 7, 2);
     circle(ctx, c.x + 24, c.y + 7, 2);
+    // V-2911-NEW354: 加速中は荷台の縁を金色に光らせて通常と見分ける。
+    if ((c.poweredT ?? 0) > 0) {
+      ctx.strokeStyle = "rgba(255,196,0,0.9)";
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect(c.x - 29, c.y - 14, 58, 26);
+      ctx.fillStyle = Math.sin(m.time * 12) > 0 ? "#ff3b30" : "#ffd60a";
+      circle(ctx, c.x, c.y - 18, 3);
+    }
     // 高速時は後ろに速度線 (白、控えめ)。
     if (Math.abs(c.vx) > 300) {
       ctx.strokeStyle = "rgba(255,255,255,0.4)";
@@ -9493,9 +9551,6 @@ const footstoolFlashById = new Map<number, { at: number }>();
 // V-2911-NEW183: ファントム・フットスツールの黄色いジャンプサークル用
 // (踏んだ瞬間に記録し 0.3 秒だけ描く。エンジンの phantomFootstool フラグは共有済み)。
 const phantomFootstoolById = new Map<number, { at: number }>();
-// カービィのストーンの形態 (K-35。本家は 6 形態からランダム。描画のみ。ストーン
-// 開始時に決め、終わるまで同じ形態。ファイターごとに保持)。
-const kirbyStoneFormById = new Map<number, number>();
 // リフレクターの反射フラッシュ (反射した瞬間の 0.25 秒だけ六角形が白く光る。描画のみ)。
 const reflectFlashById = new Map<number, { at: number }>();
 // 飛び道具の前フレームの所有者 (反射検出用)。
@@ -9871,10 +9926,13 @@ function drawProjectiles(ctx: Ctx, m: MatchState) {
         ctx.fillStyle = "rgba(255,255,255,0.85)";
         circle(ctx, p.x, p.y - 4, 4);
       } else {
+        // V-2911-NEW353: リンクのソードビームも進行方向へ弧を向ける
+        // (旧は角度固定で左向きでも右向きの三日月だった)。
+        const dir = p.vx >= 0 ? 1 : -1;
         ctx.strokeStyle = "rgba(165,216,255,0.9)";
         ctx.lineWidth = 6;
         ctx.beginPath();
-        ctx.arc(p.x, p.y, p.radius + 8, -0.9, 0.9);
+        ctx.arc(p.x, p.y, p.radius + 8, dir > 0 ? -0.9 : Math.PI - 0.9, dir > 0 ? 0.9 : Math.PI + 0.9);
         ctx.stroke();
         ctx.fillStyle = "rgba(255,255,255,0.85)";
         circle(ctx, p.x, p.y, 5);
@@ -12182,10 +12240,11 @@ function drawFighter(
 
     // K-35: ストーン。6 形態のうち 1 つをランダムで描く (本家はランダムで
     // 6 形態、性能は同じ)。形態はストーン開始時に決め、終わるまで同じ。
+    // V-2911-NEW355: 形態はエンジン (サーバー) が matchSeed から決めて
+    // f.stoneForm で同期する。旧は描画側がクライアントごとに抽選していた。
     // 白桃色の煙が変身直後と解除直前に出る。
     if (atk?.kind === "downB") {
-      if (!kirbyStoneFormById.has(f.id)) kirbyStoneFormById.set(f.id, Math.floor(Math.random() * 6));
-      const form = kirbyStoneFormById.get(f.id) ?? 0;
+      const form = ((f.stoneForm ?? 0) % 6 + 6) % 6;
       const st = atk.t;
       const sDef = attackDefOf(f, "downB");
       const sTotal = (sDef.startup + sDef.active + sDef.recovery) / 60;
@@ -12301,8 +12360,6 @@ function drawFighter(
         }
         ctx.restore();
       }
-    } else {
-      kirbyStoneFormById.delete(f.id);
     }
   }
 
