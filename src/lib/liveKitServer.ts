@@ -82,20 +82,19 @@ export function liveKitIngressClient(config = getLiveKitConfig()): IngressClient
 //
 // 2026-12-16 プリセット: 1080p60×3層の再エンコードはIngress側の負荷が高く、
 // 長時間配信でOBS→LiveKit間の遅延・カクつきの一因になりうる。配信者が
-// 「軽量」「超軽量」を選べるようにした。既定は 2026-12-18 に
-// DEFAULT_OBS_QUALITY_PRESET ("balanced") へ変更 (下の定義を参照)。
+// 「バランス」「軽量」を選べるようにした。既定は 2026-12-19 に
+// ユーザー指示で DEFAULT_OBS_QUALITY_PRESET ("high") へ戻した (下の定義を参照)。
 export type ObsQualityPreset = "high" | "balanced" | "light";
 export const OBS_QUALITY_PRESETS: readonly ObsQualityPreset[] = ["high", "balanced", "light"];
 export function parseObsQualityPreset(raw: unknown): ObsQualityPreset | null {
   return typeof raw === "string" && (OBS_QUALITY_PRESETS as readonly string[]).includes(raw) ? (raw as ObsQualityPreset) : null;
 }
 
-// 2026-12-18 軽量化: 新規作成時の既定を「バランス (720p60・2層)」へ変更した。
-// 高画質 (1080p60・3層・8Mbps) は従来どおり選択できる。既定でも配信者の
-// エンコード負荷と視聴者の帯域が下がり、重いときは「軽量」を選べる。
-// 定義自体は出荷前チェック (scripts/live-release-gate.cjs) が参照するため
-// high を先頭に残す。
-export const DEFAULT_OBS_QUALITY_PRESET: ObsQualityPreset = "balanced";
+// 2026-12-19: 新規作成時の既定を「高画質 (1080p60・3層・8Mbps)」へ戻した
+// (2026-12-18 に一度バランス既定へ変更したが、ユーザー指示で復帰)。
+// バランス (720p60・2層) と軽量は選択肢として残し、明示的に選んだ
+// プリセットは尊重する。未選択時の既定だけが high。
+export const DEFAULT_OBS_QUALITY_PRESET: ObsQualityPreset = "high";
 const OBS_SPEC_HIGH = { frameRate: 60, layers: [
   { quality: 2, width: 1920, height: 1080, bitrate: 8_000_000 },
   { quality: 1, width: 1280, height: 720, bitrate: 4_000_000 },

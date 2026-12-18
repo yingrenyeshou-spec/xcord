@@ -150,8 +150,9 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   const [captionHintCount, setCaptionHintCount] = useState(0);
   const [obs, setObs] = useState<{ url: string | null; streamKey: string | null } | null>(null);
   const [obsBusy, setObsBusy] = useState(false);
-  // 2026-12-18 軽量化: 未保存のときの既定をバランス (720p60・2層) にした。
-  const [obsPreset, setObsPreset] = useState<"high" | "balanced" | "light">("balanced");
+  // 2026-12-19: 未保存のときの既定を高画質 (1080p60・3層) に戻した。
+  // localStorage に保存済みの明示選択があれば下の useEffect でそれを尊重する。
+  const [obsPreset, setObsPreset] = useState<"high" | "balanced" | "light">("high");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsBusy, setSettingsBusy] = useState(false);
   const [likeBusy, setLikeBusy] = useState(false);
@@ -2010,8 +2011,8 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
             <label className="block text-sm font-black text-[var(--text-primary)]">LiveKit側の画質（重い・カクつくときは軽くする）
               <select value={obsPreset} onChange={(e) => { const v = e.target.value as typeof obsPreset; setObsPreset(v); try { window.localStorage.setItem("xcord-live-obs-preset", v); } catch { /* 保存できなくても動く */ } }}
                 className="mt-1.5 w-full rounded-lg border-2 border-[color-mix(in_srgb,var(--text-primary)_30%,transparent)] bg-[var(--bg-secondary)] px-3 py-2 text-sm font-bold text-[var(--text-primary)]">
-                <option value="high">高画質 1080p60（3層・負荷 大）</option>
-                <option value="balanced">バランス 720p60（2層・負荷 中・おすすめ）</option>
+                <option value="high">高画質 1080p60（3層・負荷 大・おすすめ）</option>
+                <option value="balanced">バランス 720p60（2層・負荷 中）</option>
                 <option value="light">軽量 720p30（2層・負荷 小）</option>
               </select>
             </label>
