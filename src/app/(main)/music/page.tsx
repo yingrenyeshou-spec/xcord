@@ -94,13 +94,14 @@ import {
   type RhythmDifficultyId,
 } from "@/lib/musicDiscovery";
 import { groupSongsByMood } from "@/lib/musicMood";
-import { getMusicAlbum, getPopularMusicAlbums, type MusicAlbum } from "@/lib/albumLibrary";
+import { formatAlbumDuration, getMusicAlbum, getPopularMusicAlbums, type MusicAlbum } from "@/lib/albumLibrary";
 import { loadMusicQueueSnapshot } from "@/lib/musicQueue";
 import {
   EMPTY_MUSIC_FILTERS,
   hasMusicFilters,
   matchesMusicFilters,
   type MusicFilters,
+  type MusicLengthFilter,
 } from "@/lib/musicFilters";
 import {
   buildArtistRadioQueue,
