@@ -10,10 +10,12 @@ import {
   COMPETE_COUNTED_MATCHES,
   COMPETE_STATUS_LABELS,
   calcCompeteTotalScore,
+  claimCompeteRewards,
   getCompeteBookmarks,
   getCompeteEvents,
   getCompeteLeaderboard,
   getCompeteRegistration,
+  getCompeteRewardStates,
   getCompeteStartNotifications,
   isCompeteBookmarked,
   isCompeteRegistered,
@@ -118,6 +120,16 @@ export default function FortniteCompete(): React.JSX.Element {
     } else {
       setMessage("参加登録できませんでした（終了した大会です）。");
     }
+    refresh();
+  };
+
+  const handleClaimRewards = (id: string) => {
+    const granted = claimCompeteRewards(id);
+    setMessage(
+      granted.length > 0
+        ? `報酬を受け取りました：${granted.join("／")}（ロッカーで装備できます）`
+        : "受け取れる報酬はまだありません。",
+    );
     refresh();
   };
 
@@ -253,6 +265,48 @@ export default function FortniteCompete(): React.JSX.Element {
                 <div style={{ fontSize: 14, color: "#ffd54f", marginBottom: 8 }}>
                   賞品：{event.prize}
                 </div>
+                {event.rewards && event.rewards.length > 0 ? (
+                  <div
+                    data-testid={`fortnite-compete-rewards-${event.id}`}
+                    style={{ fontSize: 13, marginBottom: 8, color: "#b9c0d0" }}
+                  >
+                    {getCompeteRewardStates(event.id).map((state) => (
+                      <div key={state.reward.id}>
+                        {state.claimed ? "✅" : state.eligible ? "🎁" : "・"}{" "}
+                        {state.reward.label}：
+                        {state.reward.grants.map((g) => g.label).join("＋")}
+                        {state.claimed
+                          ? "（受け取り済み）"
+                          : state.reward.kind === "points"
+                            ? `（現在 ${state.totalScore}点）`
+                            : state.rank !== null
+                              ? `（現在 ${state.rank}位・終了後に確定）`
+                              : "（終了後に確定）"}
+                      </div>
+                    ))}
+                    {isRegistered &&
+                    getCompeteRewardStates(event.id).some((st) => st.eligible) ? (
+                      <button
+                        type="button"
+                        data-testid={`fortnite-compete-claim-${event.id}`}
+                        onClick={() => handleClaimRewards(event.id)}
+                        style={{
+                          marginTop: 6,
+                          padding: "6px 16px",
+                          borderRadius: 999,
+                          border: "none",
+                          background: "#ffd54f",
+                          color: "#222",
+                          fontSize: 13,
+                          fontWeight: 700,
+                          cursor: "pointer",
+                        }}
+                      >
+                        報酬を受け取る
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
                 {isRegistered && reg ? (
                   <div
                     data-testid={`fortnite-compete-myscore-${event.id}`}

@@ -14,8 +14,38 @@
 
 import type { GameMode } from "./fortniteTypes";
 import { mulberry32 } from "./fortniteTypes";
+import {
+  unlockPickaxe,
+  unlockSkin,
+  unlockSpray,
+} from "./fortniteCosmetics";
 
 export type CompeteEventStatus = "upcoming" | "live" | "ended";
+
+/** 大会報酬で付与するコスメ1件（L-57 Chani Cup）。 */
+export interface CompeteRewardGrant {
+  kind: "skin" | "pickaxe" | "spray";
+  /** fortniteCosmetics の各カタログ id。 */
+  cosmeticId: string;
+  label: string;
+}
+
+/**
+ * 大会報酬の定義（L-57）。kind "points" は合計スコア到達で即受け取り可、
+ * "top" は大会終了後に順位表の上位 topRank 位以内で受け取り可。
+ * 本家の入賞ライン・到達ポイントは未確認のため、数値は xcord ローカル
+ * 大会の基準（公式値ではない）。
+ */
+export interface CompeteRewardDef {
+  id: string;
+  label: string;
+  kind: "points" | "top";
+  /** kind "points" の到達合計スコア。 */
+  pointThreshold?: number;
+  /** kind "top" の入賞ライン（この順位以内）。 */
+  topRank?: number;
+  grants: CompeteRewardGrant[];
+}
 
 export interface CompeteEventDef {
   id: string;
@@ -32,7 +62,53 @@ export interface CompeteEventDef {
   prize: string;
   /** 概要。 */
   desc: string;
+  /** タッチ操作限定の枠か（L-57 Chani Cup Mobile）。 */
+  touchOnly?: boolean;
+  /**
+   * 同じ大会の別枠を束ねるキー（L-57）。タッチ操作の試合は touchOnly 枠に
+   * だけ記録し、通常枠と二重記録しない。
+   */
+  cupGroup?: string;
+  /** 大会報酬（L-57 Chani Cup）。無い大会は賞品表示のみ。 */
+  rewards?: CompeteRewardDef[];
 }
+
+/**
+ * Chani Cup の報酬（L-57、2026-12-18 本家確定：上位入賞で
+ * Chani (Dune 3) Outfit＋Chani's Crysknife、ポイント到達で
+ * Determined Chani Spray）。入賞ライン・到達ポイント・地域別開始時刻は
+ * 未確認のため、数値は xcord ローカル大会の基準として置く
+ * （上位3位以内／合計100点。公式値が分かったら差し替える）。
+ */
+export const CHANI_CUP_REWARDS: CompeteRewardDef[] = [
+  {
+    id: "chani-cup-top",
+    label: "上位入賞（3位以内）",
+    kind: "top",
+    topRank: 3,
+    grants: [
+      { kind: "skin", cosmeticId: "chani-dune3", label: "Chani (Dune 3)" },
+      {
+        kind: "pickaxe",
+        cosmeticId: "pickaxe-chanis-crysknife",
+        label: "Chani's Crysknife",
+      },
+    ],
+  },
+  {
+    id: "chani-cup-points",
+    label: "ポイント到達（合計100点）",
+    kind: "points",
+    pointThreshold: 100,
+    grants: [
+      {
+        kind: "spray",
+        cosmeticId: "spray-determined-chani",
+        label: "Determined Chani スプレー",
+      },
+    ],
+  },
+];
 
 /**
  * 開催予定の大会・イベント（実データではなく予定の表示）。
@@ -40,6 +116,40 @@ export interface CompeteEventDef {
  * 実データを入れる場合はこの配列を差し替えること。
  */
 export const COMPETE_EVENTS: CompeteEventDef[] = [
+  {
+    // L-57（2026-12-18）：本家は12月18日に Chani Cup を開催し、上位入賞で
+    // Chani (Dune 3)＋Chani's Crysknife、ポイント到達で Determined Chani
+    // Spray が報酬。地域別開始時刻・入賞ライン・到達ポイントは未確認のため、
+    // xcord では12月18日いっぱいのローカル大会として開く（時刻・基準は
+    // ローカル値で公式値ではない）。
+    id: "chani-cup",
+    name: "Chani Cup",
+    format: "ソロ",
+    mode: "br",
+    startsAt: "2026-12-18T00:00:00",
+    endsAt: "2026-12-18T23:59:59",
+    prize:
+      "上位入賞：Chani (Dune 3)＋Chani's Crysknife／ポイント到達：Determined Chani スプレー",
+    desc: "Dune: Part Three の Chani Cup。上位3試合の合計スコアで競う。合計100点でスプレー、終了時に3位以内なら Chani とクリスナイフがもらえる（xcord ローカル基準）。",
+    cupGroup: "chani-cup",
+    rewards: CHANI_CUP_REWARDS,
+  },
+  {
+    // L-57：本家にはタッチ操作限定の Mobile 枠が別にある。タッチ操作の
+    // 試合だけがこちらに記録される（通常枠と二重記録しない）。
+    id: "chani-cup-mobile",
+    name: "Chani Cup Mobile",
+    format: "ソロ（タッチ操作限定）",
+    mode: "br",
+    startsAt: "2026-12-18T00:00:00",
+    endsAt: "2026-12-18T23:59:59",
+    prize:
+      "上位入賞：Chani (Dune 3)＋Chani's Crysknife／ポイント到達：Determined Chani スプレー",
+    desc: "タッチ操作限定の Chani Cup Mobile 枠。タッチ操作でプレイした試合だけが記録される。報酬は通常枠と同じ。",
+    touchOnly: true,
+    cupGroup: "chani-cup",
+    rewards: CHANI_CUP_REWARDS,
+  },
   {
     id: "weekly-cup-solo",
     name: "ウィークリーカップ（ソロ）",
@@ -194,6 +304,23 @@ export interface CompeteMatchStats {
   survivalTime: number;
   /** プレイしたモード（大会の対象モードと一致する試合だけ集計する）。 */
   mode: GameMode;
+  /**
+   * タッチ操作でプレイしたか（L-57 Mobile 枠判定）。省略時は端末の
+   * ポインタ種別から判定する。
+   */
+  touch?: boolean;
+}
+
+/** この端末がタッチ操作主体か（L-57。SSR・テスト環境では false）。 */
+export function isTouchDevice(): boolean {
+  try {
+    if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+      return window.matchMedia("(pointer: coarse)").matches;
+    }
+    return typeof navigator !== "undefined" && navigator.maxTouchPoints > 0;
+  } catch {
+    return false;
+  }
 }
 
 /** 大会に記録された1試合。 */
@@ -209,6 +336,8 @@ export interface CompeteMatchEntry {
 export interface CompeteRegistration {
   registeredAt: string;
   matches: CompeteMatchEntry[];
+  /** 受け取り済みの大会報酬 id（L-57）。旧保存には無い。 */
+  claimedRewards?: string[];
 }
 
 /** 順位ポイント（1位 100／2〜5位 70／6〜10位 50／11〜25位 25／26位以下 10）。 */
@@ -248,6 +377,11 @@ function loadRegistrations(): Record<string, CompeteRegistration> {
       const reg = v as Partial<CompeteRegistration>;
       out[id] = {
         registeredAt: typeof reg.registeredAt === "string" ? reg.registeredAt : "",
+        claimedRewards: Array.isArray(reg.claimedRewards)
+          ? reg.claimedRewards.filter(
+              (r): r is string => typeof r === "string",
+            )
+          : [],
         matches: Array.isArray(reg.matches)
           ? reg.matches.filter(
               (m): m is CompeteMatchEntry =>
@@ -331,6 +465,8 @@ export function recordCompeteMatch(
   if (!reg) return { error: "not-registered" };
   if (getCompeteEventStatus(event, now) !== "live") return { error: "not-live" };
   if (stats.mode !== event.mode) return { error: "mode-mismatch" };
+  const touch = stats.touch ?? isTouchDevice();
+  if (event.touchOnly && !touch) return { error: "touch-only" };
   const score = calcCompeteMatchScore(stats);
   reg.matches.push({
     playedAt: now.toISOString(),
@@ -353,10 +489,32 @@ export function recordMatchToLiveCompeteEvents(
   now: Date = new Date(),
 ): { eventId: string; score: number }[] {
   const out: { eventId: string; score: number }[] = [];
-  for (const eventId of getCompeteRegistrations()) {
+  const touch = stats.touch ?? isTouchDevice();
+  const registered = getCompeteRegistrations();
+  // L-57：同じ cupGroup にタッチ限定枠が参加登録済みで開催中なら、
+  // タッチ操作の試合はその枠にだけ記録する（通常枠と二重記録しない）。
+  const touchCupGroups = new Set(
+    registered
+      .map((id) => COMPETE_EVENTS.find((e) => e.id === id))
+      .filter(
+        (e): e is CompeteEventDef =>
+          !!e && !!e.touchOnly && !!e.cupGroup &&
+          getCompeteEventStatus(e, now) === "live",
+      )
+      .map((e) => e.cupGroup as string),
+  );
+  for (const eventId of registered) {
     const event = COMPETE_EVENTS.find((e) => e.id === eventId);
     if (!event || event.mode !== stats.mode) continue;
     if (getCompeteEventStatus(event, now) !== "live") continue;
+    if (
+      touch &&
+      !event.touchOnly &&
+      event.cupGroup &&
+      touchCupGroups.has(event.cupGroup)
+    ) {
+      continue;
+    }
     const res = recordCompeteMatch(eventId, stats, now);
     if ("score" in res) out.push({ eventId, score: res.score });
   }
@@ -449,6 +607,87 @@ export function getCompeteLeaderboard(
     r.rank = i + 1;
   });
   return { scored: true, rows };
+}
+
+// ================= 大会報酬（L-57 Chani Cup） =================
+
+export interface CompeteRewardState {
+  reward: CompeteRewardDef;
+  /** 今受け取れるか（未受け取りで条件達成）。 */
+  eligible: boolean;
+  /** 受け取り済みか。 */
+  claimed: boolean;
+  /** 現在の合計スコア（points 報酬の進捗表示用）。 */
+  totalScore: number;
+  /** 現在の順位（top 報酬の進捗表示用。未参加・試合なしは null）。 */
+  rank: number | null;
+}
+
+/**
+ * 大会報酬の状態（L-57）。points 報酬は合計スコアが到達値以上で
+ * 受け取り可。top 報酬は大会終了後、順位表で入賞ライン以内なら
+ * 受け取り可（開催中は順位が確定しないため受け取れない）。
+ */
+export function getCompeteRewardStates(
+  eventId: string,
+  now: Date = new Date(),
+): CompeteRewardState[] {
+  const event = COMPETE_EVENTS.find((e) => e.id === eventId);
+  if (!event || !event.rewards) return [];
+  const reg = getCompeteRegistration(eventId);
+  const totalScore = reg ? calcCompeteTotalScore(reg) : 0;
+  const board = getCompeteLeaderboard(eventId);
+  const playerRow = board.rows.find((r) => r.isPlayer);
+  const rank = reg && reg.matches.length > 0 && playerRow ? playerRow.rank : null;
+  const claimed = new Set(reg?.claimedRewards ?? []);
+  const ended = getCompeteEventStatus(event, now) === "ended";
+  return event.rewards.map((reward) => {
+    const isClaimed = claimed.has(reward.id);
+    const met =
+      reward.kind === "points"
+        ? !!reg && totalScore >= (reward.pointThreshold ?? Infinity)
+        : ended && rank !== null && rank <= (reward.topRank ?? 0);
+    return {
+      reward,
+      eligible: met && !isClaimed,
+      claimed: isClaimed,
+      totalScore,
+      rank,
+    };
+  });
+}
+
+/**
+ * 受け取れる大会報酬をすべて付与する（L-57）。付与したコスメの
+ * 表示名一覧を返す。受け取り済みは二重付与しない（unlock 系も冪等）。
+ * 参加登録が無い・条件未達成の場合は空配列。
+ */
+export function claimCompeteRewards(
+  eventId: string,
+  now: Date = new Date(),
+): string[] {
+  const states = getCompeteRewardStates(eventId, now).filter((s) => s.eligible);
+  if (states.length === 0) return [];
+  const regs = loadRegistrations();
+  const reg = regs[eventId];
+  if (!reg) return [];
+  const granted: string[] = [];
+  for (const state of states) {
+    for (const grant of state.reward.grants) {
+      if (grant.kind === "skin") unlockSkin(grant.cosmeticId);
+      else if (grant.kind === "pickaxe") unlockPickaxe(grant.cosmeticId);
+      else unlockSpray(grant.cosmeticId);
+      granted.push(grant.label);
+    }
+  }
+  reg.claimedRewards = [
+    ...new Set([
+      ...(reg.claimedRewards ?? []),
+      ...states.map((s) => s.reward.id),
+    ]),
+  ];
+  saveRegistrations(regs);
+  return granted;
 }
 
 // ================= 開始通知（ブックマークした大会） =================

@@ -21,15 +21,22 @@ test("Dune Wave 2 shop has 8 slots in reported composition", () => {
   assert.equal(new Set(items.map((i) => i.slotId)).size, 8);
 });
 
-test("only Emperor Atreides name is confirmed; prices stay unannounced", () => {
+test("Emperor Atreides, Chani and Crysknife names confirmed; prices stay unannounced", () => {
   const items = shop.getDuneWave2Shop();
   const named = items.filter((i) => i.name !== null);
-  assert.equal(named.length, 1);
-  assert.equal(named[0].slotId, "dune-emperor-atreides");
-  assert.equal(named[0].name, "エンペラー・アトレイデス");
-  // 価格は公式未発表のため全枠 null（推測で埋めない）
+  // L-57（2026-12-18）：Chani (Dune 3) と Chani's Crysknife は Chani Cup
+  // 報酬として名前が確定した。価格は依然未発表。
+  assert.equal(named.length, 3);
+  const bySlot = Object.fromEntries(items.map((i) => [i.slotId, i]));
+  assert.equal(bySlot["dune-emperor-atreides"].name, "エンペラー・アトレイデス");
+  assert.equal(bySlot["dune-skin-2"].name, "Chani (Dune 3)");
+  assert.equal(bySlot["dune-skin-2"].catalogId, "chani-dune3");
+  assert.equal(bySlot["dune-pickaxe-1"].name, "Chani's Crysknife");
+  assert.equal(bySlot["dune-pickaxe-1"].catalogId, "pickaxe-chanis-crysknife");
+  // 価格は公式未発表のため全枠 null（推測で埋めない）。価格が無い間は
+  // 名前・カタログが揃った枠も購入できない。
   assert.ok(items.every((i) => i.price === null));
-  assert.ok(items.every((i) => i.catalogId === null));
+  assert.ok(items.every((i) => !shop.isDuneWave2Purchasable(i)));
 });
 
 test("unannounced Dune slots cannot be purchased yet", () => {

@@ -358,8 +358,12 @@ export function buyOnePieceShopItem(
 // Epic 公式ティーザー「Emperor. Atreides.」（2026-12-16）で
 // エンペラー・アトレイデス（ポール）のスキンだけが公式確定している。
 // 報道・リークではスキン2・バックブリング2・ツルハシ2・エモート1・
-// ラップ1の計8点とされるが、2体目のスキン名・各価格・投入時刻は
-// Epic 公式未発表（未確認）。推測で名前・価格を埋めないため、
+// ラップ1の計8点とされる。2026-12-18 L-57 で、2体目のスキンが
+// Chani (Dune 3)、ツルハシ1点が Chani's Crysknife であることは
+// Chani Cup の報酬として確定した（カタログ登録済み）。ただし各価格・
+// 投入時刻は依然 Epic 公式未発表で、12月17日リセットのショップにも
+// 無く投入は12月18日見込みに後ろ倒し（価格・バンドル・終了日未公表）。
+// 推測で価格を埋めないため、
 // 未確定の枠は name / price / catalogId を null にして「未発表」表示に
 // し、購入もできない。公式確定後はこの表の null を差し替えるだけで
 // 販売に切り替えられる（スキン／ツルハシ／エモートは既存カタログへ
@@ -399,10 +403,10 @@ export interface DuneWave2ShopItem {
  */
 export const DUNE_WAVE2_SHOP_ITEMS: readonly DuneWave2ShopItem[] = [
   { slotId: "dune-emperor-atreides", kind: "skin", name: "エンペラー・アトレイデス", price: null, catalogId: null },
-  { slotId: "dune-skin-2", kind: "skin", name: null, price: null, catalogId: null },
+  { slotId: "dune-skin-2", kind: "skin", name: "Chani (Dune 3)", price: null, catalogId: "chani-dune3" },
   { slotId: "dune-back-bling-1", kind: "backBling", name: null, price: null, catalogId: null },
   { slotId: "dune-back-bling-2", kind: "backBling", name: null, price: null, catalogId: null },
-  { slotId: "dune-pickaxe-1", kind: "pickaxe", name: null, price: null, catalogId: null },
+  { slotId: "dune-pickaxe-1", kind: "pickaxe", name: "Chani's Crysknife", price: null, catalogId: "pickaxe-chanis-crysknife" },
   { slotId: "dune-pickaxe-2", kind: "pickaxe", name: null, price: null, catalogId: null },
   { slotId: "dune-emote-1", kind: "emote", name: null, price: null, catalogId: null },
   { slotId: "dune-wrap-1", kind: "wrap", name: null, price: null, catalogId: null },

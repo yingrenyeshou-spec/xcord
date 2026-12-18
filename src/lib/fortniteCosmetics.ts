@@ -623,6 +623,23 @@ export const SKINS: FortniteSkin[] = [
     price: 1500,
     limitedUntil: DOOMSDAY_SALE_END_MS,
   },
+  // ---- 2026-12-18 L-57 Chani Cup 報酬スキン ----
+  // 本家：12月18日の Chani Cup 上位入賞で Chani (Dune 3) Outfit が報酬
+  // （ショップ販売 L-50 とは別の先行入手導線。価格は未発表のまま）。
+  // 大会報酬のため非売品（passOnly）。色は砂漠の色ブロック方式。
+  {
+    id: "chani-dune3",
+    name: "Chani (Dune 3)",
+    description: "Chani Cup の上位入賞報酬アウトフィット。",
+    set: "Dune: Part Three",
+    rarity: "epic",
+    shirtColor: "#8d6e63",
+    pantsColor: "#4e342e",
+    skinColor: "#d7a17a",
+    accentColor: "#ffb74d",
+    price: 0,
+    passOnly: true,
+  },
 ];
 
 // ---- サイドキック（2026-12-04 L-35） ----
@@ -971,6 +988,18 @@ export const PICKAXES: PickaxeDef[] = [
     rarity: "epic",
     price: 0,
     colors: { head: "#e53935", handle: "#ffffff" },
+    passOnly: true,
+  },
+  // L-57（2026-12-18）：Chani Cup 上位入賞報酬ツルハシ（本家確定名）。
+  // 大会報酬のため非売品（passOnly）。ショップ価格は未発表。
+  {
+    id: "pickaxe-chanis-crysknife",
+    name: "Chani's Crysknife",
+    description: "Chani Cup の上位入賞報酬ツルハシ。サンドワームの牙の短剣。",
+    set: "Dune: Part Three",
+    rarity: "epic",
+    price: 0,
+    colors: { head: "#efebe9", handle: "#4e342e" },
     passOnly: true,
   },
   // E-43（2026-12-17）：Infinite Progression Track 報酬ツルハシ。
@@ -1477,6 +1506,19 @@ export const SPRAYS: SprayDef[] = [
     glyph: "text",
     text: "💪",
     colors: { primary: "#f48fb1", secondary: "#37474f" },
+    passOnly: true,
+  },
+  // L-57（2026-12-18）：Chani Cup ポイント到達報酬スプレー（本家確定名）。
+  {
+    id: "spray-determined-chani",
+    name: "Determined Chani",
+    description: "Chani Cup のポイント到達報酬スプレー。",
+    set: "Dune: Part Three",
+    rarity: "rare",
+    price: 0,
+    glyph: "text",
+    text: "🏜️",
+    colors: { primary: "#ffb74d", secondary: "#4e342e" },
     passOnly: true,
   },
 ];
