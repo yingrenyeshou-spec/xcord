@@ -2540,8 +2540,11 @@ function TextChannelPanel({
   // D4: messages が未取得の間はスケルトンを出す。通信失敗時は
   // SWR の error を見てスケルトンを出しっぱなしにしない。
   const { data: messages, error: messagesLoadError, isValidating: messagesValidating, mutate } = useSWR(`/api/channels/${channelId}/messages`, fetcher, {
-    // Socket.IOを主経路にし、HTTPはフォールバック同期にする (15秒→30秒→60秒)。
-    refreshInterval: 60000,
+    // Socket.IOを即時更新の主経路にし、HTTPはアクティブなタブだけ
+    // 10秒間隔で補完する。GETの30回/分制限に十分な余裕を残す。
+    refreshInterval: () => (typeof document !== "undefined" && document.visibilityState === "visible" && document.hasFocus() ? 10000 : 0),
+    refreshWhenHidden: false,
+    refreshWhenOffline: false,
     revalidateOnFocus: true,
   });
   const [text, setText] = useState("");
@@ -4533,9 +4536,11 @@ function VoiceChatSidebar({
   // D4: messages が未取得の間はスケルトンを出す。通信失敗時は
   // SWR の error を見てスケルトンを出しっぱなしにしない。
   const { data: messages, error: messagesLoadError, isValidating: messagesValidating, mutate } = useSWR(`/api/channels/${channelId}/messages`, fetcher, {
-    // Socket.IOがプロキシや再接続の影響で一時的に使えない場合でも、開いているチャンネルは短時間で追随する。
-    // 無料プランのサーバーへの負荷を抑えるため、ポーリング間隔は 2.5秒 → 10秒 → 30秒 → 60秒に緩めた。
-    refreshInterval: 60000,
+    // Socket.IOを即時更新の主経路にし、HTTPはアクティブなタブだけ
+    // 10秒間隔で補完する。GETの30回/分制限に十分な余裕を残す。
+    refreshInterval: () => (typeof document !== "undefined" && document.visibilityState === "visible" && document.hasFocus() ? 10000 : 0),
+    refreshWhenHidden: false,
+    refreshWhenOffline: false,
     revalidateOnFocus: true,
   });
   const [text, setText] = useState("");
