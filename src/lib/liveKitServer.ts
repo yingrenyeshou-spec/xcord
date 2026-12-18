@@ -82,14 +82,20 @@ export function liveKitIngressClient(config = getLiveKitConfig()): IngressClient
 //
 // 2026-12-16 プリセット: 1080p60×3層の再エンコードはIngress側の負荷が高く、
 // 長時間配信でOBS→LiveKit間の遅延・カクつきの一因になりうる。配信者が
-// 「軽量」「超軽量」を選べるようにした。既定は従来どおり high。
+// 「軽量」「超軽量」を選べるようにした。既定は 2026-12-18 に
+// DEFAULT_OBS_QUALITY_PRESET ("balanced") へ変更 (下の定義を参照)。
 export type ObsQualityPreset = "high" | "balanced" | "light";
 export const OBS_QUALITY_PRESETS: readonly ObsQualityPreset[] = ["high", "balanced", "light"];
 export function parseObsQualityPreset(raw: unknown): ObsQualityPreset | null {
   return typeof raw === "string" && (OBS_QUALITY_PRESETS as readonly string[]).includes(raw) ? (raw as ObsQualityPreset) : null;
 }
 
-// 既定 (high) を先頭に置く。出荷前チェックが先頭の定義を既定として検査する。
+// 2026-12-18 軽量化: 新規作成時の既定を「バランス (720p60・2層)」へ変更した。
+// 高画質 (1080p60・3層・8Mbps) は従来どおり選択できる。既定でも配信者の
+// エンコード負荷と視聴者の帯域が下がり、重いときは「軽量」を選べる。
+// 定義自体は出荷前チェック (scripts/live-release-gate.cjs) が参照するため
+// high を先頭に残す。
+export const DEFAULT_OBS_QUALITY_PRESET: ObsQualityPreset = "balanced";
 const OBS_SPEC_HIGH = { frameRate: 60, layers: [
   { quality: 2, width: 1920, height: 1080, bitrate: 8_000_000 },
   { quality: 1, width: 1280, height: 720, bitrate: 4_000_000 },
@@ -133,7 +139,7 @@ export function obsIngressAudioNeedsUpdate(info: { audio?: IngressAudioOptions }
     || v.disableDtx !== true || v.channels !== OBS_AUDIO_CHANNELS;
 }
 
-function obsIngressVideoOptions(preset: ObsQualityPreset = "high"): IngressVideoOptions {
+function obsIngressVideoOptions(preset: ObsQualityPreset = DEFAULT_OBS_QUALITY_PRESET): IngressVideoOptions {
   const spec = preset === "balanced" ? OBS_SPEC_BALANCED : preset === "light" ? OBS_SPEC_LIGHT : OBS_SPEC_HIGH;
   return new IngressVideoOptions({
     encodingOptions: {
@@ -147,7 +153,7 @@ function obsIngressVideoOptions(preset: ObsQualityPreset = "high"): IngressVideo
   });
 }
 
-export async function createObsIngress(roomName: string, creatorId: string, name: string, preset: ObsQualityPreset = "high") {
+export async function createObsIngress(roomName: string, creatorId: string, name: string, preset: ObsQualityPreset = DEFAULT_OBS_QUALITY_PRESET) {
   const client = liveKitIngressClient();
   if (!client) throw new Error("ライブ配信サービスが設定されていません");
   return client.createIngress(IngressInput.RTMP_INPUT, {
@@ -180,7 +186,7 @@ export async function getObsIngress(ingressId: string) {
 // 1080p60・3層へ揃えるので、再利用時にも高画質設定が効く。
 export async function updateObsIngress(
   ingressId: string, roomName: string, creatorId: string, name: string,
-  preset: ObsQualityPreset | null = "high", existingVideo?: IngressVideoOptions,
+  preset: ObsQualityPreset | null = DEFAULT_OBS_QUALITY_PRESET, existingVideo?: IngressVideoOptions,
 ) {
   const client = liveKitIngressClient();
   if (!client) throw new Error("ライブ配信サービスが設定されていません");
@@ -192,7 +198,7 @@ export async function updateObsIngress(
     enableTranscoding: true,
     audio: obsIngressAudioOptions(),
     // 画質プリセット未指定の更新（音質設定の反映など）では既存の映像設定を保つ。
-    video: preset ? obsIngressVideoOptions(preset) : (existingVideo ?? obsIngressVideoOptions("high")),
+    video: preset ? obsIngressVideoOptions(preset) : (existingVideo ?? obsIngressVideoOptions()),
   });
 }
 
@@ -262,6 +268,17 @@ export async function stopLiveArchiveEgress(egressId: string | null | undefined)
   if (!livekit) return;
   const egress = new EgressClient(livekit.httpUrl, livekit.apiKey, livekit.apiSecret);
   await egress.stopEgress(egressId);
+}
+
+/**
+ * Look up LiveKit Egress jobs for reconciliation. Returns [] when LiveKit is
+ * not configured so callers can skip gracefully.
+ */
+export async function listLiveArchiveEgresses(options: { egressId?: string; roomName?: string; active?: boolean }): Promise<any[]> {
+  const livekit = getLiveKitConfig();
+  if (!livekit) return [];
+  const egress = new EgressClient(livekit.httpUrl, livekit.apiKey, livekit.apiSecret);
+  return egress.listEgress(options as any);
 }
 
 function awsEncode(value: string): string {

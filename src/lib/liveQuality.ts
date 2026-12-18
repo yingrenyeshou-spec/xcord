@@ -77,3 +77,16 @@ export function formatEffectiveQuality(
   if (!fps || !Number.isFinite(fps) || fps <= 0) return label;
   return `${label}・${Math.round(fps)}fps`;
 }
+
+/**
+ * 回線が細い・データ通信節約が有効な環境か。自動画質の上限を 360p に抑えて
+ * 受信帯域とデコード負荷を下げるために使う（LiveKit の Adaptive Stream と併用）。
+ */
+export function isConstrainedNetwork(
+  connection: { saveData?: boolean; effectiveType?: string | null } | null | undefined,
+): boolean {
+  if (!connection) return false;
+  if (connection.saveData) return true;
+  const type = String(connection.effectiveType || "").toLowerCase();
+  return type === "slow-2g" || type === "2g" || type === "3g";
+}

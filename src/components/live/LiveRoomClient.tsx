@@ -29,8 +29,8 @@ import {
   type LiveConnState,
 } from "@/lib/liveReconnect";
 import {
-  LIVE_QUALITY_OPTIONS, autoQualityDimensions, formatEffectiveQuality, isLiveQualityDisabled,
-  isLiveQualityId, liveQualityHeight, manualQualityDimensions, type LiveQualityId,
+  LIVE_QUALITY_OPTIONS, autoQualityDimensions, formatEffectiveQuality, isConstrainedNetwork,
+  isLiveQualityDisabled, isLiveQualityId, liveQualityHeight, manualQualityDimensions, type LiveQualityId,
 } from "@/lib/liveQuality";
 
 type Message = { id: string; content: string; createdAt: string; user: { id: string; username: string; displayName: string | null; avatarUrl?: string | null; isVerified?: boolean } };
@@ -151,7 +151,8 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
   const [captionHintCount, setCaptionHintCount] = useState(0);
   const [obs, setObs] = useState<{ url: string | null; streamKey: string | null } | null>(null);
   const [obsBusy, setObsBusy] = useState(false);
-  const [obsPreset, setObsPreset] = useState<"" | "high" | "balanced" | "light">("");
+  // 2026-12-18 軽量化: 未保存のときの既定をバランス (720p60・2層) にした。
+  const [obsPreset, setObsPreset] = useState<"high" | "balanced" | "light">("balanced");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsBusy, setSettingsBusy] = useState(false);
   const [likeBusy, setLikeBusy] = useState(false);
@@ -514,9 +515,15 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
         // 自動はCSS上の見た目サイズではなく最大2倍のピクセル密度で要求する。
         // 例: 506px高のプレイヤーでも1080pレイヤーを要求し、回線が厳しい時だけ
         // LiveKitのAdaptive Stream / congestion controlに下げてもらう。
+        // ただし 2G/3G やデータ通信節約 (saveData) の環境では上限を 360p にする。
+        const connection = (navigator as Navigator & {
+          connection?: { saveData?: boolean; effectiveType?: string | null };
+        }).connection;
+        const containerHeight = el?.clientHeight || 720;
+        const targetHeight = isConstrainedNetwork(connection) ? Math.min(containerHeight, 360) : containerHeight;
         pub.setVideoDimensions(autoQualityDimensions(
           el?.clientWidth || 1280,
-          el?.clientHeight || 720,
+          targetHeight,
           window.devicePixelRatio || 1,
         ));
       }
@@ -1896,9 +1903,15 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
                   </span>
                 )}
                 {stream.archiveStatus === "ready" && (
-                  <Link href="/live/archives" className="inline-flex min-h-10 items-center rounded-xl bg-rose-600 px-3.5 py-2 text-sm font-extrabold text-white hover:bg-rose-500">
-                    アーカイブを再生
-                  </Link>
+                  <>
+                    <Link href="/live/archives" className="inline-flex min-h-10 items-center rounded-xl bg-rose-600 px-3.5 py-2 text-sm font-extrabold text-white hover:bg-rose-500">
+                      アーカイブを再生
+                    </Link>
+                    <a href={`/api/live/rooms/${encodeURIComponent(streamId)}/archive?download=1`} download={`live-${streamId}.mp4`}
+                      className="inline-flex min-h-10 items-center rounded-xl border border-app bg-[var(--bg-primary)] px-3.5 py-2 text-sm font-extrabold text-[var(--text-primary)] hover:border-rose-500">
+                      ダウンロード
+                    </a>
+                  </>
                 )}
                 {(stream.archiveStatus === "failed" || stream.archiveStatus === "unavailable") && stream.status !== "ended" && (
                   <button type="button" disabled={archiveRetryBusy} onClick={() => void retryArchive()}
@@ -2032,9 +2045,8 @@ export default function LiveRoomClient({ streamId }: { streamId: string }) {
             <label className="block text-sm font-black text-[var(--text-primary)]">LiveKit側の画質（重い・カクつくときは軽くする）
               <select value={obsPreset} onChange={(e) => { const v = e.target.value as typeof obsPreset; setObsPreset(v); try { window.localStorage.setItem("xcord-live-obs-preset", v); } catch { /* 保存できなくても動く */ } }}
                 className="mt-1.5 w-full rounded-lg border-2 border-[color-mix(in_srgb,var(--text-primary)_30%,transparent)] bg-[var(--bg-secondary)] px-3 py-2 text-sm font-bold text-[var(--text-primary)]">
-                <option value="">変更しない（既定: 高画質 1080p60・3層）</option>
                 <option value="high">高画質 1080p60（3層・負荷 大）</option>
-                <option value="balanced">バランス 720p60（2層・負荷 中）</option>
+                <option value="balanced">バランス 720p60（2層・負荷 中・おすすめ）</option>
                 <option value="light">軽量 720p30（2層・負荷 小）</option>
               </select>
             </label>

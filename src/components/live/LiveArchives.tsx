@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
-import { ArrowLeft, Film, RefreshCw, Radio, RotateCcw, Trash2, HardDrive } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ArrowLeft, Download, Film, RefreshCw, Radio, RotateCcw, Trash2, HardDrive } from "lucide-react";
 
 type Archive = {
   id: string;
@@ -14,6 +14,7 @@ type Archive = {
   createdAt: string;
   startedAt: string | null;
   endedAt: string | null;
+  status: string;
   archiveStatus: string;
   archiveError: string | null;
   archiveReadyAt: string | null;
@@ -39,6 +40,24 @@ function formatBytes(value: string | null): string {
   return `${current.toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
 }
 
+const PENDING_STATUSES = ["waiting", "starting", "recording", "processing"];
+
+function archiveStatusLabel(archive: Archive): string {
+  if (archive.status === "live") {
+    return archive.archiveStatus === "recording" ? "配信中・録画中" : "配信中・録画準備中";
+  }
+  switch (archive.archiveStatus) {
+    case "ready": return "保存完了";
+    case "processing": return "動画を処理中";
+    case "starting": return "録画を開始中";
+    case "recording": return "録画中";
+    case "waiting": return "録画待ち";
+    case "failed": return "録画に失敗";
+    case "unavailable": return "保存先未設定";
+    default: return "確認中";
+  }
+}
+
 function formatDate(value: string | null): string {
   if (!value) return "日時不明";
   const date = new Date(value);
@@ -54,6 +73,7 @@ export default function LiveArchives() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
+  const pollCountRef = useRef(0);
 
   const load = useCallback(async (manual = false) => {
     if (manual) setRefreshing(true);
@@ -73,11 +93,19 @@ export default function LiveArchives() {
   }, []);
 
   useEffect(() => { void load(); }, [load]);
+  // 録画中・処理中のものがある間だけ、間隔を段階的にあけて自動更新する
+  // （10秒→20秒→60秒）。ずっと10秒ポーリングすると開きっぱなしの負荷が高い。
+  const hasPending = archives.some((archive) => PENDING_STATUSES.includes(archive.archiveStatus));
   useEffect(() => {
-    if (!archives.some((archive) => archive.archiveStatus === "processing" || archive.archiveStatus === "starting" || archive.archiveStatus === "waiting")) return;
-    const timer = window.setInterval(() => void load(), 10_000);
+    if (!hasPending) { pollCountRef.current = 0; return; }
+    const delay = pollCountRef.current < 6 ? 10_000 : pollCountRef.current < 18 ? 20_000 : 60_000;
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      pollCountRef.current += 1;
+      void load();
+    }, delay);
     return () => window.clearInterval(timer);
-  }, [archives, load]);
+  }, [hasPending, archives, load]);
 
   const runAction = useCallback(async (archive: Archive, kind: "delete" | "retry") => {
     setBusyId(archive.id);
@@ -140,6 +168,20 @@ export default function LiveArchives() {
         </section>
       )}
 
+      {usage && !usage.storageConfigured && (
+        <section className="mb-5 rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-primary" aria-label="アーカイブ保存先の設定手順">
+          <p className="font-extrabold">アーカイブの保存先が未設定です（録画は保存されません）</p>
+          <p className="mt-1 text-muted">管理者向け：S3互換の非公開バケット（Cloudflare R2 など）を作り、次の環境変数を設定してください。</p>
+          <ul className="mt-2 list-disc space-y-0.5 pl-5 font-mono text-xs text-primary">
+            <li>LIVE_ARCHIVE_S3_BUCKET（バケット名）</li>
+            <li>LIVE_ARCHIVE_S3_ACCESS_KEY / LIVE_ARCHIVE_S3_SECRET（バケット専用キー）</li>
+            <li>LIVE_ARCHIVE_S3_REGION（R2は auto）</li>
+            <li>LIVE_ARCHIVE_S3_ENDPOINT（R2は https://&lt;ACCOUNT_ID&gt;.r2.cloudflarestorage.com）</li>
+          </ul>
+          <p className="mt-2 text-xs text-muted">設定手順の詳細はリポジトリ内の docs/LIVE_ARCHIVES_SETUP.md を参照してください。設定後は、保存待ちになっていたアーカイブが自動で録画を開始します。</p>
+        </section>
+      )}
+
       {loading ? (
         <div className="rounded-2xl border border-app bg-secondary p-10 text-center text-sm font-bold text-muted">アーカイブを読み込み中…</div>
       ) : archives.length === 0 ? (
@@ -153,7 +195,19 @@ export default function LiveArchives() {
         <div className="grid gap-5 md:grid-cols-2">
           {archives.map((archive) => (
             <article key={archive.id} className="overflow-hidden rounded-2xl border border-app bg-secondary shadow-sm">
-              {archive.archiveStatus === "ready" ? (
+              {archive.status === "live" ? (
+                <div className="flex aspect-video items-center justify-center bg-primary p-5 text-center">
+                  <div>
+                    <span className="mx-auto mb-2 inline-flex items-center gap-1.5 rounded-full bg-rose-600/10 px-3 py-1 text-xs font-extrabold text-rose-500">
+                      <span className="h-2 w-2 animate-pulse rounded-full bg-rose-500" />{archiveStatusLabel(archive)}
+                    </span>
+                    <p className="mt-1 text-sm font-extrabold text-primary">配信終了後にアーカイブが作成されます</p>
+                    <Link href={`/live/${encodeURIComponent(archive.id)}`} className="mt-3 inline-flex min-h-10 items-center rounded-xl border border-app bg-secondary px-3 py-2 text-sm font-bold text-primary hover:border-rose-500">
+                      配信ページへ
+                    </Link>
+                  </div>
+                </div>
+              ) : archive.archiveStatus === "ready" ? (
                 <video
                   controls
                   preload="metadata"
@@ -172,7 +226,9 @@ export default function LiveArchives() {
                         ? "動画を準備しています…"
                         : archive.archiveStatus === "failed"
                           ? "録画に失敗しました"
-                          : "アーカイブを利用できません"}
+                          : archive.archiveStatus === "unavailable"
+                            ? "保存先が未設定のため録画できませんでした"
+                            : "アーカイブを利用できません"}
                     </p>
                     {archive.archiveError && <p className="mt-2 text-xs text-muted">{archive.archiveError}</p>}
                   </div>
@@ -186,11 +242,23 @@ export default function LiveArchives() {
                 <p className="text-xs text-muted">配信開始：{formatDate(archive.startedAt || archive.createdAt)}</p>
                 <p className="text-xs text-muted">配信終了：{formatDate(archive.endedAt)}</p>
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-app pt-2 text-xs text-muted">
-                  <span>{archive.archiveReadyAt ? `保存完了：${formatDate(archive.archiveReadyAt)}` : archive.archiveStatus === "processing" || archive.archiveStatus === "starting" || archive.archiveStatus === "waiting" ? "自動更新中・処理完了を待っています" : "保存状態を確認してください"}</span>
-                  {archive.archiveFileSizeBytes && <span>{formatBytes(archive.archiveFileSizeBytes)}</span>}
+                  <span>{archive.archiveReadyAt ? `保存完了：${formatDate(archive.archiveReadyAt)}` : ["processing", "starting", "waiting", "recording"].includes(archive.archiveStatus) ? "自動更新中・処理完了を待っています" : "保存状態を確認してください"}</span>
+                  <span className="flex items-center gap-2">
+                    <span className="rounded-full bg-rose-600/10 px-2 py-0.5 font-extrabold text-rose-500">{archiveStatusLabel(archive)}</span>
+                    {archive.archiveFileSizeBytes && <span>{formatBytes(archive.archiveFileSizeBytes)}</span>}
+                  </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 border-t border-app pt-3">
-                  {(archive.archiveStatus === "failed" || archive.archiveStatus === "unavailable") && (
+                  {archive.archiveStatus === "ready" && archive.status !== "live" && (
+                    <a
+                      href={`/api/live/rooms/${encodeURIComponent(archive.id)}/archive?download=1`}
+                      download={`live-${archive.id}.mp4`}
+                      className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-app bg-primary px-3 py-2 text-sm font-bold text-primary hover:border-rose-500"
+                    >
+                      <Download size={15} />ダウンロード
+                    </a>
+                  )}
+                  {(archive.archiveStatus === "failed" || archive.archiveStatus === "unavailable" || archive.archiveStatus === "processing") && archive.status !== "live" && (
                     <button type="button" disabled={busyId === archive.id} onClick={() => void runAction(archive, "retry")}
                       className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-app bg-primary px-3 py-2 text-sm font-bold text-primary disabled:opacity-50">
                       <RotateCcw size={15} className={busyId === archive.id ? "animate-spin" : ""} />再試行

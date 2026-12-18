@@ -68,12 +68,16 @@ export async function GET(req: Request, context: Ctx) {
       await upstream.body?.cancel().catch(() => undefined);
       return NextResponse.json({ error: "動画ファイルを取得できませんでした" }, { status: upstream.status === 404 ? 404 : 502 });
     }
+    // ?download=1 で保存ダイアログを出す。通常再生は inline のまま。
+    const wantsDownload = new URL(req.url).searchParams.get("download") === "1";
     const headers = new Headers({
       "Content-Type": upstream.headers.get("content-type") || "video/mp4",
       "Accept-Ranges": upstream.headers.get("accept-ranges") || "bytes",
       "Cache-Control": "private, no-store, max-age=0",
       "X-Content-Type-Options": "nosniff",
-      "Content-Disposition": "inline",
+      "Content-Disposition": wantsDownload
+        ? `attachment; filename="live-${stream.id}.mp4"`
+        : "inline",
       "Cross-Origin-Resource-Policy": "same-origin",
     });
     for (const header of ["content-length", "content-range", "last-modified", "etag"]) {

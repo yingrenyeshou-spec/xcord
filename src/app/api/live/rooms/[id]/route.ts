@@ -142,7 +142,9 @@ export async function PATCH(req: Request, context: Ctx) {
   if (body?.cancelScheduled === true) {
     if (stream.status !== "scheduled") return NextResponse.json({ error: "予約中の配信ではありません" }, { status: 409 });
     const moved = await prisma.liveStream.updateMany({
-      where: { id, status: "scheduled" }, data: { status: "ended", endedAt: new Date() },
+      where: { id, status: "scheduled" },
+      // 予約キャンセルは録画対象外。waiting のまま一覧に残り続けないよう disabled にする。
+      data: { status: "ended", endedAt: new Date(), archiveStatus: "disabled", archiveError: null },
     });
     if (moved.count === 0) return NextResponse.json({ error: "予約中の配信ではありません" }, { status: 409 });
     return NextResponse.json({ id, status: "ended", cancelled: true }, { headers: { "Cache-Control": "no-store" } });

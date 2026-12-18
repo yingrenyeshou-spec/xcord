@@ -13,6 +13,7 @@ import {
   obsIngressAudioNeedsUpdate,
   updateObsIngress,
   parseObsQualityPreset,
+  DEFAULT_OBS_QUALITY_PRESET,
 } from "@/lib/liveKitServer";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
@@ -141,7 +142,7 @@ export async function POST(req: Request, context: Ctx) {
       }
 
       // First use, or LiveKit no longer has the previously saved endpoint.
-      const info = await createObsIngress(stream.roomName, session.user.id, session.user.name || session.user.id, preset ?? "high");
+      const info = await createObsIngress(stream.roomName, session.user.id, session.user.name || session.user.id, preset ?? DEFAULT_OBS_QUALITY_PRESET);
       await tx.liveStream.update({
         where: { id },
         data: {

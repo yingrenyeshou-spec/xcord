@@ -44,3 +44,10 @@ test("does not advertise a resolution above the known source ceiling", () => {
   assert.equal(quality.isLiveQualityDisabled("720", 720), false);
   assert.equal(quality.isLiveQualityDisabled("auto", 360), false);
 });
+
+test("caps auto quality to 360p on constrained or data-saver connections", () => {
+  assert.equal(quality.isConstrainedNetwork({ saveData: true }), true);
+  assert.equal(quality.isConstrainedNetwork({ effectiveType: "3g" }), true);
+  assert.equal(quality.isConstrainedNetwork({ effectiveType: "4g" }), false);
+  assert.equal(quality.isConstrainedNetwork(null), false);
+});

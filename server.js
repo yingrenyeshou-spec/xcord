@@ -749,6 +749,38 @@ function scheduleTrashPurge() {
   purgeTrashedPosts().catch(() => {});
 }
 
+// --- ライブアーカイブの照合 (2026-12-18) ---
+// webhook 取りこぼし・Egress 起動失敗・終了後の処理残りを 60 秒ごとに回収する。
+// 実処理は src/lib/liveArchive.ts の reconcileLiveArchives (TypeScript側)。
+const LIVE_ARCHIVE_RECONCILE_INTERVAL_MS = 60 * 1000;
+
+async function reconcileLiveArchivesInternal() {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/api/internal/live-archives-reconcile`, {
+      method: "POST",
+      headers: { "x-internal-secret": process.env.INTERNAL_API_SECRET },
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      process.stderr.write(`[error] reconcileLiveArchives: internal API returned ${res.status} ${JSON.stringify(body)}\n`);
+      return;
+    }
+    const changed = (body.started || 0) + (body.stopped || 0) + (body.finalized || 0) + (body.recovered || 0) + (body.failed || 0);
+    if (changed > 0) {
+      process.stdout.write(`[info] live archive reconcile: started=${body.started || 0} stopped=${body.stopped || 0} finalized=${body.finalized || 0} recovered=${body.recovered || 0} failed=${body.failed || 0}\n`);
+    }
+  } catch (err) {
+    process.stderr.write(`[error] reconcileLiveArchives failed: ${err instanceof Error ? err.message : String(err)}\n`);
+  }
+}
+
+function scheduleLiveArchiveReconcile() {
+  const timer = setInterval(() => reconcileLiveArchivesInternal().catch(() => {}), LIVE_ARCHIVE_RECONCILE_INTERVAL_MS);
+  if (typeof timer.unref === "function") timer.unref();
+  // 起動直後にも1回 (スリープ・再起動中に終わった配信のアーカイブを回収する)
+  reconcileLiveArchivesInternal().catch(() => {});
+}
+
 // --- 通話の Web Push 橋渡し (2026-12-12 連続スイープ 1541 #5) ---
 // グループ通話開始・DM 着信はタブを閉じていると socket だけでは
 // 気づけないため、内部 API (/api/internal/call-push) 経由で
@@ -19487,6 +19519,7 @@ setInterval(() => {
     scheduleBdrPromptCheck();
     scheduleExpiredDmCleanup();
     scheduleTrashPurge();
+    scheduleLiveArchiveReconcile();
   });
 });
 
