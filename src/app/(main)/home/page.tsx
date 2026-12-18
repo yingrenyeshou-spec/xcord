@@ -1135,6 +1135,34 @@ export default function HomePage() {
     loadFirstPage();
   }, [loadFirstPage]);
 
+  // 投稿は post:new をSocket.IOで即時反映する。切断中の取りこぼしや
+  // 別タブから戻った際だけ、先頭表示中にフィード先頭ページを同期する。
+  // スクロール中は既存の新着ピルを尊重し、一覧を勝手にジャンプさせない。
+  const refreshTimelineRef = useRef(refresh);
+  const lastTimelineSyncAtRef = useRef(0);
+  useEffect(() => {
+    refreshTimelineRef.current = refresh;
+  }, [refresh]);
+  useEffect(() => {
+    const syncIfActiveAtTop = () => {
+      if (document.visibilityState !== "visible" || !document.hasFocus()) return;
+      if ((scrollRef.current?.scrollTop ?? 0) >= 40) return;
+      const now = Date.now();
+      if (now - lastTimelineSyncAtRef.current < 5000) return;
+      lastTimelineSyncAtRef.current = now;
+      void refreshTimelineRef.current();
+    };
+    const socket = getSocket();
+    socket.on("connect", syncIfActiveAtTop);
+    window.addEventListener("focus", syncIfActiveAtTop);
+    document.addEventListener("visibilitychange", syncIfActiveAtTop);
+    return () => {
+      socket.off("connect", syncIfActiveAtTop);
+      window.removeEventListener("focus", syncIfActiveAtTop);
+      document.removeEventListener("visibilitychange", syncIfActiveAtTop);
+    };
+  }, []);
+
   
   // 2026-12-16 連続スイープ 0341 #17: リスト／親しい友達タブから投稿して
   // おすすめへ切り替えるときは、保存スクロール位置を捨てて先頭へ着地する
