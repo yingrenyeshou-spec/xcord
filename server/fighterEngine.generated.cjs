@@ -1,7 +1,7 @@
 // 自動生成ファイル — 手で編集しないこと。
 // 生成元: src/lib/fighterEngine.ts + src/lib/fighterCharacters.ts
 // 生成: node scripts/gen-fighter-server.cjs (prebuild でも自動生成)
-// source-sha256: 611ad75bc4c7432f8ed485db0de3dc249c3786f1b14e4a5a981fababe0aafdfa
+// source-sha256: 41342c8cda1e10a11998fd7c4bf3d72cc3dabf802d0ea67c1583fdca0f586b6b
 "use strict";
 /** フレーム数 (60fps) を秒に変換する。エンジンは 120Hz で回るが、
 // フレームデータは本家と同じ 60fps 換算で持つ (1f = 2 ティック)。
@@ -23983,7 +23983,12 @@ function fighterTickOnce(state, inputs) {
                                 damage: spec.projectile === "boomerang" && atk.smashThrow ? spec.damage * 1.2 : spec.damage, baseKb: spec.baseKb, growthKb: spec.growthKb, lift: spec.lift,
                                 vx: f.facing * (spec.projSpeed ?? 500),
                                 // ブーメラン (C-L1。本家): 上/下入力で角度を変える (±240px/s)。
-                                vy: spec.projectile === "bomb" ? -260 : spec.projectile === "boomerang" ? (input.up ? -240 : input.down ? 240 : 0) : 0,
+                                // KR3 (2本目): 王冠 (クラウナーラン) も同じ入力で角度を変える。
+                                // 本家 SmashWiki / UFD の角度の一次資料は未確認のため、既存の
+                                // ブーメランと同じ ±240px/s (投擲速度 660px/s で約 ±20°) を
+                                // 設計値として使う (数値の変更ではなく、これまで常に 0 だった
+                                // 上下成分を通すだけ。ダメージ・KB・発生・後隙は不変)。
+                                vy: spec.projectile === "bomb" ? -260 : spec.projectile === "boomerang" || spec.projectile === "crown" ? (input.up ? -240 : input.down ? 240 : 0) : 0,
                                 radius: spec.radius,
                                 // ファイアボールの寿命は 71F (C-MA2。本家: 技開始から 88F、発生 F17 から約 71F 後)。
                                 // でんきショックの寿命は 95F (C-0506-NEW3。本家 UFD の判定窓は F86-114 まで。
