@@ -40,6 +40,7 @@ import {
   nearestWeaponLoot,
   nextNonEmptyWeaponSlot,
   drainSoundEvents,
+  drainHitEvents,
   shotSoundForKind,
   LAUNCHPAD_RADIUS,
   PICKAXE_SWING_TIME,
@@ -594,6 +595,10 @@ interface HudSnap {
    * shield = 被弾時にシールドが残っていたか（青アーク／赤アーク）。
    */
   damageArc?: { angle: number; at: number; shield: boolean } | null;
+  /** 2026-12-18: ダメージ数字 (与ダメージ=白/黄、被ダメージ=赤) とヒットマーカー。 */
+  hitMarks?: { id: number; text: string; crit: boolean; taken: boolean; shield: boolean; x: number; y: number }[];
+  /** ヒットマーカーを光らせる通し番号 (0 = 非表示)。 */
+  hitFlash?: number;
   slots: (WeaponInst | null)[];
   currentSlot: number;
   buildMode: boolean;
@@ -736,6 +741,8 @@ function emptySnap(): HudSnap {
     materials: { wood: 0, brick: 0, metal: 0 },
     bars: 0,
     damageArc: null,
+    hitMarks: [],
+    hitFlash: 0,
     slots: [null, null, null, null, null],
     currentSlot: 0,
     buildMode: false,
@@ -1011,6 +1018,75 @@ function createRoofPyramidGeometry(THREE: ThreeModule): InstanceType<ThreeModule
  * マズルフラッシュ／スコープグリント用の放射状グラデーションの
  * テクスチャ（A-4・A-5。中心が白く、外へ行くほど透明になる）。
  */
+/** 建築ピースの素材模様 (2026-12-18)。木＝板目、レンガ＝煉瓦、金属＝パネル。
+ *  64x64 の白地に淡い濃淡だけを描き、ピースの色 (tintedColor) に掛け算で
+ *  重ねる。1枚を素材ごとに共有し、メッシュごとには作らない (軽量)。 */
+const piecePatternCache = new WeakMap<object, Record<string, InstanceType<ThreeModule["CanvasTexture"]>>>();
+function piecePatternTexture(THREE: ThreeModule, material: string) {
+  let cache = piecePatternCache.get(THREE);
+  if (!cache) { cache = {}; piecePatternCache.set(THREE, cache); }
+  const key = material === "wood" || material === "brick" || material === "metal" ? material : "wood";
+  const hit = cache[key];
+  if (hit) return hit;
+  const canvas = document.createElement("canvas");
+  canvas.width = 64;
+  canvas.height = 64;
+  const g = canvas.getContext("2d");
+  if (!g) return null;
+  g.fillStyle = "#ffffff";
+  g.fillRect(0, 0, 64, 64);
+  if (key === "wood") {
+    // 横板4枚。板の境目を濃く、板ごとに明るさを少し変える。
+    for (let row = 0; row < 4; row++) {
+      g.fillStyle = row % 2 === 0 ? "#f0f0f0" : "#e6e6e6";
+      g.fillRect(0, row * 16, 64, 16);
+      g.fillStyle = "#c9c9c9";
+      g.fillRect(0, row * 16 + 15, 64, 1);
+      g.fillStyle = "#dcdcdc";
+      g.fillRect((row * 23) % 64, row * 16 + 5, 20, 1);
+    }
+  } else if (key === "brick") {
+    // レンガ: 16px段、奇数段は半分ずらす。目地は濃いグレー。
+    for (let row = 0; row < 4; row++) {
+      const y = row * 16;
+      const offset = row % 2 === 0 ? 0 : 16;
+      g.fillStyle = "#efefef";
+      g.fillRect(0, y, 64, 16);
+      g.fillStyle = "#c4c4c4";
+      g.fillRect(0, y + 15, 64, 1);
+      for (let x = -16; x < 64; x += 32) {
+        g.fillRect(x + offset, y, 1, 16);
+      }
+      g.fillStyle = "#e2e2e2";
+      g.fillRect(4 + offset, y + 6, 22, 1);
+    }
+  } else {
+    // 金属: 縦のパネル継ぎ目 + リベット + 斜めのハイライト。
+    g.fillStyle = "#f0f0f0";
+    g.fillRect(0, 0, 64, 64);
+    g.fillStyle = "#c6c6c6";
+    g.fillRect(31, 0, 2, 64);
+    g.fillRect(0, 31, 64, 1);
+    g.fillStyle = "#b4b4b4";
+    for (const [rx, ry] of [[6, 6], [26, 6], [38, 6], [58, 6], [6, 26], [58, 26], [6, 40], [26, 40], [38, 40], [58, 40], [6, 58], [58, 58]]) {
+      g.beginPath();
+      g.arc(rx, ry, 1.4, 0, Math.PI * 2);
+      g.fill();
+    }
+    g.strokeStyle = "#fafafa";
+    g.lineWidth = 2;
+    g.beginPath();
+    g.moveTo(4, 60);
+    g.lineTo(60, 4);
+    g.stroke();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  cache[key] = tex;
+  return tex;
+}
+
 function createRadialGlowTexture(THREE: ThreeModule): InstanceType<ThreeModule["CanvasTexture"]> {
   const canvas = document.createElement("canvas");
   canvas.width = 64;
@@ -1424,6 +1500,13 @@ export default function FortniteGame() {
   const shieldKegMeshesRef = useRef<
     Map<number, InstanceType<ThreeModule["Mesh"]>>
   >(new Map());
+  /** ダメージ数字の表示キュー (2026-12-18)。エンジンの HitEvent から積む。 */
+  const hitMarksRef = useRef<
+    { id: number; text: string; crit: boolean; taken: boolean; shield: boolean; x: number; y: number; until: number }[]
+  >([]);
+  const hitMarkSeqRef = useRef(0);
+  const hitFlashSeqRef = useRef(0);
+  const hitFlashAtRef = useRef(0);
   /** エモートホイールのページ（1902 #3。0 = 第1ホイール、1 = 第2ホイール（お気に入り））。 */
   const [emoteWheelPage, setEmoteWheelPageState] = useState<0 | 1>(0);
   const emoteWheelPageRef = useRef<0 | 1>(0);
@@ -2429,6 +2512,40 @@ export default function FortniteGame() {
     // 旧コードは SEG=64 で丘が潰れ、色閾値（h>55・h>28）が到達不能で
     // 砂と草の2色しか出なかった。
     const terrainBuilt = buildTerrainMesh(THREE, world, 128);
+    // 2026-12-18 地形の質感アップ: 頂点カラーの単色塗りに、うっすらした
+    // 粒状のテクスチャを掛け算で重ねる (0.94〜1.0 倍の微小な濃淡)。
+    // 64x64 を1枚だけ作り、40回リピート。頂点カラーと併用できる軽量な手法。
+    try {
+      const cv = document.createElement("canvas");
+      cv.width = 64; cv.height = 64;
+      const cg = cv.getContext("2d");
+      if (cg) {
+        cg.fillStyle = "#ffffff";
+        cg.fillRect(0, 0, 64, 64);
+        let seed = 20261218;
+        const rand = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+        for (let i = 0; i < 520; i++) {
+          const x = Math.floor(rand() * 64);
+          const y = Math.floor(rand() * 64);
+          const dark = rand() < 0.5;
+          cg.fillStyle = dark
+            ? `rgba(80,80,60,${0.05 + rand() * 0.07})`
+            : `rgba(255,255,240,${0.05 + rand() * 0.08})`;
+          cg.fillRect(x, y, 1 + Math.floor(rand() * 2), 1 + Math.floor(rand() * 2));
+        }
+        const tex = new THREE.CanvasTexture(cv);
+        tex.wrapS = THREE.RepeatWrapping;
+        tex.wrapT = THREE.RepeatWrapping;
+        tex.repeat.set(48, 48);
+        const tm = (terrainBuilt.mesh as unknown as { material?: { map?: unknown; needsUpdate?: boolean } }).material;
+        if (tm) {
+          tm.map = tex;
+          tm.needsUpdate = true;
+        }
+      }
+    } catch {
+      // テクスチャが作れない環境でも地形はそのまま
+    }
     scene.add(terrainBuilt.mesh);
 
     // 自然物（2026-11-26 Team D）：木3層・岩・茂み・草・花を buildScenery で描く。
@@ -2848,7 +2965,34 @@ export default function FortniteGame() {
       return mesh;
     };
     box(0.9, 1.0, 0.5, mat, 0, 1.35, 0); // 胴
+    // 2026-12-18 キャラクターの質感アップ：首・肩・ベルト・リュック・髪。
+    // 当たり判定・既存の部位の位置は変えない（見た目だけの追加）。
+    box(0.24, 0.16, 0.24, skin, 0, 1.9, 0); // 首
+    box(0.28, 0.18, 0.34, mat, -0.58, 1.82, 0); // 左肩
+    box(0.28, 0.18, 0.34, mat, 0.58, 1.82, 0); // 右肩
+    box(0.92, 0.11, 0.52, new THREE.MeshLambertMaterial({ color: 0x1f1f1f }), 0, 0.86, 0); // ベルト
+    const packColor = new THREE.Color(color).multiplyScalar(0.62).getHex();
+    box(0.52, 0.58, 0.24, new THREE.MeshLambertMaterial({ color: packColor }), 0, 1.4, -0.36); // リュック
+    box(0.3, 0.16, 0.1, new THREE.MeshLambertMaterial({ color: packColor }), 0, 1.52, -0.49); // リュックのポケット
     const head = box(0.55, 0.55, 0.55, skin, 0, 2.15, 0); // 頭
+    // 髪（頭の上と後ろ）。ボットは id ハッシュで色を4種に振る。
+    const hairPalette = [0x2b2118, 0x4e342e, 0xd7b377, 0x6d4c41];
+    const hairColor = isPlayer ? 0x2b2118 : hairPalette[Math.abs(hashStr(`${f.id}:hair`)) % hairPalette.length];
+    const hairMat = new THREE.MeshLambertMaterial({ color: hairColor });
+    const hairTop = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.15, 0.58), hairMat);
+    hairTop.position.set(0, 0.3, 0);
+    hairTop.castShadow = true;
+    head.add(hairTop);
+    const hairBack = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.3, 0.13), hairMat);
+    hairBack.position.set(0, 0.1, -0.26);
+    hairBack.castShadow = true;
+    head.add(hairBack);
+    const hairSideL = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.22, 0.4), hairMat);
+    hairSideL.position.set(-0.26, 0.14, -0.04);
+    head.add(hairSideL);
+    const hairSideR = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.22, 0.4), hairMat);
+    hairSideR.position.set(0.26, 0.14, -0.04);
+    head.add(hairSideR);
     // 顔（2026-11-26 Team B＋2330 B-A2／B-A3）：頭の前面に薄く載せるだけ。
     // 頭のサイズ・位置・当たり判定は変えない。プレイヤーは装備スキンの顔、
     // ボットは id ハッシュで決まる顔パターン（8種）＋肌色（3色）。
@@ -4247,6 +4391,43 @@ export default function FortniteGame() {
         } catch {
           // エンジン班の実装待ち
         }
+        // ダメージ数字・ヒットマーカー (2026-12-18)。与ダメージは照準の近くに
+        // 白 (頭は黄)、被ダメージは赤で少し下に出す。0.7秒で消える。
+        try {
+          if (typeof drainHitEvents === "function") {
+            const hits = drainHitEvents(state);
+            if (hits.length > 0) {
+              const nowMs = performance.now();
+              for (const h of hits) {
+                const seq = ++hitMarkSeqRef.current;
+                if (h.toPlayer) {
+                  hitMarksRef.current.push({
+                    id: seq, text: `-${h.damage}`, crit: h.headshot, taken: true,
+                    shield: h.shieldDamage >= h.damage && h.damage > 0,
+                    x: Math.round((Math.random() - 0.5) * 40), y: 74 + Math.round(Math.random() * 12),
+                    until: nowMs + 800,
+                  });
+                } else if (h.byPlayer) {
+                  hitMarksRef.current.push({
+                    id: seq,
+                    text: h.killed ? `${h.damage} 撃破` : `${h.damage}${h.headshot ? "!" : ""}`,
+                    crit: h.headshot, taken: false,
+                    shield: h.shieldDamage >= h.damage && h.damage > 0,
+                    x: Math.round((Math.random() - 0.5) * 64), y: -30 - Math.round(Math.random() * 20),
+                    until: nowMs + 700,
+                  });
+                  hitFlashAtRef.current = nowMs;
+                  hitFlashSeqRef.current = seq;
+                }
+              }
+              if (hitMarksRef.current.length > 18) {
+                hitMarksRef.current = hitMarksRef.current.slice(-18);
+              }
+            }
+          }
+        } catch {
+          // 演出の失敗は試合を妨げない
+        }
         // 音イベントの取り出し（2026-11-25 音班 #11/#13）：
         // エンジンが排出した音を毎フレーム再生する。位置付きの音は
         // プレイヤーからの距離で減衰・左右パンする。同一フレームの
@@ -5325,7 +5506,13 @@ export default function FortniteGame() {
           // ±6% だけ明暗を振り、同じ素材の壁が並んでも板目の違いが見える。
           const jitter = 0.94 + ((((piece.id * 2654435761) >>> 0) % 100) / 100) * 0.12;
           const tintedColor = new THREE.Color(matColor).multiplyScalar(jitter).getHex();
-          const mat = new THREE.MeshLambertMaterial({ color: tintedColor, transparent: true, opacity: 0.92 });
+          const mat = new THREE.MeshLambertMaterial({
+            color: tintedColor,
+            transparent: true,
+            opacity: 0.92,
+            // 素材模様 (板目・煉瓦・パネル)。描けなければ色だけ。
+            map: (() => { try { return piecePatternTexture(THREE, piece.material); } catch { return null; } })(),
+          });
           if (editKey !== "" && piece.type !== "stair") {
             // エディットした壁・床・屋根の描画（0702 #4・2026-11-27 配線）。
             // タイル指定があるピースは 3x3 の残りタイルで描く（開けたタイルだけ穴）。
@@ -6450,6 +6637,14 @@ export default function FortniteGame() {
             while (rel < -Math.PI) rel += Math.PI * 2;
             return { angle: rel, at: d.at, shield: d.shield };
           })(),
+          hitMarks: (() => {
+            const ms = performance.now();
+            if (hitMarksRef.current.length) {
+              hitMarksRef.current = hitMarksRef.current.filter((m) => m.until > ms);
+            }
+            return hitMarksRef.current.map(({ id, text, crit, taken, shield, x, y }) => ({ id, text, crit, taken, shield, x, y }));
+          })(),
+          hitFlash: performance.now() - hitFlashAtRef.current < 240 ? hitFlashSeqRef.current : 0,
           teamSize: state.teamSize ?? 1,
           spectating: spectateTarget !== null,
           spectateName: spectateTarget ? spectateTarget.name : null,
@@ -7900,6 +8095,38 @@ export default function FortniteGame() {
           {hud.damageArc && hud.time - hud.damageArc.at <= 1.5 && (
             <div data-testid="fortnite-damage-arc" style={{ position: "absolute", left: "50%", top: "50%", width: 140, height: 140, marginLeft: -70, marginTop: -70, borderRadius: "50%", border: "3px solid transparent", borderTopColor: hud.damageArc.shield ? "#2196f3" : "#e53935", transform: `rotate(${hud.damageArc.angle}rad)`, pointerEvents: "none", zIndex: 5 }} />
           )}
+
+          {/* ダメージ数字とヒットマーカー (2026-12-18)。 */}
+          <style>{`@keyframes fnHitPop { 0% { opacity: 1; transform: translate(-50%, -50%) scale(0.75); } 15% { transform: translate(-50%, -50%) scale(1.12); } 100% { opacity: 0; transform: translate(-50%, -180%) scale(1); } } @keyframes fnHitX { 0% { opacity: 1; transform: translate(-50%, -50%) scale(0.6) rotate(0deg); } 100% { opacity: 0; transform: translate(-50%, -50%) scale(1.5) rotate(28deg); } }`}</style>
+          {hud.hitFlash ? (
+            <div key={`hitx-${hud.hitFlash}`} data-testid="fortnite-hitmarker" aria-hidden style={{ position: "absolute", left: "50%", top: "50%", width: 26, height: 26, transform: "translate(-50%, -50%)", pointerEvents: "none", zIndex: 6, animation: "fnHitX 0.22s ease-out forwards" }}>
+              <span style={{ position: "absolute", left: 11, top: 0, width: 4, height: 26, background: "#fff", borderRadius: 2, transform: "rotate(45deg)", boxShadow: "0 0 3px #000" }} />
+              <span style={{ position: "absolute", left: 11, top: 0, width: 4, height: 26, background: "#fff", borderRadius: 2, transform: "rotate(-45deg)", boxShadow: "0 0 3px #000" }} />
+            </div>
+          ) : null}
+          {(hud.hitMarks ?? []).map((m) => (
+            <div
+              key={`dmg-${m.id}`}
+              data-testid="fortnite-damage-number"
+              aria-hidden
+              style={{
+                position: "absolute",
+                left: `calc(50% + ${m.x}px)`,
+                top: `calc(50% + ${m.y}px)`,
+                transform: "translate(-50%, -50%)",
+                fontSize: m.crit ? 22 : m.taken ? 18 : 17,
+                fontWeight: 900,
+                color: m.taken ? "#ff5252" : m.shield ? "#64b5f6" : m.crit ? "#ffd54f" : "#ffffff",
+                textShadow: "0 1px 3px rgba(0,0,0,0.9)",
+                whiteSpace: "nowrap",
+                pointerEvents: "none",
+                zIndex: 6,
+                animation: "fnHitPop 0.7s ease-out forwards",
+              }}
+            >
+              {m.text}
+            </div>
+          ))}
 
           {/* キルフィード（右上） */}
           {/* フルスクリーン切替（右上隅。キルフィードと被らないようキルフィードは下へずらす）。

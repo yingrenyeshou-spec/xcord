@@ -1497,6 +1497,75 @@ export function drainSoundEvents(state: GameState): SoundEvent[] {
   return events;
 }
 
+// ---- ダメージ数字・ヒットマーカー用の命中イベント (2026-12-18) ----
+// プレイヤーが与えたダメージと、プレイヤーが受けたダメージだけを記録し、
+// 描画班が HUD に数字・ヒットマーカーを出す。状態は変えない。
+export type HitEvent = {
+  targetId: string;
+  /** プレイヤーが撃った（与えた）ダメージか。 */
+  byPlayer: boolean;
+  /** プレイヤー自身が受けたダメージか。 */
+  toPlayer: boolean;
+  /** 実際に削った量 (シールド＋HP)。 */
+  damage: number;
+  /** シールドを削った分 (青表示用)。 */
+  shieldDamage: number;
+  headshot: boolean;
+  killed: boolean;
+  at: number;
+};
+
+const hitEventLog = new WeakMap<GameState, HitEvent[]>();
+
+export function drainHitEvents(state: GameState): HitEvent[] {
+  const list = hitEventLog.get(state);
+  if (!list || list.length === 0) return [];
+  hitEventLog.set(state, []);
+  return list;
+}
+
+function noteHitEvent(
+  state: GameState,
+  target: FighterState,
+  shooter: FighterState | null | undefined,
+  damage: number,
+  shieldDamage: number,
+  headshot: boolean,
+  killed: boolean,
+): void {
+  if (damage <= 0 || !shooter) return;
+  const byPlayer = shooter === state.player && target !== state.player;
+  const toPlayer = target === state.player && shooter !== state.player;
+  if (!byPlayer && !toPlayer) return;
+  const list = hitEventLog.get(state);
+  const ev: HitEvent = {
+    targetId: target.id,
+    byPlayer,
+    toPlayer,
+    damage: Math.max(1, Math.round(damage)),
+    shieldDamage: Math.max(0, Math.round(shieldDamage)),
+    headshot,
+    killed,
+    at: state.time,
+  };
+  if (list) {
+    // 散弾の1発ごとに数字が並びすぎないよう、同じ対象への同一フレーム分は
+    // 1件にまとめる。
+    const prev = list[list.length - 1];
+    if (prev && prev.targetId === ev.targetId && Math.abs(prev.at - ev.at) < 1e-6) {
+      prev.damage += ev.damage;
+      prev.shieldDamage += ev.shieldDamage;
+      prev.headshot = prev.headshot || ev.headshot;
+      prev.killed = prev.killed || ev.killed;
+    } else {
+      list.push(ev);
+      if (list.length > 32) list.splice(0, list.length - 32);
+    }
+  } else {
+    hitEventLog.set(state, [ev]);
+  }
+}
+
 /** 武器種別 → 発射音。 */
 export function shotSoundForKind(kind: WeaponDef["kind"]): SoundName {
   switch (kind) {
@@ -3744,6 +3813,7 @@ function applyHitZB(
   // ため、Combat 側ではなくここに置く。
   const shieldBefore = target.shield;
   const os = target.overshield ?? 0;
+  const wasAlive = target.alive;
   let dealt: number;
   if (state.mode !== "zeroBuild" || os <= 0 || rawDamage <= 0) {
     dealt = applyHit(target, rawDamage, isHeadshot, headshotMult);
@@ -3753,6 +3823,16 @@ function applyHitZB(
     target.overshield = os - absorbed;
     dealt = absorbed + applyHit(target, total - absorbed, false, 1);
   }
+  // HUD のダメージ数字・ヒットマーカー用に記録する (2026-12-18)。
+  noteHitEvent(
+    state,
+    target,
+    shooter,
+    dealt,
+    Math.max(0, shieldBefore - target.shield),
+    isHeadshot,
+    wasAlive && !target.alive,
+  );
   // シールドが残っている削りでは鳴らさない。0になった瞬間だけ鳴らす。
   if (shieldBefore > 0 && target.shield === 0) {
     // B-12（2026-11-27 1502 Team B。公式v9.10）：プレイヤーが撃った
