@@ -54,9 +54,8 @@
   height: 260px;
   border-radius: 50%;
   pointer-events: none;
-  background: var(--xc-experience-highlight);
-  filter: blur(54px);
-  opacity: .72;
+  background: radial-gradient(circle, var(--xc-experience-highlight) 0%, transparent 72%);
+  opacity: .82;
 }
 
 .xc-experience-hero__content {
@@ -204,6 +203,10 @@
 .xc-experience-hero.is-compact .xc-experience-hero__description { margin-top: 4px; font-size: 12px; }
 
 .notification-center .xc-experience-hero { margin-inline: 16px; }
+
+/* Keep scrollbars from appearing/disappearing with content and shifting page width. */
+.notification-center,
+.timeline-shell { scrollbar-gutter: stable; }
 
 @media (max-width: 640px) {
   .xc-experience-hero {
