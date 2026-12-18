@@ -172,7 +172,12 @@ export function tourneyRoundLabel(s: TourneyState, matchIdx: number): string {
 }
 
 // ---- 勝ち上がり乱闘 (Classic) / 組み手 (Mob Smash) ----
-export type ClassicRound = { charId: CharacterId; level: number; stageId: string; boss?: boolean; bonus?: boolean };
+export type ClassicRoundKind = "normal" | "team" | "giant" | "multi" | "metal" | "bonus" | "boss";
+export type ClassicRound = { charId: CharacterId; level: number; stageId: string; boss?: boolean; bonus?: boolean; kind?: ClassicRoundKind };
+/** S-2911-NEW315: 特殊戦の表示名。 */
+export const CLASSIC_KIND_LABELS: Record<ClassicRoundKind, string> = {
+  normal: "通常戦", team: "チーム戦", giant: "巨大戦", multi: "大乱闘", metal: "メタル戦", bonus: "ボーナス", boss: "ボス",
+};
 /** S-2911-NEW304: キャラ固定・ホンキ度 (開始0.0-5.0、最大9.9)・
  *  コンティニューでホンキ度-0.7 (本家ゴールド相当。チケットは未実装)。 */
 export type ClassicState = {
@@ -186,21 +191,25 @@ export function classicCpuLevel(intensity: number, roundIdx: number): number {
   return Math.max(1, Math.min(9, 1 + Math.round(intensity * 0.8) + Math.floor(roundIdx / 3)));
 }
 /** キャラごとに固定のルート (同じキャラなら毎回同じ相手・ステージ)。
- *  6戦＋ボーナス＋ボス。ボスは本家マスターハンドが未実装のため
- *  高レベルCPUで代用する (暫定)。 */
+ *  6戦＋ボーナス＋ボス。S-2911-NEW315: 6戦の中に特殊戦 (チーム戦・
+ *  巨大戦・大乱闘・メタル戦) を固定配置する (本家のキャラ別ルート構成は
+ *  未確認のため、種類と順序は近似)。ボーナスゲーム本体とボス
+ *  (マスターハンド) は未実装のため代用のまま (暫定・保留)。 */
 export function classicRoute(charId: CharacterId, stageOrder: string[]): ClassicRound[] {
   const ids = CHARACTER_LIST.map((c) => c.id).filter((id) => id !== charId);
   const seed = CHARACTER_LIST.findIndex((c) => c.id === charId);
+  const kinds: ClassicRoundKind[] = ["normal", "team", "giant", "multi", "metal", "normal"];
   const route: ClassicRound[] = [];
   for (let i = 0; i < 6; i++) {
     route.push({
       charId: ids[(seed * 3 + i * 3) % ids.length],
       level: CLASSIC_LEVELS[i],
       stageId: stageOrder[(seed + i) % stageOrder.length],
+      kind: kinds[i],
     });
   }
-  route.push({ charId: ids[(seed * 3 + 1) % ids.length], level: 1, stageId: stageOrder[(seed + 6) % stageOrder.length], bonus: true });
-  route.push({ charId: charId === "ganondorf" ? "bowser" : "ganondorf", level: 9, stageId: "final", boss: true });
+  route.push({ charId: ids[(seed * 3 + 1) % ids.length], level: 1, stageId: stageOrder[(seed + 6) % stageOrder.length], bonus: true, kind: "bonus" });
+  route.push({ charId: charId === "ganondorf" ? "bowser" : "ganondorf", level: 9, stageId: "final", boss: true, kind: "boss" });
   return route;
 }
 export function newClassic(route: ClassicRound[], charId: CharacterId = "mario", intensity = 1.0): ClassicState {
@@ -526,7 +535,7 @@ export function bigModeStatusText(args: {
     const c = args.classic;
     if (c.cleared) return "勝ち上がり乱闘 クリア！"; // V-2911-NEW337: DESIGN.md 準拠で絵文字を除去
     const r = c.route[Math.min(c.idx, c.route.length - 1)];
-    const kind = r.boss ? "ボス戦" : r.bonus ? "ボーナス" : `${c.idx + 1}/${c.route.length}戦目`;
+    const kind = r.boss ? "ボス戦" : r.bonus ? "ボーナス" : `${c.idx + 1}/${c.route.length}戦目${r.kind && r.kind !== "normal" ? `・${CLASSIC_KIND_LABELS[r.kind]}` : ""}`;
     return `勝ち上がり乱闘 ${kind}：vs ${getCharacter(r.charId).name}　ホンキ度 ${c.intensity.toFixed(1)}${c.failed ? "（コンティニューでホンキ度-0.7）" : ""}`;
   }
   if (bigMode === "mob" && args.mob) {
@@ -606,7 +615,7 @@ export function ClassicRoute({ classic, renderPortrait }: { classic: ClassicStat
               {renderPortrait?.(r.charId, 36)}
               <span className="text-xs font-black text-white">{getCharacter(r.charId).name} Lv.{r.level}</span>
               <span className="text-[11px] font-bold text-white/70">{getStage(r.stageId).name}</span>
-              <span className={`text-[10px] font-black ${cur ? "text-amber-300" : "text-white/60"}`}>{done ? "済み" : r.boss ? "ボス" : r.bonus ? "ボーナス" : `${i + 1}戦目`}</span>
+              <span className={`text-[10px] font-black ${cur ? "text-amber-300" : "text-white/60"}`}>{done ? "済み" : r.boss ? "ボス" : r.bonus ? "ボーナス" : r.kind && r.kind !== "normal" ? CLASSIC_KIND_LABELS[r.kind] : `${i + 1}戦目`}</span>
             </div>
           </div>
         );
