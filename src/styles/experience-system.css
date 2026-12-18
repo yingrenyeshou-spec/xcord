@@ -215,6 +215,12 @@
   contain-intrinsic-size: 112px;
 }
 
+/* The DM rail can contain hundreds of conversations; defer offscreen row painting. */
+.discord-dm-sidebar .discord-dm-item {
+  content-visibility: auto;
+  contain-intrinsic-size: 64px;
+}
+
 @media (max-width: 640px) {
   .xc-experience-hero {
     align-items: flex-start;
