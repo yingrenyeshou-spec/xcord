@@ -9286,6 +9286,33 @@ export default function FortniteGame() {
               );
             })}
           </div>
+          {/* 武器の仕様（2026-12-18）。選択中のスロット（未選択なら装備中）の
+              ダメージ・ヘッドショット倍率・連射速度・装填などを表示する。 */}
+          {(() => {
+            const idx = inventorySelected !== null ? inventorySelected : hud.currentSlot;
+            const slot = hud.slots[idx];
+            if (!slot) return null;
+            try {
+              const def = getWeapon(slot.defId);
+              const total = def.damage * (def.pellets ?? 1);
+              const kindLabel = def.kind === "shotgun" ? "ショットガン" : def.kind === "smg" ? "SMG" : def.kind === "sniper" ? "スナイパー" : def.kind === "ar" ? "アサルトライフル" : def.kind === "pistol" ? "ピストル" : "武器";
+              return (
+                <div data-testid="fortnite-weapon-specs" style={{ marginTop: 12, borderRadius: 10, border: "1px solid rgba(255,255,255,0.2)", background: "rgba(255,255,255,0.05)", padding: "8px 10px", fontSize: 12, lineHeight: 1.7 }}>
+                  <div style={{ fontWeight: 800 }}>{def.name} <span style={{ fontWeight: 600, color: "rgba(255,255,255,0.65)" }}>({kindLabel}・{def.rarity})</span></div>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0 14px", color: "rgba(255,255,255,0.85)" }}>
+                    <span>1発ダメージ: <b>{(def.pellets ?? 1) > 1 ? `${def.damage} × ${def.pellets} = ${total}` : def.damage}</b></span>
+                    <span>ヘッドショット倍率: <b>×{def.headshotMult}</b></span>
+                    <span>連射速度: <b>{def.fireRate} 発/秒</b></span>
+                    <span>装填: <b>{def.reloadPerShell ? `${def.reloadPerShell}秒/発` : `${def.reloadTime}秒`}・マガジン${def.magSize}発</b></span>
+                    <span>減衰なし射程: <b>{def.range}m</b></span>
+                    <span>対建築: <b>{def.structureDamage ? `${def.structureDamage} / 弾` : "対人と同じ"}</b></span>
+                  </div>
+                </div>
+              );
+            } catch {
+              return null;
+            }
+          })()}
           {/* 弾薬・素材（2026-11-26 C班 #5。30個ずつ／全量ドロップ） */}
           <div style={{ marginTop: 14 }}>
             <div style={{ fontSize: 14, fontWeight: 800, marginBottom: 4 }}>弾薬</div>

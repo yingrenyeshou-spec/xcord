@@ -32,4 +32,6 @@ test("fortnite visuals: character details, piece textures, terrain detail, keg r
   assert.match(game, /function piecePatternTexture\(/);
   assert.match(game, /tex\.repeat\.set\(48, 48\)/);
   assert.match(game, /getShieldKegs\(state\)/);
+  assert.match(game, /data-testid="fortnite-weapon-specs"/);
+  assert.match(game, /ヘッドショット倍率/);
 });
