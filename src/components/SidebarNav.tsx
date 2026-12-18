@@ -296,6 +296,7 @@ function NavItem({ href, onClick, icon, label, active, badge = 0, live = false, 
 
   return (
     <Link
+      prefetch={false}
       href={href!}
       aria-current={active ? "page" : undefined}
       aria-label={accessibleLabel}
@@ -434,7 +435,7 @@ function MobileNav({ me, session, pathname, profileHref, serverHref, notificatio
               <kbd className="ml-auto text-[11px] text-muted border border-app rounded px-1.5 py-0.5">Ctrl K</kbd>
             </button>
             {MORE_MENU_LINKS.map((item) => (
-              <Link key={item.href} href={item.href} onClick={() => setMoreOpen(false)}>
+              <Link prefetch={false} key={item.href} href={item.href} onClick={() => setMoreOpen(false)}>
                 {item.icon}
                 <span>{item.label}</span>
               </Link>
@@ -532,6 +533,7 @@ function MobileNavItem({ href, icon, label, active, badge = 0, live = false, onL
 
   return (
     <Link
+      prefetch={false}
       href={href}
       aria-current={active ? "page" : undefined}
       aria-label={accessibleLabel}
