@@ -11605,8 +11605,11 @@ function explodeDarkDive(state: MatchState, f: FighterState): void {
 
 /** 王冠が頭に戻るまでの時間 (本家 Crownerang: 地面で 12 秒、崖外に落ちても 12 秒)。 */
 const CROWN_RESPAWN_TIME = 12;
-/** 拾った王冠を投げたときのダメージ (本家 UFD: 投げアイテム 10.3%)。 */
-const CROWN_THROW_DAMAGE = 10.3;
+/** 王冠アイテムの基礎ダメージ (本家 SmashWiki 技術頁 Item Crown: 6.0%・BK30/KS100。
+    投げたときの実ダメージは itemThrowDamage の本家式 (6.0 - 0.4 + 速度×1.5) で決まる。
+    旧値 10.3 は「投げアイテム 10.3%」という結果値を基礎値に入れていた二重計上で、
+    前投げ (660px/s) で 11.67% になっていた。2026-12-18 キングクルール仕様検証で修正)。 */
+const CROWN_THROW_DAMAGE = 6.0;
 
 /** Smash の 1 単位あたりの px (マリオ 112px = 12.0u 基準。:5672 の換算と同じ)。 */
 const PX_PER_SMASH_UNIT = 112 / 12;
@@ -11678,7 +11681,8 @@ function dropHeldCrown(state: MatchState, f: FighterState, voluntary = false): v
 /** 拾った王冠を投げる (本家: 投げアイテム。投げた王冠はブーメランとして
     飛ぶが、戻るのは元のクルールに投げたときだけ。他人が投げた王冠は普通の
     アイテムとしてまっすぐ飛び、落ちる)。ダメージは S-ITEM-NEW3 の本家式
-    (10.3 - 0.4 + 速度 × 1.5)。方向・強さは itemThrowVector で決める。 */
+    (基礎 6.0 - 0.4 + 速度 × 1.5。前投げ 660px/s で約 7.37%)。
+    方向・強さは itemThrowVector で決める。 */
 function throwHeldCrown(state: MatchState, f: FighterState, tv?: ItemThrowVector): void {
   if (f.heldCrownOf == null) return;
   const ownerId = f.heldCrownOf;
