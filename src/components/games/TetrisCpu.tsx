@@ -6,7 +6,7 @@
 // 同じ規則 (LockEvent.garbage を相手へ送り、相殺・せり上がりはエンジンが処理)。
 // 戦闘力・ランキング・一般戦績には一切影響しない (端末内の勝敗記録のみ)。
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import TetrisGame, { type TetrisVersusHooks } from "./TetrisGame";
 import {
   CPU_LEVELS,
@@ -81,7 +81,7 @@ function CpuBoard({ snap }: { snap: TetrisVersusSnapshot | null }) {
       ref={ref}
       width={OPP_W}
       height={OPP_H}
-      className="block rounded-xl border border-white/10"
+      className="block h-auto w-full rounded-xl border border-white/10"
       aria-label="CPUの盤面"
     />
   );
@@ -99,6 +99,34 @@ function IncomingBar({ lines }: { lines: number }) {
         />
       ))}
       <span className="tabular-nums text-white">×{n}</span>
+    </div>
+  );
+}
+
+// 自分の盤面 (ホールド・盤面・NEXT・HUD) の標準幅。狭い画面ではこの幅から
+// 縮小して収める (CSS zoom。レイアウト幅も縮むので横にはみ出さない)。
+const GAME_NATURAL_W = 450;
+
+function FitWidth({ children, className }: { children: ReactNode; className?: string }) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const [zoom, setZoom] = useState(1);
+  useLayoutEffect(() => {
+    const parent = ref.current?.parentElement;
+    if (!parent) return;
+    const update = () => {
+      // PC (sm 以上) は右隣に CPU 盤面 (140px + 間隔 16px) が並ぶので、その分を引く。
+      const reserve = window.innerWidth >= 640 ? 156 : 0;
+      const avail = parent.clientWidth - reserve;
+      setZoom(avail > 0 ? Math.min(1, avail / GAME_NATURAL_W) : 1);
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(parent);
+    return () => ro.disconnect();
+  }, []);
+  return (
+    <div ref={ref} className={className} style={{ width: GAME_NATURAL_W, zoom }}>
+      {children}
     </div>
   );
 }
@@ -122,9 +150,9 @@ function CpuPanel({
     return () => registerSink(null);
   }, [registerSink]);
   return (
-    <div className="w-[140px] shrink-0 text-center">
+    <div className="w-[76px] shrink-0 self-end text-center sm:w-[140px] sm:self-start">
       <div className="text-xs font-bold text-white/70">CPU ({label})</div>
-      <div className="relative mx-auto mt-1 w-fit">
+      <div className="relative mx-auto mt-1 w-full">
         <CpuBoard snap={snap} />
         {koed && (
           <div className="absolute inset-0 flex items-center justify-center rounded-xl bg-black/60">
@@ -132,7 +160,7 @@ function CpuPanel({
           </div>
         )}
       </div>
-      <div className="mt-2 grid grid-cols-2 gap-1 text-center">
+      <div className="mt-2 hidden grid-cols-2 gap-1 text-center sm:grid">
         <div className="rounded-lg bg-white/5 px-1 py-1">
           <div className="text-[10px] text-white/60">スコア</div>
           <div className="text-sm font-black tabular-nums">{snap?.score ?? 0}</div>
@@ -393,7 +421,7 @@ export default function TetrisCpu({ onExit }: { onExit: () => void }) {
   const inMatch = stage === "countdown" || stage === "playing" || stage === "result";
 
   return (
-    <div className="relative mx-auto w-full max-w-[560px] rounded-2xl bg-slate-900/80 p-4 text-white shadow-xl sm:p-5">
+    <div className="relative mx-auto w-full max-w-[720px] rounded-2xl bg-slate-900/80 p-4 text-white shadow-xl sm:p-5">
       <div className="flex items-center justify-between gap-3">
         <h2 className="text-lg font-black">🤖 CPU対戦</h2>
         <button
@@ -446,10 +474,11 @@ export default function TetrisCpu({ onExit }: { onExit: () => void }) {
       {inMatch && (
         <div className="relative mt-3">
           <IncomingBar lines={incoming} />
-          <div className="mt-2 flex flex-wrap items-start justify-center gap-3">
-            <div className={`min-w-0 shrink-0 ${stage === "result" ? "pointer-events-none grayscale" : ""}`}>
+          {/* PC: 自分の盤面の右上に CPU 盤面。スマホ: 幅が足りないので上段の右寄せ (縮小表示)。 */}
+          <div className="mt-2 flex flex-col-reverse items-center gap-2 sm:flex-row sm:items-start sm:justify-center sm:gap-4">
+            <FitWidth className={`shrink-0 ${stage === "result" ? "pointer-events-none grayscale" : ""}`}>
               <TetrisGame key={`tetris-cpu-${matchKey}`} versus={versus} />
-            </div>
+            </FitWidth>
             <CpuPanel label={cfg.label} koed={stage === "result" && outcome === "win"} registerSink={registerSink} />
           </div>
 

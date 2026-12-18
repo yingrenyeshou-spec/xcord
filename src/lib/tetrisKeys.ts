@@ -139,8 +139,8 @@ export function keyLabel(code: string): string {
 }
 
 // ---- ハンドリング設定 (DAS / ARR / ソフトドロップ速度、2026-12-15) ----
-// 既定値は従来の固定値そのまま (DAS 150ms / ARR 33ms / ソフトドロップ
-// 33ms 間隔)。変えた人だけ変わる。保存先はキー設定と同じ localStorage
+// 既定値は DAS 120ms / ARR 20ms / ソフトドロップ 20ms 間隔 (2026-12-18 に
+// 150/33/33 から短縮)。保存済みの設定は変わらない。保存先はキー設定と同じ localStorage
 // (アカウント同期はキー設定も含め現状なし。既存の仕組みに合わせる)。
 // ARR 0ms = DAS が溜まった瞬間に壁まで即移動、ソフトドロップ 0ms =
 // 押した瞬間に接地位置まで即落下 (どちらも明示的に 0 にした人だけ)。
@@ -155,9 +155,11 @@ export interface TetrisHandling {
 }
 
 export const DEFAULT_TETRIS_HANDLING: TetrisHandling = {
-  dasMs: 150,
-  arrMs: 33,
-  softDropMs: 33,
+  // 2026-12-18: 長押しの立ち上がりが遅いという声を受け 150/33/33 から短縮
+  // (現行のモダンな既定値に近づけた)。保存済みの設定はそのまま使われる。
+  dasMs: 120,
+  arrMs: 20,
+  softDropMs: 20,
 };
 
 export const TETRIS_HANDLING_RANGES: Record<

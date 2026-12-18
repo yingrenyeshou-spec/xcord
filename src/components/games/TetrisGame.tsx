@@ -84,7 +84,7 @@ const BOARD_W = COLS * CELL; // 240
 const BOARD_H = VISIBLE_ROWS * CELL; // 480
 const MINI = 18; // ホールド / NEXT 欄の 1 マス
 // DAS / ARR / ソフトドロップ速度は設定 (tetrisKeys.ts の
-// TetrisHandling、既定 150ms / 33ms / 33ms) に従う。
+// TetrisHandling、既定 120ms / 20ms / 20ms) に従う。
 const FLASH_MS = 160; // ライン消去フラッシュの長さ
 // 対戦中のスナップショット送信間隔 (契約の 10Hz 上限に合わせる)。
 const VERSUS_SNAPSHOT_MS = 100;
@@ -908,16 +908,31 @@ else if (b.right.includes(e.code)) releaseDir(1);
 else if (b.softDrop.includes(e.code)) releaseDown();
 };
 // ウィンドウからフォーカスが外れたら一時停止する (誤って進まないように)。
+// フォーカスが外れている間の keyup は届かないため、押しっぱなし扱いが残って
+// 戻ったときに勝手に動き続ける。外れたら必ず長押し状態を捨てる (対戦中も)。
+const clearHeld = () => {
+const h = heldRef.current;
+h.left = null;
+h.right = null;
+h.down = null;
+h.lastDir = null;
+};
 const onBlur = () => {
+clearHeld();
 if (phaseRef.current === "playing") togglePause();
+};
+const onVisibility = () => {
+if (document.hidden) clearHeld();
 };
 window.addEventListener("keydown", onKeyDown);
 window.addEventListener("keyup", onKeyUp);
 window.addEventListener("blur", onBlur);
+document.addEventListener("visibilitychange", onVisibility);
 return () => {
 window.removeEventListener("keydown", onKeyDown);
 window.removeEventListener("keyup", onKeyUp);
 window.removeEventListener("blur", onBlur);
+document.removeEventListener("visibilitychange", onVisibility);
 };
 }, [pressDir, releaseDir, pressDown, releaseDown, doRotate, doRotate180, doHardDrop, doHold, togglePause, startGame, restart, capturing, settingsOpen, helpOpen, updateBindings]);
 
@@ -1057,7 +1072,7 @@ aria-label={label}
 </div>
 ))}
 <p className="mt-2 text-[11px] leading-relaxed text-white/60">
-デフォルトは DAS 150ms / ARR 33ms / ソフトドロップ 33ms。設定はこの端末に保存されます。
+デフォルトは DAS 120ms / ARR 20ms / ソフトドロップ 20ms。設定はこの端末に保存されます。
 </p>
 </div>
 {/* キー設定 */}
@@ -1476,13 +1491,14 @@ type="button"
 aria-label="左へ移動"
 onPointerDown={(e) => {
 e.preventDefault();
+try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* 非対応でも動く */ }
 pressDir(-1);
 }}
 onPointerUp={() => releaseDir(-1)}
 onPointerLeave={() => releaseDir(-1)}
 onPointerCancel={() => releaseDir(-1)}
 onContextMenu={(e) => e.preventDefault()}
-className="flex h-12 touch-none select-none items-center justify-center rounded-xl bg-white/10 text-lg font-black active:bg-cyan-500"
+className="flex h-12 touch-none select-none [-webkit-tap-highlight-color:transparent] items-center justify-center rounded-xl bg-white/10 text-lg font-black active:bg-cyan-500"
 >
 ◀
 </button>
@@ -1491,13 +1507,14 @@ type="button"
 aria-label="右へ移動"
 onPointerDown={(e) => {
 e.preventDefault();
+try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* 非対応でも動く */ }
 pressDir(1);
 }}
 onPointerUp={() => releaseDir(1)}
 onPointerLeave={() => releaseDir(1)}
 onPointerCancel={() => releaseDir(1)}
 onContextMenu={(e) => e.preventDefault()}
-className="flex h-12 touch-none select-none items-center justify-center rounded-xl bg-white/10 text-lg font-black active:bg-cyan-500"
+className="flex h-12 touch-none select-none [-webkit-tap-highlight-color:transparent] items-center justify-center rounded-xl bg-white/10 text-lg font-black active:bg-cyan-500"
 >
 ▶
 </button>
@@ -1506,13 +1523,14 @@ type="button"
 aria-label="ソフトドロップ"
 onPointerDown={(e) => {
 e.preventDefault();
+try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* 非対応でも動く */ }
 pressDown();
 }}
 onPointerUp={releaseDown}
 onPointerLeave={releaseDown}
 onPointerCancel={releaseDown}
 onContextMenu={(e) => e.preventDefault()}
-className="flex h-12 touch-none select-none items-center justify-center rounded-xl bg-white/10 text-lg font-black active:bg-cyan-500"
+className="flex h-12 touch-none select-none [-webkit-tap-highlight-color:transparent] items-center justify-center rounded-xl bg-white/10 text-lg font-black active:bg-cyan-500"
 >
 ▼
 </button>
@@ -1524,7 +1542,7 @@ e.preventDefault();
 doRotate(1);
 }}
 onContextMenu={(e) => e.preventDefault()}
-className="flex h-12 touch-none select-none items-center justify-center rounded-xl bg-white/10 text-lg font-black active:bg-cyan-500"
+className="flex h-12 touch-none select-none [-webkit-tap-highlight-color:transparent] items-center justify-center rounded-xl bg-white/10 text-lg font-black active:bg-cyan-500"
 >
 ⟳
 </button>
@@ -1536,7 +1554,7 @@ e.preventDefault();
 doRotate(-1);
 }}
 onContextMenu={(e) => e.preventDefault()}
-className="flex h-12 touch-none select-none items-center justify-center rounded-xl bg-white/10 text-lg font-black active:bg-cyan-500"
+className="flex h-12 touch-none select-none [-webkit-tap-highlight-color:transparent] items-center justify-center rounded-xl bg-white/10 text-lg font-black active:bg-cyan-500"
 >
 ⟲
 </button>
@@ -1548,7 +1566,7 @@ e.preventDefault();
 doRotate180();
 }}
 onContextMenu={(e) => e.preventDefault()}
-className="flex h-12 touch-none select-none items-center justify-center rounded-xl bg-white/10 text-lg font-black active:bg-cyan-500"
+className="flex h-12 touch-none select-none [-webkit-tap-highlight-color:transparent] items-center justify-center rounded-xl bg-white/10 text-lg font-black active:bg-cyan-500"
 >
 ⟲⟳
 </button>
@@ -1560,7 +1578,7 @@ e.preventDefault();
 doHardDrop();
 }}
 onContextMenu={(e) => e.preventDefault()}
-className="flex h-12 touch-none select-none items-center justify-center rounded-xl bg-white/10 text-lg font-black active:bg-cyan-500"
+className="flex h-12 touch-none select-none [-webkit-tap-highlight-color:transparent] items-center justify-center rounded-xl bg-white/10 text-lg font-black active:bg-cyan-500"
 >
 ⤓
 </button>
@@ -1572,7 +1590,7 @@ e.preventDefault();
 doHold();
 }}
 onContextMenu={(e) => e.preventDefault()}
-className="flex h-12 touch-none select-none items-center justify-center rounded-xl bg-white/10 text-sm font-black active:bg-cyan-500"
+className="flex h-12 touch-none select-none [-webkit-tap-highlight-color:transparent] items-center justify-center rounded-xl bg-white/10 text-sm font-black active:bg-cyan-500"
 >
 ホールド
 </button>
