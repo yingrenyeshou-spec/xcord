@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AudioPresets, DisconnectReason, Room, RoomEvent, Track, VideoPreset, type RemoteTrackPublication, type RemoteVideoTrack } from "livekit-client";
+import { AudioPresets, DisconnectReason, Room, RoomEvent, Track, type RemoteTrackPublication, type RemoteVideoTrack } from "livekit-client";
 import { ArrowLeft, BadgeCheck, Bell, BellOff, Camera, CameraOff, Captions, CaptionsOff, Check, Copy, Eye, Activity, Gauge, Heart, Maximize2, Minimize2, Mic, MicOff, PhoneCall, PictureInPicture2, Radio, SwitchCamera, Volume2, VolumeX, WifiOff, RefreshCw, Send, Settings2, Share2, UserCheck, UserPlus, Users, Monitor, X } from "lucide-react";
 import LiveStatsPanel from "./LiveStatsPanel";
 import { CaptionOverlay, CaptionStatusChip, clearCaptionInterim, clearCaptionSnapshot, showCaptionSnapshot } from "./LiveCaptionOverlay";
