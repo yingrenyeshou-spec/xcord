@@ -1,7 +1,7 @@
 // 自動生成ファイル — 手で編集しないこと。
 // 生成元: src/lib/fighterEngine.ts + src/lib/fighterCharacters.ts
 // 生成: node scripts/gen-fighter-server.cjs (prebuild でも自動生成)
-// source-sha256: a0af204a2305a2b3d0a944c7c3ea9118fa450a65a3346154f97c55383210fcbc
+// source-sha256: 4fb7fc44afd33474e2bd934062bcb29b1648ba73441248da03e361708ea99052
 "use strict";
 /** フレーム数 (60fps) を秒に変換する。エンジンは 120Hz で回るが、
 // フレームデータは本家と同じ 60fps 換算で持つ (1f = 2 ティック)。
@@ -3629,15 +3629,16 @@ function fighterCreateMatchState(opts) {
             }
         }
     }
-    // スティーブの作業台 (本家 §4): 試合開始時、スティーブの隣に出現する。
-    // 両方スティーブの場合は P1 の隣だけ (steveBench は 1 個)。主足場の上に置く。
-    const steveIdx = fighters.findIndex((f) => f.charId === "steve");
+    // スティーブの作業台 (本家 §4): 試合開始時、各スティーブの隣に出現する
+    // (S-2911-NEW329: スティーブごとに1個)。主足場の上に置く。
     const mainY = stage.platforms.find((p) => !p.oneWay)?.y ?? 560;
-    const steveBench = steveIdx >= 0 ? {
-        x: fighters[steveIdx].x + fighters[steveIdx].w / 2 + fighters[steveIdx].facing * 70,
+    const steveBenches = fighters
+        .map((f, i) => (f.charId === "steve" ? {
+        x: f.x + f.w / 2 + f.facing * 70,
         y: mainY - FIGHTER_STEVE_BENCH_H / 2,
-        hp: 30, owner: steveIdx, vy: 0,
-    } : null;
+        hp: 30, owner: i, vy: 0,
+    } : null))
+        .filter((b) => b != null);
     // S-NEW28/29: 試合シード。明示指定があればそれを使い、なければ設定から導出する
     // (stageId・キャラ・プレイヤー名・ストック・制限時間・体力)。オンライン両端で同じ値。
     const matchSeed = opts.matchSeed ?? fighterDeriveMatchSeed([
@@ -3699,8 +3700,8 @@ function fighterCreateMatchState(opts) {
         steveBlocks: [],
         steveTnts: [],
         steveCarts: [],
-        steveBench,
-        steveBenchRespawn: null,
+        steveBenches,
+        steveBenchRespawns: [],
         steveCartId: 0,
         steveBlockSeq: 0,
         shake: 0,
@@ -3782,7 +3783,7 @@ function fighterCreateMatchState(opts) {
 }
 // ================================================================
 // スティーブ (本家 STEVE_SPEC §0-§8。出典: UFD / Dragdown / SmashWiki)
-// 設置物は MatchState.steveBlocks / steveTnts / steveCarts / steveBench。
+// 設置物は MatchState.steveBlocks / steveTnts / steveCarts / steveBenches。
 // 「未確認」とある項目は近似値（未確認）と明記して合理的な値を選ぶ。
 // ================================================================
 /** スティーブの設置物のサイズ (px)。ブロック 54x54、トロッコ 64x40、TNT 40x40、作業台 54x40。
@@ -4026,7 +4027,8 @@ function fighterSteveBenchCost(f) {
 /** 作業台の近くにいるか (本家 §4: 作業台の近くで通常必殺を押すとクラフトになる)。
     作業台の矩形から 40px 以内。 */
 function fighterSteveNearBench(state, f) {
-    const b = state.steveBench;
+    // S-2911-NEW329: クラフト判定は自分の作業台だけ (他人の作業台では不可)。
+    const b = state.steveBenches.find((x) => x.owner === state.fighters.indexOf(f));
     if (!b)
         return false;
     const r = fighterSteveBenchRect(b);
@@ -4160,11 +4162,15 @@ function fighterSummonSteveBench(state, f) {
     if (!cost)
         return;
     f.steveMats[cost] -= cost === "wood" ? 2 : cost === "stone" ? 4 : 1;
-    state.steveBench = {
+    // S-2911-NEW329: 自分の作業台だけを置き換える (相手の作業台は消えない)。
+    const ownerIdx = state.fighters.indexOf(f);
+    state.steveBenches = state.steveBenches.filter((b) => b.owner !== ownerIdx);
+    state.steveBenchRespawns = state.steveBenchRespawns.filter((r) => r.owner !== ownerIdx);
+    state.steveBenches.push({
         x: f.x + f.w / 2 + f.facing * 70,
         y: f.y + f.h - FIGHTER_STEVE_BENCH_H / 2,
-        hp: 30, owner: state.fighters.indexOf(f), vy: 0,
-    };
+        hp: 30, owner: ownerIdx, vy: 0,
+    });
 }
 /** 固体 (足場・ブロック) の上面を探す。x..x+w の下にある最も高い上面を返す。
     bottom (対象の下端) から 12px 以内にある上面だけを拾う。
@@ -4347,15 +4353,16 @@ function fighterDamageSteveEntity(state, attacker, cx, cy, radius, dmg) {
             hit = true;
         }
     }
-    const bench = state.steveBench;
-    if (bench && (bench.hitCd ?? 0) <= 0 && circleRect(fighterSteveBenchRect(bench))) {
+    for (const bench of [...state.steveBenches]) {
+        if ((bench.hitCd ?? 0) > 0 || !circleRect(fighterSteveBenchRect(bench)))
+            continue;
         bench.hp -= dmg;
         bench.hitCd = 0.3;
         // 作業台への攻撃はヒットストップが半分になる (本家 §4)。
         attacker.hitlag = Math.max(attacker.hitlag, fighterHitlagSeconds(dmg, false, false, 1, false, state.fighters.length) * 0.5);
         if (bench.hp <= 0) {
-            state.steveBench = null;
-            state.steveBenchRespawn = { owner: bench.owner ?? 0, t: 4 };
+            state.steveBenches = state.steveBenches.filter((x) => x !== bench);
+            state.steveBenchRespawns.push({ owner: bench.owner ?? 0, t: 4 });
         }
         hit = true;
     }
@@ -4688,8 +4695,7 @@ function fighterUpdateSteveEntities(state, inputs) {
     // ---- 作業台 ----
     for (const t of [...state.steveTnts])
         t.hitCd = Math.max(0, (t.hitCd ?? 0) - FIGHTER_STEP);
-    const bench = state.steveBench;
-    if (bench) {
+    for (const bench of [...state.steveBenches]) {
         bench.hitCd = Math.max(0, (bench.hitCd ?? 0) - FIGHTER_STEP);
         // 落下 (召喚直後に足場がなければ落ちる)。下に固体がなければ崖外で消え、再出現する (本家 §4)。
         bench.vy = (bench.vy ?? 0) + FIGHTER_GRAVITY * FIGHTER_STEP;
@@ -4701,15 +4707,19 @@ function fighterUpdateSteveEntities(state, inputs) {
             bench.vy = 0;
         }
         if (bench.y > b.bottom + 100 || bench.x < b.left - 100 || bench.x > b.right + 100) {
-            state.steveBench = null;
-            state.steveBenchRespawn = { owner: bench.owner ?? 0, t: 4 };
+            state.steveBenches = state.steveBenches.filter((x) => x !== bench);
+            state.steveBenchRespawns.push({ owner: bench.owner ?? 0, t: 4 });
         }
     }
     // 作業台の再出現 (本家 §4 / STEVE_BENCH (b)-3: 壊されてから 4 秒後にスティーブの
     // 真上に自動で再出現するが、素材を消費する。木 2・石 4・鉄 1 の優先順。足りな
     // ければ素材が揃うまで待つ (タイマーは 0 のまま毎ティック再確認する))。
-    if (!state.steveBench && state.steveBenchRespawn) {
-        const rs = state.steveBenchRespawn;
+    for (const rs of [...state.steveBenchRespawns]) {
+        // 自分の作業台が既にある所有者の予約は不要 (召喚で復旧済み等)。
+        if (state.steveBenches.some((x) => x.owner === rs.owner)) {
+            state.steveBenchRespawns = state.steveBenchRespawns.filter((r) => r !== rs);
+            continue;
+        }
         rs.t -= FIGHTER_STEP;
         if (rs.t <= 0) {
             const owner = state.fighters[rs.owner];
@@ -4717,13 +4727,13 @@ function fighterUpdateSteveEntities(state, inputs) {
                 const cost = fighterSteveBenchCost(owner);
                 if (cost != null) {
                     owner.steveMats[cost] -= cost === "wood" ? 2 : cost === "stone" ? 4 : 1;
-                    state.steveBench = { x: owner.x + owner.w / 2, y: owner.y - 60, hp: 30, owner: rs.owner, vy: 0 };
-                    state.steveBenchRespawn = null;
+                    state.steveBenches.push({ x: owner.x + owner.w / 2, y: owner.y - 60, hp: 30, owner: rs.owner, vy: 0 });
+                    state.steveBenchRespawns = state.steveBenchRespawns.filter((r) => r !== rs);
                 }
-                // 素材不足のときは steveBenchRespawn を残し、次ティックも再確認する。
+                // 素材不足のときは予約を残し、次ティックも再確認する。
             }
             else {
-                state.steveBenchRespawn = null;
+                state.steveBenchRespawns = state.steveBenchRespawns.filter((r) => r !== rs);
             }
         }
     }
@@ -6912,6 +6922,15 @@ function fighterSdiMagMult(f) {
     const tier = Math.max(0, Math.floor((f.sdiHitCount - 1) / 5));
     return Math.pow(1.15, tier);
 }
+/** S-2911-NEW330: SDI/ASDI のアナログ倒し量 (0..1)。stick 未指定
+    (キーボード) は 1。軸の大きい方を倒し量とし、斜めでも some=0.5 /
+    lots=1.0 の差がそのまま出る。微小倒し (<0.05) はドリフトとして 0。 */
+function fighterSdiAnalogMag(input) {
+    if (input.stickX == null && input.stickY == null)
+        return 1;
+    const m = Math.max(Math.abs(input.stickX ?? 0), Math.abs(input.stickY ?? 0));
+    return m < 0.05 ? 0 : Math.min(1, m);
+}
 /** ASDI (自動ずらし / S-ASDI・本家 §9)。ヒットラグ明けに、電気・麻痺・
     クランプル・オートシフト効果の技にのみ適用され、保持しているスティック
     方向へ自動でずれる。ふっとばし角度が垂直 (70°〜110°未満) の技には
@@ -6926,12 +6945,16 @@ function fighterApplyAsdi(f, input) {
     const sy = (input.up ? 1 : 0) - (input.down ? 1 : 0);
     if (sx === 0 && sy === 0)
         return;
+    // S-2911-NEW330: アナログ倒し量に比例させる (DI の NEW264 と対称)。
+    // シャッフル some (軸0.5) と lots (軸1.0) の差が1回量にも効く。
+    // キーボード (stick 未指定) はフル倒し。微小倒しはドリフトとして0。
+    const analogMag = fighterSdiAnalogMag(input);
     // 垂直角度の除外: ふっとばし角度 70°〜110°未満は ASDI なし。
     const deg = ((Math.atan2(-f.vy, f.vx) * 180) / Math.PI + 360) % 360;
     if (deg >= 70 && deg < 110)
         return;
     // 8 方向に量子化し、SDI と同じく 1 回の移動量を上限とする。
-    const mag = 8 * fighterSdiMagMult(f) * f.sdiMult; // C-2906-NEW536: 技別 SDI 倍率
+    const mag = 8 * fighterSdiMagMult(f) * f.sdiMult * analogMag; // C-2906-NEW536: 技別 SDI 倍率
     let dx = sx * mag;
     let dy = -sy * mag;
     if (f.grounded && dy < 0)
@@ -6969,7 +6992,8 @@ function fighterApplySdi(f, input, state) {
     if (!shield)
         f.sdiReadyAt = state.fightTime + 4 / 60;
     // S-SDI2: 連続 5 ヒットごとに 1.15 倍逓増する。
-    const mag = (shield ? 8 : 12) * fighterSdiMagMult(f) * f.sdiMult; // C-2906-NEW536: 技別 SDI 倍率
+    // S-2911-NEW330: アナログ倒し量に比例 (some/lots・浅い倒しの差を反映)。
+    const mag = (shield ? 8 : 12) * fighterSdiMagMult(f) * f.sdiMult * fighterSdiAnalogMag(input); // C-2906-NEW536: 技別 SDI 倍率
     let dx = sx * mag;
     let dy = -sy * mag;
     // S-2506-NEW4: 20 回以上連続で被弾した後は、地上にいても上方向の SDI が
@@ -7259,6 +7283,18 @@ function fighterLedgeInvulnSeconds(airT, damage) {
     に対し +3%。旧中心間のみは本家より厳しい側の近似だった)。既存の §5
     回帰テスト (105px 届く／120px 届かない) は中心間 112px を固定しており、
     この変更で 120px が届くようになるため期待値の更新が必要 (別ラウンド)。 */
+/** S-2911-NEW328: つかみ成立時の崖状態解除 (被弾経路の ledge 解除と対称)。
+    ledgeGrabbed (着地前の崖つかみ済み印) は再つかみ無敵減衰のため残す。 */
+function fighterClearLedgeOnGrab(victim) {
+    if (!victim.ledge)
+        return;
+    victim.ledge = null;
+    victim.ledgeInvulnDelayT = 0;
+    victim.ledgeInvulnAmt = 0;
+    victim.ledgeAnimT = 0;
+    victim.grounded = false;
+    victim.groundPlatform = -1;
+}
 function fighterTryGrabConnect(f, state) {
     // スティーブの釣り竿つかみ (CHAR_SIZES_GRABS §3-3): テザーつかみで射程が
     // 長い。最遠端 31.9u → 298px (grabReach.stand)。ダッシュ／ピボットは
@@ -7295,6 +7331,9 @@ function fighterTryGrabConnect(f, state) {
     });
     if (!victim)
         return false;
+    // S-2911-NEW328: 崖ぶら下がりの相手をつかんだら崖状態を解除する
+    // (被弾経路と対称。残すと投げ・もがき解放後も崖ブロックに再入する)。
+    fighterClearLedgeOnGrab(victim);
     // つかみが繋がったら壁張り付きは消える (C-2106-NEW8)。C-2906-NEW458:
     // 空振りでは消えないよう成功確定後に移した (旧: 射程判定前に消えていた)。
     f.wallClingT = null;
@@ -7516,6 +7555,7 @@ function fighterApplyBellyArmor(state, attacker, victim, o, dmg) {
         fighterPushStaleOnce(attacker, o.staleKind, state.frame, false, state);
     const half = dmg / 2;
     victim.bellyHp = Math.max(0, victim.bellyHp - half);
+    fighterRollHeldItemDrop(state, victim, o.damage); // S-2911-NEW331: ダメージが入る経路
     victim.damage = Math.min(999, victim.damage + half);
     attacker.dealt += half;
     attacker.dealtRaw += o.damage / 2;
@@ -7940,6 +7980,8 @@ function fighterTryCommandGrabConnect(f, state, range, carryT, grabTimer = 999) 
     (o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && o.grabImmune <= 0 && o.grabbedBy == null && o.swallowed == null && o.buried <= 0 && o.crumple <= 0 && !(state.teamMode && !state.teamAttack && f.team >= 0 && o.team === f.team) && fighterCircleHitsBox(center.x, center.y, range, o));
     if (!victim)
         return null;
+    // S-2911-NEW328: コマンドつかみでも崖状態を解除する (通常つかみと対称)。
+    fighterClearLedgeOnGrab(victim);
     // C-2906-NEW494: 運び中の相手をコマンドつかみしたら、その運び相手を解放する。
     if (victim.commandGrab)
         fighterReleaseCommandGrab(state, victim);
@@ -9319,6 +9361,230 @@ function fighterUpdateFinalSmashTeamB(state, f) {
         }
     }
 }
+/** S-2911-NEW326: 新しいストック開始時の状態リセット (通常KO復活と
+    シェアストック復活で共通)。陳腐化キュー・シールド関連・崖回数・
+    ゲージ・ため状態・持ちアイテム・復活台タイマー等を前ストックから
+    持ち越さない。位置・ダメージ・respawn 時間は呼び出し側で決める。 */
+function fighterResetStockState(state, f) {
+    // NEW263: KO で眠り状態は消える。
+    f.sleepT = 0;
+    f.sleepTotalT = 0;
+    f.sleepEndT = 0;
+    f.sleepStarted = false;
+    // V-2911-NEW236/241: KO・復活で状態異常表示と埋まりメタデータを初期化する
+    // (花・スローも古い表示/効果が新しいストックに残らないよう同じく消す)。
+    f.fsSleepT = 0;
+    f.fsFlowerT = 0;
+    f.fsFlowerAcc = 0;
+    f.fsSlowT = 0;
+    f.buriedMax = 0;
+    f.buriedFromThrow = false;
+    // 復活無敵はここではセットしない (S-C4 修正): 復活待ちの間に減り続けると
+    // Star KO では復活時点で 0F になる。復活完了時 (下の respawn 処理) でセットする。
+    f.grounded = false;
+    f.groundPlatform = -1;
+    f.fastFall = false;
+    f.landingLag = 0;
+    f.dropThrough = 0;
+    f.jumpsLeft = fighterMaxAirJumps(f);
+    f.upBUsed = false;
+    f.sideBLocked = false;
+    // セフィロス: ため・スフィア・オクタスラッシュの状態をリセットする。
+    f.flareCharging = false;
+    f.flareChargeF = 0;
+    f.shadowFlareCharging = false;
+    f.shadowFlareChargeF = 0;
+    f.octaslash = false;
+    f.shadowFlareSpheres = [];
+    f.shadowFlareSurgeAt = -1;
+    // R.O.B.: ビームため・ジャイロ・燃料・アームローターの状態をリセットする。
+    f.robBeamT = 0;
+    f.gyroCharging = false;
+    f.gyroChargeF = 0;
+    f.gyroPreChargeT = 0;
+    f.heldGyroOf = null;
+    f.heldGyroCharge = 0;
+    f.robFuel = 1;
+    f.armRotorMash = 0;
+    // クロム: フレアブレードのため・向き変更の状態をリセットする。
+    f.chromFlareChargeF = 0;
+    f.chromFlareCharging = false;
+    f.chromFlarePreChargeT = 0;
+    f.chromFlareTurnT = 0;
+    f.chromFlareTurnCd = 0;
+    // S-2911-NEW456: カウンター反撃の残留を消す (全カウンターキャラ共通。
+    // マルス/クルール/リトルマック/テトラカーン/反逆の守り/シンツィラ含む)。
+    f.counterPending = null;
+    f.counterPendingT = 0;
+    // リトル・マック: KOゲージ・ストレートラッシュのため・ジョルト使用回数をリセットする。
+    f.koGauge = 0;
+    f.koGaugeMaxT = 0;
+    // ジョーカー: KO でアルセーヌ・反逆ゲージ・呪いをリセットする (本家)。
+    f.rebelGauge = 0;
+    f.arsene = false;
+    f.arseneT = 0;
+    f.eihaT = 0;
+    f.eihaTickT = 0;
+    f.eihaDmgPerTick = 0;
+    f.eihaOwnerId = -1;
+    f.macLungeCharging = false;
+    f.macLungeChargeF = 0;
+    f.macLungeFireAtMin = false;
+    f.macJoltAirUsed = false;
+    f.wallJumpUsed = false;
+    f.wallJumps = 0;
+    f.airDodgeUsed = false;
+    f.capeStallUsed = false;
+    f.reflectorStallUsed = false;
+    f.devilBlasterStallUsed = false;
+    f.hitstun = 0;
+    f.crumple = 0;
+    f.attack = null;
+    f.smashCharge = null;
+    f.punchCharging = false;
+    f.hammerCharging = false;
+    f.hammerCharge = 0;
+    f.hammerChargeF = 0;
+    f.hammerReleased = false;
+    f.hammerRecoilT = 0;
+    f.cutterPending = false; // C-2906-NEW521: KO/リスポーンでカッター着地待ちを消す
+    f.punchCharge = 0;
+    f.skullCharging = false;
+    f.skullCharge = 0;
+    // チャージのリセット (NEW_CHARS N10/N9): サムスのチャージショットと
+    // マルスのシールドブレイカーのためは撃墜 (リスポーン) で失われる。
+    f.samusCharging = false;
+    f.samusCharge = 0;
+    f.samusBallT = 0;
+    // マリオの F.L.U.D.D. のためも撃墜で失われる (C-MA1)。復活台もリセットする。
+    f.fluddCharging = false;
+    f.fluddCharge = 0;
+    f.platformT = 0;
+    f.platformWaited = 0;
+    f.shieldBreakerCharging = false;
+    f.shieldBreakerCharge = 0;
+    f.djArmor = 0;
+    f.djArmorT = 0;
+    f.eggRoll = null;
+    f.eggHops = 0;
+    f.helpless = false;
+    f.kroolFlutter = false;
+    f.ledge = null;
+    f.ledgeGrabs = 0;
+    f.ledgeRegrabs = 0;
+    f.ledgeGrabbed = false;
+    f.grabImmune = 0;
+    f.diFlashT = 0;
+    f.jumpSquat = 0;
+    f.pendingAerial = null;
+    f.dodge = null;
+    f.staleQueue = [];
+    f.techBuffer = 0;
+    f.techLockout = 0;
+    f.techFlash = 0;
+    f.untechFlash = 0;
+    f.techLockT = 0;
+    f.techKind = null;
+    // C-A2/C-A3/C-A4/T-7: テザー・滞空・つかみ種別・ジャブ・ロック回数をリセット。
+    f.tether = null;
+    f.tetherUsed = 0;
+    f.danceStallUsed = false;
+    f.grabKind = null;
+    f.jabLocks = 0;
+    f.meteorSlam = false;
+    f.diPending = false;
+    f.diLockT = 0;
+    f.diLockedInput = null;
+    f.sdiTick = 0;
+    f.sdiDir = -1;
+    f.sdiReadyAt = 0;
+    f.sdiBlocked = false;
+    f.sdiMult = 1; // C-2906-NEW536
+    f.asdiPending = false;
+    f.sdiHitCount = 0;
+    f.sdiFreeT = 0;
+    f.ceilingSdiUsed = false;
+    f.armor = null;
+    f.commandGrab = null;
+    f.cmdHistory = [];
+    f.crouchDashT = 0;
+    f.cmdHoldAt = -1;
+    f.grabBufferedThrow = false;
+    f.cmdSpecialHoldAt = -1;
+    f.crouchT = 0;
+    f.landCrouchT = 0;
+    // 怒り (本家 §14-9): 1 ストックに 1 回。新しいストックでは使い切りも解除する。
+    f.rage = false;
+    f.rageUsed = false;
+    f.rageTaken = 0;
+    f.rageMissed = 0;
+    f.rageStartT = -1;
+    // スティーブ (本家 §4 / STEVE_BENCH (b)-4): KO されても素材は保持する。
+    // 鉄だけ 3 未満なら 3 に補充する。ツールは木に戻り、採掘の進行位置は
+    // リセットされる (本家通り)。トロッコ・エリトラ・捕獲も解除する。
+    f.steveMats.iron = Math.max(f.steveMats.iron, 3);
+    f.steveTool = { tier: "wood", durability: 100 };
+    f.steveElytraT = 0;
+    f.steveElytraDir = null;
+    f.steveRiding = false;
+    f.steveFreefall = false;
+    f.steveMineIdx = 0;
+    f.cartCaptive = null;
+    f.steveBlockLock = 0;
+    for (const c of state.steveCarts) {
+        if (c.rider === state.fighters.indexOf(f))
+            c.rider = null;
+        if (c.captive === state.fighters.indexOf(f))
+            c.captive = null;
+    }
+    f.balloonT = 0;
+    f.balloonBoost = 1;
+    f.footstoolT = 0;
+    f.phantomFootstool = false;
+    f.footstools = 0;
+    f.footstoolLockout = 0;
+    f.tumble = false;
+    f.tumbleT = 0;
+    f.dodgeStreak = 0;
+    f.dodgeLastT = -999;
+    f.grabStartup = 0;
+    f.grabbedBy = null;
+    f.grabbing = null;
+    f.swallowed = null;
+    f.swallowing = null;
+    f.lastHitBy = null;
+    f.fsJokerFinisherAt = undefined;
+    for (const o of state.fighters) {
+        if (o.grabbing === f.id)
+            o.grabbing = null;
+        if (o.swallowing === f.id)
+            o.swallowing = null;
+        if (o.commandGrab?.target === f.id)
+            o.commandGrab = null;
+    }
+    // 王冠を持って撃墜されたら落とす (復活地点に落ちる。簡略化)。
+    f.itemThrowPending = null;
+    fighterDropAllHeldItems(state, f);
+    // クルールの新しいストックでは王冠は頭に戻る。場にあった自分の王冠
+    // (飛び道具・落とし物・他人の手持ち) は消える。
+    if (f.charId === "krool") {
+        f.crown = "head";
+        f.crownRespawnT = 0;
+        state.projectiles = state.projectiles.filter((p) => !(p.kind === "crown" && (p.crownOwner ?? p.owner) === f.id));
+        state.crownItems = state.crownItems.filter((it) => it.ownerId !== f.id);
+        for (const o of state.fighters)
+            if (o.heldCrownOf === f.id)
+                o.heldCrownOf = null;
+        // R.O.B.: 撃墜されたファイターのジャイロも消す (王冠と同型。復活時は
+        // 新しいジャイロをため直す。本家は残るが、1 個制限の詰まりを避けるため)。
+        state.gyroItems = state.gyroItems.filter((it) => it.ownerId !== f.id);
+        for (const o of state.fighters)
+            if (o.heldGyroOf === f.id) {
+                o.heldGyroOf = null;
+                o.heldGyroCharge = 0;
+            }
+    }
+}
 /** N-TEAM-SHARE: シェアストック (本家 SmashWiki「Team Battle」)。
     チームストック戦で最終ストックを失った味方が、ストック 2 以上の味方から
     1 つ借りて復活する。借り手はスポーンに戻り、復活待ち 1.0 秒で復帰する
@@ -9344,7 +9610,11 @@ function fighterShareStock(state, borrowerId) {
     borrower.eliminatedFrame = -1;
     const stage = fighterGetStage(state.stageId);
     const spawn = state.matchSpawns?.[borrower.id - 1] ?? stage.spawns[borrower.id - 1];
-    borrower.x = spawn.x;
+    // S-2911-NEW326: 復活位置は通常KO復活と同じ主足場中央上空 (NEW270)。
+    // 旧はスポーンxに出て通常復活と非対称だった。
+    const mainPlat = fighterMainPlatform(state);
+    const bIdx = state.fighters.indexOf(borrower);
+    borrower.x = mainPlat.x + mainPlat.w / 2 - borrower.w / 2 + (bIdx - (state.fighters.length - 1) / 2) * 90;
     borrower.y = spawn.y - borrower.h;
     borrower.vx = 0;
     borrower.vy = 0;
@@ -9352,17 +9622,16 @@ function fighterShareStock(state, borrowerId) {
     // ハンデ値から始まる (本家のシェアストック復活時%は未確認 R-NEW462。
     // スーパーサドンデスは全ストック300%のためそちらが勝つ)。
     borrower.damage = state.superSudden ? 300 : (state.handicaps[state.fighters.indexOf(borrower)] ?? 0);
-    borrower.hitstun = 0;
-    borrower.tumble = false;
-    borrower.attack = null;
-    borrower.smashCharge = null;
-    borrower.dodge = null;
-    borrower.helpless = false;
-    borrower.kroolFlutter = false;
-    borrower.ledge = null;
     borrower.respawn = 1.0;
-    borrower.grounded = false;
-    borrower.groundPlatform = -1;
+    // S-2911-NEW326: 通常KO復活と同じリセットを通す (陳腐化キュー・崖回数・
+    // ゲージ・ため状態・持ちアイテム等を前ストックから持ち越さない)。
+    // 脱落中はシミュレーションされないため、消さないと脱落時点の値が残る。
+    fighterResetStockState(state, borrower);
+    // シールドも新しいストックとして全快させる (脱落中は回復しないため)。
+    borrower.shield = 100;
+    borrower.shielding = false;
+    borrower.shieldBreak = 0;
+    borrower.shieldStunT = 0;
     borrower.launching = false;
     borrower.launchStartX = null;
     borrower.launchStartY = null;
@@ -9488,6 +9757,24 @@ function fighterMeleeLaunchDir(attacker, victim, segDir, kind) {
     }
     return attacker.facing;
 }
+/** S-2911-NEW331: 持ちアイテムの落下抽選 (S-ITEM-NEW1。本家 SmashWiki
+    「Item」Item drop chance: Brawl 以降は base damage / 70、ダメージは
+    切り上げ)。実際にダメージを受けた経路でのみ呼ぶこと (シールド・
+    パリィ・カウンター成立・無傷アーマーでは呼ばない)。王冠・ジャイロ・
+    爆弾・矢はそれぞれ独立に抽選する。 */
+function fighterRollHeldItemDrop(state, victim, baseDamage) {
+    if (baseDamage <= 0)
+        return;
+    const chance = Math.ceil(baseDamage) / 70;
+    if (victim.heldCrownOf != null && Math.random() < chance)
+        fighterDropHeldCrown(state, victim);
+    if (victim.heldGyroOf != null && Math.random() < chance)
+        fighterDropHeldGyro(state, victim);
+    if (victim.heldBombOf != null && Math.random() < chance)
+        fighterDropHeldBomb(state, victim);
+    if (victim.heldArrowOf != null && Math.random() < chance)
+        fighterDropHeldArrow(state, victim);
+}
 function fighterApplyHit(state, attacker, victim, o) {
     // N-TEAM-ATK: 味方攻撃オフ (既定) のチーム戦では、味方への攻撃は当たらない
     // (本家 SmashWiki「Team Battle」: 既定は味方攻撃オフ)。攻撃が味方をすり抜ける
@@ -9572,21 +9859,9 @@ function fighterApplyHit(state, attacker, victim, o) {
     victim.wallClingT = null;
     // S-NEW18: 新しいヒットで前回ののけぞりは終わる (下のふっとび処理で再抽選する)。
     victim.reeling = false;
-    // 王冠を持っているときに被弾したら確率で落とす (S-ITEM-NEW1。本家
-    // SmashWiki「Item」Item drop chance: Brawl 以降は base damage / 70。
-    // ダメージは切り上げ。5% の技なら約 7%、50% の技でも約 71%。
-    // スマッシュボールだけ別式だが xcord にスマッシュボールはないため不要。
-    // 撃墜時の落下 (:18625 付近) は確率なしのまま (撃墜で持ち物は失うため))。
-    // 王冠・ジャイロ・爆弾はそれぞれ独立に抽選する。
-    const itemDropChance = Math.ceil(o.damage) / 70;
-    if (victim.heldCrownOf != null && Math.random() < itemDropChance)
-        fighterDropHeldCrown(state, victim);
-    if (victim.heldGyroOf != null && Math.random() < itemDropChance)
-        fighterDropHeldGyro(state, victim);
-    if (victim.heldBombOf != null && Math.random() < itemDropChance)
-        fighterDropHeldBomb(state, victim);
-    if (victim.heldArrowOf != null && Math.random() < itemDropChance)
-        fighterDropHeldArrow(state, victim);
+    // S-2911-NEW331: 持ちアイテムの落下抽選はここでは行わない。シールド・
+    // パリィ・カウンター・背後シールド等で無傷で防いだ攻撃でも落としていた
+    // ため、実際にダメージが入る各経路で fighterRollHeldItemDrop() を呼ぶ。
     // カービィ被弾時の飲み込み解除 (K-31。本家「Inhale」: 被弾で飲み込みが解け、
     // 相手は Grab release by knockback の Break 5.0% を受ける)。
     if (victim.charId === "kirby" && victim.swallowing != null && o.damage > 0) {
@@ -9683,6 +9958,7 @@ function fighterApplyHit(state, attacker, victim, o) {
             const gRawDmg = o.damage * gStaleMult * gRageMult;
             const gDmg = gRawDmg * gV1Mult * 0.4;
             const gDamageBefore = victim.damage;
+            fighterRollHeldItemDrop(state, victim, o.damage); // S-2911-NEW331
             victim.damage = Math.min(999, gDamageBefore + gDmg);
             attacker.dealt += gDmg;
             attacker.dealtRaw += o.damage * 0.4;
@@ -9804,6 +10080,7 @@ function fighterApplyHit(state, attacker, victim, o) {
                 fighterTriggerShieldBreak(state, victim);
         }
         else {
+            fighterRollHeldItemDrop(state, victim, o.damage); // S-2911-NEW331
             victim.damage = Math.min(999, victim.damage + dmg);
             attacker.dealt += dmg;
             attacker.dealtRaw += o.damage;
@@ -9858,6 +10135,7 @@ function fighterApplyHit(state, attacker, victim, o) {
             if (o.staleKind)
                 fighterPushStaleOnce(attacker, o.staleKind, state.frame, false, state);
             const dmg = o.damage * staleMult * rageMult * v1Mult;
+            fighterRollHeldItemDrop(state, victim, o.damage); // S-2911-NEW331
             victim.damage = Math.min(999, victim.damage + dmg);
             attacker.dealt += dmg;
             attacker.dealtRaw += o.damage;
@@ -9920,6 +10198,7 @@ function fighterApplyHit(state, attacker, victim, o) {
                 if (o.staleKind)
                     fighterPushStaleOnce(attacker, o.staleKind, state.frame, false, state);
                 const dmg = o.damage * staleMult * rageMult * v1Mult;
+                fighterRollHeldItemDrop(state, victim, o.damage); // S-2911-NEW331
                 victim.damage = Math.min(999, victim.damage + dmg);
                 attacker.dealt += dmg;
                 attacker.dealtRaw += o.damage;
@@ -9962,6 +10241,7 @@ function fighterApplyHit(state, attacker, victim, o) {
         if (o.staleKind)
             fighterPushStaleOnce(attacker, o.staleKind, state.frame, false, state);
         const dmg = o.damage * staleMult * rageMult * v1Mult;
+        fighterRollHeldItemDrop(state, victim, o.damage); // S-2911-NEW331
         victim.damage = Math.min(999, victim.damage + dmg);
         attacker.dealt += dmg;
         attacker.dealtRaw += o.damage;
@@ -10180,6 +10460,7 @@ function fighterApplyHit(state, attacker, victim, o) {
             fighterPushStaleOnce(attacker, o.staleKind, state.frame, false, state);
         const buryDmg = o.damage * staleMult * rageMult * v1Mult;
         const damageBefore = victim.damage;
+        fighterRollHeldItemDrop(state, victim, o.damage); // S-2911-NEW331
         victim.damage = Math.min(999, damageBefore + buryDmg);
         attacker.dealt += buryDmg;
         attacker.dealtRaw += o.damage;
@@ -10235,6 +10516,7 @@ function fighterApplyHit(state, attacker, victim, o) {
             if (o.staleKind)
                 fighterPushStaleOnce(attacker, o.staleKind, state.frame, false, state);
             const crumpleDmg = o.damage * staleMult * rageMult * v1Mult;
+            fighterRollHeldItemDrop(state, victim, o.damage); // S-2911-NEW331
             victim.damage = Math.min(999, victim.damage + crumpleDmg);
             attacker.dealt += crumpleDmg;
             attacker.dealtRaw += o.damage;
@@ -10311,6 +10593,7 @@ function fighterApplyHit(state, attacker, victim, o) {
     // 計算するため撃墜%は変わらない。多段技の最終段だけ実質早く撃墜する)。
     const dealtDmg = dmg * v1Mult;
     const damageBefore = victim.damage;
+    fighterRollHeldItemDrop(state, victim, o.damage); // S-2911-NEW331
     victim.damage = Math.min(999, damageBefore + dealtDmg);
     attacker.dealt += dealtDmg;
     attacker.dealtRaw += o.damage;
@@ -23965,7 +24248,13 @@ function fighterTickOnce(state, inputs) {
                     // 作業台に 10 ダメージ。壊れたら木 1 を返す (マイクラでは掘ると回収できる)。
                     // 作業台が前にない場合は自分のブロックか地形から素材を得る。
                     let minedBench = false;
-                    const bench = state.steveBench;
+                    // S-2911-NEW329: 前にある作業台 (自分のものでも相手のものでも) を掘れる。
+                    const bench = state.steveBenches.find((bb) => {
+                        const rr = fighterSteveBenchRect(bb);
+                        const mx0 = f.facing > 0 ? f.x + f.w : f.x - FIGHTER_STEVE_BENCH_MINE_REACH;
+                        const mx1 = f.facing > 0 ? f.x + f.w + FIGHTER_STEVE_BENCH_MINE_REACH : f.x;
+                        return rr.x + rr.w > mx0 && rr.x < mx1 && rr.y + rr.h > f.y - 10 && rr.y < f.y + f.h + 10;
+                    });
                     if (bench) {
                         const r = fighterSteveBenchRect(bench);
                         const zx0 = f.facing > 0 ? f.x + f.w : f.x - FIGHTER_STEVE_BENCH_MINE_REACH;
@@ -23975,8 +24264,8 @@ function fighterTickOnce(state, inputs) {
                             bench.hp -= FIGHTER_STEVE_BENCH_MINE_DMG;
                             bench.hitCd = 0.3;
                             if (bench.hp <= 0) {
-                                state.steveBench = null;
-                                state.steveBenchRespawn = { owner: bench.owner ?? 0, t: 4 };
+                                state.steveBenches = state.steveBenches.filter((x) => x !== bench);
+                                state.steveBenchRespawns.push({ owner: bench.owner ?? 0, t: 4 });
                                 f.steveMats.wood = Math.min(100, f.steveMats.wood + 1);
                                 fighterPushSteveMinePop(state, "wood", f.id);
                             }
@@ -26795,224 +27084,7 @@ function fighterTickOnce(state, inputs) {
                 // 復活までの時間 (CAMERA §33 / C10): Star KO は約 2 秒 (最長)、Screen KO はそれより速く、
                 // ブラスト KO は 1.0 秒 (従来通り)。本家: Screen KO は Star KO より速い。
                 f.respawn = koKind === "star" ? 2.0 : koKind === "screen" ? 1.2 : 1.0;
-                // NEW263: KO で眠り状態は消える。
-                f.sleepT = 0;
-                f.sleepTotalT = 0;
-                f.sleepEndT = 0;
-                f.sleepStarted = false;
-                // V-2911-NEW236/241: KO・復活で状態異常表示と埋まりメタデータを初期化する
-                // (花・スローも古い表示/効果が新しいストックに残らないよう同じく消す)。
-                f.fsSleepT = 0;
-                f.fsFlowerT = 0;
-                f.fsFlowerAcc = 0;
-                f.fsSlowT = 0;
-                f.buriedMax = 0;
-                f.buriedFromThrow = false;
-                // 復活無敵はここではセットしない (S-C4 修正): 復活待ちの間に減り続けると
-                // Star KO では復活時点で 0F になる。復活完了時 (下の respawn 処理) でセットする。
-                f.grounded = false;
-                f.groundPlatform = -1;
-                f.fastFall = false;
-                f.landingLag = 0;
-                f.dropThrough = 0;
-                f.jumpsLeft = fighterMaxAirJumps(f);
-                f.upBUsed = false;
-                f.sideBLocked = false;
-                // セフィロス: ため・スフィア・オクタスラッシュの状態をリセットする。
-                f.flareCharging = false;
-                f.flareChargeF = 0;
-                f.shadowFlareCharging = false;
-                f.shadowFlareChargeF = 0;
-                f.octaslash = false;
-                f.shadowFlareSpheres = [];
-                f.shadowFlareSurgeAt = -1;
-                // R.O.B.: ビームため・ジャイロ・燃料・アームローターの状態をリセットする。
-                f.robBeamT = 0;
-                f.gyroCharging = false;
-                f.gyroChargeF = 0;
-                f.gyroPreChargeT = 0;
-                f.heldGyroOf = null;
-                f.heldGyroCharge = 0;
-                f.robFuel = 1;
-                f.armRotorMash = 0;
-                // クロム: フレアブレードのため・向き変更の状態をリセットする。
-                f.chromFlareChargeF = 0;
-                f.chromFlareCharging = false;
-                f.chromFlarePreChargeT = 0;
-                f.chromFlareTurnT = 0;
-                f.chromFlareTurnCd = 0;
-                // S-2911-NEW456: カウンター反撃の残留を消す (全カウンターキャラ共通。
-                // マルス/クルール/リトルマック/テトラカーン/反逆の守り/シンツィラ含む)。
-                f.counterPending = null;
-                f.counterPendingT = 0;
-                // リトル・マック: KOゲージ・ストレートラッシュのため・ジョルト使用回数をリセットする。
-                f.koGauge = 0;
-                f.koGaugeMaxT = 0;
-                // ジョーカー: KO でアルセーヌ・反逆ゲージ・呪いをリセットする (本家)。
-                f.rebelGauge = 0;
-                f.arsene = false;
-                f.arseneT = 0;
-                f.eihaT = 0;
-                f.eihaTickT = 0;
-                f.eihaDmgPerTick = 0;
-                f.eihaOwnerId = -1;
-                f.macLungeCharging = false;
-                f.macLungeChargeF = 0;
-                f.macLungeFireAtMin = false;
-                f.macJoltAirUsed = false;
-                f.wallJumpUsed = false;
-                f.wallJumps = 0;
-                f.airDodgeUsed = false;
-                f.capeStallUsed = false;
-                f.reflectorStallUsed = false;
-                f.devilBlasterStallUsed = false;
-                f.hitstun = 0;
-                f.crumple = 0;
-                f.attack = null;
-                f.smashCharge = null;
-                f.punchCharging = false;
-                f.hammerCharging = false;
-                f.hammerCharge = 0;
-                f.hammerChargeF = 0;
-                f.hammerReleased = false;
-                f.hammerRecoilT = 0;
-                f.cutterPending = false; // C-2906-NEW521: KO/リスポーンでカッター着地待ちを消す
-                f.punchCharge = 0;
-                f.skullCharging = false;
-                f.skullCharge = 0;
-                // チャージのリセット (NEW_CHARS N10/N9): サムスのチャージショットと
-                // マルスのシールドブレイカーのためは撃墜 (リスポーン) で失われる。
-                f.samusCharging = false;
-                f.samusCharge = 0;
-                f.samusBallT = 0;
-                // マリオの F.L.U.D.D. のためも撃墜で失われる (C-MA1)。復活台もリセットする。
-                f.fluddCharging = false;
-                f.fluddCharge = 0;
-                f.platformT = 0;
-                f.platformWaited = 0;
-                f.shieldBreakerCharging = false;
-                f.shieldBreakerCharge = 0;
-                f.djArmor = 0;
-                f.djArmorT = 0;
-                f.eggRoll = null;
-                f.eggHops = 0;
-                f.helpless = false;
-                f.kroolFlutter = false;
-                f.ledge = null;
-                f.ledgeGrabs = 0;
-                f.ledgeRegrabs = 0;
-                f.ledgeGrabbed = false;
-                f.grabImmune = 0;
-                f.diFlashT = 0;
-                f.jumpSquat = 0;
-                f.pendingAerial = null;
-                f.dodge = null;
-                f.staleQueue = [];
-                f.techBuffer = 0;
-                f.techLockout = 0;
-                f.techFlash = 0;
-                f.untechFlash = 0;
-                f.techLockT = 0;
-                f.techKind = null;
-                // C-A2/C-A3/C-A4/T-7: テザー・滞空・つかみ種別・ジャブ・ロック回数をリセット。
-                f.tether = null;
-                f.tetherUsed = 0;
-                f.danceStallUsed = false;
-                f.grabKind = null;
-                f.jabLocks = 0;
-                f.meteorSlam = false;
-                f.diPending = false;
-                f.diLockT = 0;
-                f.diLockedInput = null;
-                f.sdiTick = 0;
-                f.sdiDir = -1;
-                f.sdiReadyAt = 0;
-                f.sdiBlocked = false;
-                f.sdiMult = 1; // C-2906-NEW536
-                f.asdiPending = false;
-                f.sdiHitCount = 0;
-                f.sdiFreeT = 0;
-                f.ceilingSdiUsed = false;
-                f.armor = null;
-                f.commandGrab = null;
-                f.cmdHistory = [];
-                f.crouchDashT = 0;
-                f.cmdHoldAt = -1;
-                f.grabBufferedThrow = false;
-                f.cmdSpecialHoldAt = -1;
-                f.crouchT = 0;
-                f.landCrouchT = 0;
-                // 怒り (本家 §14-9): 1 ストックに 1 回。新しいストックでは使い切りも解除する。
-                f.rage = false;
-                f.rageUsed = false;
-                f.rageTaken = 0;
-                f.rageMissed = 0;
-                f.rageStartT = -1;
-                // スティーブ (本家 §4 / STEVE_BENCH (b)-4): KO されても素材は保持する。
-                // 鉄だけ 3 未満なら 3 に補充する。ツールは木に戻り、採掘の進行位置は
-                // リセットされる (本家通り)。トロッコ・エリトラ・捕獲も解除する。
-                f.steveMats.iron = Math.max(f.steveMats.iron, 3);
-                f.steveTool = { tier: "wood", durability: 100 };
-                f.steveElytraT = 0;
-                f.steveElytraDir = null;
-                f.steveRiding = false;
-                f.steveFreefall = false;
-                f.steveMineIdx = 0;
-                f.cartCaptive = null;
-                f.steveBlockLock = 0;
-                for (const c of state.steveCarts) {
-                    if (c.rider === state.fighters.indexOf(f))
-                        c.rider = null;
-                    if (c.captive === state.fighters.indexOf(f))
-                        c.captive = null;
-                }
-                f.balloonT = 0;
-                f.balloonBoost = 1;
-                f.footstoolT = 0;
-                f.phantomFootstool = false;
-                f.footstools = 0;
-                f.footstoolLockout = 0;
-                f.tumble = false;
-                f.tumbleT = 0;
-                f.dodgeStreak = 0;
-                f.dodgeLastT = -999;
-                f.grabStartup = 0;
-                f.grabbedBy = null;
-                f.grabbing = null;
-                f.swallowed = null;
-                f.swallowing = null;
-                f.lastHitBy = null;
-                f.fsJokerFinisherAt = undefined;
-                for (const o of state.fighters) {
-                    if (o.grabbing === f.id)
-                        o.grabbing = null;
-                    if (o.swallowing === f.id)
-                        o.swallowing = null;
-                    if (o.commandGrab?.target === f.id)
-                        o.commandGrab = null;
-                }
-                // 王冠を持って撃墜されたら落とす (復活地点に落ちる。簡略化)。
-                f.itemThrowPending = null;
-                fighterDropAllHeldItems(state, f);
-                // クルールの新しいストックでは王冠は頭に戻る。場にあった自分の王冠
-                // (飛び道具・落とし物・他人の手持ち) は消える。
-                if (f.charId === "krool") {
-                    f.crown = "head";
-                    f.crownRespawnT = 0;
-                    state.projectiles = state.projectiles.filter((p) => !(p.kind === "crown" && (p.crownOwner ?? p.owner) === f.id));
-                    state.crownItems = state.crownItems.filter((it) => it.ownerId !== f.id);
-                    for (const o of state.fighters)
-                        if (o.heldCrownOf === f.id)
-                            o.heldCrownOf = null;
-                    // R.O.B.: 撃墜されたファイターのジャイロも消す (王冠と同型。復活時は
-                    // 新しいジャイロをため直す。本家は残るが、1 個制限の詰まりを避けるため)。
-                    state.gyroItems = state.gyroItems.filter((it) => it.ownerId !== f.id);
-                    for (const o of state.fighters)
-                        if (o.heldGyroOf === f.id) {
-                            o.heldGyroOf = null;
-                            o.heldGyroCharge = 0;
-                        }
-                }
+                fighterResetStockState(state, f);
             }
         }
         fighterSyncEdges(f, input);
@@ -28863,12 +28935,38 @@ function fighterTrainingCpuInput(state, self, behavior, t, level = 5) {
     // stand は無入力のまま。
     return input;
 }
+/** S-2911-NEW327: セーブステートで保存・復元する MatchState の可変部分。
+    ファイター／飛び道具以外 (設置物・アイテム・ステージ変形・風・酸・
+    風船・ボブ-omb・サドンデス進行等) も同じ状況を再現するために含める。
+    ルール設定 (stocks・制限時間・ハンデ等) は試合の設定なので含めない。 */
+const FIGHTER_TRAINING_SNAPSHOT_FIELDS = [
+    "platforms", "transformForm", "transformDisabled", "transformInitDone",
+    "stageFrictionMult", "windDir", "transformElectricCount", "windCycle",
+    "windDirLatched", "balloons", "balloonCycle", "acidPhase", "acidT",
+    "acidY", "acidPeakY", "acidCycle", "acidNextRise", "time", "over",
+    "winner", "timeoutWin", "noContest", "jokerFsDirect", "sds",
+    "lastKoDamage", "lastKoSlot", "steveMinePops", "crownItems", "gyroItems",
+    "bombItems", "arrowItems", "explosions", "steveBlocks", "steveTnts",
+    "steveCarts", "steveBenches", "steveBenchRespawns", "steveCartId",
+    "steveBlockSeq", "shake", "shakeKind", "countdown", "goTimer",
+    "suddenDeath", "blastScale", "blastLineScale", "suddenDeathT",
+    "suddenDeathParticipants", "superSuddenActive", "bobOmb", "bobOmbSpawned",
+    "bobOmbNextT", "slowmoT", "stepRemainder", "koZoom", "specialZoom",
+    "finishZoom", "finishZoomVictimId", "bellyBreak", "downKoCine", "hitZoom",
+    "finishing", "finishingFrame", "projId", "crowd",
+];
 function fighterCreateTrainingSnapshot(state) {
+    const extra = {};
+    const rec = state;
+    for (const k of FIGHTER_TRAINING_SNAPSHOT_FIELDS) {
+        extra[k] = rec[k] === undefined ? undefined : JSON.parse(JSON.stringify(rec[k]));
+    }
     return {
         fightTime: state.fightTime,
         frame: state.frame,
         fighters: JSON.parse(JSON.stringify(state.fighters)),
         projectiles: JSON.parse(JSON.stringify(state.projectiles)),
+        extra,
     };
 }
 function fighterApplyTrainingSnapshot(state, snap) {
@@ -28876,9 +28974,21 @@ function fighterApplyTrainingSnapshot(state, snap) {
     state.frame = snap.frame;
     state.fighters = JSON.parse(JSON.stringify(snap.fighters));
     state.projectiles = JSON.parse(JSON.stringify(snap.projectiles));
-    // 復元後の不整合を防ぐ: 復元時点より後のヒット・撃墜イベントは捨てる。
+    // S-2911-NEW327: 設置物・アイテム・ステージ状態も保存時点へ戻す。
+    // 保存後に置いたものは消え、保存時点にあったものが戻る。
+    if (snap.extra) {
+        const rec = state;
+        for (const k of FIGHTER_TRAINING_SNAPSHOT_FIELDS) {
+            if (k in snap.extra) {
+                rec[k] = snap.extra[k] === undefined ? undefined : JSON.parse(JSON.stringify(snap.extra[k]));
+            }
+        }
+    }
+    // 復元後の不整合を防ぐ: 復元時点より後のイベント類は捨てる。
     state.hitEvents = [];
     state.koEvents = [];
+    state.shieldBreaks = [];
+    state.techEvents = [];
 }
 function fighterGetActiveHitboxes(state, includeObjects = false) {
     const out = [];
@@ -29070,6 +29180,7 @@ module.exports = {
   FIGHTER_THROW_FRAMES,
   FIGHTER_TIPPER_KB,
   FIGHTER_TOP_KO_KINDS,
+  FIGHTER_TRAINING_SNAPSHOT_FIELDS,
   FIGHTER_VICTORY_POSES,
   FIGHTER_W,
   FIGHTER_WALK_SPEED,
@@ -29104,6 +29215,7 @@ module.exports = {
   fighterCircleHitsOnlyIntangible,
   fighterCircleHitsRect,
   fighterClankEligibleAttack,
+  fighterClearLedgeOnGrab,
   fighterClimbFromLedge,
   fighterConsumeGrabPickup,
   fighterCpuInputByLevel,
@@ -29224,11 +29336,14 @@ module.exports = {
   fighterRageKbMult,
   fighterReleaseCommandGrab,
   fighterReleaseThrow,
+  fighterResetStockState,
   fighterResignMatch,
   fighterResolveClank,
   fighterResolveZoneHit,
   fighterRobGyroActive,
+  fighterRollHeldItemDrop,
   fighterSamePlatforms,
+  fighterSdiAnalogMag,
   fighterSdiMagMult,
   fighterShareStock,
   fighterShieldBubble,
