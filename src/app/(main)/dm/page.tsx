@@ -58,7 +58,6 @@ function groupDisplayName(g: any, meId?: string): string {
 }
 
 export default function DMListPage() {
-  const router = useRouter();
   // DM一覧・グループ・申請はソケット (RealtimeConnector の refreshUnreadSoon)
   // で即時更新されるため、ポーリングは取りこぼし対策の保険のみ (10秒→30秒→60秒)。
   const { data, error: dmError, mutate } = useSWR("/api/dm", fetcher, { refreshInterval: 60000 });
