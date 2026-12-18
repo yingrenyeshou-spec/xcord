@@ -132,3 +132,18 @@ test("even capped or abnormal losses never exceed the loss cap before disconnect
   assert.equal(capTetrisLoss(20), 20);
   assert.equal(capTetrisLoss(99), 20);
 });
+
+test("rank bands match between server.js and tetrisRank.ts (VIP/魔境/神/桜井)", () => {
+  const server = read("../server.js");
+  const block = server.match(/const TETRIS_RANK_BANDS = \[([\s\S]*?)\];/)[1];
+  const serverBands = [...block.matchAll(/\[(\d+), "([^"]+)"\]/g)]
+    .map((m) => [Number(m[1]), m[2]]).reverse();
+  const tsBands = rank.TETRIS_RANK_BANDS.map((b) => [b.min, b.name]);
+  assert.deepEqual(tsBands, serverBands);
+  assert.equal(rank.tetrisRankOf(1799).name, "プラチナ");
+  assert.equal(rank.tetrisRankOf(1800).name, "VIP");
+  assert.equal(rank.tetrisRankOf(2350).name, "魔境まであと2-3勝");
+  assert.equal(rank.tetrisRankOf(3499).name, "神(3)");
+  assert.equal(rank.tetrisRankOf(3500).name, "桜井");
+  assert.equal(rank.tetrisNextRank(3500), null);
+});

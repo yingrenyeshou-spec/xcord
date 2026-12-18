@@ -815,6 +815,9 @@ app.prepare().then(() => {
     // (環境変数 CORS_ALLOWED_ORIGINS の追加待ちで対戦・ログインが
     // 弾かれないように。API 側 tetrisStandaloneAuth と同じ Origin)。
     "https://tetris-standalone.onrender.com",
+    // 移行先 (2026-12-18)。旧 Origin も残す (両サイト並行稼働のため)。
+    // API 側 tetrisStandaloneAuth / middleware.ts と同じリスト。
+    "https://tetris-standalone-s71a.onrender.com",
     ...(process.env.CORS_ALLOWED_ORIGINS || "").split(","),
   ]
     .filter((origin) => typeof origin === "string" && origin.length > 0)
@@ -10660,10 +10663,16 @@ const TETRIS_PROVISIONAL_GAMES = 10; // 認定戦 (K が大きい)
 // ゲスト戦の1日ゲイン上限は撤廃 (2026-12-16 ユーザー指示)。
 // 勝てば上限なく戦闘力が上がる。同一相手減衰・新規ゲスト相手の
 // 獲得減・8秒未満/無操作KO無効などの上限以外の対策は維持。
+// 段位帯 (2026-12-18): 1800からVIP→魔境→神→桜井。表示側 tetrisRank.ts と一致させること。
 const TETRIS_RANK_BANDS = [
-  [2500, "レジェンド"], [2300, "グランドマスター"], [2100, "マスター"],
-  [1900, "ダイヤ"], [1700, "プラチナ"], [1500, "ゴールド"],
-  [1300, "シルバー"], [1100, "ブロンズ"], [0, "アイアン"],
+  [3500, "桜井"], [3400, "神(3)"], [3300, "神(2)"],
+  [3200, "神(1)"], [3100, "宇宙最強"], [3000, "地元最強"],
+  [2900, "魔境卒業"], [2800, "魔境Lv.5"], [2700, "魔境Lv.4"],
+  [2600, "魔境Lv.3"], [2500, "魔境Lv.2"], [2400, "魔境Lv.1"],
+  [2300, "魔境まであと2-3勝"], [2200, "VIP街道爆進"], [2100, "一人前VIP"],
+  [2000, "VIP不安定層"], [1900, "VIP入りたて"], [1800, "VIP"],
+  [1700, "プラチナ"], [1500, "ゴールド"], [1300, "シルバー"],
+  [1100, "ブロンズ"], [0, "アイアン"],
 ];
 function tetrisRankName(rating) {
   for (const [min, name] of TETRIS_RANK_BANDS) if (rating >= min) return name;

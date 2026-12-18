@@ -25,10 +25,24 @@ export const TETRIS_RANK_BANDS: TetrisRankBand[] = [
   { min: 1300, name: "シルバー", title: "高速落下士", color: "#cbd5e1", gradient: "linear-gradient(135deg,#64748b,#e2e8f0)", icon: "⬜" },
   { min: 1500, name: "ゴールド", title: "テトリス使い", color: "#facc15", gradient: "linear-gradient(135deg,#a16207,#fde047)", icon: "🟨" },
   { min: 1700, name: "プラチナ", title: "Tスピン職人", color: "#5eead4", gradient: "linear-gradient(135deg,#0f766e,#5eead4)", icon: "🟩" },
-  { min: 1900, name: "ダイヤ", title: "盤面の支配者", color: "#67e8f9", gradient: "linear-gradient(135deg,#0369a1,#67e8f9)", icon: "🟦" },
-  { min: 2100, name: "マスター", title: "超高速の手", color: "#c084fc", gradient: "linear-gradient(135deg,#7e22ce,#c084fc)", icon: "🟪" },
-  { min: 2300, name: "グランドマスター", title: "積み神の弟子", color: "#fb7185", gradient: "linear-gradient(135deg,#9f1239,#fb7185)", icon: "🟥" },
-  { min: 2500, name: "レジェンド", title: "テトリ神", color: "#fbbf24", gradient: "linear-gradient(135deg,#b45309,#fbbf24 55%,#fff7cc)", icon: "👑" },
+  { min: 1800, name: "VIP", title: "VIPの門", color: "#67e8f9", gradient: "linear-gradient(135deg,#0369a1,#67e8f9)", icon: "🟦" },
+  { min: 1900, name: "VIP入りたて", title: "VIP新入り", color: "#38bdf8", gradient: "linear-gradient(135deg,#075985,#38bdf8)", icon: "🔷" },
+  { min: 2000, name: "VIP不安定層", title: "VIPの揺らぎ", color: "#818cf8", gradient: "linear-gradient(135deg,#3730a3,#818cf8)", icon: "🟣" },
+  { min: 2100, name: "一人前VIP", title: "一人前のVIP", color: "#c084fc", gradient: "linear-gradient(135deg,#7e22ce,#c084fc)", icon: "🟪" },
+  { min: 2200, name: "VIP街道爆進", title: "VIP街道を爆進中", color: "#e879f9", gradient: "linear-gradient(135deg,#a21caf,#e879f9)", icon: "💜" },
+  { min: 2300, name: "魔境まであと2-3勝", title: "魔境の入口", color: "#fb7185", gradient: "linear-gradient(135deg,#9f1239,#fb7185)", icon: "🟥" },
+  { min: 2400, name: "魔境Lv.1", title: "魔境の住人", color: "#f87171", gradient: "linear-gradient(135deg,#7f1d1d,#f87171)", icon: "🔴" },
+  { min: 2500, name: "魔境Lv.2", title: "魔境の住人", color: "#ef4444", gradient: "linear-gradient(135deg,#7f1d1d,#ef4444)", icon: "🔺" },
+  { min: 2600, name: "魔境Lv.3", title: "魔境の住人", color: "#dc2626", gradient: "linear-gradient(135deg,#450a0a,#dc2626)", icon: "🔻" },
+  { min: 2700, name: "魔境Lv.4", title: "魔境の住人", color: "#f97316", gradient: "linear-gradient(135deg,#7c2d12,#f97316)", icon: "🟧" },
+  { min: 2800, name: "魔境Lv.5", title: "魔境の深部", color: "#fb923c", gradient: "linear-gradient(135deg,#7c2d12,#fb923c)", icon: "🔶" },
+  { min: 2900, name: "魔境卒業", title: "魔境を卒業", color: "#facc15", gradient: "linear-gradient(135deg,#713f12,#facc15)", icon: "🎓" },
+  { min: 3000, name: "地元最強", title: "地元の頂点", color: "#fbbf24", gradient: "linear-gradient(135deg,#b45309,#fbbf24)", icon: "🏆" },
+  { min: 3100, name: "宇宙最強", title: "宇宙の頂点", color: "#a5f3fc", gradient: "linear-gradient(135deg,#164e63,#a5f3fc)", icon: "🌌" },
+  { min: 3200, name: "神(1)", title: "神の領域", color: "#fef08a", gradient: "linear-gradient(135deg,#854d0e,#fef08a)", icon: "✨" },
+  { min: 3300, name: "神(2)", title: "神の領域", color: "#fde68a", gradient: "linear-gradient(135deg,#92400e,#fde68a)", icon: "🌟" },
+  { min: 3400, name: "神(3)", title: "神の領域", color: "#fff7cc", gradient: "linear-gradient(135deg,#b45309,#fff7cc)", icon: "👑" },
+  { min: 3500, name: "桜井", title: "作る側", color: "#ffffff", gradient: "linear-gradient(135deg,#111827,#f8fafc)", icon: "🌸" },
 ];
 
 export function tetrisRankOf(rating: number): TetrisRankBand {
@@ -122,7 +136,7 @@ export type TetrisRatingDelta = {
   /** ゲストが絡む試合か / 自分がゲストか (2026-12-15)。 */
   guestMatch?: boolean;
   isGuest?: boolean;
-  /** 旧・勝者ゲイン倍率 (2026-12-17廃止。ゲストも登録も常に1)。 */
+  /** 新規ゲスト・同一IP対策で勝者ゲインに掛かった倍率 (1=通常)。 */
   gainMultiplier?: number;
   /** 相手側の増減 (結果画面で双方分を出す)。 */
   opponentName?: string;
