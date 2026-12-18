@@ -1767,11 +1767,15 @@ export async function GET(req: Request) {
   // 7日窓・作者キャップ・自分の投稿の除外もやめた。重複・欠落が起きない。
   if (scope === "recommended") {
     if (!meId) return NextResponse.json({ error: "未認証" }, { status: 401 });
-    const excludeIds = await getExcludeIds();
-    const hides = await prisma.feedHide.findMany({
-      where: { userId: meId },
-      select: { postId: true, authorId: true },
-    });
+    // ミュート／ブロック集合と「興味なし」設定は独立して取得できる。
+    // 直列待ちを避け、フィード初回表示のDB往復を1段減らす。
+    const [excludeIds, hides] = await Promise.all([
+      getExcludeIds(),
+      prisma.feedHide.findMany({
+        where: { userId: meId },
+        select: { postId: true, authorId: true },
+      }),
+    ]);
     const hiddenAuthorIds = new Set(hides.map((h) => h.authorId).filter((id): id is string => !!id));
     const hiddenPostIds = new Set(hides.map((h) => h.postId).filter((id): id is string => !!id));
     // (スタブ Prisma では findMany の戻り値が unknown 扱いになり、配列リテラル
@@ -1892,11 +1896,13 @@ export async function GET(req: Request) {
     }
     // 11:41 #2: ミュートワードに当たる投稿を除く (補充ループで 50 件まで集める)。
     const page = [...visibleBoosted, ...collected].slice(0, PAGE_SIZE);
-    await applyReactionSummaries(page, meId);
-    // 2026-12-08 0341 #1: おすすめ分岐にも可視返信件数の置き換えを適用する
-    // (1941 #9 の修正が汎用テールにしか無く、既定タブは生件数のままだった)。
-    await applyVisibleReplyCounts(page, meId, isAdmin, allowedAuthorIds, closeFriendOwnerIds, shapeExcludedIds);
-    await loadBookmarksFor(page);
+    // 反応・可視返信数・ブックマークは別々のフィールドを更新するため並列化。
+    // 従来は3つの集計処理が直列で、投稿本体の取得後に余分な待ちが発生していた。
+    await Promise.all([
+      applyReactionSummaries(page, meId),
+      applyVisibleReplyCounts(page, meId, isAdmin, allowedAuthorIds, closeFriendOwnerIds, shapeExcludedIds),
+      loadBookmarksFor(page),
+    ]);
     // 2026-12-06 日次 #18: scope=all と同じ {items, hasMore, nextCursor,
     // nextCursorId} を返す。51 件目があれば次ページあり。
     // 2026-12-14 連続スイープ 1941 #23: カーソルはブースト分を除いた
