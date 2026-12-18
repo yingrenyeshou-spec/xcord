@@ -203,11 +203,13 @@ export const CHAT_MODEL_OPTIONS: ChatModelOption[] = [
   },
   {
     id: "ext-horde-qwen35-35b",
-    label: "Qwen3.5 35B-A3B（検閲なし）",
-    hint: "35B級・検閲なし。混雑時は遅くなることがあります",
+    label: "Qwen3.8 Flash Next（AI Horde）",
+    hint: "長コンテキスト対応。混雑時は遅くなることがあります",
     provider: "aihorde",
     external: true,
-    apiModel: "koboldcpp/Qwen3.5-35B-A3B-heretic-v2",
+    // 旧: koboldcpp/Qwen3.5-35B-A3B-heretic-v2 は AI Horde のモデル一覧から
+    // 消えて 404 になっていたため、現在公開されているモデルへ差し替えた。
+    apiModel: "Qwen/Qwen3.8-Flash-Next",
     baseUrl: "https://oai.aihorde.net/v1",
     anonymousKey: "0000000000",
     timeoutMs: 180000,

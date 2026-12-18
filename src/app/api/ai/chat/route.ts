@@ -23,6 +23,7 @@ import { checkAiUserCap, AiCapExceededError } from "@/lib/aiProviderRouter";
 import { logger } from "@/lib/logger";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { signAiAnswer } from "@/lib/aiAnswerToken";
+import { getAiPersonaPrompt } from "@/lib/aiPersona";
 
 export const runtime = "nodejs";
 
@@ -324,7 +325,10 @@ export async function POST(req: Request) {
   }
   const rawMessages = Array.isArray(body.messages) ? body.messages : [];
   const modelOption = findChatModelOption(typeof body.model === "string" ? body.model : undefined);
-  const systemPrompt = modelOption.coding ? CODING_SYSTEM_PROMPT : BASE_SYSTEM_PROMPT;
+  // AIの性格（話し方）プリセット。未指定・"default" なら従来どおりの標準。
+  const personaPrompt = getAiPersonaPrompt(body.persona);
+  const personaSuffix = personaPrompt ? `\n\n[話し方・性格の指定]\n${personaPrompt}` : "";
+  const systemPrompt = (modelOption.coding ? CODING_SYSTEM_PROMPT : BASE_SYSTEM_PROMPT) + personaSuffix;
 
   const history: ChatMessage[] = rawMessages
     .filter((m: any) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
@@ -478,7 +482,7 @@ export async function POST(req: Request) {
     }
 
     type AgentMsg = ChatMessage | { role: "tool"; content: string; tool_call_id: string; name?: string };
-    const systemMessages: AgentMsg[] = [{ role: "system", content: AGENT_SYSTEM_PROMPT }];
+    const systemMessages: AgentMsg[] = [{ role: "system", content: AGENT_SYSTEM_PROMPT + personaSuffix }];
     if (selfContext) {
       systemMessages.push({ role: "system", content: SELF_ANALYSIS_SYSTEM_PROMPT });
       systemMessages.push({ role: "system", content: selfContext });
