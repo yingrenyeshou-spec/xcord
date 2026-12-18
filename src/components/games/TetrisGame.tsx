@@ -25,7 +25,7 @@
 // 座標系の前提: board は TOTAL_ROWS(22) 行で上 HIDDEN_ROWS(2) 行が
 // 隠し行。アクティブピースの x/y は board と同じ座標系。
 
-import { useCallback, useEffect, useRef, useState} from "react";
+import { memo, useCallback, useEffect, useRef, useState, type ReactElement } from "react";
 import dynamic from "next/dynamic";
 import {
 TetrisEngine,
@@ -184,18 +184,19 @@ drawCell(ctx, bx * CELL, vy * CELL, CELL, color, alpha);
 }
 }
 
-function drawBoard(
-canvas: HTMLCanvasElement | null,
-snap: TetrisSnapshot,
-flashRows: ReadonlySet<number>,
-flashAlpha: number,
-): void {
-const ctx = canvas?.getContext("2d");
-if (!canvas ||!ctx) return;
-ctx.clearRect(0, 0, BOARD_W, BOARD_H);
+// 背景 (地色 + グリッド) は変わらないので 1 回だけ作って drawImage で貼る。
+// 毎回 40 本の線を stroke し直すより安い。
+let boardBgCache: HTMLCanvasElement | null = null;
+function getBoardBg(): HTMLCanvasElement | null {
+if (boardBgCache) return boardBgCache;
+if (typeof document === "undefined") return null;
+const c = document.createElement("canvas");
+c.width = BOARD_W;
+c.height = BOARD_H;
+const ctx = c.getContext("2d");
+if (!ctx) return null;
 ctx.fillStyle = "#0b1220";
 ctx.fillRect(0, 0, BOARD_W, BOARD_H);
-// グリッド
 ctx.strokeStyle = "rgba(255,255,255,0.05)";
 ctx.lineWidth = 1;
 ctx.beginPath();
@@ -208,6 +209,25 @@ ctx.moveTo(0, j * CELL + 0.5);
 ctx.lineTo(BOARD_W, j * CELL + 0.5);
 }
 ctx.stroke();
+boardBgCache = c;
+return c;
+}
+
+function drawBoard(
+canvas: HTMLCanvasElement | null,
+snap: TetrisSnapshot,
+flashRows: ReadonlySet<number>,
+flashAlpha: number,
+): void {
+const ctx = canvas?.getContext("2d", { alpha: false });
+if (!canvas ||!ctx) return;
+const bg = getBoardBg();
+if (bg) {
+ctx.drawImage(bg, 0, 0);
+} else {
+ctx.fillStyle = "#0b1220";
+ctx.fillRect(0, 0, BOARD_W, BOARD_H);
+}
 // 固定ブロック (隠し行は描かない)
 for (let r = HIDDEN_ROWS; r < TOTAL_ROWS; r++) {
 const row = snap.board[r];
@@ -282,17 +302,6 @@ drawMiniPiece(ctx, kind, 0, i * 2 * MINI, i === 0? 1: 0.75);
 }
 }
 
-/** 描画スキップ判定用の軽い署名 (盤面＋ピース＋フェーズ)。 */
-function boardSig(snap: TetrisSnapshot): string {
-let s = `${snap.phase}|`;
-s += snap.active? `${snap.active.kind}${snap.active.rot},${snap.active.x},${snap.active.y}`: "none";
-s += `|${snap.ghostY}|${snap.hold?? "-"}|${snap.next.join("")}|`;
-for (const row of snap.board) {
-for (const c of row) s += c? c[0]: ".";
-}
-return s;
-}
-
 /** 消去フラッシュ用: LockEvent.clearedRows (board 行 index 0〜21)
  * を可視行番号 (0〜19) に変換する。隠し行 (0〜1) が消えた場合は
  * 描画範囲外なので除外する。 */
@@ -345,7 +354,7 @@ function ControlsTable({ bindings }: { bindings: TetrisKeyMap }) {
   );
 }
 
-export default function TetrisGame({ initialRoomCode, initialMode, versus }: TetrisGameProps = {}) {
+function TetrisGame({ initialRoomCode, initialMode, versus }: TetrisGameProps = {}) {
 // 招待リンク (?tetrisRoom=CODE) から来たときの部屋コード。
 // オンライン対戦の配線 (A班) が tetrisNet.joinRoom(initialRoomCode) で使う受け口。
 // B班は受け口だけ用意し、参加処理自体は実装しない。
@@ -418,7 +427,7 @@ const prevLevelRef = useRef(1);
 // このゲームの結果はまだ 1 回も報告していない (Snake.tsx #19 と同じ)。
 const reportedRef = useRef(false);
 const flashRef = useRef<{ rows: Set<number>; until: number}>({ rows: new Set(), until: 0});
-const lastSigRef = useRef("");
+const lastSigRef = useRef(-1);
 const lastHoldSigRef = useRef("");
 const lastNextSigRef = useRef("");
 // キー長押し (DAS / ARR) の状態。
@@ -504,7 +513,7 @@ reportedRef.current = false;
 prevLevelRef.current = 1;
 lastScoreRef.current = 0;
 flashRef.current = { rows: new Set(), until: 0};
-lastSigRef.current = "";
+lastSigRef.current = -1;
 next.start();
 setHud({ score: 0, lines: 0, level: 1, combo: 0, b2b: false, lastClear: null});
 setPhase("playing");
@@ -540,7 +549,7 @@ reportedRef.current = false;
 prevLevelRef.current = 1;
 lastScoreRef.current = 0;
 flashRef.current = { rows: new Set(), until: 0};
-lastSigRef.current = "";
+lastSigRef.current = -1;
 lastHoldSigRef.current = "";
 lastNextSigRef.current = "";
 ensureTetrisAudio();
@@ -587,7 +596,7 @@ reportedRef.current = false;
 prevLevelRef.current = 1;
 lastScoreRef.current = 0;
 flashRef.current = { rows: new Set(), until: 0 };
-lastSigRef.current = "";
+lastSigRef.current = -1;
 lastHoldSigRef.current = "";
 lastNextSigRef.current = "";
 prevPhaseRef.current = "idle";
@@ -757,30 +766,36 @@ if (!eng.softDrop()) break;
 // 勝敗決定後 (locked) は tick 自体を止め、盤面をそのまま凍らせる。
 const ev = versusLockedRef.current ? null : eng.tick(now);
 if (ev) handleLockEvent(ev);
+// 毎フレームのスナップショット生成 (盤面コピー + ゴースト計算) は、
+// 状態が変わったフレームだけにする。署名は配列も文字列も作らない。
+const phaseNow = eng.currentPhase;
+const key = eng.stateKey();
+const flashing = now < flashRef.current.until;
+const v = versusRef.current;
+const sendDue = !!v && phaseNow === "playing" && now - lastVersusSentRef.current >= VERSUS_SNAPSHOT_MS;
+const phaseChanged = phaseNow!== prevPhaseRef.current;
+const changed = key!== lastSigRef.current;
+if (!phaseChanged &&!changed &&!flashing &&!sendDue) return;
 const snap = eng.getSnapshot();
 // フェーズ変化 (over への遷移で 1 回だけ報告)。
-if (snap.phase!== prevPhaseRef.current) {
+if (phaseChanged) {
 prevPhaseRef.current = snap.phase;
 setPhase(snap.phase);
 if (versusRef.current) versusRef.current.onPhaseChange(snap.phase);
 else if (snap.phase === "over") reportGameOver();
 }
 // 対戦中は自分のスナップショットを 100ms 間隔で送る (契約の 10Hz 上限)。
-const v = versusRef.current;
 if (v && phaseRef.current === "playing" && now - lastVersusSentRef.current >= VERSUS_SNAPSHOT_MS) {
 lastVersusSentRef.current = now;
 v.onSnapshot(snap);
 }
 // 描画: 署名が変わったフレーム＋フラッシュ中だけ描く。
-const sig = boardSig(snap);
-const flashing = now < flashRef.current.until;
-if (sig!== lastSigRef.current || flashing) {
-lastSigRef.current = sig;
+if (changed || flashing) {
+lastSigRef.current = key;
 const alpha = flashing
 ? Math.max(0, (flashRef.current.until - now) / FLASH_MS) * 0.85
 : 0;
 drawBoard(boardRef.current, snap, flashRef.current.rows, alpha);
-}
 const holdSig = `${snap.hold?? "-"}|${snap.canHold}`;
 if (holdSig!== lastHoldSigRef.current) {
 lastHoldSigRef.current = holdSig;
@@ -790,6 +805,7 @@ const nextSig = snap.next.join("");
 if (nextSig!== lastNextSigRef.current) {
 lastNextSigRef.current = nextSig;
 drawNext(nextRef.current, snap.next);
+}
 }
 };
 raf = requestAnimationFrame(loop);
@@ -1618,3 +1634,29 @@ className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white/80 ho
 </div>
 );
 }
+
+// 親 (TetrisOnline / TetrisCpu) は相手の盤面などで 10Hz 前後に再描画される。
+// コールバックは親側で安定 (useCallback) なので、実際に使う値が変わったとき
+// だけ再描画すれば足りる。盤面そのものは Canvas に直接描くため影響しない。
+function areTetrisGamePropsEqual(a: TetrisGameProps, b: TetrisGameProps): boolean {
+  if (a.initialMode !== b.initialMode || a.initialRoomCode !== b.initialRoomCode) return false;
+  const x = a.versus;
+  const y = b.versus;
+  if (x === y) return true;
+  if (!x || !y) return false;
+  return (
+    x.seed === y.seed &&
+    x.startSignal === y.startSignal &&
+    x.garbageSignal === y.garbageSignal &&
+    x.locked === y.locked &&
+    x.onLockEvent === y.onLockEvent &&
+    x.onSnapshot === y.onSnapshot &&
+    x.onPhaseChange === y.onPhaseChange
+  );
+}
+
+// (引数の既定値 `= {}` があると memo が props 型を推論できないため明示する)
+export default memo(
+  TetrisGame as (props: TetrisGameProps) => ReactElement | null,
+  areTetrisGamePropsEqual,
+);

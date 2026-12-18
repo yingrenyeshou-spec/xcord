@@ -1059,6 +1059,42 @@ export class TetrisEngine {
     };
   }
 
+  /** 現在のフェーズ (getSnapshot のコピーなしで読める)。 */
+  get currentPhase(): TetrisSnapshot["phase"] {
+    return this.phase;
+  }
+
+  /**
+   * 描画が変わるかを調べるための 32bit 署名 (盤面・落下中ミノ・ホールド・NEXT・フェーズ)。
+   * 配列も文字列も作らないので毎フレーム呼んでもGCが出ない。ゴーストは盤面と
+   * 落下中ミノから決まるため含めない。署名が前回と同じなら描画をまるごと省ける。
+   */
+  stateKey(): number {
+    let h = 2166136261;
+    for (let r = 0; r < TOTAL_ROWS; r++) {
+      const row = this.board[r];
+      for (let x = 0; x < COLS; x++) {
+        const c = row[x];
+        h = Math.imul(h ^ (c === null ? 0 : c.charCodeAt(0)), 16777619);
+      }
+    }
+    const a = this.active;
+    if (a) {
+      h = Math.imul(h ^ a.kind.charCodeAt(0), 16777619);
+      h = Math.imul(h ^ (a.rot + 1), 16777619);
+      h = Math.imul(h ^ (a.x + 8), 16777619);
+      h = Math.imul(h ^ (a.y + 8), 16777619);
+    } else {
+      h = Math.imul(h ^ 0x55, 16777619);
+    }
+    h = Math.imul(h ^ (this.holdKind === null ? 0 : this.holdKind.charCodeAt(0)), 16777619);
+    h = Math.imul(h ^ (this.canHoldFlag ? 1 : 2), 16777619);
+    const n = Math.min(NEXT_COUNT, this.queue.length);
+    for (let i = 0; i < n; i++) h = Math.imul(h ^ this.queue[i].charCodeAt(0), 16777619);
+    h = Math.imul(h ^ (this.phase.charCodeAt(0) + this.phase.length), 16777619);
+    return h >>> 0;
+  }
+
   getSnapshot(): TetrisSnapshot {
     return {
       board: this.board.map((row) => row.slice()),

@@ -103,6 +103,52 @@ function IncomingBar({ lines }: { lines: number }) {
   );
 }
 
+type CpuSink = (snap: TetrisVersusSnapshot | null) => void;
+
+/** CPU 側の盤面・スコア表示。10Hz で変わる表示状態をここだけに閉じ込め、
+ *  自分の盤面 (TetrisGame) を含む親が再描画されないようにする。 */
+function CpuPanel({
+  label,
+  koed,
+  registerSink,
+}: {
+  label: string;
+  koed: boolean;
+  registerSink: (sink: CpuSink | null) => void;
+}) {
+  const [snap, setSnap] = useState<TetrisVersusSnapshot | null>(null);
+  useEffect(() => {
+    registerSink(setSnap);
+    return () => registerSink(null);
+  }, [registerSink]);
+  return (
+    <div className="w-[140px] shrink-0 text-center">
+      <div className="text-xs font-bold text-white/70">CPU ({label})</div>
+      <div className="relative mx-auto mt-1 w-fit">
+        <CpuBoard snap={snap} />
+        {koed && (
+          <div className="absolute inset-0 flex items-center justify-center rounded-xl bg-black/60">
+            <span className="text-lg font-black text-red-400">KO</span>
+          </div>
+        )}
+      </div>
+      <div className="mt-2 grid grid-cols-2 gap-1 text-center">
+        <div className="rounded-lg bg-white/5 px-1 py-1">
+          <div className="text-[10px] text-white/60">スコア</div>
+          <div className="text-sm font-black tabular-nums">{snap?.score ?? 0}</div>
+        </div>
+        <div className="rounded-lg bg-white/5 px-1 py-1">
+          <div className="text-[10px] text-white/60">ライン</div>
+          <div className="text-sm font-black tabular-nums">{snap?.lines ?? 0}</div>
+        </div>
+      </div>
+      {(snap?.pendingGarbage ?? 0) > 0 && (
+        <p className="mt-1 text-[11px] font-bold text-red-300">ガベージ +{snap?.pendingGarbage ?? 0}</p>
+      )}
+    </div>
+  );
+}
+
 export default function TetrisCpu({ onExit }: { onExit: () => void }) {
   const [level, setLevel] = useState<CpuLevel>(2);
   const [record, setRecord] = useState<CpuRecord>({ win: 0, lose: 0 });
@@ -117,7 +163,7 @@ export default function TetrisCpu({ onExit }: { onExit: () => void }) {
     at: number;
   } | null>(null);
   const [incoming, setIncoming] = useState(0);
-  const [cpuSnap, setCpuSnap] = useState<TetrisVersusSnapshot | null>(null);
+  const [cpuFinalScore, setCpuFinalScore] = useState(0);
   const [outcome, setOutcome] = useState<"win" | "lose" | null>(null);
   const [myScore, setMyScore] = useState(0);
 
@@ -129,6 +175,16 @@ export default function TetrisCpu({ onExit }: { onExit: () => void }) {
   const sentToMeRef = useRef(0);
   const signalTickRef = useRef(0);
   const finishedRef = useRef(false);
+  const cpuSinkRef = useRef<CpuSink | null>(null);
+  const cpuScoreRef = useRef(0);
+  const registerSink = useCallback((sink: CpuSink | null) => {
+    cpuSinkRef.current = sink;
+  }, []);
+  const publishCpu = useCallback((eng: TetrisEngine) => {
+    const v = eng.toVersusSnapshot();
+    cpuScoreRef.current = v.score;
+    cpuSinkRef.current?.(v);
+  }, []);
 
   useEffect(() => {
     const lv = loadCpuLevel();
@@ -151,6 +207,7 @@ export default function TetrisCpu({ onExit }: { onExit: () => void }) {
       result === "win" ? { win: rec.win + 1, lose: rec.lose } : { win: rec.win, lose: rec.lose + 1 };
     saveCpuRecord(lv, next);
     setRecord(next);
+    setCpuFinalScore(cpuScoreRef.current);
     setOutcome(result);
     setStage("result");
   }, []);
@@ -162,7 +219,8 @@ export default function TetrisCpu({ onExit }: { onExit: () => void }) {
     cpuRef.current = null;
     setGarbageSignal(null);
     setIncoming(0);
-    setCpuSnap(null);
+    cpuScoreRef.current = 0;
+    cpuSinkRef.current?.(null);
     setOutcome(null);
     setMyScore(0);
     setStartTick(0);
@@ -179,14 +237,14 @@ export default function TetrisCpu({ onExit }: { onExit: () => void }) {
       const eng = new TetrisEngine((Math.random() * 2147483646 + 1) | 0);
       eng.start();
       cpuRef.current = eng;
-      setCpuSnap(eng.toVersusSnapshot());
+      publishCpu(eng);
       setStartTick((t) => t + 1);
       setStage("playing");
       return;
     }
     const id = setTimeout(() => setCountdown((c) => c - 1), 1000);
     return () => clearTimeout(id);
-  }, [stage, countdown]);
+  }, [stage, countdown, publishCpu]);
 
   // CPU の思考・操作ループ。
   useEffect(() => {
@@ -198,6 +256,7 @@ export default function TetrisCpu({ onExit }: { onExit: () => void }) {
     let pendingHold = false;
     let nextActAt = performance.now() + cfg.thinkMs;
     let lastView = 0;
+    let lastKey = -1;
 
     const onCpuLock = (ev: LockEvent | null) => {
       if (!ev) return;
@@ -221,7 +280,7 @@ export default function TetrisCpu({ onExit }: { onExit: () => void }) {
       const now = performance.now();
       onCpuLock(eng.tick(now));
       if (eng.isGameOver()) {
-        setCpuSnap(eng.toVersusSnapshot());
+        publishCpu(eng);
         finish("win");
         return;
       }
@@ -271,20 +330,26 @@ export default function TetrisCpu({ onExit }: { onExit: () => void }) {
               nextActAt = now + cfg.stepMs;
             }
             if (eng.isGameOver()) {
-              setCpuSnap(eng.toVersusSnapshot());
+              publishCpu(eng);
               finish("win");
               return;
             }
           }
         }
       }
+      // 表示は 10Hz まで。盤面が変わったときだけ更新 (変化なしでも 500ms ごとに
+      // スコア類を同期)。署名は配列を作らないので毎回呼んでも軽い。
       if (now - lastView >= 100) {
-        lastView = now;
-        setCpuSnap(eng.toVersusSnapshot());
+        const key = eng.stateKey();
+        if (key !== lastKey || now - lastView >= 500) {
+          lastKey = key;
+          lastView = now;
+          publishCpu(eng);
+        }
       }
-    }, 16);
+    }, 25);
     return () => clearInterval(id);
-  }, [stage, finish]);
+  }, [stage, finish, publishCpu]);
 
   // 自分の盤面からのフック。
   const handleLockEvent = useCallback((ev: LockEvent) => {
@@ -385,32 +450,7 @@ export default function TetrisCpu({ onExit }: { onExit: () => void }) {
             <div className={`min-w-0 shrink-0 ${stage === "result" ? "pointer-events-none grayscale" : ""}`}>
               <TetrisGame key={`tetris-cpu-${matchKey}`} versus={versus} />
             </div>
-            <div className="w-[140px] shrink-0 text-center">
-              <div className="text-xs font-bold text-white/70">CPU ({cfg.label})</div>
-              <div className="relative mx-auto mt-1 w-fit">
-                <CpuBoard snap={cpuSnap} />
-                {stage === "result" && outcome === "win" && (
-                  <div className="absolute inset-0 flex items-center justify-center rounded-xl bg-black/60">
-                    <span className="text-lg font-black text-red-400">KO</span>
-                  </div>
-                )}
-              </div>
-              <div className="mt-2 grid grid-cols-2 gap-1 text-center">
-                <div className="rounded-lg bg-white/5 px-1 py-1">
-                  <div className="text-[10px] text-white/60">スコア</div>
-                  <div className="text-sm font-black tabular-nums">{cpuSnap?.score ?? 0}</div>
-                </div>
-                <div className="rounded-lg bg-white/5 px-1 py-1">
-                  <div className="text-[10px] text-white/60">ライン</div>
-                  <div className="text-sm font-black tabular-nums">{cpuSnap?.lines ?? 0}</div>
-                </div>
-              </div>
-              {(cpuSnap?.pendingGarbage ?? 0) > 0 && (
-                <p className="mt-1 text-[11px] font-bold text-red-300">
-                  ガベージ +{cpuSnap?.pendingGarbage ?? 0}
-                </p>
-              )}
-            </div>
+            <CpuPanel label={cfg.label} koed={stage === "result" && outcome === "win"} registerSink={registerSink} />
           </div>
 
           {stage === "countdown" && (
@@ -427,7 +467,7 @@ export default function TetrisCpu({ onExit }: { onExit: () => void }) {
                 {outcome === "win" ? "🏆 WIN!" : "LOSE…"}
               </div>
               <p className="text-xs text-white/75">
-                あなたのスコア {myScore} ／ CPU {cpuSnap?.score ?? 0}（{cfg.label}: {record.win}勝 {record.lose}敗）
+                あなたのスコア {myScore} ／ CPU {cpuFinalScore}（{cfg.label}: {record.win}勝 {record.lose}敗）
               </p>
               <div className="flex flex-wrap items-center justify-center gap-2">
                 <button
