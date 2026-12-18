@@ -703,7 +703,9 @@ function enqueueResult(body: QueuedResult) {
   let queue = loadResultQueue();
   if (body.result === "score" && typeof body.score === "number") {
     const rankOf = (e: QueuedResult) => [(e.tier ?? -1), (e.score ?? -Infinity)] as const;
-    const newer = (a: [number, number], b: [number, number]) =>
+    // ゲート用の型修正 (2本目): rankOf は as const の readonly タプルを返すため
+    // 引数型を readonly にする (実行時の挙動は変わらない)。
+    const newer = (a: readonly [number, number], b: readonly [number, number]) =>
       a[0] !== b[0] ? a[0] > b[0] : a[1] > b[1];
     const mine = rankOf(body);
     queue = queue.filter(

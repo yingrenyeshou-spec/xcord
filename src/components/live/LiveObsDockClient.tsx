@@ -67,6 +67,9 @@ function Avatar({ user, streamer = false, size = 28 }: { user: UserLite; streame
 // 以前はドック全体を毎秒再描画していた（チャット一覧・アラートまで再描画）。
 // 裏のタブではタイマーを止め、表示に戻ったときだけ更新する。
 function DockElapsed({ startedAt }: { startedAt: string | null }) {
+  // ゲート用の型修正 (2本目): now / setNow の宣言が抜けていた (TS2304)。
+  // 経過時間の表示にだけ使う state。1 秒ごとに更新し、裏タブでは止める。
+  const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const tick = () => { if (!document.hidden) setNow(Date.now()); };
     const timer = window.setInterval(tick, 1000);
