@@ -51,6 +51,7 @@ import { ControlsLegend, DamageDigits, FullscreenButton, MoveList, PadConfigSect
 import { FRAME_MATERIAL_EXCLUDED, FRAME_MOVE_NAME, FRAME_STATE_NAME } from "./fighter/shared/frameTables";
 import { drawCannonballShotFx, drawKroolCannonFx, kroolCannonRecoilPx } from "./fighter/shared/kroolCannonFx";
 import { ensureSpriteAnchors, spriteAnchorOffsetX, spriteAnchorX } from "./fighter/shared/spriteAnchors";
+import { FIGHTER_SELECT_CSS } from "./fighter/shared/selectUi";
 import { RENDER_CACHE, getCachedFighterRender, getFighterRender, loadFighterRender, fetchWithTimeout } from "./fighter/shared/renderLoader";
 import { playFighterSfx, isFighterMuted, setFighterMuted, ensureFighterAudio, type FighterSfxKind } from "@/lib/fighterSounds";
 import { loadKoStars, recordMatchKoStars, koStarsShown } from "@/lib/fighterKoStars";
@@ -18615,7 +18616,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
   const pauseCamBlocked = isFinalSmashActive(stateRef.current);
 
   return (
-    <div ref={wrapRef} className="game-shell fg-wrap fg-wrap-online">
+    <div ref={wrapRef} className={`${phase === "lobby" || phase === "waiting" ? "fg-select" : "game-shell"} fg-wrap fg-wrap-online`}>
       {/* フルスクリーン中の着信・DM・通知バナー用ホスト（通常時は描画しない） */}
       <TopBannerCenter placement="fullscreen" />
       {/* 2026-11-24 calls-persist A: フルスクリーン中の通話ミニバー（ボイス／DM通話の操作用。通話中のみ描画） */}
@@ -18720,7 +18721,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
 @keyframes fg-rank-up { 0% { transform: translateY(8px) scale(0.8); opacity: 0; } 55% { transform: translateY(0) scale(1.12); opacity: 1; } 100% { transform: scale(1); opacity: 1; } }
 .fg-rank-up { animation: fg-rank-up 0.55s cubic-bezier(0.2, 1.4, 0.4, 1) both; }
 .fg-slash-sweep { pointer-events: none; position: absolute; top: -25%; bottom: -25%; width: 140px; transform: skewX(-20deg); background: linear-gradient(90deg, transparent, rgba(255,255,255,0.85) 45%, rgba(255,255,255,0.15) 60%, transparent); animation: fg-slash-sweep 0.8s ease-out forwards; }
-`}</style>
+`}{FIGHTER_SELECT_CSS}</style>
       {/* O-BGM: オンライン対戦のトースト通知 (マッチング成立・試合開始・結果)。 */}
       {onlineToast && (
         <div className="pointer-events-none fixed left-1/2 top-16 z-50 -translate-x-1/2">

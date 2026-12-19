@@ -50,6 +50,7 @@ import { ControlsLegend, DamageDigits, FullscreenButton, MoveList, PadConfigSect
 import { FRAME_MATERIAL_EXCLUDED, FRAME_MOVE_NAME, FRAME_STATE_NAME } from "./fighter/shared/frameTables";
 import { drawCannonballShotFx, drawKroolCannonFx, kroolCannonRecoilPx } from "./fighter/shared/kroolCannonFx";
 import { ensureSpriteAnchors, spriteAnchorOffsetX, spriteAnchorX } from "./fighter/shared/spriteAnchors";
+import { FIGHTER_SELECT_CSS } from "./fighter/shared/selectUi";
 import { DISPLAY_STEP_SECONDS, applyLocalDisplayInterp, captureFighterPoses, captureProjectilePoses, type DisplayPose } from "@/lib/fighterInterp";
 import { RENDER_CACHE, RENDER_FAILED, getCachedFighterRender, getFighterRender, loadFighterRender, subscribeFighterRender } from "./fighter/shared/renderLoader";
 import { applyCStickInput, loadCtlSettings, saveCtlSettings, loadCustomBalance, saveCustomBalance, ControlSettingsSection, type CtlSettings, type CustomBalanceMap } from "./FighterControlSettings";
@@ -4319,7 +4320,7 @@ function VersusScreen({ versus, done, onSkip }: { versus: VersusInfo; loaded: nu
     return () => clearTimeout(t);
   }, [done]);
   return (
-    <div onClick={onSkip} className="game-shell relative overflow-hidden rounded-3xl ring-1 ring-white/15 fg-fade-up" role="button" aria-label="VS" tabIndex={0}
+    <div onClick={onSkip} className="fg-vs relative overflow-hidden rounded-2xl ring-1 ring-black/40 fg-fade-up" role="button" aria-label="VS" tabIndex={0}
       onKeyDown={(e) => { if (e.code === "Enter" || e.code === "Space") { e.preventDefault(); onSkip(); } }}>
       <div className="absolute inset-0 bg-gradient-to-b from-[#0b1020] via-[#141024] to-[#0b1020]" />
       {players.map((p, i) => (
@@ -16629,12 +16630,12 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
 .fg-winner-tint { pointer-events: none; position: absolute; inset: 0; opacity: 0.16; }
 @keyframes fg-slash-sweep { 0% { left: -30%; opacity: 0.9; } 60% { opacity: 0.9; } 100% { left: 115%; opacity: 0; } }
 .fg-slash-sweep { pointer-events: none; position: absolute; top: -25%; bottom: -25%; width: 140px; transform: skewX(-20deg); background: linear-gradient(90deg, transparent, rgba(255,255,255,0.85) 45%, rgba(255,255,255,0.15) 60%, transparent); animation: fg-slash-sweep 0.8s ease-out forwards; }
-`}</style>
+`}{FIGHTER_SELECT_CSS}</style>
       {phase === "select" && (
-        <div className="game-shell rounded-3xl ring-1 ring-white/15 p-4 space-y-4 fg-fade-up">
+        <div className="fg-select p-4 space-y-4">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
-              <div className="fg-font text-white font-black text-2xl tracking-wide">スマッシュ対戦</div>
+              <div className="fg-font fg-select-heading text-3xl font-black tracking-wide">スマッシュ<span className="text-red-600">対戦</span></div>
             </div>
             <div className="flex shrink-0 items-center gap-2">
               <FullscreenButton isFullscreen={isFullscreen} onToggle={toggleFullscreen} />
@@ -16684,7 +16685,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
 
           {selStep === "rules" && (
             <div className="game-chip rounded-2xl p-4 text-sm space-y-3">
-              <div className="pt-1 text-base font-black tracking-wide text-white">対戦形式</div>
+              <div className="fg-font fg-select-heading pt-1 text-lg font-black tracking-wide">対戦形式</div>
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-sm font-bold text-white">人数</span>
                 {(["cpu", "two", "ffa", "training"] as Mode[]).map((m) => (
@@ -16701,7 +16702,7 @@ export default function FighterGame({ initialMode, onBackToTitle, onGoOnline, de
               </div>
               {/* V-0106-NEW12: 本家は数字のみ表示・クリックでメニュー・藍→赤。
                   スライダー＋ラベル表示はやめる。 */}
-              <div className="mt-1 border-t border-white/10 pt-3 text-base font-black tracking-wide text-white">基本ルール</div>
+              <div className="fg-font fg-select-heading mt-1 border-t border-black/15 pt-3 text-lg font-black tracking-wide">基本ルール</div>
               <div className="relative flex flex-wrap items-center gap-1.5">
                 <span className="text-sm font-bold text-white">CPU Lv.</span>
                 <button
