@@ -40,8 +40,10 @@ export async function PUT(req: Request) {
   const userId = await requireUserId();
   if (!userId) return unauth();
 
-  // 2026-11-27 0941 #11: アカウント同期の書き込みにも軽いレート制限を付ける (10回/分)。
-  if (isRateLimited(`account:progress:${userId}`, 10, 60_000)) {
+  // 2026-11-27 0941 #11: アカウント同期の書き込みにも軽いレート制限を付ける。
+  // 2026-12-19: ミラー同期で bundle が増えたため 10回/分 → 60回/分
+  // (ログイン直後の全 bundle push とプレイ中の変更 push が当たらないように)。
+  if (isRateLimited(`account:progress:${userId}`, 60, 60_000)) {
     return err(429, "進捗の保存回数が多すぎます。しばらく待ってからお試しください");
   }
 

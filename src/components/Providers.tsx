@@ -2,7 +2,7 @@
 import { SessionProvider, useSession } from "next-auth/react";
 import { SWRConfig } from "swr";
 import { useEffect, useRef } from "react";
-import { migrateLocalToServer } from "@/lib/accountSync";
+import { migrateLocalToServer, syncAccountMirror } from "@/lib/accountSync";
 import SiteRedirectBanner from "@/components/SiteRedirectBanner";
 
 /** ログイン時に一度だけ、localStorage の進捗・下書きをサーバーへ取り込む。
@@ -17,7 +17,12 @@ function AccountSyncBootstrap() {
     if (status !== "authenticated" || !userId) return;
     if (triedForRef.current === userId) return;
     triedForRef.current = userId;
-    void migrateLocalToServer(userId).catch(() => {});
+    // 初回取り込みの後、ゲーマーレベル等のミラー同期 (サーバー⇄localStorage
+    // マージ＋変更監視) を開始する。サイト移行・端末変更でも続きから遊べる。
+    void migrateLocalToServer(userId)
+      .catch(() => {})
+      .then(() => syncAccountMirror(userId))
+      .catch(() => {});
   }, [status, userId]);
   return null;
 }

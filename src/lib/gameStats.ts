@@ -1,5 +1,8 @@
 // ミニゲーム共通の戦績・経験値・実績・デイリーチャレンジ。
-// すべて localStorage のみ (サーバー通信・DB マイグレーションなし)。
+// 保存は localStorage (xcord.gamestats.v1)。ログイン時は accountSync の
+// アカウントミラー同期がサーバー (GameProgress game="gamestats") と
+// 「XP・戦績は減らさない」マージで双方向同期するため、サイト移行や
+// 端末変更でもゲーマーレベルは引き継がれる (2026-12-19)。
 // localStorage が使えない環境 (プライベートモード等) でもゲーム自体は遊べるよう、
 // すべての読み書きを try/catch で包み、失敗時はメモリ上の値で動く。
 
@@ -225,6 +228,13 @@ function saveStats(stats: GameStats) {
 }
 
 export function resetStats() {
+  // アカウントミラー同期へ明示リセットを伝えるマーカー。これが無いと
+  // 「XPは減らさない」マージでリセット前の値が復活してしまう。
+  try {
+    window.localStorage.setItem("xcord.gamestats.resetAt", String(Date.now()));
+  } catch {
+    /* noop */
+  }
   saveStats(defaultStats());
   // 未送信キューと送信済みスコアも消す。残すとリセット後に旧記録が
   // 再投稿されて復活したり、旧ベスト未満の新記録が二度と送られなくなる。

@@ -568,3 +568,512 @@ export function flushPendingSaves(): void {
     if (entry?.dirty) putDraftNow(lastSeenDraftUserId, entry.draft);
   }
 }
+
+// --------- アカウントミラー同期 (2026-12-19) ---------
+// 背景: ゲーマーレベル (XP・戦績・実績 = xcord.gamestats.v1) やフォートナイトの
+// 所有コスメ・V-Bucks、スマブラの名前プロフィール等は localStorage のみにあり、
+// migrateLocalToServer の初回取り込み後も継続保存されず、サーバー値の読み戻しも
+// 無かった。そのためサイト移行 (origin 変更) でレベルが 1 からになった。
+// 対策: ゲーム本体を書き換えず、登録した localStorage キーを束 (bundle) ごとに
+// GameProgress へミラーする。ログイン時にサーバーとマージして localStorage へ
+// 書き戻し、以後は変更を監視してデバウンス付きで push する。ゲスト時は従来通り
+// localStorage のみで動き、ログイン時にアカウントへ引き継ぐ (owner 不一致の
+// 場合だけ、別アカウントのローカル値を取り込まない)。
+// マージ方針: XP・ベスト・所有物は「減らさない」(max / union)、残高や設定は
+// 新しい方 (LWW)。明示リセットは gamestats.resetAt マーカーで伝播する。
+
+export type MirrorStrategy = "lww" | "max" | "union" | "gamestats";
+type MirrorKeySpec = { key?: string; prefix?: string; strategy?: MirrorStrategy };
+
+export const MIRROR_BUNDLES: Record<string, MirrorKeySpec[]> = {
+  // ゲーマーレベル・XP・戦績・実績・デイリー (減らさない)
+  gamestats: [
+    { key: "xcord.gamestats.v1", strategy: "gamestats" },
+    { key: "xcord.gamestats.resetAt" },
+  ],
+  // フォートナイト: 所有物は union、残高・設定は LWW
+  "fortnite-account": [
+    { key: "xcord:fortnite:cosmetics", strategy: "union" },
+    { key: "xcord:fortnite:archived", strategy: "union" },
+    { key: "xcord:fortnite:currency" },
+    { key: "xcord:fortnite:battlepass", strategy: "union" },
+    { key: "xcord:fortnite:quests", strategy: "union" },
+    { key: "xcord:fortnite:emotes", strategy: "union" },
+    { key: "xcord:fortnite:jamtracks", strategy: "union" },
+    { key: "xcord:fortnite:bgm-owned", strategy: "union" },
+    { key: "xcord:fortnite:shop:purchases", strategy: "union" },
+    { key: "xcord:fortnite:shop:returnTickets", strategy: "union" },
+    { key: "xcord:fortnite:shop:free-claimed", strategy: "union" },
+    { key: "xcord:fortnite:shop:wishlist" },
+    { key: "xcord:fortnite:winterfest2026:opened", strategy: "union" },
+    { key: "xcord:fortnite:doomsday:faction" },
+    { key: "xcord:fortnite:doom-drop", strategy: "union" },
+    { key: "xcord:fortnite:first-win", strategy: "max" },
+    { key: "xcord:fortnite-stats", strategy: "union" },
+    { key: "xcord:fortnite:creative:islands", strategy: "union" },
+    { key: "xcord:fortnite:creative:settings" },
+    { key: "xcord:fortnite:compete:bookmarks", strategy: "union" },
+    { key: "xcord:fortnite:compete:registrations", strategy: "union" },
+    { key: "xcord:fortnite:settings" },
+    { key: "xcord:fortnite:automaticActions" },
+    { key: "xcord:fortnite:lastMode" },
+    { key: "xcord:fortnite:strawHat" },
+  ],
+  // スマブラ: 名前プロフィール・キー設定・ルールセット・ゴールド等
+  "fighter-account": [
+    { key: "xcord:fighter:name-profiles", strategy: "union" },
+    { key: "xcord:fighter:keyconfig" },
+    { key: "fighterControlSettings.v1" },
+    { key: "fighterPadMapping.v1" },
+    { key: "xcord-fighter-rulesets", strategy: "union" },
+    { key: "xcord:fighter:gold", strategy: "max" },
+    { key: "xcord:fighter:smash-tags", strategy: "union" },
+    { key: "xcord:fighter:tag-challenges-claimed", strategy: "union" },
+    { key: "xcord-fighter-stage-music" },
+    { key: "xcord-fighter-random-stages" },
+    { key: "xcord-fighter-fp", strategy: "union" },
+    { key: "xcord-fighter-fp-map", strategy: "union" },
+    { prefix: "xcord-fighter-mob-best", strategy: "max" },
+    { key: "xcord:fighter:ko-stars:v1", strategy: "union" },
+    { key: "fighter-custom-balance" },
+    { key: "xcord:fighter:secret:rainbow", strategy: "max" },
+  ],
+  // リズム: 曲×難易度ベスト・コンボ・キー配置・判定オフセット
+  "rhythm-account": [
+    { prefix: "xcord:rhythm:best:", strategy: "max" },
+    { prefix: "xcord:rhythm:bestcombo:", strategy: "max" },
+    { key: "xcord:rhythm:prev-rank:v1", strategy: "max" },
+    { key: "xcord:rhythm:lanekeys" },
+    { key: "xcord:rhythm:judge-offset-ms" },
+    { key: "xcord:rhythm:rainbow", strategy: "max" },
+  ],
+  // その他ゲーム: ベスト・戦績・セーブ・設定 (クリッカー本体は既存配線のため除く)
+  "games-account": [
+    { key: "xcord.2048.best", strategy: "max" },
+    { key: "xcord.snake.best", strategy: "max" },
+    { key: "xcord.snake.wrap" },
+    { key: "xcord.tabletennis.stats.v1", strategy: "union" },
+    { key: "xcord.solitaire.stats", strategy: "union" },
+    { key: "xcord.memory.cardback" },
+    { key: "xcord:mario:save:v1" },
+    { key: "xcord:mario3:save:v1" },
+    { key: "xcord.mario.cleared", strategy: "union" },
+    { key: "xcord.mario.secret01", strategy: "max" },
+    { key: "xcord:tetris-keys" },
+    { key: "xcord:tetris-handling" },
+    { prefix: "tetris:cpuRecord:", strategy: "union" },
+    { key: "xcord.clicker.sound" },
+    { key: "xcord.clicker.effects" },
+    { key: "xcord:clicker:secret:lucky7", strategy: "max" },
+  ],
+  // ミュージック: お気に入り・ミックス・プレイリスト
+  "music-account": [
+    { key: "xcord:music-favorites", strategy: "union" },
+    { key: "xcord:music:mixes", strategy: "union" },
+    { key: "xcord:illit-playlists", strategy: "union" },
+    { key: "xcord:music:recent-searches" },
+  ],
+};
+
+type MirrorEntry = { raw: string | null; ts: number };
+type MirrorEntries = Record<string, MirrorEntry>;
+
+const MIRROR_META_KEY = "xcord.account.mirror.meta.v1";
+const MIRROR_POLL_MS = 4000;
+const MIRROR_PUSH_DEBOUNCE_MS = 1500;
+
+type MirrorMeta = {
+  owner: string | null;
+  ts: Record<string, number>;
+  deleted: Record<string, number>;
+};
+
+function readMirrorMeta(): MirrorMeta {
+  const raw = readCache(MIRROR_META_KEY);
+  if (raw) {
+    const p = parseLocalValue(raw);
+    if (isRecord(p)) {
+      return {
+        owner: typeof p.owner === "string" ? p.owner : null,
+        ts: isRecord(p.ts) ? (p.ts as Record<string, number>) : {},
+        deleted: isRecord(p.deleted) ? (p.deleted as Record<string, number>) : {},
+      };
+    }
+  }
+  return { owner: null, ts: {}, deleted: {} };
+}
+
+function writeMirrorMeta(meta: MirrorMeta): void {
+  writeCache(MIRROR_META_KEY, JSON.stringify(meta));
+}
+
+function strategyFor(bundle: string, localKey: string): MirrorStrategy {
+  for (const spec of MIRROR_BUNDLES[bundle] ?? []) {
+    if (spec.key === localKey) return spec.strategy ?? "lww";
+    if (spec.prefix && localKey.startsWith(spec.prefix)) return spec.strategy ?? "lww";
+  }
+  return "lww";
+}
+
+/** bundle に対応する現在の localStorage キー一覧 (prefix 展開込み)。 */
+function localKeysForBundle(bundle: string): string[] {
+  const store = storage();
+  const out = new Set<string>();
+  for (const spec of MIRROR_BUNDLES[bundle] ?? []) {
+    if (spec.key) out.add(spec.key);
+    if (spec.prefix && store) {
+      try {
+        for (let i = 0; i < store.length; i++) {
+          const k = store.key(i);
+          if (k && k.startsWith(spec.prefix)) out.add(k);
+        }
+      } catch {
+        /* 列挙できなくても固定キーは同期する */
+      }
+    }
+  }
+  return [...out];
+}
+
+function collectLocalEntries(bundle: string, meta: MirrorMeta): MirrorEntries {
+  const out: MirrorEntries = {};
+  for (const key of localKeysForBundle(bundle)) {
+    const raw = readCache(key);
+    if (raw !== null) out[key] = { raw, ts: meta.ts[key] ?? 0 };
+    else if (meta.deleted[key]) out[key] = { raw: null, ts: meta.deleted[key] };
+  }
+  // prefix キーの削除墓標も拾う
+  for (const [key, ts] of Object.entries(meta.deleted)) {
+    if (key in out) continue;
+    const belongs = (MIRROR_BUNDLES[bundle] ?? []).some(
+      (spec) => spec.key === key || (spec.prefix !== undefined && key.startsWith(spec.prefix)),
+    );
+    if (belongs) out[key] = { raw: null, ts };
+  }
+  return out;
+}
+
+/** サーバー bundle data -> entries。旧形式 (gamestats 本体直置き) も読む。 */
+function parseServerEntries(bundle: string, data: unknown): MirrorEntries {
+  if (!isRecord(data)) return {};
+  if (isRecord(data.entries)) {
+    const out: MirrorEntries = {};
+    for (const [k, v] of Object.entries(data.entries)) {
+      if (isRecord(v) && (typeof v.raw === "string" || v.raw === null)) {
+        out[k] = { raw: v.raw as string | null, ts: typeof v.ts === "number" ? v.ts : 0 };
+      }
+    }
+    return out;
+  }
+  // 旧 migrate 取り込み分: gamestats は stats オブジェクト直置き
+  if (bundle === "gamestats" && typeof data.xp === "number") {
+    return { "xcord.gamestats.v1": { raw: JSON.stringify(data), ts: 0 } };
+  }
+  return {};
+}
+
+function numericRaw(raw: string | null): number | null {
+  if (raw === null) return null;
+  const n = Number(raw);
+  if (Number.isFinite(n)) return n;
+  const p = parseLocalValue(raw);
+  if (isRecord(p) && typeof p.value === "number") return p.value;
+  return null;
+}
+
+/** union: 配列は和集合、オブジェクトは再帰、数値は max、真偽は OR、文字列は新しい方。 */
+function deepUnion(a: unknown, b: unknown, newerIsA: boolean): unknown {
+  if (Array.isArray(a) && Array.isArray(b)) {
+    const seen = new Set(a.map((x) => JSON.stringify(x)));
+    return [...a, ...b.filter((x) => !seen.has(JSON.stringify(x)))];
+  }
+  if (isRecord(a) && isRecord(b)) {
+    const out: Record<string, unknown> = { ...b, ...a };
+    for (const k of Object.keys(out)) {
+      if (k in a && k in b) out[k] = deepUnion(a[k], b[k], newerIsA);
+    }
+    return out;
+  }
+  if (typeof a === "number" && typeof b === "number") return Math.max(a, b);
+  if (typeof a === "boolean" && typeof b === "boolean") return a || b;
+  return newerIsA ? a : b;
+}
+
+/** gamestats 専用マージ: XP・戦績・記録は減らさない。 */
+export function mergeGameStatsRaw(aRaw: string, bRaw: string): string {
+  const a = parseLocalValue(aRaw);
+  const b = parseLocalValue(bRaw);
+  if (!isRecord(a)) return bRaw;
+  if (!isRecord(b)) return aRaw;
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0);
+  const out: Record<string, unknown> = { ...b, ...a };
+  out.xp = Math.max(num(a.xp), num(b.xp));
+  const games: Record<string, unknown> = {};
+  const aGames = isRecord(a.games) ? a.games : {};
+  const bGames = isRecord(b.games) ? b.games : {};
+  for (const k of new Set([...Object.keys(aGames), ...Object.keys(bGames)])) {
+    const ga = isRecord(aGames[k]) ? (aGames[k] as Record<string, unknown>) : {};
+    const gb = isRecord(bGames[k]) ? (bGames[k] as Record<string, unknown>) : {};
+    const rec: Record<string, unknown> = {};
+    for (const f of ["played", "wins", "losses", "draws", "streak", "bestStreak"]) {
+      rec[f] = Math.max(num(ga[f]), num(gb[f]));
+    }
+    games[k] = rec;
+  }
+  out.games = games;
+  const records: Record<string, unknown> = {};
+  const aRec = isRecord(a.records) ? a.records : {};
+  const bRec = isRecord(b.records) ? b.records : {};
+  for (const k of new Set([...Object.keys(aRec), ...Object.keys(bRec)])) {
+    const va = aRec[k];
+    const vb = bRec[k];
+    if (typeof va === "number" && typeof vb === "number") {
+      // タイム系 (小さいほど良い) は min、それ以外は max
+      records[k] = /time/i.test(k) ? Math.min(va, vb) : Math.max(va, vb);
+    } else {
+      records[k] = typeof va === "number" ? va : vb;
+    }
+  }
+  out.records = records;
+  const ach: Record<string, unknown> = {};
+  const aAch = isRecord(a.achievements) ? a.achievements : {};
+  const bAch = isRecord(b.achievements) ? b.achievements : {};
+  for (const k of new Set([...Object.keys(aAch), ...Object.keys(bAch)])) {
+    const va = aAch[k];
+    const vb = bAch[k];
+    ach[k] =
+      typeof va === "number" && typeof vb === "number" ? Math.min(va, vb) : typeof va === "number" ? va : vb;
+  }
+  out.achievements = ach;
+  const aDaily = isRecord(a.daily) ? a.daily : null;
+  const bDaily = isRecord(b.daily) ? b.daily : null;
+  if (aDaily && bDaily) {
+    const newer = String(aDaily.date ?? "") >= String(bDaily.date ?? "") ? aDaily : bDaily;
+    out.daily = { ...newer, streak: Math.max(num(aDaily.streak), num(bDaily.streak)) };
+  } else {
+    out.daily = aDaily ?? bDaily;
+  }
+  return JSON.stringify(out);
+}
+
+function mergeEntry(strategy: MirrorStrategy, local: MirrorEntry | undefined, server: MirrorEntry | undefined): MirrorEntry | undefined {
+  if (!local) return server;
+  if (!server) return local;
+  if (local.raw === server.raw) return local.ts >= server.ts ? local : server;
+  const ts = Math.max(local.ts, server.ts);
+  if (strategy === "max" && local.raw !== null && server.raw !== null) {
+    const ln = numericRaw(local.raw);
+    const sn = numericRaw(server.raw);
+    if (ln !== null && sn !== null) return { raw: ln >= sn ? local.raw : server.raw, ts };
+  }
+  if (strategy === "gamestats" && local.raw !== null && server.raw !== null) {
+    return { raw: mergeGameStatsRaw(local.raw, server.raw), ts };
+  }
+  if (strategy === "union" && local.raw !== null && server.raw !== null) {
+    const lp = parseLocalValue(local.raw);
+    const sp = parseLocalValue(server.raw);
+    if ((isRecord(lp) || Array.isArray(lp)) && (isRecord(sp) || Array.isArray(sp))) {
+      return { raw: JSON.stringify(deepUnion(lp, sp, local.ts >= server.ts)), ts };
+    }
+  }
+  // lww (削除墓標 raw=null もここで判定)
+  return local.ts > server.ts ? local : server;
+}
+
+function mergeBundleEntries(bundle: string, local: MirrorEntries, server: MirrorEntries): MirrorEntries {
+  // 明示リセット: resetAt が相手の gamestats より新しければリセット側を正とする
+  if (bundle === "gamestats") {
+    const lReset = local["xcord.gamestats.resetAt"];
+    const sReset = server["xcord.gamestats.resetAt"];
+    const lStats = local["xcord.gamestats.v1"];
+    const sStats = server["xcord.gamestats.v1"];
+    if (lReset && sStats && lReset.ts > sStats.ts && (!sReset || lReset.ts >= sReset.ts)) return { ...local };
+    if (sReset && lStats && sReset.ts > lStats.ts && (!lReset || sReset.ts > lReset.ts)) return { ...server };
+  }
+  const out: MirrorEntries = {};
+  for (const key of new Set([...Object.keys(local), ...Object.keys(server)])) {
+    const merged = mergeEntry(strategyFor(bundle, key), local[key], server[key]);
+    if (merged) out[key] = merged;
+  }
+  return out;
+}
+
+function entriesEqual(a: MirrorEntries, b: MirrorEntries): boolean {
+  const ka = Object.keys(a);
+  if (ka.length !== Object.keys(b).length) return false;
+  return ka.every((k) => b[k] && a[k].raw === b[k].raw);
+}
+
+// ミラー状態 (ログイン中アカウント分)
+let mirrorUserId: string | null = null;
+let mirrorSnapshot = new Map<string, string | null>(); // localKey -> raw
+let mirrorServerEntries = new Map<string, MirrorEntries>(); // bundle -> 最後に確認したサーバー entries
+let mirrorDirtyBundles = new Set<string>();
+let mirrorWatcherStarted = false;
+let mirrorPushTimer: ReturnType<typeof setTimeout> | null = null;
+let mirrorSyncing = false;
+
+function snapshotLocal(): Map<string, string | null> {
+  const snap = new Map<string, string | null>();
+  for (const bundle of Object.keys(MIRROR_BUNDLES)) {
+    for (const key of localKeysForBundle(bundle)) snap.set(key, readCache(key));
+  }
+  return snap;
+}
+
+async function pushMirrorBundle(bundle: string): Promise<boolean> {
+  const meta = readMirrorMeta();
+  const local = collectLocalEntries(bundle, meta);
+  const server = mirrorServerEntries.get(bundle) ?? {};
+  const merged = mergeBundleEntries(bundle, local, server);
+  // マージ結果がローカルと違えば書き戻す (他端末の進捗を取り込む)
+  applyEntriesToLocal(merged);
+  const { ok } = await fetchJson(`/api/account/progress?game=${encodeURIComponent(bundle)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ data: { v: 2, entries: merged } }),
+    keepalive: true,
+  });
+  if (ok) {
+    mirrorServerEntries.set(bundle, merged);
+    mirrorDirtyBundles.delete(bundle);
+    mirrorSnapshot = snapshotLocal();
+  }
+  return ok;
+}
+
+function applyEntriesToLocal(entries: MirrorEntries): string[] {
+  const changed: string[] = [];
+  const store = storage();
+  if (!store) return changed;
+  const meta = readMirrorMeta();
+  for (const [key, entry] of Object.entries(entries)) {
+    const cur = readCache(key);
+    if (cur === entry.raw) continue;
+    try {
+      if (entry.raw === null) store.removeItem(key);
+      else store.setItem(key, entry.raw);
+      changed.push(key);
+    } catch {
+      /* 書けなくても同期は止めない */
+    }
+    if (entry.ts > (meta.ts[key] ?? 0)) meta.ts[key] = entry.ts;
+    if (entry.raw === null && entry.ts > (meta.deleted[key] ?? 0)) meta.deleted[key] = entry.ts;
+  }
+  if (changed.length > 0) writeMirrorMeta(meta);
+  if (changed.includes("xcord.gamestats.v1") && typeof window !== "undefined") {
+    try {
+      window.dispatchEvent(new CustomEvent("xcord:gamestats"));
+    } catch {
+      /* noop */
+    }
+  }
+  return changed;
+}
+
+function scheduleMirrorPush(): void {
+  if (mirrorPushTimer) clearTimeout(mirrorPushTimer);
+  mirrorPushTimer = setTimeout(() => {
+    mirrorPushTimer = null;
+    void flushMirrorPushes();
+  }, MIRROR_PUSH_DEBOUNCE_MS);
+}
+
+async function flushMirrorPushes(): Promise<void> {
+  if (!mirrorUserId || mirrorSyncing) return;
+  for (const bundle of [...mirrorDirtyBundles]) {
+    await pushMirrorBundle(bundle).catch(() => false);
+  }
+}
+
+/** 変更監視: 登録キーの変化を検知して push 予約する。 */
+function checkMirrorChanges(): void {
+  if (!mirrorUserId) return;
+  const meta = readMirrorMeta();
+  if (meta.owner !== mirrorUserId) return; // アカウント切替直後は pull 完了まで触らない
+  let metaChanged = false;
+  for (const bundle of Object.keys(MIRROR_BUNDLES)) {
+    for (const key of localKeysForBundle(bundle)) {
+      const raw = readCache(key);
+      if (!mirrorSnapshot.has(key) && raw === null) continue;
+      if (mirrorSnapshot.get(key) === raw) continue;
+      mirrorSnapshot.set(key, raw);
+      const now = Date.now();
+      meta.ts[key] = now;
+      if (raw === null) meta.deleted[key] = now;
+      else delete meta.deleted[key];
+      metaChanged = true;
+      mirrorDirtyBundles.add(bundle);
+    }
+  }
+  if (metaChanged) {
+    writeMirrorMeta(meta);
+    scheduleMirrorPush();
+  } else if (mirrorDirtyBundles.size > 0) {
+    // 前回 push 失敗 (429 等) の再試行
+    scheduleMirrorPush();
+  }
+}
+
+function startMirrorWatcher(): void {
+  if (mirrorWatcherStarted || typeof window === "undefined") return;
+  mirrorWatcherStarted = true;
+  setInterval(checkMirrorChanges, MIRROR_POLL_MS);
+  const flush = () => {
+    checkMirrorChanges();
+    if (mirrorPushTimer) {
+      clearTimeout(mirrorPushTimer);
+      mirrorPushTimer = null;
+    }
+    void flushMirrorPushes();
+  };
+  window.addEventListener("pagehide", flush);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") flush();
+  });
+}
+
+/**
+ * ログイン時のミラー同期: サーバー全 bundle を取得し、ローカルとマージして
+ * 書き戻し、差分を push する。以後の変更は監視して自動 push する。
+ * 別アカウントのローカル値 (owner 不一致) は取り込まず、サーバー値を採用する。
+ */
+export async function syncAccountMirror(userId: string): Promise<{ ok: boolean; changedKeys: string[] }> {
+  if (typeof window === "undefined" || !userId) return { ok: false, changedKeys: [] };
+  mirrorUserId = userId;
+  mirrorSyncing = true;
+  try {
+    const { ok, json } = await fetchJson("/api/account/progress/all");
+    if (!ok || !isRecord(json)) return { ok: false, changedKeys: [] };
+    const progress = isRecord(json.progress) ? (json.progress as Record<string, unknown>) : {};
+    const meta = readMirrorMeta();
+    const foreign = meta.owner !== null && meta.owner !== userId;
+    const changedKeys: string[] = [];
+    for (const bundle of Object.keys(MIRROR_BUNDLES)) {
+      const server = parseServerEntries(bundle, progress[bundle]);
+      mirrorServerEntries.set(bundle, server);
+      if (foreign) {
+        // 別アカウントの端末: ローカルは取り込まずサーバー値を採用する
+        changedKeys.push(...applyEntriesToLocal(server));
+        continue;
+      }
+      const local = collectLocalEntries(bundle, meta);
+      const merged = mergeBundleEntries(bundle, local, server);
+      changedKeys.push(...applyEntriesToLocal(merged));
+      if (!entriesEqual(merged, server)) mirrorDirtyBundles.add(bundle);
+      mirrorServerEntries.set(bundle, merged);
+    }
+    const nextMeta = readMirrorMeta();
+    nextMeta.owner = userId;
+    writeMirrorMeta(nextMeta);
+    mirrorSnapshot = snapshotLocal();
+    mirrorSyncing = false;
+    if (mirrorDirtyBundles.size > 0) await flushMirrorPushes();
+    startMirrorWatcher();
+    return { ok: true, changedKeys };
+  } catch {
+    return { ok: false, changedKeys: [] };
+  } finally {
+    mirrorSyncing = false;
+  }
+}
