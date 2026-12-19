@@ -309,11 +309,13 @@ export function SkinPreview3D({
         if (!mount) return;
 
         const renderer = new THREE.WebGLRenderer({
-          antialias: false,
+          antialias: true,
           alpha: true,
           powerPreference: "low-power",
         });
-        renderer.setPixelRatio(1);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.15;
         renderer.setSize(280, 340);
         renderer.domElement.style.display = "block";
         mount.appendChild(renderer.domElement);
@@ -323,10 +325,14 @@ export function SkinPreview3D({
         camera.position.set(0, 1.5, 4.6);
         camera.lookAt(0, 1.0, 0);
 
-        scene.add(new THREE.AmbientLight(0xffffff, 0.85));
-        const dir = new THREE.DirectionalLight(0xffffff, 1.1);
+        scene.add(new THREE.HemisphereLight(0xcfe8ff, 0x5d8a44, 1.0));
+        const dir = new THREE.DirectionalLight(0xfff1d6, 2.0);
         dir.position.set(3, 5, 4);
         scene.add(dir);
+        // 逆側からの弱いフィルライト（影側が真っ黒にならないように）。
+        const fill = new THREE.DirectionalLight(0xbfe0ff, 0.55);
+        fill.position.set(-4, 2, -3);
+        scene.add(fill);
 
         const shirt = new THREE.Color(skin.shirtColor);
         const pants = new THREE.Color(skin.pantsColor);
@@ -491,7 +497,7 @@ export function SkinPreview3D({
         // 地面（円盤＋アクセントのリング）
         const ground = new THREE.Mesh(
           new THREE.CircleGeometry(1.15, 32),
-          new THREE.MeshLambertMaterial({ color: 0x274b73 }),
+          new THREE.MeshLambertMaterial({ color: 0x4da33c }),
         );
         ground.rotation.x = -Math.PI / 2;
         scene.add(ground);
@@ -626,21 +632,102 @@ function loadEquippedEmote(): EmoteDef | null {
   }
 }
 
-/** ロビー背景のグラデーション（1902 A-3 簡易版）。
- * ワンピースコラボ開催中は海＋夕日のコラボ配色、それ以外はシーズン名ごとの配色。
- * 背景アセット（画像・3Dシーン）の制作は次ラウンド送り。 */
-const LOBBY_BACKGROUND_DEFAULT =
-  "linear-gradient(160deg, #1b3a6b 0%, #0b1622 60%, #3b1d5e 100%)";
-const LOBBY_BACKGROUND_ONEPIECE =
-  "linear-gradient(160deg, #0e4d8f 0%, #0b3a6b 45%, #ff7a1a 130%)";
-const LOBBY_BACKGROUND_BY_SEASON: Record<string, string> = {
-  ファーストドロップ: LOBBY_BACKGROUND_DEFAULT,
-  ストームチェイサー: "linear-gradient(160deg, #3b2d5e 0%, #0b1622 55%, #5e2d5e 100%)",
-  トレジャーハンター: "linear-gradient(160deg, #6b4d1b 0%, #0b1622 55%, #8a6d1b 100%)",
-  ネオンライダー: "linear-gradient(160deg, #1b2a6b 0%, #0b1622 55%, #c2188b 100%)",
-  フロストフォート: "linear-gradient(160deg, #2a6b8f 0%, #0b2233 55%, #bfe8ff 130%)",
-  スカイパイレーツ: "linear-gradient(160deg, #1b6b8f 0%, #0b2233 50%, #ff9a3d 130%)",
+/** ロビー背景（2026-12-19 見た目作り直し）。
+ * 旧実装は紫青グラデーション1枚で AI 感の塊だった。本家のロビーは
+ * 島の景色の中にキャラが立つ画面なので、空・太陽・雲・遠くの山・
+ * 草原を重ねた景色を CSS の多層背景で描く（画像アセットなし・軽い）。
+ * シーズンごとに空と草原の色だけを変える。 */
+interface LobbyScenePalette {
+  skyTop: string;
+  skyHorizon: string;
+  hill: string;
+  ground: string;
+  groundDark: string;
+  sun: string;
+}
+
+const LOBBY_SCENE_DEFAULT: LobbyScenePalette = {
+  skyTop: "#1f6fd0",
+  skyHorizon: "#bfe6f7",
+  hill: "#5d9e6e",
+  ground: "#4da33c",
+  groundDark: "#2f7023",
+  sun: "#fff3c4",
 };
+
+const LOBBY_SCENE_BY_SEASON: Record<string, LobbyScenePalette> = {
+  ファーストドロップ: LOBBY_SCENE_DEFAULT,
+  ストームチェイサー: {
+    skyTop: "#2c4a72",
+    skyHorizon: "#9fc3d9",
+    hill: "#4d7a68",
+    ground: "#3f8a3a",
+    groundDark: "#265c22",
+    sun: "#e8f2f8",
+  },
+  トレジャーハンター: {
+    skyTop: "#2a7fc4",
+    skyHorizon: "#ffe3ae",
+    hill: "#7a9e57",
+    ground: "#58a83e",
+    groundDark: "#356e26",
+    sun: "#fff0b0",
+  },
+  ネオンライダー: {
+    skyTop: "#274b8f",
+    skyHorizon: "#f7c8d8",
+    hill: "#4d7a72",
+    ground: "#3f9440",
+    groundDark: "#27612a",
+    sun: "#ffd9e8",
+  },
+  フロストフォート: {
+    skyTop: "#3a86c8",
+    skyHorizon: "#e6f4fc",
+    hill: "#a8c8dc",
+    ground: "#eef6fb",
+    groundDark: "#bcd6e8",
+    sun: "#ffffff",
+  },
+  スカイパイレーツ: {
+    skyTop: "#1f7fc0",
+    skyHorizon: "#ffd9a8",
+    hill: "#5d9e7a",
+    ground: "#4da33c",
+    groundDark: "#2f7023",
+    sun: "#ffe9b0",
+  },
+};
+
+const LOBBY_SCENE_ONEPIECE: LobbyScenePalette = {
+  skyTop: "#1a7fc4",
+  skyHorizon: "#ffe0b0",
+  hill: "#5d9e6e",
+  ground: "#4da33c",
+  groundDark: "#2f7023",
+  sun: "#fff0b0",
+};
+
+/** 景色パレットから多層背景（空・太陽・雲・山・草原）を組み立てる。 */
+function lobbySceneBackground(p: LobbyScenePalette): string {
+  return [
+    // 太陽とにじみ
+    `radial-gradient(circle at 82% 16%, ${p.sun} 0 34px, rgba(255,244,200,0.55) 60px, rgba(255,244,200,0) 150px)`,
+    // 雲（白い楕円をぼかして重ねる）
+    "radial-gradient(ellipse 180px 34px at 18% 18%, rgba(255,255,255,0.9) 55%, rgba(255,255,255,0) 72%)",
+    "radial-gradient(ellipse 240px 40px at 58% 10%, rgba(255,255,255,0.75) 55%, rgba(255,255,255,0) 72%)",
+    "radial-gradient(ellipse 140px 28px at 88% 34%, rgba(255,255,255,0.7) 55%, rgba(255,255,255,0) 72%)",
+    "radial-gradient(ellipse 200px 32px at 34% 32%, rgba(255,255,255,0.55) 55%, rgba(255,255,255,0) 72%)",
+    // 遠くの山並み（水平線のシルエット）
+    `radial-gradient(ellipse 55% 26% at 8% 72%, ${p.hill} 62%, rgba(0,0,0,0) 63%)`,
+    `radial-gradient(ellipse 48% 22% at 92% 74%, ${p.hill} 62%, rgba(0,0,0,0) 63%)`,
+    `radial-gradient(ellipse 40% 18% at 52% 76%, ${p.hill} 60%, rgba(0,0,0,0) 61%)`,
+    // 草原（手前ほど濃く）
+    `linear-gradient(180deg, rgba(0,0,0,0) 68%, ${p.ground} 78%, ${p.groundDark} 100%)`,
+    // 空
+    `linear-gradient(180deg, ${p.skyTop} 0%, ${p.skyHorizon} 62%, ${p.skyHorizon} 100%)`,
+  ].join(", ");
+}
 
 /** ワンピースコラボが開催中か（L-46・2026-12-08 D班：ハードコード true を廃止。
  * ショップ側と同じ isOnePieceSaleActive()（fortniteCosmetics.ts。
@@ -648,10 +735,10 @@ const LOBBY_BACKGROUND_BY_SEASON: Record<string, string> = {
  * 2026-12-08 時点では販売終了済みのため false。 */
 export const FORTNITE_ONEPIECE_COLLAB_ACTIVE = isOnePieceSaleActive();
 
-/** シーズン名・コラボ開催状況からロビー背景のグラデーションを決める。 */
+/** シーズン名・コラボ開催状況からロビー背景（島の景色）を決める。 */
 export function getLobbyBackgroundGradient(seasonName: string, collabActive = isOnePieceSaleActive()): string {
-  if (collabActive) return LOBBY_BACKGROUND_ONEPIECE;
-  return LOBBY_BACKGROUND_BY_SEASON[seasonName] ?? LOBBY_BACKGROUND_DEFAULT;
+  if (collabActive) return lobbySceneBackground(LOBBY_SCENE_ONEPIECE);
+  return lobbySceneBackground(LOBBY_SCENE_BY_SEASON[seasonName] ?? LOBBY_SCENE_DEFAULT);
 }
 
 export default function FortniteLobby({
@@ -1097,6 +1184,7 @@ export default function FortniteLobby({
         borderRadius: 12,
         overflow: "hidden",
         color: "#fff",
+        textShadow: "0 1px 3px rgba(0,25,50,0.55)",
         userSelect: "none",
         display: "flex",
         flexDirection: "column",
@@ -1158,7 +1246,7 @@ export default function FortniteLobby({
               style={{
                 fontSize: 14,
                 fontWeight: 700,
-                background: "rgba(255,255,255,0.12)",
+                background: "rgba(10,30,55,0.45)",
                 border: "1px solid rgba(255,255,255,0.4)",
                 borderRadius: 999,
                 padding: "6px 10px",
@@ -1173,7 +1261,7 @@ export default function FortniteLobby({
                   disabled={!isLobbyBgmTrackOwned(t.id)}
                   style={{ color: "#000" }}
                 >
-                  {isLobbyBgmTrackOwned(t.id) ? t.name : `${t.name} 🔒`}
+                  {isLobbyBgmTrackOwned(t.id) ? t.name : `${t.name}（未入手）`}
                 </option>
               ))}
             </select>
@@ -1183,7 +1271,7 @@ export default function FortniteLobby({
             style={{
               fontSize: 15,
               fontWeight: 800,
-              background: "rgba(255,255,255,0.12)",
+              background: "rgba(10,30,55,0.45)",
               borderRadius: 999,
               padding: "6px 14px",
             }}
@@ -1202,7 +1290,7 @@ export default function FortniteLobby({
               style={{
                 fontSize: 14,
                 fontWeight: 700,
-                background: "rgba(255,255,255,0.12)",
+                background: "rgba(10,30,55,0.45)",
                 border: "1px solid rgba(255,255,255,0.4)",
                 borderRadius: 999,
                 padding: "6px 14px",
@@ -1210,7 +1298,7 @@ export default function FortniteLobby({
                 cursor: "pointer",
               }}
             >
-              ⚙️ 設定
+              設定
             </button>
           ) : null}
         </div>
@@ -1284,7 +1372,7 @@ export default function FortniteLobby({
           flexWrap: "wrap",
         }}
       >
-        <span>🏴‍☠️ ワンピースコラボ開催中！</span>
+        <span>ワンピースコラボ開催中！</span>
         <span style={{ fontWeight: 600 }}>
           バトルバスはゴーイングメリー号に！ルフィたちのスキンはショップをチェック
         </span>
@@ -1302,14 +1390,18 @@ export default function FortniteLobby({
             className="transition hover:brightness-125 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/60 active:scale-[0.97]"
             style={{
               minHeight: 44,
-              padding: "10px 20px",
-              borderRadius: 999,
-              border: tab === t.id ? "2px solid #ffd54f" : "1px solid rgba(255,255,255,0.4)",
-              background: tab === t.id ? "rgba(255,213,79,0.25)" : "rgba(0,0,0,0.18)",
-              color: "#fff",
+              padding: "10px 22px",
+              borderRadius: 6,
+              transform: "skewX(-8deg)",
+              border: "none",
+              background: tab === t.id ? "#ffd54f" : "rgba(10,30,55,0.55)",
+              color: tab === t.id ? "#1a1a1a" : "#fff",
               fontSize: 15,
-              fontWeight: tab === t.id ? 900 : 700,
+              fontWeight: 900,
+              fontStyle: "italic",
+              letterSpacing: 0.5,
               cursor: "pointer",
+              boxShadow: tab === t.id ? "0 4px 0 rgba(0,0,0,0.35)" : "none",
             }}
           >
             {t.label}
@@ -1381,7 +1473,7 @@ export default function FortniteLobby({
                   cursor: "pointer",
                 }}
               >
-                {strawHat ? "🎩 麦わら帽子：オン" : "麦わら帽子：オフ"}
+                {strawHat ? "麦わら帽子：オン" : "麦わら帽子：オフ"}
               </button>
               {equippedEmote ? (
                 <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 14 }}>
@@ -1413,7 +1505,7 @@ export default function FortniteLobby({
                       padding: "6px 16px",
                       borderRadius: 999,
                       border: "1px solid rgba(255,255,255,0.5)",
-                      background: "rgba(255,255,255,0.12)",
+                      background: "rgba(10,30,55,0.45)",
                       color: "#fff",
                       fontSize: 14,
                       fontWeight: 700,
@@ -1492,7 +1584,7 @@ export default function FortniteLobby({
                     padding: "10px 16px",
                     borderRadius: 10,
                     border: "1px solid rgba(255,255,255,0.4)",
-                    background: "rgba(255,255,255,0.12)",
+                    background: "rgba(10,30,55,0.45)",
                     color: "#fff",
                     fontSize: 15,
                     fontWeight: 700,
@@ -1670,14 +1762,14 @@ export default function FortniteLobby({
                               placeholder="コード（6文字）"
                               maxLength={6}
                               aria-label="部屋コード"
-                              style={{ width: 120, padding: "6px 10px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.4)", background: "rgba(255,255,255,0.12)", color: "#fff", fontSize: 13, letterSpacing: 2 }}
+                              style={{ width: 120, padding: "6px 10px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.4)", background: "rgba(10,30,55,0.45)", color: "#fff", fontSize: 13, letterSpacing: 2 }}
                             />
                             <button
                               type="button"
                               data-testid="fortnite-online-join"
                               disabled={onlineBusy || onlineCodeInput.trim().length === 0}
                               onClick={handleJoinOnlineRoom}
-                              style={{ padding: "6px 14px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.4)", background: "rgba(255,255,255,0.12)", color: "#fff", cursor: onlineBusy || onlineCodeInput.trim().length === 0 ? "not-allowed" : "pointer", fontSize: 13, fontWeight: 700 }}
+                              style={{ padding: "6px 14px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.4)", background: "rgba(10,30,55,0.45)", color: "#fff", cursor: onlineBusy || onlineCodeInput.trim().length === 0 ? "not-allowed" : "pointer", fontSize: 13, fontWeight: 700 }}
                             >
                               {onlineBusy ? "参加中…" : "コードで参加"}
                             </button>
@@ -1802,7 +1894,7 @@ export default function FortniteLobby({
                 data-testid="fortnite-saved-stats"
                 style={{
                   fontSize: 14,
-                  background: "rgba(255,255,255,0.12)",
+                  background: "rgba(10,30,55,0.45)",
                   borderRadius: 10,
                   padding: "10px 18px",
                   lineHeight: 1.8,
@@ -1824,13 +1916,13 @@ export default function FortniteLobby({
           <div data-testid="fortnite-career" style={{ display: "flex", flexDirection: "column", gap: 12, maxWidth: 560 }}>
             <div style={{ fontSize: 20, fontWeight: 800 }}>Career</div>
             {savedStats.matches === 0 ? (
-              <div style={{ fontSize: 14, background: "rgba(255,255,255,0.12)", borderRadius: 10, padding: "12px 18px" }}>
+              <div style={{ fontSize: 14, background: "rgba(10,30,55,0.45)", borderRadius: 10, padding: "12px 18px" }}>
                 まだ戦績がありません
               </div>
             ) : (
               <div
                 data-testid="fortnite-career-stats"
-                style={{ fontSize: 14, background: "rgba(255,255,255,0.12)", borderRadius: 10, padding: "12px 18px", lineHeight: 1.8 }}
+                style={{ fontSize: 14, background: "rgba(10,30,55,0.45)", borderRadius: 10, padding: "12px 18px", lineHeight: 1.8 }}
               >
                 <div>試合数： {savedStats.matches}</div>
                 <div>勝利数： {savedStats.wins}</div>
@@ -2003,7 +2095,7 @@ export default function FortniteLobby({
                   padding: "8px 14px",
                   borderRadius: 999,
                   border: "1px solid rgba(255,255,255,0.4)",
-                  background: "rgba(255,255,255,0.12)",
+                  background: "rgba(10,30,55,0.45)",
                   color: "#fff",
                   fontSize: 13,
                   fontWeight: 700,

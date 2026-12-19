@@ -152,16 +152,18 @@ export function isSlurpGround(
   return false;
 }
 
+// 2026-12-19 見た目作り直し：ACES トーンマッピング前提で彩度と明度を
+// 上げ、本家の鮮やかな島の色に寄せた（旧色は灰色がかって沈んでいた）。
 export const TERRAIN_COLORS: Record<TerrainColorKind, [number, number, number]> = {
-  sand: [0.85, 0.76, 0.48],
-  grass: [0.36, 0.64, 0.27],
-  grass2: [0.44, 0.71, 0.33],
-  dirt: [0.54, 0.42, 0.27],
-  rock: [0.55, 0.55, 0.55],
-  snow: [0.92, 0.93, 0.96],
-  cherry: [0.42, 0.55, 0.74],
-  desert: [0.72, 0.45, 0.25],
-  slurp: [0.2, 0.62, 0.88],
+  sand: [0.96, 0.85, 0.55],
+  grass: [0.3, 0.68, 0.24],
+  grass2: [0.42, 0.78, 0.3],
+  dirt: [0.62, 0.47, 0.3],
+  rock: [0.58, 0.6, 0.66],
+  snow: [0.97, 0.98, 1.0],
+  cherry: [0.45, 0.62, 0.85],
+  desert: [0.85, 0.55, 0.28],
+  slurp: [0.16, 0.68, 0.95],
 };
 
 export interface TerrainStats {
@@ -262,7 +264,7 @@ export function buildWater(
   const ocean = new THREE.Mesh(
     oceanGeo,
     new THREE.MeshLambertMaterial({
-      color: 0x2b7fc4,
+      color: 0x1f8fd6,
       transparent: true,
       opacity: 0.9,
     }),
@@ -274,7 +276,7 @@ export function buildWater(
 
   const lakes = world.lakes ?? [];
   const lakeMat = new THREE.MeshLambertMaterial({
-    color: 0x45a3dd,
+    color: 0x35b6e8,
     transparent: true,
     opacity: 0.9,
   });
@@ -740,9 +742,14 @@ export function buildTerrainMesh(
     }
     colorCounts[kind]++;
     const c = TERRAIN_COLORS[kind];
-    colors[i * 3] = c[0];
-    colors[i * 3 + 1] = c[1];
-    colors[i * 3 + 2] = c[2];
+    // 決定的な色むら（2026-12-19）：単色のベタ塗りを避け、草地に
+    // 濃淡のパッチを作る。高さでも少し明るくする。
+    const jitter = 0.92 + hash2i(Math.floor(x / 24), Math.floor(z / 24), 913) * 0.16;
+    const heightTint = 1 + Math.min(0.12, Math.max(0, h) * 0.0016);
+    const m = jitter * heightTint;
+    colors[i * 3] = Math.min(1, c[0] * m);
+    colors[i * 3 + 1] = Math.min(1, c[1] * m);
+    colors[i * 3 + 2] = Math.min(1, c[2] * m);
   }
   geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
   geo.computeVertexNormals();

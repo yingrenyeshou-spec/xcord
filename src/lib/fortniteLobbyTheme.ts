@@ -1,5 +1,6 @@
 // フォートナイト ロビー背景テーマ（L-12・2026-11-28 21巡）。
-// モード別ロビー背景の配色テーブル。画面側（FortniteLobby.tsx）は
+// モード別ロビー背景の配色テーブル（2026-12-19：紫青グラデーションを
+// 廃止し、空→水平線→草原の景色グラデーションに統一）。画面側は
 // このモジュールから背景グラデーションを引く（FortniteLobby.tsx 側で
 // selectedMode を渡す配線は画面ラウンドへの申し送り）。
 // 従来は FortniteLobby.tsx:585 の getLobbyBackgroundGradient が
@@ -21,35 +22,35 @@ export const LOBBY_MODE_LABELS: Record<LobbyMode, string> = {
 /** シーズン名→背景グラデーション（FortniteLobby.tsx:571 の表をそのまま移したもの）。 */
 const SEASON_GRADIENTS: Record<string, string> = {
   ストームチェイサー:
-    "linear-gradient(160deg, #3b2d5e 0%, #0b1622 55%, #5e2d5e 100%)",
+    "linear-gradient(180deg, #2c4a72 0%, #9fc3d9 62%, #3f8a3a 100%)",
   トレジャーハンター:
-    "linear-gradient(160deg, #6b4d1b 0%, #0b1622 55%, #8a6d1b 100%)",
+    "linear-gradient(180deg, #2a7fc4 0%, #ffe3ae 62%, #58a83e 100%)",
   ネオンライダー:
-    "linear-gradient(160deg, #1b2a6b 0%, #0b1622 55%, #c2188b 100%)",
+    "linear-gradient(180deg, #274b8f 0%, #f7c8d8 62%, #3f9440 100%)",
   フロストフォート:
-    "linear-gradient(160deg, #2a6b8f 0%, #0b2233 55%, #bfe8ff 130%)",
+    "linear-gradient(180deg, #3a86c8 0%, #e6f4fc 62%, #eef6fb 100%)",
   スカイパイレーツ:
-    "linear-gradient(160deg, #1b6b8f 0%, #0b2233 50%, #ff9a3d 130%)",
+    "linear-gradient(180deg, #1f7fc0 0%, #ffd9a8 62%, #4da33c 100%)",
 };
 
 /** ワンピースコラボ開催中の背景（FortniteLobby.tsx:569 と同じ値）。 */
 export const LOBBY_BACKGROUND_ONEPIECE =
-  "linear-gradient(160deg, #0e4d8f 0%, #0b3a6b 45%, #ff7a1a 130%)";
+  "linear-gradient(180deg, #1a7fc4 0%, #ffe0b0 62%, #4da33c 100%)";
 
 /** シーズン名が分からないときの既定グラデーション。 */
 export const DEFAULT_LOBBY_GRADIENT =
-  "linear-gradient(160deg, #1b3a6b 0%, #0b1622 60%, #3b1d5e 100%)";
+  "linear-gradient(180deg, #1f6fd0 0%, #bfe6f7 62%, #4da33c 100%)";
 
 /** モードごとの背景グラデーション（BR＝従来のシーズン色そのまま）。 */
 const MODE_GRADIENTS: Record<LobbyMode, string> = {
   // BR：シーズン色そのまま（getLobbyBackgroundGradientForMode が上書きする）。
   br: "",
   // ゼロビルド：建築なしの軽快なイメージで、明るい空色寄りにする。
-  zeroBuild: "linear-gradient(160deg, #2e7d6b 0%, #0b1622 55%, #1b5e6b 100%)",
+  zeroBuild: "linear-gradient(180deg, #1f8fd0 0%, #c8f0e2 62%, #4da33c 100%)",
   // クリエイティブ：創作のイメージで、紫寄りの鮮やかな色にする。
-  creative: "linear-gradient(160deg, #6b2e8a 0%, #0b1622 55%, #2e1a5e 100%)",
+  creative: "linear-gradient(180deg, #3a6fc8 0%, #d8e8f7 62%, #58a83e 100%)",
   // 1v1：対決のイメージで、赤寄りの締まった色にする。
-  duel: "linear-gradient(160deg, #8a1b2e 0%, #0b1622 55%, #4a1020 100%)",
+  duel: "linear-gradient(180deg, #2c5a8f 0%, #f7d8c8 62%, #4da33c 100%)",
 };
 
 /**

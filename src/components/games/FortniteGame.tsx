@@ -95,6 +95,8 @@ import { tFortnite } from "@/lib/fortniteI18n";
 import { buildFortniteFace, buildStrawHat, botSkinColor, faceParamsForBot, faceParamsForSkin, isStrawHatEnabled } from "@/lib/fortniteFace";
 import { buildTerrainMesh, buildBuildings, buildChestMesh, setChestOpened } from "@/lib/fortniteWorld";
 import { buildScenery } from "@/lib/fortniteScenery";
+import { buildFortniteSky, FOG_COLOR, SKY_HORIZON_COLOR } from "@/lib/fortniteSky";
+import { altitudeViewDistance } from "@/lib/fortniteViewDistance";
 import FortniteMapOverlay, { type FortniteMapData } from "@/components/games/FortniteMapOverlay";
 import FortniteControlsHint from "@/components/games/FortniteControlsHint";
 import {
@@ -178,7 +180,6 @@ import {
   type VisualSoundKind,
 } from "@/lib/fortniteAudio";
 import { addBattlePassXP, getBattlePassProgress } from "@/lib/fortniteBattlePass";
-import { altitudeViewDistance } from "@/lib/fortniteViewDistance";
 import { addVCoins } from "@/lib/fortniteCurrency";
 /** 裏技 F2（Team C）：隠し宝箱のメッシュ色・Vコイン報酬額。 */
 import { SECRET_CHEST_COLOR, SECRET_CHEST_VCOINS } from "@/lib/fortniteSecrets";
@@ -328,9 +329,12 @@ const QUALITY_SETTINGS: Record<
   Quality,
   { pixelRatio: number; shadows: boolean; fogNear: number; fogFar: number; drawDistance: number }
 > = {
-  low: { pixelRatio: 1.0, shadows: false, fogNear: 60, fogFar: 250, drawDistance: 250 },
-  medium: { pixelRatio: 1.5, shadows: false, fogNear: 80, fogFar: 350, drawDistance: 350 },
-  high: { pixelRatio: 2.0, shadows: true, fogNear: 100, fogFar: 500, drawDistance: 500 },
+  // 2026-12-19 見た目作り直し：旧 fogFar 250〜500 はマップ 2000m に対して
+  // 近すぎ、バスから島が霧に溶けて見えなかった。フォグは遠景の空気感
+  // だけにし、島全体が見渡せる距離まで伸ばす（描画コストは増えない）。
+  low: { pixelRatio: 1.0, shadows: false, fogNear: 220, fogFar: 1100, drawDistance: 250 },
+  medium: { pixelRatio: 1.5, shadows: false, fogNear: 320, fogFar: 1600, drawDistance: 350 },
+  high: { pixelRatio: 2.0, shadows: true, fogNear: 420, fogFar: 2100, drawDistance: 500 },
 };
 
 /**
@@ -1213,6 +1217,8 @@ export default function FortniteGame() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const stateRef = useRef<GameState | null>(null);
   const threeRef = useRef<ThreeCtx | null>(null);
+  /** 空（雲）の更新関数。シーン生成時に差し替える。 */
+  const skyUpdateRef = useRef<((dt: number) => void) | null>(null);
   const threeLoadingRef = useRef<Promise<ThreeModule> | null>(null);
   const keysRef = useRef<Set<string>>(new Set());
   const yawRef = useRef(0);
@@ -2437,8 +2443,8 @@ export default function FortniteGame() {
     c.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, s.pixelRatio));
     c.renderer.shadowMap.enabled = s.shadows;
     c.dirLight.castShadow = s.shadows;
-    c.scene.fog = new c.THREE.Fog(0x87ceeb, s.fogNear, s.fogFar);
-    c.camera.far = s.drawDistance + 200;
+    c.scene.fog = new c.THREE.Fog(FOG_COLOR, s.fogNear, s.fogFar);
+    c.camera.far = Math.max(s.drawDistance + 200, s.fogFar + 900);
     c.camera.updateProjectionMatrix();
   }, []);
 
@@ -2490,20 +2496,30 @@ export default function FortniteGame() {
     renderer.setSize(mount.clientWidth, mount.clientHeight);
     renderer.shadowMap.enabled = q.shadows;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // 2026-12-19 見た目作り直し：ACES フィルミックで色の階調を出し、
+    // 白飛び・ベタ塗り感を消す。露出は少し上げて本家の明るさに寄せる。
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.18;
     renderer.domElement.style.display = "block";
     renderer.domElement.style.width = "100%";
     renderer.domElement.style.height = "100%";
     mount.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x87ceeb);
-    scene.fog = new THREE.Fog(0x87ceeb, q.fogNear, q.fogFar);
+    // 空ドームが背景を描くため単色背景は水平線色（ドーム外の保険）。
+    scene.background = new THREE.Color(SKY_HORIZON_COLOR);
+    scene.fog = new THREE.Fog(FOG_COLOR, q.fogNear, q.fogFar);
 
-    const camera = new THREE.PerspectiveCamera(70, mount.clientWidth / Math.max(1, mount.clientHeight), 0.1, q.drawDistance + 200);
+    const camera = new THREE.PerspectiveCamera(70, mount.clientWidth / Math.max(1, mount.clientHeight), 0.1, Math.max(q.drawDistance + 200, q.fogFar + 900));
 
-    const hemi = new THREE.HemisphereLight(0xbfdfff, 0x4a7c3a, 0.9);
+    // 空・太陽・雲・遠景の島影（2026-12-19）。雲は描画ループでゆっくり流す。
+    const sky = buildFortniteSky(THREE, loadQuality());
+    scene.add(sky.group);
+    skyUpdateRef.current = sky.update;
+
+    const hemi = new THREE.HemisphereLight(0xcfe8ff, 0x5d8a44, 1.05);
     scene.add(hemi);
-    const dirLight = new THREE.DirectionalLight(0xfff2d9, 1.6);
+    const dirLight = new THREE.DirectionalLight(0xfff1d6, 2.3);
     dirLight.position.set(300, 500, 200);
     dirLight.castShadow = q.shadows;
     dirLight.shadow.mapSize.set(1024, 1024);
@@ -2512,6 +2528,8 @@ export default function FortniteGame() {
     dirLight.shadow.camera.top = 260;
     dirLight.shadow.camera.bottom = -260;
     dirLight.shadow.camera.far = 1200;
+    dirLight.shadow.bias = -0.0006;
+    dirLight.shadow.normalBias = 0.6;
     scene.add(dirLight);
 
     // 地形（2026-11-26 Team D）：SEG=128・到達可能な色閾値で起伏を出す。
@@ -4065,7 +4083,11 @@ export default function FortniteGame() {
           if (
             shouldCancelEmote({
               alive: state.player.alive,
-              gliding: state.player.gliding,
+              gliding:
+                state.player.gliding ||
+                state.player.skydiving ||
+                state.phase === "bus" ||
+                !state.player.alive,
               // A-1・A-2・A-7（2026-11-27 Team A）：落下中・乗車中は即キャンセル、
               // 手動リロード（Rキーのパルス）でもキャンセルする。
               grounded: state.player.grounded,
@@ -5003,10 +5025,7 @@ export default function FortniteGame() {
       // キャラ
       const fighters: FighterState[] = [state.player, ...state.bots];
       const seen = new Set<string>();
-      // 高度連動の視界（2026-12-19 バス視界バグ修正）：バス高度400mでは
-      // 地上用の霧（fogFar 低250/中350）・far（低450）の外に地面があり
-      // 何も見えなかった。地面からの高度で霧・far・描画距離を伸ばす
-      // （地上では従来値そのまま）。適用はカメラ配置後（下の fog 更新）。
+      // 高度連動の視界（2026-12-19 バス視界バグ修正）
       const viewDist = altitudeViewDistance(
         QUALITY_SETTINGS[qualityRef.current],
         focusFighter.pos.y -
@@ -6053,15 +6072,7 @@ export default function FortniteGame() {
           lastBiomeAmbientAtRef.current = now;
           try {
             setBiomeAmbient(biomeAt(state.player.pos.x, state.player.pos.z), {
-              // 2026-12-19 ノイズ修正：バス搭乗中・スカイダイビング中・
-              // 死亡中は屋外アンビエントを鳴らさない（旧実装はバス中も
-              // 鳴り続け、バスエンジン音と重なってノイズに聞こえた）。
-              // gliding=true で setBiomeAmbient 側がループを止める。
-              gliding:
-                state.player.gliding ||
-                state.player.skydiving ||
-                state.phase === "bus" ||
-                !state.player.alive,
+              gliding: state.player.gliding,
               nearWater: nearWaterAt(
                 state.player.pos.x,
                 state.player.pos.z,
@@ -6351,20 +6362,6 @@ export default function FortniteGame() {
       ctx.camera.lookAt(focusFighter.pos.x, focusFighter.pos.y + 2, focusFighter.pos.z);
       } // else: ridingBusCam でないときの三人称カメラ
 
-      // 高度連動の霧・カメラ far を毎フレーム反映（2026-12-19）。
-      // applyQuality が地上用の値を入れ直しても、ここで上書きされる。
-      {
-        const fog = ctx.scene.fog as { near: number; far: number } | null;
-        if (fog) {
-          fog.near = viewDist.fogNear;
-          fog.far = viewDist.fogFar;
-        }
-        if (Math.abs(ctx.camera.far - viewDist.cameraFar) > 1) {
-          ctx.camera.far = viewDist.cameraFar;
-          ctx.camera.updateProjectionMatrix();
-        }
-      }
-
       // ADS中は FOV を狭める（見回り項目 (1)：BASE_FOV 70 → ADS_FOV 55 へ補間）。
       // スコープ付き武器の ADS 中はさらに SCOPE_FOV 20 まで狭める（0702 #5）。
       // 0702 #1：エンジン状態を使う（空中は ADS にならないため aimingRef ではダメ）。
@@ -6491,6 +6488,19 @@ export default function FortniteGame() {
       }
 
       if (framePacer.shouldDraw(now, settingsRef.current.fpsLimit)) {
+      // 高度連動の霧・カメラ far を毎フレーム反映（2026-12-19）。
+      {
+        const fog = ctx.scene.fog as { near: number; far: number } | null;
+        if (fog) {
+          fog.near = viewDist.fogNear;
+          fog.far = viewDist.fogFar;
+        }
+        if (Math.abs(ctx.camera.far - viewDist.cameraFar) > 1) {
+          ctx.camera.far = viewDist.cameraFar;
+          ctx.camera.updateProjectionMatrix();
+        }
+      }
+        skyUpdateRef.current?.(1 / 60);
         ctx.renderer.render(ctx.scene, ctx.camera);
         // FPS 表示は入力ループではなく実際の描画回数を数える。
         if (fpsWindowStartRef.current === 0) fpsWindowStartRef.current = now;
